@@ -107,7 +107,11 @@ impl ModelServer {
             .map_err(|_| "unavailable")?
     }
     pub async fn inspect(&mut self) -> Result<LocalModel> {
-        self.connect().await?;
+        // After the first connection opens, every inspection uses that sender. A closed
+        // peer leaves the sender unavailable, even if the same port accepts new connections.
+        if self.connection.is_none() {
+            self.connect().await?;
+        }
         let models = self
             .request(Method::GET, "/v1/models?autoload=false", None, 64 * 1024, 4)
             .await?;
@@ -557,11 +561,99 @@ mod choice_tests {
 #[cfg(test)]
 mod connection_tests {
     use super::*;
+    use crate::model_proposal_tests::metadata;
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, ErrorKind, Write},
         net::TcpListener,
         thread,
     };
+
+    fn serve_model_inspections(
+        listener: &TcpListener,
+        inspections: usize,
+    ) -> tokio::task::JoinHandle<()> {
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener.try_clone().unwrap()).unwrap();
+        tokio::spawn(async move {
+            let (socket, _) = timeout(Duration::from_secs(8), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let socket = socket.into_std().unwrap();
+            socket.set_nonblocking(false).unwrap();
+            let deadline = Some(Duration::from_secs(8));
+            socket.set_read_timeout(deadline).unwrap();
+            socket.set_write_timeout(deadline).unwrap();
+            socket.set_nodelay(true).unwrap();
+            tokio::task::spawn_blocking(move || {
+                let mut socket = BufReader::new(socket);
+                let metadata = metadata("fixture-model");
+                for _ in 0..inspections {
+                    for (path, body) in &metadata {
+                        let mut line = String::new();
+                        assert!(socket.read_line(&mut line).unwrap() > 0);
+                        assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                        loop {
+                            line.clear();
+                            assert!(socket.read_line(&mut line).unwrap() > 0);
+                            if line == "\r\n" {
+                                break;
+                            }
+                            let (name, value) = line.split_once(':').unwrap();
+                            assert!(!name.eq_ignore_ascii_case("transfer-encoding"));
+                            if name.eq_ignore_ascii_case("content-length") {
+                                assert_eq!(value.trim(), "0");
+                            }
+                        }
+                        let body = body.to_string();
+                        write!(
+                            socket.get_mut(),
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len(),
+                        )
+                        .unwrap();
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        })
+    }
+
+    #[test]
+    fn repeated_model_inspection_reads_both_metadata_endpoints_on_one_connection() {
+        tauri::async_runtime::block_on(async {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let served = serve_model_inspections(&listener, 2);
+            let mut worker = ModelServer::new(port).unwrap();
+
+            let first = worker.inspect().await.unwrap();
+            let repeated = worker.inspect().await.unwrap();
+            assert_eq!(first.name, "fixture-model");
+            assert_eq!(first.port, port);
+            assert_eq!(repeated, first);
+
+            served.await.unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        });
+    }
+
+    #[test]
+    fn model_inspection_reports_unavailable_after_peer_closes_without_redialing() {
+        tauri::async_runtime::block_on(async {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let served = serve_model_inspections(&listener, 1);
+            let mut worker = ModelServer::new(port).unwrap();
+            assert_eq!(worker.inspect().await.unwrap().name, "fixture-model");
+            served.await.unwrap();
+
+            // The original socket has closed. Its listener stays open to witness any redial.
+            assert_eq!(worker.inspect().await.unwrap_err(), "unavailable");
+            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        });
+    }
 
     #[test]
     fn successive_metadata_reads_keep_the_same_connection() {

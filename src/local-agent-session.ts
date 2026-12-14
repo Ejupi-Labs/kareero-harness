@@ -156,7 +156,7 @@ function turn(v: unknown): v is AgentTurn {
     && oneOf(v.status, ['running', 'complete', 'stopped', 'disconnected', 'interrupted', 'budget_exhausted', 'model_unavailable', 'model_output_invalid', 'tool_unavailable'])
     && integer(v.modelCalls) && integer(v.toolCalls) && v.modelCalls <= 4 && v.toolCalls <= 6 && every(v.entries, entry);
 }
-function snapshot(v: unknown, goalId: string): v is AgentSnapshot {
+export function isAgentSnapshot(v: unknown, goalId: string): v is AgentSnapshot {
   if (!object(v) || v.goalId !== goalId || !integer(v.revision) || !object(v.context)) return false;
   const context = v.context;
   if (!text(context.note) || !nullable(context.selectedVacancyId, key) || !nullable(context.selectedVacancy, vacancy)
@@ -166,12 +166,14 @@ function snapshot(v: unknown, goalId: string): v is AgentSnapshot {
     && every(v.applications, application) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId);
 }
 
+export const agentReadTimeoutMs = 10_000;
+
 export function createAgentAdapter(call: Invoke = invoke) {
   async function run(command: string, input: { goalId: string }, writing: boolean, searching = false): Promise<AgentResult> {
     try {
-      const timeout = command === 'run_goal_agent_turn' ? 45_000 : 10_000;
+      const timeout = command === 'run_goal_agent_turn' ? 45_000 : agentReadTimeoutMs;
       const response = await waitForNativeResponse(call(command, { input }), timeout);
-      if (snapshot(response, input.goalId)) return { ok: true, value: response };
+      if (isAgentSnapshot(response, input.goalId)) return { ok: true, value: response };
     } catch (error) {
       if (object(error)) {
         const { code } = error;

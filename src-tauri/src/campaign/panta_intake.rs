@@ -152,6 +152,22 @@ fn read_review(tx: &Transaction<'_>, id: Uuid) -> Result<ReviewReceipt> {
     Ok(saved)
 }
 
+pub(super) fn verify_historical_request(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    kind: &str,
+    raw: &str,
+) -> Result<bool> {
+    match kind {
+        REVIEW => read_review(tx, id).map(|_| true),
+        INTAKE => {
+            let saved: Occurrence = stored(raw)?;
+            load(tx, saved.goal_id, id).map(|_| true)
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(super) fn review(root: &Path, input: ReviewInput, at: i64) -> Result<Value> {
     ids(input.version, &[input.request_id, input.goal_id])?;
     if input.source.goal_id != input.goal_id {

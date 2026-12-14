@@ -113,7 +113,7 @@ function summary(value: unknown): value is GoalSummary {
   return checked.ok && checked.title === value.title;
 }
 
-function goal(value: unknown): value is Goal {
+export function isGoal(value: unknown): value is Goal {
   if (!summary(value) || !object(value) || !(value.aim === null || typeof value.aim === 'string')) return false;
   const checked = validateDraft(value.title, value.aim ?? '');
   return checked.ok && checked.title === value.title && checked.aim === value.aim;
@@ -123,7 +123,7 @@ function readFailure(error: unknown): 'goal_not_found' | 'store_unavailable' {
   return safeError(error) && error.code === 'goal_not_found' ? 'goal_not_found' : 'store_unavailable';
 }
 
-export function waitForNativeResponse(call: Promise<unknown>, timeoutMs: number): Promise<unknown> {
+export function waitForNativeResponse<T>(call: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Native response timeout')), timeoutMs);
     call.then(
@@ -150,7 +150,7 @@ export function createGoalAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
       if (!isGoalId(id)) return { ok: false, code: 'goal_not_found' };
       try {
         const response = await waitForNativeResponse(call('get_goal', { input: { id } }), timeoutMs);
-        return goal(response) && response.id === id
+        return isGoal(response) && response.id === id
           ? { ok: true, value: response }
           : { ok: false, code: 'store_unavailable' };
       } catch (error) {
@@ -180,7 +180,7 @@ export function createGoalAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
     async create(input: GoalInput): Promise<SaveResult> {
       try {
         const response = await waitForNativeResponse(call('create_goal', { input }), timeoutMs);
-        if (goal(response) && response.id === input.id && response.title === input.title && response.aim === input.aim) {
+        if (isGoal(response) && response.id === input.id && response.title === input.title && response.aim === input.aim) {
           return { ok: true, value: response };
         }
       } catch (error) {

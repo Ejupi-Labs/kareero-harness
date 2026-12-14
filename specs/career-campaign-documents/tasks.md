@@ -37,3 +37,11 @@
 
 - [ ] Add failing [Back arrival checks](contracts/generated-campaign-materials.md#verify-back-on-initial-preparation) in `src/campaign-reviewed-material.test.ts` before changing the view. Cover both directions, actual startup order, cancellation and later reading.
 - [ ] Provide local clearance and only the needed immediate keyboard reveal. Compare real ink, full outlines, visible guidance, command counts, speech and retained choices. Repeat the earlier entry and renderer checks.
+
+## Return to the same packet after reviewing a saved CV or letter
+
+- [ ] **T001** Obtain independent review of the [requirements](spec.md#return-to-the-same-packet-after-reviewing-a-saved-cv-or-letter), [source plan](plan.md#join-packet-return-with-the-saved-document-editor) and [verification matrix](acceptance.md). Confirm both entry contexts, exact choice and operation identity, the scope of permitted effects and which checks require an installed build. Record acceptance before assembly.
+- [ ] **T002** Compare both input trees against the source plan. Preserve both sets of prior assertions and exercise the missing join controls in `src/campaign-reviewed-material.test.ts` and `src/native-campaign-document-packet.test.ts`. Check identity and read ownership on both routes (FR-001, FR-002).
+- [ ] **T003** Reconcile the existing renderer and adapter joins. Verify live and retired callbacks for packet Back, saved CV workspace, source correction, personal letter and its History anchor. Confirm unrelated navigation, saved-file and command envelopes still use the correct records (FR-001 through FR-004).
+- [ ] **T004** Run the focused renderer suites, full checks and applicable native regressions on the assembled candidate. Compare the exact native scope, persisted records and file evidence (FR-001 through FR-004).
+- [ ] **T005** Verify both entry routes in the normal desktop and retain the separate isolated timing and access evidence. Submit exact candidate evidence and any open limitations for independent acceptance (FR-001 through FR-004).

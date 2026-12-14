@@ -68,7 +68,7 @@ fn registered_main_commands_have_bundled_permissions() {
 }
 
 #[test]
-fn campaign_cv_draft_commands_are_local_and_scoped_to_material_review() {
+fn campaign_material_commands_are_local_and_scoped_to_material_review() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-campaign-reviewed-materials";
     assert!(permission_ids(&capabilities).contains(permission));
@@ -77,6 +77,18 @@ fn campaign_cv_draft_commands_are_local_and_scoped_to_material_review() {
         "read_campaign_material_origin",
         "review_campaign_material",
         "list_campaign_materials",
+        "read_campaign_standalone_letter",
+        "save_campaign_letter_draft",
+        "read_campaign_letter_draft_saves",
+        "check_campaign_letter_draft_save",
+        "continue_campaign_letter_draft_save",
+        "read_campaign_letter_file_view",
+        "retire_campaign_letter_file_review",
+        "review_campaign_letter_file",
+        "save_campaign_letter_file",
+        "continue_campaign_letter_file_save",
+        "check_campaign_letter_file_save",
+        "finish_campaign_letter_file_save",
         "present_campaign_material",
         "save_campaign_material",
         "check_campaign_material",
@@ -86,6 +98,7 @@ fn campaign_cv_draft_commands_are_local_and_scoped_to_material_review() {
         "stage_campaign_cv_order_save",
         "save_campaign_cv_order",
         "check_campaign_cv_order_save",
+        "campaign_cv_wording",
         "present_campaign_cv_draft_export",
         "save_campaign_cv_draft_export",
         "check_campaign_cv_draft_export",
@@ -199,4 +212,166 @@ fn provider_action_permission_only_exposes_typed_settings_operations() {
         ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));
+}
+
+#[test]
+fn cv_order_feedback_has_one_bundled_local_main_command() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-announce-cv-order-outcome";
+    let command = "announce_cv_order_outcome";
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert!(registered_main_commands().contains(command));
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(
+                cap["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| { item != permission && item["identifier"] != permission })
+            );
+        }
+    }
+    let others = manifests["__app-acl__"]["permissions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|id| *id != permission && allow(&manifests, id).any(|name| name == command));
+    assert_eq!(others.collect::<Vec<_>>(), Vec::<&String>::new());
+}
+
+#[test]
+fn saved_cv_binding_has_one_local_main_read_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-read-saved-campaign-cv-binding";
+    let command = "read_saved_campaign_cv_binding";
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);
+    let grants = manifests["__app-acl__"]["permissions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|id| allow(&manifests, id).any(|name| name == command))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(grants, [permission]);
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(
+                cap["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| { entry != permission && entry["identifier"] != permission })
+            );
+        }
+    }
+    assert!(registered_main_commands().contains(command));
+    assert_eq!(HOST.matches(command).count(), 1);
+}
+
+#[test]
+fn the_bundled_window_receives_only_the_person_route_and_passive_retained_search_commands() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-person-retained-search";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(
+        allowed,
+        BTreeSet::from([
+            "enter_agent_panta_search",
+            "list_retained_panta_collections"
+        ])
+    );
+    assert!(allowed.is_subset(&registered_main_commands()));
+    let navigation = "allow-person-goal-navigation";
+    assert!(permission_ids(&capabilities).contains(navigation));
+    let routes: BTreeSet<_> = allow(&manifests, navigation).collect();
+    assert_eq!(
+        routes,
+        BTreeSet::from([
+            "open_saved_goal_entry",
+            "enter_person_agent",
+            "suspend_person_agent_view",
+            "leave_saved_goal_entry",
+            "enter_verified_openings",
+            "return_from_verified_openings",
+            "enter_prior_application_history",
+            "read_prior_application_posting",
+            "read_prior_application_history",
+            "read_previous_application_report_saves",
+            "offer_prior_application_report",
+            "return_from_prior_application_history",
+            "enter_followed_companies",
+            "return_from_followed_companies"
+        ])
+    );
+    assert!(routes.is_disjoint(&allowed));
+    assert!(routes.is_subset(&registered_main_commands()));
+}
+
+#[test]
+fn applicant_enrollment_permission_only_grants_passive_check_to_the_main_window() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-applicant-enrollment-check";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(allowed, BTreeSet::from(["check_applicant_enrollment"]));
+    assert!(allowed.is_subset(&registered_main_commands()));
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            let entries = cap["permissions"].as_array().unwrap();
+            assert!(entries.iter().all(|entry| {
+                entry.as_str().or_else(|| entry["identifier"].as_str()) != Some(permission)
+            }));
+        }
+    }
+}
+
+#[test]
+fn applicant_preparation_permission_only_grants_the_reviewed_registry_command_to_the_main_window() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-applicant-registry-preparation";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(allowed, BTreeSet::from(["prepare_applicant_registry"]));
+    assert!(allowed.is_subset(&registered_main_commands()));
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            let entries = cap["permissions"].as_array().unwrap();
+            assert!(entries.iter().all(|entry| {
+                entry.as_str().or_else(|| entry["identifier"].as_str()) != Some(permission)
+            }));
+        }
+    }
+}
+
+#[test]
+fn review_permission_only_grants_the_main_window_non_authorizing_applicant_review() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-local-applicant-review";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(allowed, BTreeSet::from(["review_local_applicant"]));
+    assert!(allowed.is_subset(&registered_main_commands()));
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(cap["permissions"].as_array().unwrap().iter().all(|entry| {
+                entry.as_str().or_else(|| entry["identifier"].as_str()) != Some(permission)
+            }));
+        }
+    }
+}
+
+#[test]
+fn employer_exclusion_is_limited_to_local_main_window_access_status() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-employer-exclusion-access";
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(
+        allow(&manifests, permission).collect::<Vec<_>>(),
+        ["get_employer_exclusion_access"]
+    );
+    assert!(registered_main_commands().contains("get_employer_exclusion_access"));
 }

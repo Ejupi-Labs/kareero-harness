@@ -158,6 +158,33 @@ describe.each(['Campaign', 'Panta'])('%s document preparation arrival', route =>
     },
   );
 
+  it('keeps selected preparation text connected until the startup draft result can be shown', async () => {
+    const scope = route === 'Campaign' ? context : { ...context, campaignId: undefined, pantaContextId: id(99) };
+    let finish!: (value: Result<DraftView | null>) => void;
+    const cvDrafts = draftService(() => new Promise(resolve => { finish = resolve; }));
+    const announce = vi.fn();
+    const app = setup(scope, { cvDrafts, announce });
+    const selection = document.getSelection()!;
+    try {
+      await flush();
+      const passage = app.control('sources-heading').firstChild!;
+      const back = app.control('back');
+      selection.setBaseAndExtent(passage, 10, passage, 2);
+      finish({ ok: false, reason: 'unavailable' });
+      await flush();
+      expect(selection.anchorNode).toBe(passage);
+      expect([selection.anchorOffset, selection.focusOffset]).toEqual([10, 2]);
+      expect(app.control('read-cv-draft')).toBeNull();
+
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      await flush();
+      expect(app.control('read-cv-draft')).toBeTruthy();
+      expect(app.control('back')).toBe(back);
+      expect(announce).not.toHaveBeenCalled();
+    } finally { selection.removeAllRanges(); app.view.dispose(); }
+  });
+
   it.each(['above', 'below', 'visible', 'Back', 'reading'])('retains the first title and later intent for %s', async mode => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(480);
@@ -200,6 +227,247 @@ describe.each(['Campaign', 'Panta'])('%s document preparation arrival', route =>
       }
     } finally { document.removeEventListener('focusin', observe); app.view.dispose(); }
   });
+});
+
+describe('preparing the document language and facts', () => {
+  const panta = { pantaContextId: id(51), assessmentId: context.assessmentId, selection: context.selection };
+
+  describe.each([['Campaign', context], ['Panta', panta]] as const)('%s preparation ownership', (_, scope) => {
+    it.each(['missing', 'unavailable', 'retry'].flatMap(result =>
+      ['composition', 'selection', 'preedit'].map(edit => ({ result, edit }))))(
+      'keeps one live field while a $result draft lookup finishes during $edit', async ({ result, edit }) => {
+        let finish!: (value: Awaited<ReturnType<CvDraftService['read']>>) => void;
+        const read = vi.fn<CvDraftService['read']>(() => new Promise(resolve => { finish = resolve; }));
+        const app = setup(scope, { cvDrafts: draftService(read) });
+        await flush();
+        if (result === 'retry') {
+          finish({ ok: false, reason: 'unavailable' }); await flush();
+          app.control('read-cv-draft').click();
+        }
+        app.control(`fact-${fact.id}`).click();
+        const field = app.control<HTMLInputElement>('language');
+        field.focus();
+        const arrived = vi.fn();
+        app.root.addEventListener('focusin', arrived);
+        field.value = 'en';
+        field.dispatchEvent(new Event('input'));
+        if (edit !== 'selection') field.dispatchEvent(new CompositionEvent('compositionstart'));
+        if (edit !== 'preedit') {
+          field.value = 'fr-CH';
+          field.dispatchEvent(new InputEvent('input', { isComposing: edit === 'composition' }));
+        }
+        field.setSelectionRange(1, edit === 'preedit' ? 1 : 4, 'backward');
+        const range = [field.selectionStart, field.selectionEnd, field.selectionDirection];
+        finish(result === 'unavailable' ? { ok: false, reason: 'unavailable' } : { ok: true, value: null });
+        await flush();
+        expect(app.control('language')).toBe(field);
+        expect(document.activeElement).toBe(field);
+        expect(arrived).not.toHaveBeenCalled();
+        expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual(range);
+        expect(!!app.control('read-cv-draft')).toBe(result === 'unavailable');
+        if (edit !== 'selection') {
+          app.control('review').click();
+          expect(app.service.review).not.toHaveBeenCalled();
+          field.value = 'fr-FR';
+          field.dispatchEvent(new CompositionEvent('compositionend'));
+        }
+        expect(app.control('review').hasAttribute('aria-disabled')).toBe(false);
+        app.control('review').click(); await flush();
+        expect(app.service.review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          language: edit === 'selection' ? 'fr-CH' : 'fr-FR',
+        }));
+        app.view.dispose();
+      });
+
+    it('retires changes and actions with their original form', async () => {
+      const app = setup(scope); await flush();
+      const choice = `fact-${fact.id}`;
+      setLanguage(app); app.control(choice).click();
+      const type = app.control<HTMLSelectElement>('kind'), factChoice = app.control<HTMLInputElement>(choice);
+      const review = app.control('review');
+      factChoice.click(); app.control(choice).click();
+      const field = app.control<HTMLInputElement>('language');
+      field.value = 'fr'; field.dispatchEvent(new Event('input'));
+      type.value = 'cv'; type.dispatchEvent(new Event('change'));
+      factChoice.checked = false; factChoice.dispatchEvent(new Event('change'));
+      expect(app.control('language')).toBe(field);
+      expect(app.control<HTMLSelectElement>('kind').value).toBe('letter');
+      expect(app.control<HTMLInputElement>(choice).checked).toBe(true);
+      review.click();
+      expect(app.service.review).not.toHaveBeenCalled();
+      app.control('review').click(); await flush();
+      const save = app.control('save');
+      expect(save.isConnected).toBe(true);
+      app.view.dispose();
+      save.click();
+      expect(app.service.save).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(['back', 'open-cv-draft', 'read-cv-draft', 'review'].flatMap(field =>
+    ['bottom', 'top', 'fits', 'repeat', 'cancel', 'pointer'].map(edge => ({ field, edge }))))(
+    'keeps the active $field button visible on $edge arrival with missing sources', async ({ field, edge }) => {
+      const unavailable = field === 'read-cv-draft';
+      const app = setup(draftContext, { cvDrafts: draftService(async () => unavailable
+        ? { ok: false, reason: 'unavailable' } : { ok: true, value: draftFixture() }) });
+      await flush();
+      vi.mocked(app.service.documents).mockResolvedValue({ outcome: 'unavailable' });
+      app.control('refresh').click(); await flush();
+      const element = app.control<HTMLButtonElement>(field);
+      expect(element).toBeTruthy();
+      const reverse = edge === 'top' || edge === 'repeat';
+      const origin = app.control(reverse ? field === 'back' ? 'open-cv-draft' : 'refresh' : 'heading');
+      const scroll = document.scrollingElement ?? document.documentElement;
+      const before = scroll.scrollTop;
+      const top = edge === 'top' ? -23 : edge === 'fits' ? 100 : innerHeight - 55;
+      vi.spyOn(element, 'getBoundingClientRect').mockImplementation(() =>
+        new DOMRect(30, top + 300 - scroll.scrollTop, 268, 96));
+      try {
+        origin.focus(); scroll.scrollTop = 300;
+        if (edge === 'pointer') origin.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        else {
+          const key = new KeyboardEvent('keydown', { bubbles: true, code: 'Tab', cancelable: true,
+            key: edge === 'top' ? 'Unidentified' : 'Tab', shiftKey: reverse });
+          origin.dispatchEvent(key);
+          if (edge === 'cancel') key.preventDefault();
+        }
+        element.focus();
+        if (['top', 'bottom', 'repeat'].includes(edge)) {
+          expect(element.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+          expect(element.getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight - 6);
+        } else expect(scroll.scrollTop).toBe(300);
+        scroll.scrollTop = 131;
+        document.dispatchEvent(new Event('scroll'));
+        await flush();
+        expect(scroll.scrollTop).toBe(131);
+        expect(document.activeElement).toBe(element);
+        expect(app.service.review).not.toHaveBeenCalled();
+      } finally { scroll.scrollTop = before; app.view.dispose(); }
+    });
+
+  it('associates the language, type and native fact with the right preparation', async () => {
+    const direct = setup(), retained = setup(panta);
+    await flush();
+    for (const app of [direct, retained]) {
+      const language = app.control<HTMLInputElement>('language'), type = app.control<HTMLSelectElement>('kind');
+      const box = app.control<HTMLInputElement>(`fact-${fact.id}`);
+      expect(box.type).toBe('checkbox');
+      const fields = [language, type, box];
+      expect([...app.root.querySelectorAll('input, select')].slice(0, 3)).toEqual(fields);
+      for (const field of fields) {
+        expect(field.labels).toHaveLength(1);
+        const label = field.labels![0];
+        expect(label.control).toBe(field);
+        expect(label.htmlFor).toBeTruthy();
+        expect(label.contains(field)).toBe(false);
+        expect(document.getElementById(label.htmlFor)).toBe(field);
+      }
+      expect(language.labels![0].textContent).toMatch(/Document language.*code.*en or fr-CH/);
+      expect(type.labels[0].textContent).toMatch(/Document type/);
+      expect(box.labels![0].textContent).toContain(fact.contribution);
+      expect(box.labels![0].textContent).toContain(fact.source);
+      const activate = vi.fn();
+      language.addEventListener('click', activate);
+      language.labels![0].click();
+      expect(activate).toHaveBeenCalledOnce();
+      expect(app.service.review).not.toHaveBeenCalled();
+    }
+    retained.control<HTMLInputElement>(`fact-${fact.id}`).labels![0].click();
+    expect(retained.control<HTMLInputElement>(`fact-${fact.id}`).checked).toBe(true);
+    expect(direct.control<HTMLInputElement>(`fact-${fact.id}`).checked).toBe(false);
+    direct.view.dispose(); retained.view.dispose();
+  });
+
+  it.each([['Campaign', context], ['Panta', panta]] as const)(
+    'keeps one %s field through editing and invalidates only the dependent review', async (_, scope) => {
+      const app = setup(scope);
+      await flush();
+      const choice = `fact-${fact.id}`;
+      app.control<HTMLInputElement>(choice).click();
+      const language = app.control<HTMLInputElement>('language');
+      const arrived = vi.fn();
+      language.addEventListener('focus', arrived);
+      language.focus();
+      const type = (value: string, composing = false) => {
+        language.value = value;
+        language.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: composing }));
+        expect(app.control('language')).toBe(language);
+        expect(document.activeElement).toBe(language);
+      };
+      type('e');
+      expect(app.control('review').getAttribute('aria-disabled')).toBe('true');
+      type('en');
+      expect(app.control('review').hasAttribute('aria-disabled')).toBe(false);
+      expect(arrived).toHaveBeenCalledOnce();
+      app.control('review').click(); await flush();
+      const save = app.control('save'), current = app.control<HTMLInputElement>('language');
+      expect(save.isConnected).toBe(true);
+      current.focus();
+      expect(app.control('save')).toBe(save);
+      current.dispatchEvent(new CompositionEvent('compositionstart'));
+      current.value = 'fr-CH';
+      current.setSelectionRange(1, 4, 'backward');
+      current.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+      expect(app.control('save')).toBeNull();
+      expect(app.control('review').getAttribute('aria-disabled')).toBe('true');
+      save.click();
+      app.control('review').click();
+      expect(app.service.save).not.toHaveBeenCalled();
+      expect(app.service.review).toHaveBeenCalledOnce();
+      current.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      expect(document.activeElement).toBe(current);
+      expect([current.selectionStart, current.selectionEnd, current.selectionDirection]).toEqual([1, 4, 'backward']);
+      current.value = 'fr-C';
+      current.setSelectionRange(2, 2);
+      current.dispatchEvent(new Event('input'));
+      expect(document.activeElement).toBe(current);
+      expect(current.selectionStart).toBe(2);
+      expect(app.control<HTMLInputElement>(choice).checked).toBe(true);
+      expect(app.control('review').hasAttribute('aria-disabled')).toBe(false);
+      current.value = '';
+      current.dispatchEvent(new Event('input'));
+      app.control('review').click();
+      expect(app.service.review).toHaveBeenCalledOnce();
+      current.value = ' fr-CH ';
+      current.dispatchEvent(new Event('input'));
+      app.control('review').click(); await flush();
+      expect(app.service.review).toHaveBeenLastCalledWith(expect.objectContaining({
+        language: 'fr-CH', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }],
+      }));
+      expect(app.service.save).not.toHaveBeenCalled();
+      app.view.dispose();
+    });
+
+  it.each(['language', 'kind', `fact-${fact.id}`].flatMap(field =>
+    ['bottom', 'top', 'reverse', 'fits', 'shortcut', 'expired', 'pointer'].map(edge => ({ field, edge }))))(
+    'keeps the caption and $field in view on a current keyboard arrival at $edge', async ({ field, edge }) => {
+      const app = setup(); await flush();
+      const element = app.control<HTMLInputElement | HTMLSelectElement>(field), label = element.labels![0];
+      const scroll = document.scrollingElement ?? document.documentElement;
+      const before = scroll.scrollTop, top = edge === 'top' || edge === 'reverse' ? 18 : edge === 'fits' ? 156 : innerHeight - 47;
+      const previous = app.control('back');
+      const place = () => top + 300 - scroll.scrollTop;
+      vi.spyOn(element, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, place(), 400, 86));
+      vi.spyOn(label, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, place() - 112, 400, 98));
+      try {
+        previous.focus(); scroll.scrollTop = 300;
+        if (edge === 'pointer') previous.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        else {
+          previous.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, code: 'Tab',
+            key: edge === 'reverse' ? 'Unidentified' : 'Tab', shiftKey: edge === 'reverse', altKey: edge === 'shortcut' }));
+          if (edge === 'expired') previous.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Tab' }));
+        }
+        element.focus();
+        const expected = edge === 'top' || edge === 'reverse' ? 206 : edge === 'bottom' ? 345 : 300;
+        expect(scroll.scrollTop).toBe(expected);
+        scroll.scrollTop = 231;
+        document.dispatchEvent(new Event('scroll'));
+        await flush();
+        expect(scroll.scrollTop).toBe(231);
+        expect(app.service.review).not.toHaveBeenCalled();
+        expect(app.service.save).not.toHaveBeenCalled();
+      } finally { scroll.scrollTop = before; app.view.dispose(); }
+    });
 });
 
 describe('reviewed campaign material', () => {
@@ -612,6 +880,20 @@ describe('reviewed campaign material', () => {
     app.view.unmount(); app.view.mount(app.root); await flush(); app.control<HTMLButtonElement>(`open-${operation.operationId}`).click(); await flush();
     expect(app.root.textContent).toContain(fact.contribution); expect(app.root.textContent).toContain(fact.source); expect(app.service.save).not.toHaveBeenCalled(); app.view.dispose();
   });
+  it('gives an owned Refresh one polite result without replaying it on redraw', async () => {
+    const app = setup();
+    try {
+      await flush();
+      const active = () => [...app.root.querySelectorAll('[role="status"]')].map(node => node.textContent).filter(Boolean);
+      const refresh = app.control<HTMLButtonElement>('refresh');
+      refresh.focus(); refresh.click(); await flush();
+      const visible = app.root.querySelector('[data-material-source-feedback]')?.textContent;
+      expect(visible).toContain('Saved drafts');
+      expect(active()).toEqual([visible]);
+      setLanguage(app); await flush();
+      expect(active()).toEqual([]);
+    } finally { app.view.dispose(); }
+  });
   it('uses a deliberately chosen narrative and a different synthetic occupation without a preset', async () => {
     const app = setup(); const warehouse: Fact = { ...fact, id: id(10), revision: id(11), contribution: 'Organised inventory for a team.', source: 'Other synthetic notes' };
     const story = { fileVersionId: id(12), filename: 'story.txt', format: 'text' as const, interpretation: 'narrative' as const, contentDigest: '1'.repeat(64), byteLength: 23, parentVersionId: null };
@@ -640,9 +922,9 @@ describe('document review history from the goal detail', () => {
     const historical = value(input);
     const call = vi.fn<import('./local-goals').Invoke>().mockImplementation(async (command, args) => {
       if (command !== 'list_campaign_materials') throw Error('current sources unavailable');
-      const filter = args?.input as { goalId: string; before: string | null; operationId?: string };
+      const filter = args?.input as { goalId: string; before: string | null; originalLetter?: MaterialReview['operation'] };
       expect(filter.goalId).toBe(goal.id);
-      if (filter.operationId) expect(filter.operationId).toBe(operation.operationId);
+      if (filter.originalLetter) expect(filter.originalLetter).toEqual(operation);
       return { reviews: [historical], nextBefore: null };
     });
     for (let launch = 0; launch < 2; launch++) {
@@ -668,8 +950,10 @@ describe('document review history from the goal detail', () => {
       expect(document.activeElement).toBe(action('open-material-history'));
       shell.dispose(); root.remove();
     }
-    expect(call.mock.calls.map(([command]) => command)).toEqual(Array(4).fill('list_campaign_materials'));
-    expect(call.mock.calls[1][1]).toEqual({ input: { goalId: goal.id, before: null, operationId: operation.operationId } });
+    expect(call.mock.calls).toEqual(Array.from({ length: 2 }, () => [
+      ['list_campaign_materials', { input: { goalId: goal.id, before: null } }],
+      ['list_campaign_materials', { input: { goalId: goal.id, before: null, originalLetter: operation } }],
+    ]).flat());
   });
 });
 

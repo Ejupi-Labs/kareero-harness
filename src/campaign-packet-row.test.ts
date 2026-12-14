@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { verifyUnsavedOmissionAndPlacement } from './campaign-cv-omission.test-fixture';
+import { verifySectionDrag } from './campaign-cv-section-drag-route.test-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
 import type { PacketEntryTarget } from './campaign-packet-row';
@@ -8,6 +10,10 @@ import type { CandidateState } from './local-online-discovery';
 import { mountApp } from './main';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import { draftFixture } from './campaign-cv-draft.test-fixture';
+import { leaveDirtyWording, profileSourceFixture, verifyCareerProfileRoundTrip } from './campaign-cv-workspace.test-fixture';
+
+it.each([true, false])('keeps the Campaign draft and its authored text on a drag with Restore %s',
+  restore => verifySectionDrag('Direct', restore));
 
 const id = (n: number) => 'aa010000-0000-4000-8000-' + String(n).padStart(12, '0');
 const row = { goalId: id(1), campaignId: id(2), assessmentId: id(3) };
@@ -30,15 +36,17 @@ const button = (el: HTMLElement, label: string) => { const b = controls(el, labe
 const wait = () => new Promise(resolve => setTimeout(resolve, 0));
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
-it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'take over while inactive'] as const)(
+it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'take over while inactive', 'workspace exits', 'Career profile returns', 'local omission and ambiguous Undo'] as const)(
   'opens the selected shortlist draft with %s and rechecks the same current packet', async sequence => {
   const candidateActions: unknown[] = [];
+  const nativeCommands: string[] = [];
   let lookup: unknown = { ...selected, goalId: id(7) };
   const selection = { goalId: row.goalId, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: null };
   const draftScope = { campaignId: row.campaignId, assessmentId: row.assessmentId, selection };
   const rootDraft = draftFixture(draftScope, publication);
   const retained = draftFixture(draftScope, publication, 2, [...rootDraft.head.order].reverse(), rootDraft.head);
   const takeOver = sequence === 'take over while inactive';
+  const profileSource = profileSourceFixture(retained.review.draft.facts[0]);
   let finishDraft!: (value: typeof retained) => void;
   const readDraftIds: (string | undefined)[] = [];
   const operation = { packetVersionId: id(12), reviewDigest: 'f'.repeat(64) };
@@ -51,6 +59,7 @@ it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'ta
     source: { goalId: row.goalId, vacancyId: selection.vacancyId, listingTitle: selected.title, officialSource: { ...publication, ...observation } },
   } };
   const call: Invoke = async (name, args) => {
+    nativeCommands.push(name);
     if (name === 'list_campaign_document_packets') return { packets: [saved], nextBefore: null };
     if (name === 'present_campaign_document_packet') { expect(args).toEqual({ input: { operation } }); return saved; }
     if (name === 'list_career_documents') return { documents: [], nextBefore: null };
@@ -80,7 +89,7 @@ it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'ta
   const el = host();
   for (let cycle = 0; cycle < 2; cycle++) {
     const app = mountApp(el, {
-      entrance: false, adapter, readCampaignShortlist: async () => shortlist, careerDocumentsInvoke: call,
+      entrance: false, adapter, readCampaignShortlist: async () => shortlist, careerDocumentsInvoke: call, profileAdapter: profileSource.adapter,
       applicationDelivery: async (context, command) => {
         expect(command).toEqual({ action: 'status' });
         expect(context).toEqual({ ...row, packet: operation });
@@ -125,6 +134,44 @@ it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'ta
     }
     expect(el.textContent).toContain('Revision 2 · Local editor');
     expect(el.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
+    if (sequence === 'local omission and ambiguous Undo') {
+      const earlierCalls = [...nativeCommands];
+      verifyUnsavedOmissionAndPlacement(el, retained);
+      expect(nativeCommands).toEqual(earlierCalls);
+      app.dispose();
+      return;
+    }
+    const paragraph = el.querySelector<HTMLButtonElement>('[data-cv-focus^="edit-wording"]')!;
+    const paragraphKey = paragraph.dataset.cvFocus;
+    paragraph.focus(); paragraph.click();
+    const wording = el.querySelector<HTMLTextAreaElement>('#campaign-cv-wording-proposal');
+    expect(document.activeElement).toBe(wording);
+    expect(wording?.labels?.[0]?.textContent).toBe('Your CV wording');
+    Array.from(el.querySelectorAll('button')).find(control => control.textContent === 'Cancel edit')!.click();
+    expect((document.activeElement as HTMLElement)?.dataset.cvFocus).toBe(paragraphKey);
+    if (sequence === 'Career profile returns') {
+      await verifyCareerProfileRoundTrip(el, profileSource);
+      expect(nativeCommands.some(name => /campaign_cv_wording|stage_campaign_cv_order|save_campaign_cv_|^save_/u.test(name))).toBe(false);
+      app.dispose();
+      return;
+    }
+    if (sequence === 'workspace exits') {
+      const restoredOrder = await leaveDirtyWording(el, 'Document review history');
+      button(el, 'Back to goal').click(); await wait();
+      controls(el, 'Prepare application')[1].click(); await wait();
+      button(el, 'Review documents for this vacancy').click(); await wait();
+      el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await wait();
+      const reopened = button(el, 'Open saved CV draft'); reopened.focus(); reopened.click(); finishDraft(retained); await wait();
+      expect(el.querySelector('.campaign-cv-sections li')?.textContent).toBe(restoredOrder);
+      expect(el.querySelector('#campaign-cv-wording-proposal')).toBeNull();
+      el.querySelector<HTMLButtonElement>('[data-cv-focus^="edit-wording"]')!.click();
+      button(el, 'Document review history').click(); await wait();
+      expect(button(el, 'Back to goal')).toBeTruthy();
+      expect(controls(el, 'Keep editing')).toHaveLength(0);
+      expect(nativeCommands.some(name => /campaign_cv_wording|stage_campaign_cv_order|save_campaign_cv_|^save_/u.test(name))).toBe(false);
+      app.dispose(); return;
+    }
+
     button(el, 'Back to document preparation').click(); await wait();
     button(el, 'Back to packet').click(); await wait();
     button(el, 'Open review').click(); await wait();

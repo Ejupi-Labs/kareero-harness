@@ -13,6 +13,10 @@ use std::{
     time::Duration,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod original_history;
+
 const APPLICATION_ID: i64 = 0x4b565343;
 const OFFICIAL_PROVIDER: &str = "official_campaign";
 const SCHEMA: &str = "CREATE TABLE vacancies(
@@ -239,6 +243,17 @@ impl VacancyStore {
             )
             .optional()?
             .ok_or_else(VacancyError::store)?;
+        Self::validate_adoption(goal, id, &provider, &listing_id, checked_ns, raw)
+    }
+
+    fn validate_adoption(
+        goal: &str,
+        id: &str,
+        provider: &str,
+        listing_id: &str,
+        checked_ns: i64,
+        raw: String,
+    ) -> Result<SavedVacancy, VacancyError> {
         let saved = decode(raw, goal, id)?;
         let parsed = |value: &str| {
             let at = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| VacancyError::store())?;
@@ -323,11 +338,12 @@ impl VacancyStore {
         })
         .collect()
     }
-    pub(crate) fn adopt_official(
-        &self,
+    /// Derive the immutable official source without opening the vacancy store.
+    /// A later adoption can change the reference state but not the original observation.
+    pub(crate) fn official_projection(
         goal: &str,
         observation: &OfficialObservation,
-    ) -> Result<SavedVacancy, VacancyError> {
+    ) -> Result<(SavedVacancy, i64), VacancyError> {
         crate::goals::validate_id(goal).map_err(|_| VacancyError::new("invalid_selection"))?;
         if !observation.validate() {
             return Err(VacancyError::new("invalid_selection"));
@@ -348,27 +364,6 @@ impl VacancyStore {
             .map_err(|_| VacancyError::store())?;
         let ns = i64::try_from(when.unix_timestamp_nanos()).map_err(|_| VacancyError::store())?;
         let at = stamp(when)?;
-        let mut db = self.connection(true)?.ok_or_else(VacancyError::store)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous: Option<(i64, String)> = tx.query_row(
-            "SELECT checked_ns,record FROM vacancies WHERE goal_id=?1 AND provider=?2 AND listing_id=?3",
-            params![goal,OFFICIAL_PROVIDER,listing], |row| Ok((row.get(0)?,row.get(1)?))
-        ).optional()?;
-        let previous_observation = if let Some((checked, record)) = previous {
-            let saved = decode(record, goal, &vacancy)?;
-            if saved.official_source.as_ref() == Some(&source) {
-                return Ok(saved);
-            }
-            if checked >= ns {
-                return Err(VacancyError::new("stale_evidence"));
-            }
-            Some(PreviousObservation {
-                lead: saved.lead,
-                observed_at: saved.observed_at,
-            })
-        } else {
-            None
-        };
         let reference = Source {
             posting_id: Some(source.posting_id.clone()),
             source_id: Some(source.tenant.clone()),
@@ -406,15 +401,40 @@ impl VacancyStore {
             },
             observed_at: at.clone(),
             last_checked_at: at,
-            state: if previous_observation.is_some() {
-                ObservationState::Changed
-            } else {
-                ObservationState::Observed
-            },
+            state: ObservationState::Observed,
             last_check_error_code: None,
-            previous_observation,
+            previous_observation: None,
             official_source: Some(source),
         };
+        Ok((saved, ns))
+    }
+
+    pub(crate) fn adopt_official(
+        &self,
+        goal: &str,
+        observation: &OfficialObservation,
+    ) -> Result<SavedVacancy, VacancyError> {
+        let (mut saved, ns) = Self::official_projection(goal, observation)?;
+        let mut db = self.connection(true)?.ok_or_else(VacancyError::store)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous: Option<(i64, String)> = tx.query_row(
+            "SELECT checked_ns,record FROM vacancies WHERE goal_id=?1 AND provider=?2 AND listing_id=?3",
+            params![goal,OFFICIAL_PROVIDER,saved.lead.listing_id], |row| Ok((row.get(0)?,row.get(1)?))
+        ).optional()?;
+        if let Some((checked, record)) = previous {
+            let prior = decode(record, goal, &saved.vacancy_id)?;
+            if prior.official_source == saved.official_source {
+                return Ok(prior);
+            }
+            if checked >= ns {
+                return Err(VacancyError::new("stale_evidence"));
+            }
+            saved.state = ObservationState::Changed;
+            saved.previous_observation = Some(PreviousObservation {
+                lead: prior.lead,
+                observed_at: prior.observed_at,
+            });
+        }
         let record = serde_json::to_string(&saved).map_err(|_| VacancyError::store())?;
         tx.execute(
             "INSERT INTO vacancies VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(goal_id,provider,listing_id) DO UPDATE SET checked_ns=excluded.checked_ns,record=excluded.record",

@@ -10,3 +10,7 @@
 | Generated CV | Exact reviewed operation/digest, separate first Save claim, original execution owner, imported native version and frozen DOCX bytes/digest. |
 
 A record written before authored wording retains the same serialized shape, historical review digest and original effective text. Versioned new records validate their immutable source and native anchor before applying the overlay. Earlier ancestors and exact prior file claims remain accessible. New authored files stay outside new packet approval.
+
+## Transient keyboard state
+
+The mounted editor distinguishes Return and keypad Enter independently across rerenders. Only an observed press on its exact eligible control can identify a matching inherited repeat. For Move retain the fact, revision and direction. For a direct transfer into the proposal retain only the matching field and activation. Keep this identity independent of caret offsets, selection direction, scroll, and whether earlier feedback is still current. For each witnessed press remember whether a modifier or lock key changed before its own release. Keep this evidence through redraws and successive resets of the repeat flag. Retire a lost owner without affecting the other key. Keep these observations local to this mount and independent of the draft, pending requests, workspace recovery and native receipts. Keyboard handling adds no persistent state and captures no entered text.

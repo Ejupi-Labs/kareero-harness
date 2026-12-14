@@ -38,6 +38,64 @@ pub fn directory_exists(path: &Path) -> Result<bool, FileError> {
     }
 }
 
+/// Keep the physical directory open while cooperating application writers order a transition.
+/// The lock has no contents, creates no leaf and is released when the handle is closed.
+pub(crate) struct ProfileLifecycle {
+    root: PathBuf,
+    id: Identity,
+    directory: fs::File,
+}
+
+impl ProfileLifecycle {
+    #[cfg(test)]
+    pub(crate) fn for_inspection(root: &Path) -> Result<Self, FileError> {
+        Self::for_materials(root)
+    }
+
+    pub(crate) fn for_materials(root: &Path) -> Result<Self, FileError> {
+        use std::{
+            fs::OpenOptions,
+            os::unix::fs::OpenOptionsExt,
+            time::{Duration, Instant},
+        };
+
+        let id = identity(root, true, false)?;
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_NONBLOCK)
+            .open(root)
+            .map_err(|_| FileError)?;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            match directory.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return Err(FileError),
+            }
+        }
+        let guard = Self {
+            root: root.into(),
+            id,
+            directory,
+        };
+        guard.recheck(id)?;
+        Ok(guard)
+    }
+
+    pub(crate) fn recheck(&self, expected: Identity) -> Result<(), FileError> {
+        let handle = self.directory.metadata().map_err(|_| FileError)?;
+        if self.id != expected
+            || (handle.dev(), handle.ino()) != expected
+            || identity(&self.root, true, false)? != expected
+        {
+            return Err(FileError);
+        }
+        Ok(())
+    }
+}
+
 pub struct StoreFile {
     root: PathBuf,
     path: PathBuf,

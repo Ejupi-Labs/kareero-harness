@@ -116,6 +116,7 @@ export function matchingSummary(doc: Document, plan: MatchingPlan, facts: Fact[]
     lines.push(r.values.kind === 'number' ? 'Unit: ' + r.values.unit + (r.values.rangeSeparator ? ' · Range separator: “' + r.values.rangeSeparator + '”' : '')
       : 'Recognized text: ' + r.values.terms.join(', '));
     const details = doc.createElement('details'), summary = doc.createElement('summary'); summary.textContent = 'Comparison details';
+    details.dataset.comparison = c.key;
     details.append(summary);
     for (const line of lines) { const p = doc.createElement('p'); p.textContent = line; details.append(p); }
     item.append(details);

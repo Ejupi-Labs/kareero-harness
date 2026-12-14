@@ -1,0 +1,354 @@
+import { isCvDecisionRepeat } from './campaign-cv-decision-key';
+import { exactOperation, sameValue, type CvDraftWorkspace, type DraftBinding, type DraftView,
+  type OrderIntent, type OrderPage, type OrderRequest, type OrderRevision, type OrderSave } from './campaign-cv-draft';
+import type { MaterialReview } from './campaign-reviewed-material';
+import { possibleOrderAdmissions, type Reapplication } from './campaign-cv-order-choice';
+import { watchOrderReading } from './campaign-cv-order-feedback';
+import { watchDocumentRecoveryFocus } from './document-recovery-feedback';
+import { observeReviewText } from './review-text-interaction';
+import { revealWorkspaceControl } from './workspace-focus';
+
+export type PendingOrder = {
+  request: OrderRequest;
+  digest?: string;
+  parent?: OrderRevision;
+  material?: MaterialReview;
+  // Only an explicit pre-admission refusal proves that Stage returned. A UI
+  // deadline and an unavailable transport can leave the native call running.
+  declined?: true;
+  recorded?: OrderSave['outcome'];
+  // This is a lower bound for later checks in this workspace, never
+  // permission to continue an operation from an earlier editor.
+  observedHead?: OrderRevision;
+  // A later Check can suspend the effect of an earlier choice without
+  // changing either its historical evidence or the native save.
+  recheckingChoice?: symbol;
+};
+
+export function changesMembership(intent: OrderIntent): intent is Extract<OrderIntent, { target: unknown }> {
+  return intent.kind === 'omit_section' || intent.kind === 'restore_section';
+}
+
+// The workspace lives for this application session. A cold editor has only
+// the draft and the requests returned by native recovery, never a local guess.
+// Admissions are appended in native order. Newer requests can precede
+// a verified sequence, but they cannot be inserted between two known rows.
+type Admission = { save: OrderSave; newer?: string; older?: string | null };
+type Recovery = {
+  binding: DraftBinding;
+  root: DraftView['root'];
+  pending: Map<string, PendingOrder>;
+  admissions: Map<string, Admission>;
+  reapplied: Map<string, Reapplication>;
+  kept: Map<string, {
+    request: OrderRequest; digest: string; winner: OrderRevision; verified: OrderRevision; previous?: OrderRevision | null;
+  }>;
+};
+const workspaces = new WeakMap<CvDraftWorkspace, Recovery[]>();
+
+export function sectionRecovery(view: DraftView, workspace?: CvDraftWorkspace) {
+  const drafts = workspace ? workspaces.get(workspace) ?? [] : [];
+  const existing = drafts.find(item => sameValue(item.binding, view.binding) && exactOperation(item.root, view.root));
+  const state: Recovery = existing ?? {
+    binding: structuredClone(view.binding), root: structuredClone(view.root),
+    pending: new Map(), admissions: new Map(), kept: new Map(), reapplied: new Map(),
+  };
+  if (workspace && !existing) {
+    drafts.push(state);
+    workspaces.set(workspace, drafts);
+  }
+  const { pending, admissions } = state;
+  function consistent(current: DraftView, { saves, nextBefore }: OrderPage) {
+    // Refuse the new sequence before recording it. A later coherent read
+    // must still be able to confirm the previous, independent choice.
+    const ordinary = Array.from(pending.values()).some(item => item.request.intent.kind === 'reorder') ||
+      saves.some(item => item.outcome.state === 'pending' && item.request.intent.kind === 'reorder');
+    if (ordinary && !possibleOrderAdmissions(current, saves)) return false;
+    const ids = saves.map(save => save.request.requestId);
+    if (!nextBefore) {
+      const covered = new Set(ids);
+      for (const id of admissions.keys()) if (!covered.has(id)) return false;
+    }
+    return saves.every((save, i) => {
+      const prior = admissions.get(ids[i]);
+      if (!prior) return true;
+      if (save.payloadDigest !== prior.save.payloadDigest || !sameValue(save.request, prior.save.request) ||
+          (prior.save.outcome.state !== 'pending' && !sameValue(prior.save.outcome, save.outcome)) ||
+          (prior.newer && prior.newer !== ids[i - 1])) return false;
+      const older = ids[i + 1];
+      if (!older) return nextBefore ? prior.older !== null : prior.older === null;
+      return prior.older === undefined || prior.older === older;
+    });
+  }
+
+  function recordHistory(current: DraftView, { saves, nextBefore }: OrderPage) {
+    for (const [i, save] of saves.entries()) {
+      const id = save.request.requestId;
+      const older = saves[i + 1]?.request.requestId ?? (nextBefore ? admissions.get(id)?.older : null);
+      admissions.set(id, { save: structuredClone(save), newer: saves[i - 1]?.request.requestId, older });
+    }
+    if (!state.kept.size) return;
+    // Carry a choice only over an unbroken chain of verified successors.
+    // The presence of a higher ordinal alone says nothing about its ancestry.
+    const revisions = new Map<number, OrderRevision>();
+    for (const { outcome } of saves) if ('revision' in outcome) revisions.set(outcome.revision.ordinal, outcome.revision);
+    if (current.previous) revisions.set(current.previous.ordinal, current.previous);
+    for (const decision of state.kept.values()) {
+      const known = decision.verified;
+      let cursor = current.head;
+      while (cursor.ordinal > known.ordinal) {
+        const previous = revisions.get(cursor.ordinal - 1) ?? (cursor.ordinal === known.ordinal + 1 ? known : null);
+        if (!previous || !exactOperation(cursor.parent, previous.operation)) break;
+        cursor = previous;
+      }
+      if (sameValue(known, cursor) && current.head.ordinal > known.ordinal) {
+        decision.verified = structuredClone(current.head);
+        decision.previous = structuredClone(current.previous);
+      }
+    }
+  }
+  function kept(save: OrderSave, current: DraftView) {
+    const result = state.kept.get(save.request.requestId);
+    return !!result && changesMembership(save.request.intent) && save.outcome.state === 'pending' &&
+      sameValue(save.request, result.request) && result.digest === save.payloadDigest && sameValue(current.head, result.verified);
+  }
+  // An ordinary order is still pending. Keeping a winner removes only
+  // its hold on a future section edit, never its original Check or History.
+  function choseOrder(operation: PendingOrder, current: DraftView) {
+    const { request, digest, observedHead } = operation;
+    const result = state.kept.get(request.requestId);
+    return request.intent.kind === 'reorder' && !!result && !operation.recorded && !operation.recheckingChoice &&
+      sameValue(request, result.request) && result.digest === digest && sameValue(current.head, result.verified) &&
+      sameValue(current.previous, result.previous) && (!observedHead || observedHead.ordinal < current.head.ordinal ||
+        sameValue(observedHead, current.head));
+  }
+  function accepts(save: OrderSave) {
+    const result = state.kept.get(save.request.requestId);
+    if (result && (result.digest !== save.payloadDigest || !sameValue(save.request, result.request))) return false;
+    const known = pending.get(save.request.requestId);
+    return !known || (sameValue(known.request, save.request) && (!known.digest || known.digest === save.payloadDigest) &&
+      (!known.recorded || sameValue(known.recorded, save.outcome)));
+  }
+  function remember(request: OrderRequest, parent: DraftView, digest?: string) {
+    const id = request.requestId;
+    const known: PendingOrder = pending.get(id) ?? { request: structuredClone(request) };
+    if (digest) known.digest = digest;
+    if (!known.parent && exactOperation(parent.head.operation, request.parent)) {
+      known.parent = structuredClone(parent.head);
+      if (changesMembership(request.intent)) known.material = structuredClone(parent.review);
+    }
+    pending.set(id, known);
+    return known;
+  }
+  return {
+    accepts, remember, pending, kept, consistent, recordHistory, choseOrder,
+    heldOrders: (current: DraftView) => Array.from(pending.values()).filter(item => !choseOrder(item, current)),
+    reapplied: state.reapplied,
+    recheckChoice(operation: PendingOrder) {
+      const id = operation.request.requestId;
+      if (operation.request.intent.kind !== 'reorder' || (!state.kept.has(id) &&
+          !Array.from(state.reapplied.values()).some(link => link.original === operation))) return;
+      const owner = Symbol();
+      operation.recheckingChoice = owner;
+      // Only a complete, current answer to this exact Check can renew.
+      // An older reply cannot settle a newer lookup after Back.
+      return () => {
+        if (pending.get(id) !== operation || operation.recheckingChoice !== owner) return false;
+        delete operation.recheckingChoice;
+        return true;
+      };
+    },
+    keepOrder(operation: PendingOrder, current: DraftView, winner = current.head) {
+      const { request, digest } = operation;
+      if (!digest || request.intent.kind !== 'reorder' || operation.recorded ||
+          operation.recheckingChoice || pending.get(request.requestId) !== operation) return false;
+      state.kept.set(request.requestId, structuredClone({
+        request, digest, winner, verified: current.head, previous: current.previous,
+      }));
+      return true;
+    },
+    keep(operation: PendingOrder, winner: OrderRevision) {
+      const { request, digest } = operation;
+      if (!digest || pending.get(request.requestId) !== operation) return false;
+      state.kept.set(request.requestId, structuredClone({ request, digest, winner, verified: winner }));
+      pending.delete(request.requestId);
+      return true;
+    },
+    used: (id: string) => pending.has(id) || state.kept.has(id) || state.reapplied.has(id) || admissions.has(id),
+    holdsEdits: () => Array.from(pending.values()).some(item => changesMembership(item.request.intent)),
+    // A separate read can see an admission even when exact Check just
+    // missed it. Retain the strongest evidence without selecting its row.
+    witness(save: OrderSave, parent: DraftView) {
+      if (!accepts(save) || kept(save, parent)) return;
+      if (save.outcome.state === 'pending') remember(save.request, parent, save.payloadDigest);
+      else {
+        const observed = pending.get(save.request.requestId);
+        if (observed) {
+          observed.digest = save.payloadDigest;
+          observed.recorded = structuredClone(save.outcome);
+        }
+      }
+    },
+    observe(save: OrderSave, parent: DraftView) {
+      if (save.outcome.state === 'pending' && !kept(save, parent)) remember(save.request, parent, save.payloadDigest);
+      else pending.delete(save.request.requestId);
+    },
+  };
+}
+
+// A read may outlive its initiating control. Keep the actual nodes available
+// for a press that becomes a range, and honor a wheel trip back to the same offset.
+export function watchSaveRead(host: HTMLElement, key: string) {
+  const orderSave = key === 'order-save';
+  const origin = watchDocumentRecoveryFocus(host, '[data-cv-focus="' + key + '"]');
+  const controller = new AbortController();
+  const reading = observeReviewText(host);
+  let release: AbortController | undefined;
+  let later = false;
+  const signal = controller.signal, doc = host.ownerDocument;
+  let chosen: HTMLButtonElement | undefined;
+  let position: (() => boolean) | undefined;
+  let tab: KeyboardEvent | undefined;
+  let arrival: (() => boolean) | undefined;
+  let orderReaderMoved = false;
+  const interrupt = (event?: Event) => {
+    if (event && isCvDecisionRepeat(event)) return;
+    later = true; position = undefined; arrival = undefined; tab = undefined;
+  };
+  const displacement = () => { orderReaderMoved = true; interrupt(); };
+  const scroll = watchOrderReading(doc, signal, displacement, () => { if (!arrival?.()) displacement(); });
+  let orderReaderPosition = orderSave ? scroll.afterFocus() : undefined;
+  for (const event of ['pointerdown', 'keydown', 'wheel', 'compositionstart', 'visibilitychange', 'copy']) {
+    doc.addEventListener(event, interrupt, { capture: true, signal });
+  }
+  if (orderSave) doc.addEventListener('wheel', () => { orderReaderMoved = true; }, { capture: true, signal });
+  doc.addEventListener('focusout', event => {
+    const source = tab;
+    interrupt();
+    if (source?.target === event.target) tab = source;
+  }, { capture: true, signal });
+  doc.defaultView?.addEventListener('blur', interrupt, { signal });
+  doc.addEventListener('selectionchange', () => {
+    if (doc.getSelection()?.isCollapsed === false) interrupt();
+  }, { signal });
+  if (key === 'keep-saved' || orderSave) {
+    // Capture the buttons on this original comparison, never a similarly
+    // named sibling. A newer Tab can reach a disabled one before it vanishes.
+    const keepGroup = key === 'keep-saved' ? host.querySelector('[data-cv-focus="keep-saved"]')?.parentElement : undefined;
+    const actions = keepGroup?.querySelectorAll<HTMLButtonElement>(
+      '[data-cv-focus="keep-saved"], [data-cv-focus="order-check"], [data-cv-focus="reapply"]');
+    doc.addEventListener('keydown', event => {
+      if (plainTab(event) && event.target === doc.activeElement && (orderSave ? host : keepGroup)?.contains(doc.activeElement)) tab = event;
+    }, { capture: true, signal });
+    doc.addEventListener('focusin', event => {
+      const input = tab;
+      interrupt();
+      chosen = Array.from(actions ?? []).find(button => button === event.target);
+      const source = orderSave && event.target instanceof HTMLElement && host.contains(event.target) ? event.target : chosen;
+      if (!source) return;
+      position = scroll.afterFocus();
+      if (orderSave) { orderReaderMoved = false; orderReaderPosition = position; }
+      if (!input || input.defaultPrevented || input.target !== event.relatedTarget) return;
+      // WebKit can expose the new button between focusin and Tab release.
+      // Accept only that first vertical displacement of a clipped button.
+      // The earlier decision stays retired, including during this transfer.
+      const before = source.getBoundingClientRect();
+      const page = doc.scrollingElement ?? doc.documentElement;
+      const left = page.scrollLeft, top = page.scrollTop;
+      if (before.height <= 0 || fullOutline(source, before)) return;
+      arrival = () => {
+        arrival = undefined;
+        const after = source.getBoundingClientRect();
+        if (doc.activeElement !== source || input.defaultPrevented || page.scrollLeft !== left ||
+            Math.abs(before.top - after.top - (page.scrollTop - top)) > 1 || !fullOutline(source, after)) return false;
+        position = scroll.afterFocus();
+        if (orderSave) orderReaderPosition = position;
+        return true;
+      };
+    }, { capture: true, signal });
+    doc.addEventListener('keyup', event => {
+      if (event.key === 'Tab' || event.code === 'Tab') arrival?.();
+      tab = undefined; arrival = undefined;
+    }, { capture: true, signal });
+  }
+  return {
+    orderSave,
+    keepOrderReaderPosition() {
+      arrival?.();
+      return !orderReaderMoved && orderReaderPosition?.() === true;
+    },
+    keepFocus() {
+      if (!chosen || chosen !== doc.activeElement || !host.contains(chosen) || !doc.hasFocus() ||
+          doc.hidden || chosen.closest('[hidden], [inert]')) return;
+      // The reply can precede both scroll and keyup after Tab has
+      // already exposed this button. Apply the same one-time check now.
+      arrival?.();
+      const before = position?.() ? chosen.getBoundingClientRect() : undefined;
+      return { key: chosen.dataset.cvFocus!, before };
+    },
+    wait() {
+      if (signal.aborted) return;
+      const selection = reading.waitForRelease();
+      if (selection) { interrupt(); release = selection.controller; }
+      return selection?.released;
+    },
+    owned: () => !signal.aborted && !later && origin.unchanged(),
+    dispose() {
+      controller.abort();
+      release?.abort();
+      reading.dispose();
+    },
+  };
+}
+
+function plainTab(event: KeyboardEvent) {
+  const reverse = event.shiftKey && event.key === 'Unidentified' && event.code === 'Tab';
+  return (event.key === 'Tab' || reverse) && !event.ctrlKey && !event.altKey && !event.metaKey &&
+    !event.defaultPrevented && !event.isComposing;
+}
+
+function fullOutline(element: HTMLElement, box: DOMRect) {
+  const view = element.ownerDocument.defaultView;
+  const top = view?.visualViewport?.offsetTop ?? 0;
+  return !!view && box.top >= top + 6 && box.bottom <= top + (view.visualViewport?.height ?? view.innerHeight) - 6;
+}
+
+// Only compensate for clipping introduced by the synchronous replacement.
+// Preserve both axes otherwise, including an intentional earlier clip.
+export function fitOrderCheck(host: HTMLElement, key: string, before: DOMRect | undefined) {
+  const doc = host.ownerDocument, view = doc.defaultView, check = doc.activeElement;
+  if (!before || !view || !doc.hasFocus() || !(check instanceof HTMLButtonElement) ||
+      !host.contains(check) || check.dataset.cvFocus !== key || doc.getSelection()?.isCollapsed === false) return;
+  const top = view.visualViewport?.offsetTop ?? 0;
+  const bottom = top + (view.visualViewport?.height ?? view.innerHeight);
+  if (before.height <= 0 || !fullOutline(check, before)) return;
+  const after = check.getBoundingClientRect();
+  if (after.height <= 0 || after.height + 12 > bottom - top || fullOutline(check, after)) return;
+  const desired = Math.min(before.top, bottom - after.height - 6);
+  view.scrollTo({ top: view.scrollY + after.top - desired, behavior: 'instant' });
+}
+
+// A direct Tab transfer can place the button inside the viewport while
+// clipping the explanation immediately below it. Never replay that adjustment
+// when the editor restores focus after a read or a deliberate scroll.
+export function revealSectionSaveHint(section: HTMLElement) {
+  let tab: KeyboardEvent | undefined;
+  const clear = () => { tab = undefined; };
+  section.addEventListener('keydown', event => {
+    clear();
+    if (!plainTab(event) || event.target !== section.ownerDocument.activeElement) return;
+    tab = event;
+    setTimeout(() => { if (tab === event) clear(); }, 0);
+  });
+  for (const event of ['keyup', 'pointerdown', 'wheel']) section.addEventListener(event, clear);
+  section.addEventListener('focusin', event => {
+    const input = tab, action = event.target;
+    clear();
+    if (!input || input.defaultPrevented || event.relatedTarget !== input.target ||
+        !(action instanceof HTMLButtonElement) || section.ownerDocument.activeElement !== action ||
+        section.ownerDocument.getSelection()?.isCollapsed === false) return;
+    const id = action.getAttribute('aria-describedby');
+    if (!id?.startsWith('cv-save-required-') && id !== 'campaign-cv-section-save-status') return;
+    revealWorkspaceControl(action, section.ownerDocument.getElementById(id));
+  });
+}

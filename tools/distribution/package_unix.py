@@ -16,10 +16,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 SECRET_HELPER = "kareero-connection-secret"
 LINUX_BINS = ("kareero", "kareero-cli", "kareero-listing-host", SECRET_HELPER)
+LINUX_PACKAGE_REVISION = "KAREERO_LINUX_PACKAGE_REVISION"
+LOCAL_LETTER_COUNTER_SOURCE = "KAREERO_LOCAL_LETTER_COUNTER_SOURCE"
+LOCAL_LETTER_COUNTER_PACKAGE_BUILD = "KAREERO_LOCAL_LETTER_COUNTER_PACKAGE_BUILD"
 
 
 def command(args, cwd, env=None):
@@ -108,7 +112,7 @@ def check_linux_desktop_dbus(desktop):
             raise ValueError("Linux desktop defines D-Bus symbols. Check for a vendored D-Bus dependency.")
 
 
-def linux_archive(product, programs, dest, rev, version):
+def linux_archive(product, programs, dest, rev, version, *, local_letter_counter=False):
     machine = platform.machine()
     arch = {"aarch64": 183, "x86_64": 62}[machine]
     contents = {name: (programs / name).read_bytes() for name in LINUX_BINS}
@@ -116,6 +120,15 @@ def linux_archive(product, programs, dest, rev, version):
         if data[:6] != b"\x7fELF\x02\x01" or int.from_bytes(data[18:20], "little") != arch:
             raise ValueError(f"{name} must be a native 64-bit ELF.")
     check_linux_desktop_dbus(contents["kareero"])
+    # Cargo's release paths can change as another package build finishes. Check
+    # both programs' captured bytes on the executable build volume, since the
+    # archive destination may disallow execution.
+    with tempfile.TemporaryDirectory(prefix=".check-kareero-package-", dir=programs) as checked:
+        for program in ("kareero", "kareero-cli"):
+            executable = Path(checked) / program
+            executable.write_bytes(contents[program])
+            executable.chmod(0o700)
+            verify_linux_package_program(executable, product, rev, local_letter_counter)
     contents.update({
         "linux_install.py": (HERE / "linux_install.py").read_bytes(),
         "pair_listing_browser.py": (product / "tools/pair_listing_browser.py").read_bytes(),
@@ -127,6 +140,10 @@ def linux_archive(product, programs, dest, rev, version):
     contents["INSTALL.txt"] = ((HERE / "linux-install.txt").read_bytes().rstrip() + b"\n\n"
                               + (product / "src/assets/NOTICE.md").read_bytes())
     name = f"Kareero-{version}-linux-{machine}-{rev[:12]}"
+    if local_letter_counter:
+        notices = product / "src-tauri/native/local-letter-counter/NOTICE.txt"
+        contents["INSTALL.txt"] += b"\n\n" + notices.read_bytes()
+        name += "-local-letter-counter"
     with (dest / (name + ".tar.gz")).open("xb") as file, gzip.GzipFile(
             filename="", fileobj=file, mode="wb", mtime=0) as zipped, tarfile.open(fileobj=zipped, mode="w") as archive:
         for path, data in sorted(contents.items()):
@@ -169,7 +186,18 @@ def mac_archive(product, programs, dest, rev, version, identifier):
     return archive
 
 
-def build(product, dest):
+def verify_linux_package_program(binary, product, rev, enabled):
+    expected = f"{rev} {'counter' if enabled else 'default'}"
+    result = subprocess.run([binary, "--check-linux-package"], cwd=product,
+                            check=True, stdout=subprocess.PIPE, text=True, timeout=10)
+    if result.stdout.strip() != expected:
+        raise ValueError(f"{binary.name} did not verify the expected Linux package identity ({expected}).")
+    dynamic = output(["readelf", "--wide", "--dynamic", binary], product)
+    if re.search(r"\((?:RPATH|RUNPATH)\)|Shared library: \[lib(?:llama|ggml|mtmd|cpp-httplib)", dynamic):
+        raise ValueError(f"{binary.name} introduces an upstream counter library or a runtime search path.")
+
+
+def build(product, dest, local_letter_counter_source=None):
     rev = revision(product)
     config_dir = product / "src-tauri"
     base = json.loads((config_dir / "tauri.conf.json").read_bytes())
@@ -177,6 +205,8 @@ def build(product, dest):
     mac = sys.platform == "darwin" and platform.machine() == "arm64"
     if not linux and not mac:
         raise ValueError("Build on the named Linux or macOS target.")
+    if local_letter_counter_source is not None and (not linux or platform.machine() != "aarch64"):
+        raise ValueError("The optional local letter counter requires a native Linux ARM64 build.")
     env = os.environ.copy()
     if mac:
         env = {k: v for k, v in env.items() if not k.startswith("APPLE_")}
@@ -196,7 +226,12 @@ def build(product, dest):
         # Compare the as-built Mach-O files before applying the final ad hoc bundle signature.
         tauri += ["--bundles", "app", "--no-sign", "--config", json.dumps(cfg)]
     command(["npm", "ci", "--no-audit", "--no-fund"], product, env)
-    command(tauri + ["--", "--locked", "--bin", "kareero", "--bin", "kareero-cli"], product, env)
+    desktop_env = {**env, LINUX_PACKAGE_REVISION: rev} if linux else env
+    if local_letter_counter_source is not None:
+        tauri += ["--features", "local-letter-counter"]
+        desktop_env = {**desktop_env, LOCAL_LETTER_COUNTER_SOURCE: str(local_letter_counter_source),
+                       LOCAL_LETTER_COUNTER_PACKAGE_BUILD: uuid4().hex}
+    command(tauri + ["--", "--locked", "--bin", "kareero", "--bin", "kareero-cli"], product, desktop_env)
     command(["cargo", "build", "--release", "--locked", "--manifest-path",
              str(product / "src-tauri/crates/provider-connections/Cargo.toml"), "--bin", SECRET_HELPER], product, env)
     manifest = str(product / "src-tauri/Cargo.toml")
@@ -211,7 +246,8 @@ def build(product, dest):
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".package-", dir=dest) as stage:
         if linux:
-            archive = linux_archive(product, programs, Path(stage), rev, version)
+            archive = linux_archive(product, programs, Path(stage), rev, version,
+                                    local_letter_counter=local_letter_counter_source is not None)
         else:
             archive = mac_archive(product, programs, Path(stage), rev, version,
                                   overlay.get("identifier", base["identifier"]))
@@ -225,5 +261,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--product", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--local-letter-counter-source", type=Path,
+                        help="build the static counter from the pinned llama.cpp repository on Linux ARM64")
     args = parser.parse_args()
-    build(args.product.resolve(), args.output.resolve())
+    build(args.product.resolve(), args.output.resolve(),
+          args.local_letter_counter_source.resolve() if args.local_letter_counter_source else None)

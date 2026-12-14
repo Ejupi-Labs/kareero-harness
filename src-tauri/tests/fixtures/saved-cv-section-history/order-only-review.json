@@ -1,0 +1,159 @@
+{
+  "operation": {
+    "operationId": "fa41e82f-2c59-4210-8d6b-5d6377f61e31",
+    "reviewDigest": "64471fd346eb5835aef94d09189c766af464b49169285e501ef99c3add0f2e28"
+  },
+  "draft": {
+    "request": {
+      "operationId": "fa41e82f-2c59-4210-8d6b-5d6377f61e31",
+      "campaignId": "093404ea-8672-418f-a000-b92bd1d710d0",
+      "assessmentId": "6d2e56d2-8339-4727-a92d-90e89eed9df1",
+      "selection": {
+        "goalId": "50a3f7b2-0a43-40c3-800a-cfba6e864880",
+        "vacancyId": "51f6ea292650b9f3e4cf6234b450076600f94101c1c063d0126988f05726beb0",
+        "postingIndex": 0,
+        "revision": "1ef3f21a7c34a1226b2fceef79d93f3d7cee3fd8abbd2747bb357514f90c34e5"
+      },
+      "kind": "cv",
+      "language": "en",
+      "facts": [
+        {
+          "id": "068458b4-7f6d-433f-b95e-ffdcaf425290",
+          "revision": "068458b4-7f6d-433f-b95e-ffdcaf425290",
+          "wording": "I checked 12 deliveries on 8 March 2024.\n\nI checked 12 deliveries on 8 March 2024."
+        },
+        {
+          "id": "27dc0a0a-42f3-4481-81bf-ccfc281d7922",
+          "revision": "27dc0a0a-42f3-4481-81bf-ccfc281d7922",
+          "wording": "I checked 12 deliveries on 8 March 2024.\n\nI checked 12 deliveries on 8 March 2024."
+        }
+      ],
+      "narrative": null
+    },
+    "eligibility": {
+      "goalId": "50a3f7b2-0a43-40c3-800a-cfba6e864880",
+      "assessmentId": "6d2e56d2-8339-4727-a92d-90e89eed9df1",
+      "vacancySourceIdentity": {
+        "authority": "greenhouse",
+        "tenant": "synthetic",
+        "postingId": "42"
+      },
+      "observationRevision": {
+        "identity": {
+          "authority": "greenhouse",
+          "tenant": "synthetic",
+          "postingId": "42"
+        },
+        "verificationId": "03f54030-1f6e-4575-a498-5662fced7fa1",
+        "sourceUrl": "https://boards.greenhouse.io/synthetic/jobs/42",
+        "apiUrl": "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42",
+        "observedAt": 1797050433,
+        "responseSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "contentSha256": "350fd7df1b7479e2e354f8d101d60dd3056ccf133cd4dbab2d094522cbbd8323",
+        "textSha256": "cf24b0f053be19f0138bb17115bb87264846817b7df3fba5f0cdfffc6a365966",
+        "title": "Synthetic warehouse role",
+        "organization": null,
+        "location": null
+      },
+      "selectedFacts": []
+    },
+    "source": {
+      "goalId": "50a3f7b2-0a43-40c3-800a-cfba6e864880",
+      "goalTitle": "Synthetic warehouse goal",
+      "vacancyId": "51f6ea292650b9f3e4cf6234b450076600f94101c1c063d0126988f05726beb0",
+      "listingId": "5c9e661ee7b64fe10ce2f5a2d048948b4595c7626aaf32956ec5b8097519d58c",
+      "listingTitle": "Synthetic warehouse role",
+      "provider": "official_campaign",
+      "postingIndex": 0,
+      "source": {
+        "postingId": "42",
+        "sourceId": "synthetic",
+        "sourceName": "greenhouse",
+        "sourceKind": "official",
+        "sourceUrl": "https://boards.greenhouse.io/synthetic/jobs/42",
+        "openKey": null,
+        "linkStatus": "verified",
+        "availability": "open",
+        "freshness": null,
+        "observedOpenAt": "2026-12-12T04:40:33Z",
+        "verifiedOpenAt": "2026-12-12T04:40:33Z",
+        "lastSeenAt": "2026-12-12T04:40:33Z",
+        "publishedAt": null,
+        "active": null,
+        "sourceEnabled": null
+      },
+      "observedAt": "2026-12-12T04:40:33Z",
+      "lastCheckedAt": "2026-12-12T04:40:33Z",
+      "referenceState": "observed",
+      "advertisedType": null,
+      "officialSource": {
+        "authority": "greenhouse",
+        "tenant": "synthetic",
+        "postingId": "42",
+        "verificationId": "03f54030-1f6e-4575-a498-5662fced7fa1",
+        "responseSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "contentSha256": "350fd7df1b7479e2e354f8d101d60dd3056ccf133cd4dbab2d094522cbbd8323",
+        "textSha256": "cf24b0f053be19f0138bb17115bb87264846817b7df3fba5f0cdfffc6a365966"
+      }
+    },
+    "facts": [
+      {
+        "id": "068458b4-7f6d-433f-b95e-ffdcaf425290",
+        "kind": "employment",
+        "contribution": "I checked 12 deliveries on 8 March 2024.\n\nI checked 12 deliveries on 8 March 2024.",
+        "source": "Synthetic warehouse shift note B",
+        "revision": "068458b4-7f6d-433f-b95e-ffdcaf425290",
+        "confirmedAt": "2026-12-12T04:41:32.471Z"
+      },
+      {
+        "id": "27dc0a0a-42f3-4481-81bf-ccfc281d7922",
+        "kind": "employment",
+        "contribution": "I checked 12 deliveries on 8 March 2024.\n\nI checked 12 deliveries on 8 March 2024.",
+        "source": "Synthetic warehouse shift note A",
+        "revision": "27dc0a0a-42f3-4481-81bf-ccfc281d7922",
+        "confirmedAt": "2026-12-12T04:41:32.466Z"
+      }
+    ],
+    "paragraphs": [
+      {
+        "text": "Synthetic warehouse role",
+        "provenance": {
+          "kind": "opportunity"
+        }
+      },
+      {
+        "text": "I checked 12 deliveries on 8 March 2024.",
+        "provenance": {
+          "kind": "fact",
+          "id": "068458b4-7f6d-433f-b95e-ffdcaf425290",
+          "revision": "068458b4-7f6d-433f-b95e-ffdcaf425290"
+        }
+      },
+      {
+        "text": "I checked 12 deliveries on 8 March 2024.",
+        "provenance": {
+          "kind": "fact",
+          "id": "068458b4-7f6d-433f-b95e-ffdcaf425290",
+          "revision": "068458b4-7f6d-433f-b95e-ffdcaf425290"
+        }
+      },
+      {
+        "text": "I checked 12 deliveries on 8 March 2024.",
+        "provenance": {
+          "kind": "fact",
+          "id": "27dc0a0a-42f3-4481-81bf-ccfc281d7922",
+          "revision": "27dc0a0a-42f3-4481-81bf-ccfc281d7922"
+        }
+      },
+      {
+        "text": "I checked 12 deliveries on 8 March 2024.",
+        "provenance": {
+          "kind": "fact",
+          "id": "27dc0a0a-42f3-4481-81bf-ccfc281d7922",
+          "revision": "27dc0a0a-42f3-4481-81bf-ccfc281d7922"
+        }
+      }
+    ]
+  },
+  "contentDigest": "de8141d1c224d228811ffd9d505c634419dbf6827e5d601e8b8ad6a6f021a624"
+}

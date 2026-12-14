@@ -46,3 +46,19 @@
 ## Dependencies and execution order
 
 T001 precedes the isolated setup and foundational work. T002 fixture preparation can proceed while the relevant native owners settle T003, provided the fixture cannot be mistaken for an ordinary issuer. T003 and T004 precede ordinary positive use. US1 establishes the local report, US2 establishes safe original recovery, and US3 builds on both. The initial qualifying slice requires US1 and US2 together. T008 can run on a controlled fixture while renderer work proceeds on separate files; T011 can prepare cases independently once its expected revision shape has been agreed. T014 requires all three stories, the actual registered scope and evidence from the independent counter owner. T015 depends on the exact accepted verification and reviewed combined state.
+
+## Proposed verification within T006 · Original Campaign packet
+
+Obtain independent written review before tests or implementation. The [bounded plan](plan.md#proposed-linux-packet-reader) and [AC-003a](acceptance-matrix.md) cover this controlled part of FR-002 and FR-004. Preserve the ordinary T003, T014 and T015 gates.
+
+- [ ] T006a [US1] Record failing tests first. Show where sequential packet Check and the supplied mail witness stop. Exercise genuine serialization under separate controlled applicants and selections, the two namesakes, held readers, contention, late refusal and cold continuity.
+- [ ] T006b [US1] Implement the fixed Linux reader and packet supplier in the planned files. Keep the History-first order, independent evidence, existing pending outcome, complete packet, bounded lock and explicit qualified close. Leave all unrelated consumers and ordinary activation unchanged.
+- [ ] T006c [US1] Repeat the [original comparison](quickstart.md#read-the-original-packet-with-campaign-mail) and shared-engine regressions. Record exact application and engine inputs, before and after evidence, measured limits and independent verdicts. Hold ordinary publication on any missing authority or applicable channel.
+
+## Resolve a saved official vacancy under T003 and T006
+
+Obtain independent review of the [planned files](plan.md#saved-official-vacancy-for-history) and [AC-003b](acceptance-matrix.md) before executable changes. This is a bounded dependency of FR-002, FR-004 and FR-009. The ordinary entry and independent release checks remain open.
+
+- [ ] T006d [US1] Record failing controls for an independently selected posting, both saved states, missing or crossed evidence and loss during the actual page read. Keep the earlier supplied selection as a separate baseline.
+- [ ] T006e [US1] Reuse the official projection. Add the fixed existing-only vacancy reader, derive the choice in the held child and keep its verification live through the original response and successful close.
+- [ ] T006f [US1] Run the [offline comparison](quickstart.md#resolve-the-saved-official-vacancy), shared-reader regressions and independent fresh read. Preserve the previous report behavior in a separate joined check. Record the exact source, fixture, engine and measured limits for independent review.

@@ -1,0 +1,990 @@
+use super::*;
+use crate::{RetryDelay, budget::Settlement, budget_file};
+use rusqlite::OpenFlags;
+use std::{
+    fs,
+    sync::{Arc, Barrier},
+};
+use tempfile::{TempDir, tempdir};
+
+const START: i64 = 100_000;
+fn brief() -> ReviewedBrief {
+    ReviewedBrief::new(
+        "software engineer",
+        Some("ZH"),
+        Some(SwissLocation::Physical),
+        true,
+    )
+    .unwrap()
+}
+fn goal() -> Uuid {
+    Uuid::new_v4()
+}
+fn db(profile: &Path) -> Connection {
+    Connection::open_with_flags(
+        budget_file::path(profile),
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .unwrap()
+}
+fn scalar(db: &Connection, sql: &str) -> i64 {
+    db.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+fn files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(path: &Path, root: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.push((path.strip_prefix(root).unwrap().to_owned(), vec![]));
+                walk(&path, root, out);
+            } else {
+                out.push((
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(path).unwrap(),
+                ));
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+fn legacy() -> (TempDir, Uuid, Uuid) {
+    let dir = tempdir().unwrap();
+    let mut budget = Budget::open(dir.path()).unwrap();
+    let consent = goal();
+    let brief_id = goal();
+    budget
+        .reserve(consent, brief_id, &[3; 32], AttemptKind::Initial, START)
+        .unwrap();
+    budget
+        .settle(
+            consent,
+            Settlement::Retry {
+                delay: RetryDelay::Seconds(10),
+                provider_wide: true,
+            },
+            START,
+        )
+        .unwrap();
+    (dir, consent, brief_id)
+}
+fn opt_in(searches: &mut RetainedSearches, goal: Uuid, now: i64) -> ReviewedSearchStart {
+    searches
+        .review_start(goal, brief(), true, now)
+        .unwrap()
+        .unwrap()
+}
+// Commit a synthetic ledger fixture through the budget transaction used by
+// the migration and capacity tests. Public retained confirmation stays held.
+fn commit_fixture_start(
+    budget: &mut Budget,
+    review: ReviewedSearchStart,
+    now: i64,
+) -> Result<ReviewedSearchStart, AccessError> {
+    let admission = RetainedAdmission {
+        collection: review.collection,
+        goal: review.goal,
+        brief: review.brief.clone(),
+    };
+    budget.reserve_with_collection(
+        review.consent,
+        review.brief_id,
+        &operation_key(&admission.brief),
+        AttemptKind::Initial,
+        now,
+        Some(&admission),
+    )?;
+    Ok(review)
+}
+
+fn charge_fixture(searches: &mut RetainedSearches, goal: Uuid, now: i64) -> ReviewedSearchStart {
+    let review = opt_in(searches, goal, now);
+    let mut budget = Budget::open(searches.profile.as_path()).unwrap();
+    commit_fixture_start(&mut budget, review, now).unwrap()
+}
+#[test]
+fn start_next_retry_negative_selection_and_dismissal_preserve_pristine_and_legacy_bytes() {
+    let pristine = tempdir().unwrap();
+    let (old, _, _) = legacy();
+    let selected = goal();
+    for dir in [pristine.path(), old.path()] {
+        let mut searches = RetainedSearches::new(dir);
+        let before = files(dir);
+        let active = opt_in(&mut searches, selected, START + 60_001);
+        assert!(searches.dismiss(active.consent));
+        assert!(!searches.dismiss(active.consent));
+        let active = opt_in(&mut searches, selected, START + 60_001);
+        assert!(
+            searches
+                .review_start(selected, brief(), false, START + 60_001)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            searches
+                .reserve_start(active.consent, START + 60_001, |_| Ok(()))
+                .unwrap_err(),
+            AccessError::NoCurrentReview
+        );
+        for select in [
+            CollectionSelection::Next {
+                collection: goal(),
+                original_read: goal(),
+            },
+            CollectionSelection::Retry {
+                collection: goal(),
+                original_read: goal(),
+            },
+        ] {
+            assert!(matches!(
+                searches.select_predecessor(selected, select),
+                Err(AccessError::NoCurrentReview)
+            ));
+        }
+        let active = opt_in(&mut searches, selected, START + 60_001);
+        assert_eq!(
+            searches
+                .reserve_start(active.consent, START + 60_001, |_| Err::<(), _>(
+                    AccessError::NoCurrentReview
+                ))
+                .unwrap_err(),
+            AccessError::NoCurrentReview
+        );
+        assert!(searches.list(selected).unwrap().is_empty());
+        assert_eq!(files(dir), before);
+    }
+    let mut searches = RetainedSearches::new(old.path());
+    let before = files(old.path());
+    assert!(matches!(
+        searches.review_start(selected, brief(), true, START + 9999),
+        Err(AccessError::WaitUntil(110001))
+    ));
+    assert_eq!(files(old.path()), before);
+}
+#[test]
+fn public_retained_confirmation_holds_without_creating_or_charging_the_ledger() {
+    let pristine = tempdir().unwrap();
+    let (legacy, original, _) = legacy();
+    let retained = tempdir().unwrap();
+    let selected = goal();
+    let mut seeded = RetainedSearches::new(retained.path());
+    let committed = charge_fixture(&mut seeded, selected, START);
+    Budget::open(retained.path())
+        .unwrap()
+        .settle(committed.consent, Settlement::Finished, START)
+        .unwrap();
+
+    let now = START + 60_001;
+    for (root, expected) in [
+        (pristine.path(), None),
+        (legacy.path(), None),
+        (retained.path(), Some(committed.consent)),
+    ] {
+        let expected: Vec<_> = expected.into_iter().collect();
+        let before = files(root);
+        let mut searches = RetainedSearches::new(root);
+        searches
+            .with_current_goal(
+                selected,
+                |actual_root, actual_goal| {
+                    assert_eq!(actual_root, root);
+                    assert_eq!(actual_goal, selected);
+                    Ok(())
+                },
+                |current| {
+                    assert_eq!(
+                        current
+                            .list()?
+                            .iter()
+                            .map(|row| row.start_consent)
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                    let review = current.review_start(brief(), true, now)?.unwrap();
+                    assert_eq!(
+                        current.reserve_start(review.consent, now).unwrap_err(),
+                        AccessError::LocalStateUnavailable
+                    );
+                    assert_eq!(
+                        current.reserve_start(review.consent, now).unwrap_err(),
+                        AccessError::NoCurrentReview
+                    );
+                    assert_eq!(
+                        current
+                            .list()?
+                            .iter()
+                            .map(|row| row.start_consent)
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(files(root), before);
+    }
+    let ledger = db(legacy.path());
+    assert_eq!(scalar(&ledger, "PRAGMA user_version"), 1);
+    assert_eq!(scalar(&ledger, "SELECT count(*) FROM attempts"), 1);
+    assert_eq!(
+        ledger
+            .query_row("SELECT consent FROM attempts", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        original.to_string()
+    );
+}
+
+#[test]
+fn retained_budget_debit_migrates_exact_legacy_history_and_excludes_an_already_open_old_writer() {
+    let (dir, old_consent, old_brief) = legacy();
+    let selected = goal();
+    let legacy_reader = db(dir.path());
+    let history = |db: &Connection| {
+        db.query_row(
+            "SELECT brief,operation,started,state,retry_at FROM attempts WHERE consent=?1",
+            [old_consent.to_string()],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let before = history(&legacy_reader);
+    let mut searches = RetainedSearches::new(dir.path());
+    let result = charge_fixture(&mut searches, selected, START + 60_001);
+    let current = db(dir.path());
+    assert_eq!(scalar(&current, "PRAGMA user_version"), 2);
+    assert_eq!(history(&current), before);
+    assert_eq!(before.0, old_brief.to_string());
+    assert_eq!(scalar(&current, "SELECT hold_until FROM provider"), 110001);
+    assert_eq!(
+        scalar(&current, "SELECT last_clock FROM provider"),
+        START + 60_001
+    );
+    assert_eq!(scalar(&current, "SELECT count(*) FROM attempts"), 2);
+    assert_eq!(
+        scalar(&current, "SELECT count(*) FROM collection_attempts"),
+        1
+    );
+    assert_eq!(
+        scalar(&current, "SELECT count(*) FROM retained_collections"),
+        1
+    );
+    let shelf = searches.list(selected).unwrap();
+    assert_eq!(shelf.len(), 1);
+    assert_eq!(shelf[0].brief, brief());
+    assert_eq!(shelf[0].start_consent, result.consent);
+    assert_eq!(shelf[0].brief_id, result.brief_id);
+    assert!(searches.list(goal()).unwrap().is_empty());
+    let mut ordinary = Budget::open(dir.path()).unwrap();
+    assert_eq!(
+        ordinary.reserve(
+            goal(),
+            goal(),
+            &[9; 32],
+            AttemptKind::Initial,
+            START + 90_000
+        ),
+        Err(AccessError::UnsettledAttempt)
+    );
+    ordinary
+        .settle(result.consent, Settlement::Finished, START + 60_002)
+        .unwrap();
+    // Exact INSERT used by the legacy binary, even with its original connection still open.
+    assert!(legacy_reader.execute("INSERT INTO attempts(consent,brief,operation,started,state,retry_at) VALUES (?1,?2,?3,?4,'in_flight',0)",params![goal().to_string(),goal().to_string(),&[9u8;32][..],START+90_000]).is_err());
+    ordinary
+        .reserve(
+            goal(),
+            goal(),
+            &[9; 32],
+            AttemptKind::Initial,
+            START + 90_000,
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(&current, "SELECT count(*) FROM collection_attempts"),
+        1
+    );
+}
+#[test]
+fn a_failed_original_debit_rolls_back_migration_header_and_attempt_link() {
+    let (dir, existing, _) = legacy();
+    let before = files(dir.path());
+    let selected = goal();
+    let operation = brief();
+    let key = operation_key(&operation);
+    let admission = RetainedAdmission {
+        collection: goal(),
+        goal: selected,
+        brief: operation,
+    };
+    let mut budget = Budget::open(dir.path()).unwrap();
+    // Duplicate the original consent only at the actual attempt INSERT, after migration
+    // and after the new header INSERT. The retained operation has a distinct brief.
+    assert_eq!(
+        budget.reserve_with_collection(
+            existing,
+            goal(),
+            &key,
+            AttemptKind::Initial,
+            START + 60_001,
+            Some(&admission)
+        ),
+        Err(UNAVAILABLE)
+    );
+    drop(budget);
+    assert_eq!(files(dir.path()), before);
+    assert_eq!(scalar(&db(dir.path()), "PRAGMA user_version"), 1);
+}
+#[test]
+fn stale_or_malformed_budget_storage_never_becomes_a_new_search() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let review = opt_in(&mut searches, goal(), START);
+    let mut ordinary = Budget::open(dir.path()).unwrap();
+    let previous = goal();
+    ordinary
+        .reserve(previous, goal(), &[2; 32], AttemptKind::Initial, START)
+        .unwrap();
+    ordinary
+        .settle(
+            previous,
+            Settlement::Retry {
+                delay: RetryDelay::Seconds(60),
+                provider_wide: true,
+            },
+            START,
+        )
+        .unwrap();
+    let before = files(dir.path());
+    assert_eq!(
+        searches
+            .reserve_start(review.consent, START + 1, |_| Ok(()))
+            .unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    assert_eq!(
+        commit_fixture_start(&mut ordinary, review, START + 1).unwrap_err(),
+        AccessError::WaitUntil(160001)
+    );
+    assert_eq!(files(dir.path()), before);
+    let conn = db(dir.path());
+    conn.pragma_update(None, "user_version", 99).unwrap();
+    let before = files(dir.path());
+    assert!(matches!(
+        searches.list(goal()),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert!(
+        searches
+            .review_start(goal(), brief(), true, START + 90000)
+            .is_err()
+    );
+    assert_eq!(files(dir.path()), before);
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    let rv = opt_in(&mut searches, goal(), START + 90000);
+    conn.execute("UPDATE attempts SET consent='not-a-uuid'", [])
+        .unwrap();
+    let before = files(dir.path());
+    assert_eq!(
+        searches
+            .reserve_start(rv.consent, START + 90000, |_| Ok(()))
+            .unwrap_err(),
+        UNAVAILABLE
+    );
+    assert_eq!(
+        commit_fixture_start(&mut ordinary, rv, START + 90000).unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    assert_eq!(files(dir.path()), before);
+}
+#[test]
+fn capacity_is_shared_by_live_and_unsettled_searches_and_concurrent_last_slot_admissions() {
+    let dir = tempdir().unwrap();
+    let goals = [goal(), goal(), goal(), goal(), goal()];
+    let mut searches = RetainedSearches::new(dir.path());
+    let mut now = START;
+    for (group, g) in goals.iter().take(4).enumerate() {
+        for _ in 0..if group == 3 { 15 } else { 16 } {
+            let charged = charge_fixture(&mut searches, *g, now);
+            Budget::open(dir.path())
+                .unwrap()
+                .settle(charged.consent, Settlement::Finished, now)
+                .unwrap();
+            now += 60_001;
+        }
+    }
+    assert!(matches!(
+        searches.review_start(goals[0], brief(), true, now),
+        Err(AccessError::CollectionCapacity)
+    ));
+    let barrier = Arc::new(Barrier::new(2));
+    let threads: Vec<_> = [goals[3], goals[4]]
+        .into_iter()
+        .map(|g| {
+            let barrier = barrier.clone();
+            let root = dir.path().to_owned();
+            std::thread::spawn(move || {
+                let mut s = RetainedSearches::new(&root);
+                let review = opt_in(&mut s, g, now);
+                let mut budget = Budget::open(&root).unwrap();
+                barrier.wait();
+                commit_fixture_start(&mut budget, review, now)
+            })
+        })
+        .collect();
+    let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    let winning = results.into_iter().find_map(Result::ok).unwrap();
+    let conn = db(dir.path());
+    assert_eq!(scalar(&conn, "SELECT count(*) FROM attempts"), 64);
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM retained_collections"),
+        64
+    );
+    Budget::open(dir.path())
+        .unwrap()
+        .settle(winning.consent, Settlement::Finished, now)
+        .unwrap();
+    assert!(matches!(
+        searches.review_start(goals[4], brief(), true, now + 60_001),
+        Err(AccessError::CollectionCapacity)
+    ));
+    assert_eq!(searches.list(goals[0]).unwrap().len(), 16);
+    assert_eq!(scalar(&conn, "SELECT count(*) FROM attempts"), 64);
+}
+#[test]
+fn stored_sizes_and_original_scope_are_checked_before_a_header_can_be_used() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let g = goal();
+    let charged = charge_fixture(&mut searches, g, START);
+    let original = searches.list(g).unwrap();
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].goal, g);
+    assert_eq!(original[0].start_consent, charged.consent);
+    let conn = db(dir.path());
+    let other = goal();
+    conn.execute(
+        "UPDATE retained_collections SET goal=?1",
+        [other.to_string()],
+    )
+    .unwrap();
+    assert!(matches!(
+        searches.list(other),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    conn.execute("UPDATE retained_collections SET goal=?1", [g.to_string()])
+        .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE retained_collections SET header=zeroblob(4097);").unwrap();
+    assert!(matches!(
+        searches.list(g),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert_eq!(scalar(&conn, "SELECT count(*) FROM attempts"), 1);
+    assert_eq!(charged.goal, g);
+}
+#[test]
+fn copied_ledger_and_replaced_or_missing_private_paths_fail_closed() {
+    let a = tempdir().unwrap();
+    let b = tempdir().unwrap();
+    let g = goal();
+    let mut original = RetainedSearches::new(a.path());
+    charge_fixture(&mut original, g, START);
+    let copied = RetainedSearches::new(b.path());
+    drop(Budget::open(b.path()).unwrap());
+    fs::copy(budget_file::path(a.path()), budget_file::path(b.path())).unwrap();
+    let before = files(b.path());
+    assert!(matches!(
+        copied.list(g),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert_eq!(files(b.path()), before);
+    fs::remove_file(budget_file::path(b.path())).unwrap();
+    assert!(matches!(
+        copied.list(g),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(budget_file::path(a.path()), budget_file::path(b.path()))
+            .unwrap();
+        assert!(matches!(
+            copied.list(g),
+            Err(AccessError::LocalStateUnavailable)
+        ));
+        fs::remove_file(budget_file::path(b.path())).unwrap();
+        fs::hard_link(budget_file::path(a.path()), budget_file::path(b.path())).unwrap();
+        assert!(matches!(
+            original.list(g),
+            Err(AccessError::LocalStateUnavailable)
+        ));
+    }
+}
+
+#[test]
+fn the_current_native_goal_guard_covers_passive_access_and_lasts_through_fixture_commit() {
+    struct Witness<'a> {
+        profile: &'a Path,
+        consent: Uuid,
+    }
+    impl Drop for Witness<'_> {
+        fn drop(&mut self) {
+            let seen:bool=db(self.profile).query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts x ON a.consent=x.consent WHERE a.consent=?1 AND a.state='in_flight')",
+                [self.consent.to_string()],|r|r.get(0)).unwrap();
+            assert!(
+                seen,
+                "scope released before the original debit and link committed"
+            );
+        }
+    }
+    let dir = tempdir().unwrap();
+    let selected = goal();
+    let foreign = goal();
+    let mut searches = RetainedSearches::new(dir.path());
+    let preview = searches
+        .with_current_goal(
+            selected,
+            |root, g| {
+                assert_eq!(root, dir.path());
+                assert_eq!(g, selected);
+                Ok(())
+            },
+            |current| current.review_start(brief(), true, START),
+        )
+        .unwrap()
+        .unwrap();
+    let privacy = |_: &Path, _: Uuid| Err::<(), _>(AccessError::NoCurrentReview);
+    assert_eq!(
+        searches.with_current_goal(selected, privacy, |_| -> Result<(), AccessError> {
+            panic!("unauthorized passive read ran")
+        }),
+        Err(AccessError::NoCurrentReview)
+    );
+    assert!(matches!(
+        searches.with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| current.reserve_start(preview.consent, START)
+        ),
+        Err(AccessError::NoCurrentReview)
+    ));
+    let retired = searches
+        .with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| current.review_start(brief(), true, START),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        searches
+            .with_current_goal(foreign, |_, _| Ok(()), |current| current.list())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        searches.with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| current.reserve_start(retired.consent, START)
+        ),
+        Err(AccessError::NoCurrentReview)
+    ));
+    let changed = searches
+        .with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| current.review_start(brief(), true, START),
+        )
+        .unwrap()
+        .unwrap();
+    let revised = ReviewedBrief::new(
+        "software engineer",
+        Some("ZH"),
+        Some(SwissLocation::RemoteEligible),
+        true,
+    )
+    .unwrap();
+    let fresh = searches
+        .with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| current.review_start(revised, true, START),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.url, fresh.url);
+    assert!(matches!(
+        searches.with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| current.reserve_start(changed.consent, START)
+        ),
+        Err(AccessError::NoCurrentReview)
+    ));
+    assert_eq!(
+        searches
+            .with_current_goal(
+                selected,
+                |_, _| Ok(()),
+                |current| current.reserve_start(fresh.consent, START),
+            )
+            .unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    assert!(files(dir.path()).is_empty());
+
+    // Exercise the held-goal lifetime and debit together on the isolated
+    // budget fixture. The public operation above cannot reach this writer.
+    searches
+        .with_current_goal(
+            selected,
+            |_, _| {
+                Ok(Witness {
+                    profile: dir.path(),
+                    consent: fresh.consent,
+                })
+            },
+            |current| {
+                assert_eq!(current.goal, fresh.goal);
+                let mut budget = Budget::open(dir.path())?;
+                commit_fixture_start(&mut budget, fresh.clone(), START)
+            },
+        )
+        .unwrap();
+    let prior = files(dir.path());
+    let held = searches.with_current_goal(
+        foreign,
+        |_, _| Ok(()),
+        |current| {
+            current.select_predecessor(CollectionSelection::Next {
+                collection: fresh.collection,
+                original_read: fresh.consent,
+            })
+        },
+    );
+    assert!(matches!(held, Err(AccessError::NoCurrentReview)));
+    assert_eq!(files(dir.path()), prior);
+}
+
+#[test]
+fn a_replaced_reviewed_profile_or_legacy_file_cannot_receive_the_delayed_charge() {
+    let root = tempdir().unwrap();
+    let profile = root.path().join("active");
+    fs::create_dir(&profile).unwrap();
+    let mut searches = RetainedSearches::new(&profile);
+    let review = opt_in(&mut searches, goal(), START);
+    fs::rename(&profile, root.path().join("earlier")).unwrap();
+    fs::create_dir(&profile).unwrap();
+    assert_eq!(
+        searches
+            .reserve_start(review.consent, START, |_| Ok(()))
+            .unwrap_err(),
+        UNAVAILABLE
+    );
+    assert!(files(&profile).is_empty());
+    let (old, _, _) = legacy();
+    let mut searches = RetainedSearches::new(old.path());
+    let review = opt_in(&mut searches, goal(), START + 60_001);
+    let ledger = budget_file::path(old.path());
+    let previous = old.path().join("old.sqlite3");
+    fs::rename(&ledger, &previous).unwrap();
+    fs::copy(&previous, &ledger).unwrap();
+    let before = files(old.path());
+    assert_eq!(
+        searches
+            .reserve_start(review.consent, START + 60_001, |_| Ok(()))
+            .unwrap_err(),
+        UNAVAILABLE
+    );
+    assert_eq!(files(old.path()), before);
+}
+
+#[test]
+fn locked_or_unrecognized_schema_and_pristine_invalid_clock_refuse_without_writes() {
+    let (old, _, _) = legacy();
+    let selected = goal();
+    let mut searches = RetainedSearches::new(old.path());
+    let conn = db(old.path());
+    conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let before = files(old.path());
+    assert!(matches!(
+        searches.list(selected),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert!(matches!(
+        searches.review_start(selected, brief(), true, START + 60_001),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert_eq!(files(old.path()), before);
+    conn.execute_batch("ROLLBACK").unwrap();
+    conn.execute_batch("CREATE TRIGGER unexpected BEFORE INSERT ON attempts BEGIN SELECT RAISE(FAIL,'unexpected'); END").unwrap();
+    let before = files(old.path());
+    assert!(matches!(
+        searches.review_start(selected, brief(), true, START + 60_001),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert_eq!(files(old.path()), before);
+    let fresh = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(fresh.path());
+    assert!(matches!(
+        searches.review_start(selected, brief(), true, -1),
+        Err(AccessError::ClockChanged)
+    ));
+    let review = opt_in(&mut searches, selected, START);
+    assert_eq!(
+        searches
+            .reserve_start(review.consent, -1, |_| Ok(()))
+            .unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    let admission = Connection::open_in_memory().unwrap();
+    admission.execute_batch(budget::SCHEMA).unwrap();
+    assert_eq!(
+        Budget::check_admission(
+            &admission,
+            review.brief_id,
+            &operation_key(&review.brief),
+            AttemptKind::Initial,
+            -1,
+        ),
+        Err(AccessError::ClockChanged)
+    );
+    assert!(files(fresh.path()).is_empty());
+}
+
+#[test]
+fn abrupt_exit_before_retained_migration_commit_reopens_the_original_ledger() {
+    const CHILD: &str = "KAREERO_TEST_RETENTION_MIGRATION_CHILD";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let dir = Path::new(&path);
+        assert!(dir.join("migration-child-fixture").is_file());
+        let mut budget = Budget::open(dir).unwrap();
+        budget.before_reservation_commit = Some(|db| {
+            db.cache_flush().unwrap();
+            std::process::exit(86);
+        });
+        let terms = brief();
+        let key = operation_key(&terms);
+        let collection = RetainedAdmission {
+            collection: goal(),
+            goal: goal(),
+            brief: terms,
+        };
+        budget
+            .reserve_with_collection(
+                goal(),
+                goal(),
+                &key,
+                AttemptKind::Initial,
+                START + 60_001,
+                Some(&collection),
+            )
+            .unwrap();
+        panic!("child passed the pre-commit interruption");
+    }
+    let (dir, old, _) = legacy();
+    fs::write(dir.path().join("migration-child-fixture"), b"synthetic").unwrap();
+    let before = files(dir.path());
+    let module = module_path!().split_once("::").unwrap().1;
+    let case = format!(
+        "{module}::abrupt_exit_before_retained_migration_commit_reopens_the_original_ledger"
+    );
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &case])
+        .env(CHILD, dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(child.status.code(), Some(86), "{:?}", child);
+    // Inspect the hot journal before the deliberate writable opener recovers it.
+    assert!(
+        dir.path()
+            .join("swiss-listing-access/request-budget.sqlite3-journal")
+            .is_file()
+    );
+    let after_crash = files(dir.path());
+    let searches = RetainedSearches::new(dir.path());
+    let _ = searches.list(goal());
+    assert_eq!(files(dir.path()), after_crash);
+    drop(Budget::open(dir.path()).unwrap());
+    assert_eq!(files(dir.path()), before);
+    let recovered = db(dir.path());
+    assert_eq!(scalar(&recovered, "PRAGMA user_version"), 1);
+    assert_eq!(scalar(&recovered, "SELECT count(*) FROM attempts"), 1);
+    let consent: String = recovered
+        .query_row("SELECT consent FROM attempts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(consent, old.to_string());
+}
+
+#[test]
+fn concurrent_legacy_migrators_share_all_existing_attempt_states_and_one_new_debit() {
+    let (dir, _, _) = legacy();
+    let mut original = Budget::open(dir.path()).unwrap();
+    let at = START + 60_001;
+    let closed = goal();
+    let open = goal();
+    original
+        .reserve(closed, goal(), &[2; 32], AttemptKind::Initial, at)
+        .unwrap();
+    original.settle(closed, Settlement::Finished, at).unwrap();
+    original
+        .reserve(open, goal(), &[4; 32], AttemptKind::Initial, at)
+        .unwrap();
+    let mut previewer = RetainedSearches::new(dir.path());
+    let before = files(dir.path());
+    assert!(matches!(
+        previewer.review_start(goal(), brief(), true, at),
+        Err(AccessError::UnsettledAttempt)
+    ));
+    assert_eq!(files(dir.path()), before);
+    original.settle(open, Settlement::Finished, at).unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let dir = dir.path().to_owned();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut searches = RetainedSearches::new(&dir);
+                let preview = opt_in(&mut searches, goal(), at);
+                let mut budget = Budget::open(&dir).unwrap();
+                barrier.wait();
+                commit_fixture_start(&mut budget, preview, at)
+            })
+        })
+        .collect();
+    let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| matches!(r, Err(AccessError::UnsettledAttempt)))
+            .count(),
+        1
+    );
+    let db = db(dir.path());
+    assert_eq!(scalar(&db, "PRAGMA user_version"), 2);
+    assert_eq!(scalar(&db, "SELECT count(*) FROM retained_collections"), 1);
+    assert_eq!(scalar(&db, "SELECT count(*) FROM collection_attempts"), 1);
+    assert_eq!(scalar(&db, "SELECT count(*) FROM attempts"), 4);
+    assert_eq!(
+        scalar(&db, "SELECT count(*) FROM attempts WHERE state='finished'"),
+        2
+    );
+    assert_eq!(
+        scalar(&db, "SELECT count(*) FROM attempts WHERE state='retryable'"),
+        1
+    );
+    assert_eq!(
+        scalar(&db, "SELECT count(*) FROM attempts WHERE state='in_flight'"),
+        1
+    );
+    assert_eq!(scalar(&db, "SELECT hold_until FROM provider"), 110001);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn guarded_legacy_preview_uses_the_original_budget_without_charging_or_migrating() {
+    use std::cell::Cell;
+    struct CurrentGoal<'a>(&'a Cell<bool>);
+    impl Drop for CurrentGoal<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+    let (profile, _, _) = legacy();
+    let before = files(profile.path());
+    let owner = goal();
+    let live = Cell::new(false);
+    let mut searches = RetainedSearches::new(profile.path());
+    let review = searches
+        .with_current_goal(
+            owner,
+            |root, selected| {
+                assert_eq!(root, profile.path());
+                assert_eq!(selected, owner);
+                live.set(true);
+                Ok(CurrentGoal(&live))
+            },
+            |current| {
+                assert!(live.get());
+                assert!(current.list()?.is_empty());
+                assert!(matches!(
+                    current.review_start(brief(), true, START + 1),
+                    Err(AccessError::WaitUntil(_))
+                ));
+                let review = current
+                    .review_start(brief(), true, START + 60_001)?
+                    .unwrap();
+                assert!(live.get());
+                Ok(review)
+            },
+        )
+        .unwrap();
+    assert!(!live.get());
+    assert_eq!(review.goal, owner);
+    assert_eq!(
+        review.root_identity,
+        budget_file::profile_identity(profile.path()).unwrap()
+    );
+    assert_eq!(
+        review.ledger_binding,
+        budget_file::binding(profile.path()).unwrap()
+    );
+    let denied = searches.with_current_goal(
+        owner,
+        |_, _| Err::<(), _>(AccessError::NoCurrentReview),
+        |_| -> Result<(), AccessError> { panic!("a refused caller reached the budget") },
+    );
+    assert_eq!(denied, Err(AccessError::NoCurrentReview));
+    assert_eq!(files(profile.path()), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_legacy_snapshot_requires_the_same_reviewed_file_and_withholds_a_disputed_read() {
+    use std::cell::Cell;
+    let (profile, _, _) = legacy();
+    let before = files(profile.path());
+    let original = budget_file::path(profile.path());
+    let old_name = profile.path().join("held-original");
+    let other_name = profile.path().join("equal-byte-copy");
+    fs::copy(&original, &other_name).unwrap();
+    let origin = budget::ReadOrigin::capture(profile.path()).unwrap();
+    fs::rename(&original, &old_name).unwrap();
+    fs::rename(&other_name, &original).unwrap();
+    let foreign = origin.snapshot(profile.path(), |_, _| -> Result<(), AccessError> {
+        panic!("a copied budget reached the original review")
+    });
+    assert_eq!(foreign, Err(AccessError::LocalStateUnavailable));
+    fs::rename(&original, &other_name).unwrap();
+    fs::rename(&old_name, &original).unwrap();
+    let computed = Cell::new(false);
+    let result = origin.snapshot(profile.path(), |db, version| {
+        assert_eq!(version, 1);
+        let count: i64 = db.query_row("SELECT count(*) FROM attempts", [], |row| row.get(0))?;
+        assert_eq!(count, 1);
+        computed.set(true);
+        fs::rename(&original, &old_name).unwrap();
+        fs::rename(&other_name, &original).unwrap();
+        fs::rename(&original, &other_name).unwrap();
+        fs::rename(&old_name, &original).unwrap();
+        Ok(count)
+    });
+    assert!(computed.get());
+    assert_eq!(result, Err(AccessError::LocalStateUnavailable));
+    assert_eq!(fs::read(&other_name).unwrap(), fs::read(&original).unwrap());
+    fs::remove_file(other_name).unwrap();
+    assert_eq!(files(profile.path()), before);
+}

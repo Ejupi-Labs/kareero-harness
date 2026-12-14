@@ -134,7 +134,7 @@ pub(crate) fn choice(
         source: evidence,
     })
 }
-fn evidence_revision(source: &EvidenceSource) -> Result<String, VacancyError> {
+pub(crate) fn evidence_revision(source: &EvidenceSource) -> Result<String, VacancyError> {
     let bytes = serde_json::to_vec(source).map_err(|_| VacancyError::store())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }

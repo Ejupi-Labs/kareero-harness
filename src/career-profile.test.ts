@@ -2,17 +2,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCareerProfile } from './career-profile';
 import { createProfileAdapter } from './local-profile-facts';
+import { createApplicantReview, type ApplicantReviewPresentation } from './native-applicant-review';
 import type { ConfirmationIntent, ConfirmationResult, Fact, ProfileAdapter } from './local-profile-facts';
 const ids=['123e4567-e89b-42d3-a456-426614174000','123e4567-e89b-42d3-a456-426614174001','123e4567-e89b-42d3-a456-426614174002'];
 const stamp='2026-11-29T13:40:00.123Z';
+const proposedApplicant = { reviewId: ids[2], displayName: 'نور <East>', workspaceCode: 'aabbcc-ddeeff' };
 const flush=async()=>{for(let i=0;i<8;i++) await Promise.resolve();};
 const deferred=<T>()=>{let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};};
 let root: HTMLElement;
 let instance: ReturnType<typeof createCareerProfile>;
 function action(name:string) { const el=Array.from(root.querySelectorAll<HTMLButtonElement>('[data-profile-action]')).find(e=>e.dataset.profileAction===name); if(!el) throw new Error('Missing '+name); return el; }
 function field(name:string,value:string) { const el=root.querySelector<HTMLInputElement | HTMLTextAreaElement>('#profile-'+name)!; el.value=value; el.dispatchEvent(new Event('input',{bubbles:true})); }
+function nameApplicant(value = 'نور <East>') {
+  const input = root.querySelector<HTMLInputElement>('#applicant-display-name')!;
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  return input;
+}
 function submit() { root.querySelector<HTMLFormElement>('#profile-form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); }
-function setup() {
+function setup(reviewApplicant?: Parameters<typeof createCareerProfile>[0]["reviewApplicant"]) {
   let records:Fact[]=[]; let cursor=0;
   const list=vi.fn<ProfileAdapter['list']>(async()=>({ok:true,value:[...records]}));
   const get=vi.fn<ProfileAdapter['get']>(async id=>({ok:true,value:records.find(f=>f.id===id)??null}));
@@ -23,13 +31,128 @@ function setup() {
   });
   const check=vi.fn<ProfileAdapter['check']>().mockResolvedValue({outcome:'no_receipt',baseMatches:true,currentFact:null});
   const announce=vi.fn<(message:string)=>void>();
-  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,makeId:()=>ids[cursor++],deadlineMs:10,onBack:vi.fn(),announce}); instance.mount(root);
+  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,makeId:()=>ids[cursor++],deadlineMs:10,onBack:vi.fn(),announce}); instance.mount(root);
   return {adapter,list,get,confirm,check,announce,records:()=>records};
 }
 beforeEach(()=>{root=document.createElement('main');document.body.append(root);});
 afterEach(()=>{instance?.dispose();document.body.replaceChildren();vi.useRealTimers();});
 
 describe('career profile',()=>{
+  it('reviews a separate applicant only on deliberate action and keeps later navigation focused', async () => {
+    const result = deferred<ApplicantReviewPresentation | null>();
+    const review = vi.fn((_name: string, _signal: AbortSignal) => result.promise);
+    const facts = setup(review); await flush();
+    action('applicant-setup').click();
+    expect(document.activeElement?.textContent).toBe('Set up writing for this workspace');
+    expect(review).not.toHaveBeenCalled();
+    expect(action('review-separate-applicant').getAttribute('aria-describedby')).toBe('new-applicant-cue');
+    nameApplicant();
+    action('review-separate-applicant').click(); action('review-separate-applicant').click();
+    expect(review).toHaveBeenCalledTimes(1);
+    action('leave-applicant-setup').focus(); result.resolve(proposedApplicant); await flush();
+    expect(root.querySelector('#applicant-proposal-name bdi')?.textContent).toBe(proposedApplicant.displayName);
+    expect(root.querySelector('#applicant-proposal-workspace bdi')?.textContent).toBe(proposedApplicant.workspaceCode);
+    expect(document.activeElement?.textContent).toBe('Back to Career profile');
+    expect(root.textContent).not.toContain('Confirm this applicant');
+    action('leave-applicant-setup').click();
+    expect(review.mock.calls[0][1].aborted).toBe(true);
+    expect(document.activeElement?.textContent).toBe('Set up writing for this workspace');
+    expect(facts.confirm).not.toHaveBeenCalled();
+  });
+  it('presents the native name and creation cue on the mounted route and withdraws without preparing', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce({ status: 'generation', generation: ids[0] })
+      .mockResolvedValueOnce({ status: 'named_proposal', presentation: proposedApplicant })
+      .mockResolvedValue({ status: 'withdrawn' });
+    const facts = setup(createApplicantReview(invoke, () => ids[1]));
+    await flush(); action('applicant-setup').click();
+    const invalid = nameApplicant('\u200b');
+    action('review-separate-applicant').click();
+    expect(document.activeElement?.id).toBe(invalid.id);
+    expect(root.querySelector('#applicant-name-error')?.textContent).toBe('Enter a name you recognize.');
+    expect(invoke).not.toHaveBeenCalled();
+    const input = nameApplicant('  نور <East>  ');
+    expect(input.labels?.[0].textContent).toBe('Display name');
+    expect(input.dir).toBe('auto');
+    action('review-separate-applicant').focus(); action('review-separate-applicant').click(); await flush();
+    expect(document.activeElement?.textContent).toBe('Proposed applicant');
+    expect(document.activeElement?.getAttribute('aria-describedby')).toBe('applicant-proposal-name applicant-proposal-workspace');
+    expect(root.querySelector('#applicant-proposal-name bdi[dir="auto"]')?.textContent).toBe(proposedApplicant.displayName);
+    expect(root.querySelector('#applicant-proposal-name east')).toBeNull();
+    expect(root.querySelector('#applicant-proposal-workspace bdi[dir="ltr"]')?.textContent).toBe(proposedApplicant.workspaceCode);
+    expect(root.querySelectorAll('button')).toHaveLength(1);
+    action('leave-applicant-setup').click(); await flush();
+    expect(document.activeElement).toBe(action('applicant-setup'));
+    const request = { predecessor: ids[0], requestId: ids[1] };
+    expect(invoke.mock.calls).toEqual([
+      ['review_local_applicant', { input: { action: 'read_generation' } }],
+      ['review_local_applicant', { input: { action: 'review_named_new', request, displayName: '  نور <East>  ' } }],
+      ['review_local_applicant', { input: { action: 'withdraw', request } }],
+    ]);
+    expect(facts.confirm).not.toHaveBeenCalled();
+  });
+  it('withdraws a pending applicant review before a late native response can change the next view', async () => {
+    const result = deferred<ApplicantReviewPresentation | null>();
+    const review = vi.fn((_name: string, _signal: AbortSignal) => result.promise);
+    setup(review); await flush(); action('applicant-setup').click(); nameApplicant(); action('review-separate-applicant').click();
+    action('leave-applicant-setup').click(); action('add').click();
+    result.resolve(proposedApplicant); await flush();
+    expect(review.mock.calls[0][1].aborted).toBe(true);
+    expect(document.activeElement?.id).toBe('profile-contribution');
+    expect(root.textContent).not.toContain('This workspace’s applicant could not be verified.');
+  });
+  it('announces a held applicant review in place after the person returns to the name and selects backwards', async () => {
+    const reply = deferred<ApplicantReviewPresentation | null>();
+    const review = vi.fn((_name: string, _signal: AbortSignal) => reply.promise);
+    const facts = setup(review);
+    await flush(); action('applicant-setup').click(); nameApplicant('Amélie Sàndor');
+    action('review-separate-applicant').focus(); action('review-separate-applicant').click();
+    const input = root.querySelector<HTMLInputElement>('#applicant-display-name')!;
+    const status = root.querySelector<HTMLElement>('[role="status"]')!;
+    expect(input.readOnly).toBe(true);
+    input.focus(); input.setSelectionRange(0, 7, 'backward');
+    reply.resolve(null); await flush();
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([0, 7, 'backward']);
+    expect(input.readOnly).toBe(false);
+    expect(status.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(action('review-separate-applicant').hasAttribute('aria-disabled')).toBe(false);
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(facts.confirm).not.toHaveBeenCalled();
+  });
+  it.each(['review', 'outside'] as const)('settles a held applicant review with %s focus intact', async (owner) => {
+    const reply = deferred<ApplicantReviewPresentation | null>();
+    const review = vi.fn((_name: string, _signal: AbortSignal) => reply.promise);
+    setup(review);
+    await flush(); action('applicant-setup').click(); nameApplicant();
+    action('review-separate-applicant').focus(); action('review-separate-applicant').click();
+    const outside = document.createElement('button');
+    outside.dataset.focus = 'applicant-display-name';
+    document.body.append(outside);
+    if (owner === 'outside') outside.focus();
+    reply.resolve(null); await flush();
+    const status = root.querySelector<HTMLElement>('[role="status"]')!;
+    expect(status.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(document.activeElement).toBe(owner === 'review' ? status : outside);
+  });
+  it('retains a new selection on the submitting name field when the review times out', async () => {
+    vi.useFakeTimers();
+    const reply = deferred<ApplicantReviewPresentation | null>();
+    const review = vi.fn((_name: string, _signal: AbortSignal) => reply.promise);
+    setup(review);
+    await flush(); action('applicant-setup').click(); nameApplicant().focus();
+    root.querySelector<HTMLFormElement>('#applicant-review-form')!.requestSubmit();
+    const input = root.querySelector<HTMLInputElement>('#applicant-display-name')!;
+    expect(document.activeElement).toBe(input);
+    input.setSelectionRange(1, 4, 'backward');
+    await vi.advanceTimersByTimeAsync(11);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 4, 'backward']);
+    expect(root.querySelector('[role="status"]')?.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(review.mock.calls[0][1].aborted).toBe(true);
+    reply.resolve(proposedApplicant); await flush();
+    expect(root.querySelector('#applicant-proposal-name')).toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
   it('reviews normalized project text and preserves both source and independently added employment',async()=>{
     const m=setup();await flush();action('add').click(); expect(document.activeElement?.id).toBe('profile-contribution');
     field('contribution','  Built a map\nfor a team  '); submit(); expect(document.activeElement?.id).toBe('profile-source'); expect(m.confirm).not.toHaveBeenCalled();
@@ -180,4 +303,40 @@ describe('career profile',()=>{
     const m=setup();await flush();m.confirm.mockResolvedValueOnce({outcome:'failure',code:'save_outcome_unknown',settled:false});action('add').click();field('contribution','Built a map');field('source','Course');submit();action('confirm').click();await flush();action('check').click();await flush();expect(root.querySelector('[data-profile-action="retry-save"]')).toBeNull();expect(m.confirm).toHaveBeenCalledTimes(1);
     action('back-list').click();await flush();expect(root.textContent).toContain('Resume and check draft');
   });
+});
+
+
+it.each(['pending', 'returned'] as const)('settles an earlier fact once without displacing the %s applicant Review or later focus', async order => {
+  const factReply = deferred<ConfirmationResult>();
+  const applicantReply = deferred<ApplicantReviewPresentation | null>();
+  const review = vi.fn((_name: string, _signal: AbortSignal) => applicantReply.promise);
+  const mounted = setup(review); await flush();
+  mounted.confirm.mockReturnValueOnce(factReply.promise);
+  action('add').click(); field('contribution','Retained earlier fact'); field('source','Synthetic record'); submit();
+  action('confirm').focus(); action('confirm').click(); action('back-list').click(); await flush();
+  action('applicant-setup').click(); nameApplicant(); action('review-separate-applicant').click();
+  if (order === 'returned') { applicantReply.resolve(proposedApplicant); await flush(); }
+  const heading = root.querySelector('#applicant-setup-heading');
+  const laterFocus = action('leave-applicant-setup'); laterFocus.focus();
+  const currentFact: Fact = {id:ids[0],revision:ids[0],kind:'project',contribution:'Retained earlier fact',source:'Synthetic record',confirmedAt:stamp};
+  mounted.list.mockResolvedValueOnce({ok:true,value:[currentFact]});
+  factReply.resolve({outcome:'committed',currentFact,receipt:{requestId:ids[0],factId:ids[0],baseRevision:null,resultRevision:ids[0],confirmedAt:stamp}}); await flush();
+  expect(root.querySelector('#applicant-setup-heading')).toBe(heading);
+  expect(document.activeElement).toBe(laterFocus); expect(review.mock.calls[0][1].aborted).toBe(false);
+  expect(root.textContent).not.toContain('Retained earlier fact');
+  if (order === 'pending') { applicantReply.resolve(proposedApplicant); await flush(); }
+  expect(document.activeElement).toBe(action('leave-applicant-setup')); expect(review.mock.calls[0][1].aborted).toBe(false);
+  action('leave-applicant-setup').click(); expect(review.mock.calls[0][1].aborted).toBe(true);
+  expect(document.activeElement).toBe(action('applicant-setup')); expect(root.textContent?.match(/Retained earlier fact/g)).toHaveLength(1);
+  expect(review).toHaveBeenCalledTimes(1); expect(mounted.confirm).toHaveBeenCalledTimes(1);
+});
+
+it('withdraws the exact pending applicant Review when the profile leaves its owning route', async () => {
+  const waiting = deferred<ApplicantReviewPresentation | null>(); const review = vi.fn((_name: string, _signal: AbortSignal) => waiting.promise);
+  const mounted = setup(review); await flush(); action('applicant-setup').click(); nameApplicant(); action('review-separate-applicant').click();
+  const signal = review.mock.calls[0][1]; instance.unmount(); expect(signal.aborted).toBe(true);
+  instance.mount(root); await flush(); const heading = document.activeElement;
+  waiting.resolve(proposedApplicant); await flush();expect(document.activeElement).toBe(heading);
+  expect(root.querySelector('#applicant-setup-heading')).toBeNull(); expect(review).toHaveBeenCalledTimes(1);
+  expect(mounted.confirm).not.toHaveBeenCalled();
 });

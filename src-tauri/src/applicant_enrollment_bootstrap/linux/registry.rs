@@ -1,0 +1,437 @@
+//! Registry rows are admitted only through the original prepared pair.
+use super::{
+    ApplicantContext, ControlOrigin, ObjectWitness, ReviewedPreparation, Unconfirmed,
+    anchor::ExpectedDirectoryCreation, descriptor_path, open_child,
+};
+use crate::applicant_enrollment_commands::EnrollmentReceipt;
+use private_sqlite::{
+    PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PrivateStore,
+    PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    cell::RefCell,
+    ffi::CString,
+    fs::File,
+    os::fd::{AsFd, AsRawFd},
+    path::Path,
+};
+use uuid::Uuid;
+
+mod binding;
+mod intent;
+mod schema;
+mod selection;
+pub(super) use selection::OwnedOperation;
+
+/// The physical preparation owner provides these already admitted objects.
+/// `main` is an O_PATH handle. The journal is opened in the mode required by
+/// the prepared-pair adapter before that adapter accepts the operation.
+pub(super) struct OriginalRegistryPair<'a> {
+    pub(super) control: &'a ControlOrigin,
+    pub(super) parent_path: &'a Path,
+    pub(super) parent: &'a File,
+    pub(super) workspace_name: &'a str,
+    pub(super) workspace: &'a File,
+    pub(super) main: &'a File,
+    pub(super) journal: &'a File,
+}
+
+/// Only a freshly committed reservation from this running operation may create
+/// a directory. The ability is single-use and has no recovery constructor.
+pub(super) struct NewWritingNamespace {
+    scope: [u8; 32],
+    owner: [u8; 16],
+    reviewed: ReviewedPreparation,
+    child: Uuid,
+}
+
+impl NewWritingNamespace {
+    pub(super) fn child_id(&self) -> Uuid {
+        self.child
+    }
+}
+
+/// A durable child of this reservation, with its original creation watch
+/// still live. Merely reopening the same directory cannot recreate this proof.
+pub(super) struct CreatedWritingNamespace {
+    reservation: NewWritingNamespace,
+    directory: File,
+    original: ObjectWitness,
+    creation: RefCell<ExpectedDirectoryCreation>,
+}
+
+impl CreatedWritingNamespace {
+    pub(super) fn directory(&self) -> &File {
+        &self.directory
+    }
+}
+
+impl OriginalRegistryPair<'_> {
+    fn identity(&self) -> Result<[u8; 32], Unconfirmed> {
+        let native_objects = (
+            "kareero-applicant-registry-original-v1",
+            self.control,
+            self.workspace_name,
+            ObjectWitness::original(self.parent, true)?,
+            ObjectWitness::original(self.workspace, true)?,
+            ObjectWitness::original(self.main, false)?,
+            ObjectWitness::original(self.journal, false)?,
+        );
+        let bytes = serde_json::to_vec(&native_objects).map_err(|_| Unconfirmed)?;
+        Ok(Sha256::digest(bytes).into())
+    }
+
+    fn prepared(&self) -> PreparedPair<'_> {
+        PreparedPair {
+            main: PrivateStore {
+                root_path: self.parent_path,
+                root: self.parent.as_fd(),
+                directory_name: self.workspace_name,
+                directory: self.workspace.as_fd(),
+                leaf_name: "applicant-registry.sqlite3",
+                leaf: self.main.as_fd(),
+            },
+            journal: self.journal.as_fd(),
+        }
+    }
+
+    /// Use only after the native owner has rejoined a prepared, never
+    /// initialized original and holds its consent and namespace through close.
+    /// A possibly committed initialization must use a separate passive read.
+    pub(super) fn initialize(&self, custody: &impl PreparedPairCustody) -> PreparedPairResult<()> {
+        let Ok(scope) = self.identity() else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        if [self.main, self.journal]
+            .iter()
+            .any(|file| file.metadata().map_or(true, |entry| entry.len() != 0))
+        {
+            return PreparedPairResult::CheckOriginal;
+        }
+        write_prepared_pair(self.prepared(), custody, |rows| {
+            schema::initialize(rows, &scope)
+        })
+    }
+
+    /// Reserve one new native child. An unproved or replayed result supplies no creation ability.
+    pub(super) fn reserve_writing_namespace(
+        &self,
+        custody: &impl PreparedPairCustody,
+        owner: &[u8; 16],
+        reviewed: &ReviewedPreparation,
+    ) -> PreparedPairResult<NewWritingNamespace> {
+        let Ok(scope) = self.identity() else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        write_prepared_pair(self.prepared(), custody, |rows| {
+            schema::require_original_schema(rows, &scope)?;
+            let child = intent::reserve(rows, owner, reviewed)?;
+            Ok(NewWritingNamespace {
+                scope,
+                owner: *owner,
+                reviewed: reviewed.clone(),
+                child,
+            })
+        })
+    }
+
+    /// Join the durable original reservation and current selection on the exact
+    /// inactive pair before creating or syncing anything in the writing namespace.
+    pub(super) fn create_writing_namespace(
+        &self,
+        custody: &impl PreparedPairCustody,
+        read_journal: &File,
+        reservation: NewWritingNamespace,
+    ) -> PreparedPairResult<CreatedWritingNamespace> {
+        let Ok(scope) = self.identity() else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let read_objects = OriginalRegistryPair {
+            journal: read_journal,
+            ..*self
+        };
+        if reservation.scope != scope || read_objects.identity().ok() != Some(scope) {
+            return PreparedPairResult::CheckOriginal;
+        }
+        let original_intent = read_prepared_pair(read_objects.prepared(), custody, |rows| {
+            schema::require_original_schema(rows, &scope)?;
+            binding::require_current_selection(rows, &reservation.reviewed.expected)?;
+            intent::require_uncreated_original(
+                rows,
+                &reservation.owner,
+                &reservation.reviewed,
+                reservation.child,
+            )
+        });
+        if original_intent.is_err() {
+            return PreparedPairResult::CheckOriginal;
+        }
+        let Ok(name) = writing_child_name(reservation.child) else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let Ok(creation) = ExpectedDirectoryCreation::observe(self.workspace, &name) else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        if !custody.originals_current(PreparedPairUse::OriginalObjects)
+            || unsafe { libc::mkdirat(self.workspace.as_raw_fd(), name.as_ptr(), 0o700) } != 0
+        {
+            return PreparedPairResult::CheckOriginal;
+        }
+        let Ok(child) = open_child(self.workspace, &name, libc::O_DIRECTORY | libc::O_RDONLY)
+        else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let Ok(writing) =
+            WritingRootCustody::join(custody, self.workspace, reservation.child, &child, true)
+        else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let creation = RefCell::new(creation);
+        let admitted = CreatedWritingRoot {
+            writing,
+            creation: &creation,
+        };
+        if !admitted.originals_current(PreparedPairUse::OriginalObjects)
+            || child.sync_all().is_err()
+            || !admitted.originals_current(PreparedPairUse::OriginalObjects)
+            || self.workspace.sync_all().is_err()
+        {
+            return PreparedPairResult::CheckOriginal;
+        }
+        let original = admitted.writing.original.clone();
+        let Ok(witness) = serde_json::to_vec(&original) else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let recorded = write_prepared_pair(self.prepared(), &admitted, |rows| {
+            schema::require_original_schema(rows, &scope)?;
+            binding::record_original_child(
+                rows,
+                &reservation.owner,
+                &reservation.reviewed,
+                reservation.child,
+                &witness,
+            )
+        });
+        let releasable = admitted.originals_current(PreparedPairUse::AfterClose);
+        drop(admitted);
+        match recorded {
+            PreparedPairResult::CommittedCandidate(()) if releasable => {
+                PreparedPairResult::CommittedCandidate(CreatedWritingNamespace {
+                    reservation,
+                    directory: child,
+                    original,
+                    creation,
+                })
+            }
+            // The namespace effect may already be durable even if SQL rolled back.
+            _ => PreparedPairResult::CheckOriginal,
+        }
+    }
+
+    /// The caller retains the original reviewed person, consent and operation
+    /// across all adapter callbacks. Release only the adapter's committed candidate.
+    pub(super) fn commit_enrollment(
+        &self,
+        custody: &impl PreparedPairCustody,
+        created: &CreatedWritingNamespace,
+        display_name: &str,
+        local_cue: &str,
+    ) -> PreparedPairResult<EnrollmentReceipt> {
+        let Ok(scope) = self.identity() else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let reservation = &created.reservation;
+        if reservation.scope != scope {
+            return PreparedPairResult::CheckOriginal;
+        }
+        let Ok(writing) = WritingRootCustody::join(
+            custody,
+            self.workspace,
+            reservation.child,
+            created.directory(),
+            true,
+        ) else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        if writing.original != created.original {
+            return PreparedPairResult::CheckOriginal;
+        }
+        let admitted = CreatedWritingRoot {
+            writing,
+            creation: &created.creation,
+        };
+        if !admitted.originals_current(PreparedPairUse::OriginalObjects) {
+            return PreparedPairResult::CheckOriginal;
+        }
+        let Ok(witness) = serde_json::to_vec(&created.original) else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let result = write_prepared_pair(self.prepared(), &admitted, |rows| {
+            schema::require_original_schema(rows, &scope)?;
+            binding::commit_original(
+                rows,
+                &reservation.owner,
+                &reservation.reviewed,
+                reservation.child,
+                &witness,
+                display_name,
+                local_cue,
+            )
+        });
+        if !admitted.originals_current(PreparedPairUse::AfterClose) {
+            return PreparedPairResult::CheckOriginal;
+        }
+        result
+    }
+
+    pub(super) fn select_applicant(
+        &self,
+        custody: &impl PreparedPairCustody,
+        operation: &OwnedOperation<'_>,
+        current: &ApplicantContext,
+        reserved_child: Uuid,
+        child: &File,
+    ) -> PreparedPairResult<EnrollmentReceipt> {
+        let Ok(scope) = self.identity() else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let Ok(writing) =
+            WritingRootCustody::join(custody, self.workspace, reserved_child, child, false)
+        else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        let Ok(witness) = serde_json::to_vec(&writing.original) else {
+            return PreparedPairResult::CheckOriginal;
+        };
+        write_prepared_pair(self.prepared(), &writing, |rows| {
+            schema::require_original_schema(rows, &scope)?;
+            selection::commit(rows, operation, current, &witness)
+        })
+    }
+
+    pub(super) fn read_owned_receipt(
+        &self,
+        custody: &impl PreparedPairCustody,
+        original: &OwnedOperation<'_>,
+        reserved_child: Uuid,
+        child: &File,
+    ) -> Result<EnrollmentReceipt, PrivateStoreUnavailable> {
+        let scope = self.identity().map_err(|_| PrivateStoreUnavailable)?;
+        let writing =
+            WritingRootCustody::join(custody, self.workspace, reserved_child, child, false)
+                .map_err(|_| PrivateStoreUnavailable)?;
+        let witness = serde_json::to_vec(&writing.original).map_err(|_| PrivateStoreUnavailable)?;
+        read_prepared_pair(self.prepared(), &writing, |rows| {
+            schema::require_original_schema(rows, &scope)?;
+            selection::read_receipt(rows, original, &witness)
+        })
+    }
+
+    /// Returns only whether all four enrollment record sets are empty. Neither
+    /// state confers applicant authority or identifies a returning person.
+    pub(super) fn read_initialized_empty(
+        &self,
+        custody: &impl PreparedPairCustody,
+    ) -> Result<bool, PrivateStoreUnavailable> {
+        let scope = self.identity().map_err(|_| PrivateStoreUnavailable)?;
+        read_prepared_pair(self.prepared(), custody, |rows| {
+            schema::require_original_schema(rows, &scope)?;
+            schema::has_no_enrollment_records(rows)
+        })
+    }
+}
+
+/// Rejoin the reserved child by its actual name and held object, including near
+/// the journal's irreversible cut. A different empty directory cannot qualify.
+struct WritingRootCustody<'a, C> {
+    caller: &'a C,
+    workspace: &'a File,
+    child: &'a File,
+    name: CString,
+    original: ObjectWitness,
+    require_empty: bool,
+}
+
+impl<'a, C: PreparedPairCustody> WritingRootCustody<'a, C> {
+    fn join(
+        caller: &'a C,
+        workspace: &'a File,
+        reserved_child: Uuid,
+        child: &'a File,
+        require_empty: bool,
+    ) -> Result<Self, Unconfirmed> {
+        let name = writing_child_name(reserved_child)?;
+        let guard = Self {
+            caller,
+            workspace,
+            child,
+            name,
+            original: ObjectWitness::original(child, true)?,
+            require_empty,
+        };
+        guard.check_child()?;
+        Ok(guard)
+    }
+
+    fn check_child(&self) -> Result<(), Unconfirmed> {
+        let named = open_child(
+            self.workspace,
+            &self.name,
+            libc::O_DIRECTORY | libc::O_RDONLY,
+        )?;
+        if ObjectWitness::original(&named, true)? != self.original
+            || ObjectWitness::original(self.child, true)? != self.original
+            || (self.require_empty
+                && std::fs::read_dir(descriptor_path(self.child))?
+                    .next()
+                    .is_some())
+        {
+            return Err(Unconfirmed);
+        }
+        Ok(())
+    }
+}
+
+impl<C: PreparedPairCustody> PreparedPairCustody for WritingRootCustody<'_, C> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        self.caller.originals_current(at) && self.check_child().is_ok()
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        self.check_child().is_ok()
+            && self.caller.admit_content_writes()
+            && self.check_child().is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+fn writing_child_name(child: Uuid) -> Result<CString, Unconfirmed> {
+    if child.is_nil() {
+        return Err(Unconfirmed);
+    }
+    CString::new(format!("applicant-writing-{}", child.simple())).map_err(|_| Unconfirmed)
+}
+
+struct CreatedWritingRoot<'a, C> {
+    writing: WritingRootCustody<'a, C>,
+    creation: &'a RefCell<ExpectedDirectoryCreation>,
+}
+
+impl<C: PreparedPairCustody> PreparedPairCustody for CreatedWritingRoot<'_, C> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        self.writing.originals_current(at)
+            && self
+                .creation
+                .try_borrow_mut()
+                .is_ok_and(|mut creation| creation.confirm().is_ok())
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        self.originals_current(PreparedPairUse::OriginalObjects)
+            && self.writing.admit_content_writes()
+            && self.originals_current(PreparedPairUse::OriginalObjects)
+    }
+}

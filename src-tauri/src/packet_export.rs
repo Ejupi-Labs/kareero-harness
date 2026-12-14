@@ -11,6 +11,9 @@ use std::{
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+#[cfg(test)]
+pub(crate) mod graphical_cv;
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportedFiles {

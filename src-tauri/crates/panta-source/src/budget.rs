@@ -1,16 +1,17 @@
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
-use crate::{AccessError, AttemptKind, RetryDelay};
+use crate::retained_search::{RETAINED_SCHEMA, RetainedAdmission};
+use crate::{AccessError, AttemptKind, RetryDelay, budget_file};
 
 const APPLICATION_ID: i64 = 0x4b504e54;
 const MINUTE_MS: i64 = 60_000;
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
     CREATE TABLE provider (
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
         hold_until INTEGER NOT NULL CHECK(hold_until >= 0),
@@ -44,13 +45,305 @@ pub(crate) enum Settlement {
     },
 }
 
-pub(crate) struct Budget(Connection);
+pub(crate) struct Budget {
+    db: Connection,
+    profile: PathBuf,
+    binding: [u8; 32],
+    #[cfg(test)]
+    pub(crate) before_reservation_commit: Option<fn(&Connection)>,
+}
+
+fn schema_version(
+    db: &Connection,
+    binding: &[u8; 32],
+    custody: &budget_file::OperationCustody,
+) -> Result<i64, AccessError> {
+    let bad = AccessError::LocalStateUnavailable;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let application: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    if application != APPLICATION_ID || !matches!(version, 1 | 2) {
+        return Err(bad);
+    }
+    // Compare the stored table definitions, indexes and triggers before running any writes.
+    // In particular a database with just a copied pragma or a substituted trigger is held.
+    fn definitions(db: &Connection) -> Result<Vec<(String, String)>, AccessError> {
+        let damaged: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE length(CAST(name AS BLOB)) > 128 OR length(CAST(sql AS BLOB)) > 8192) OR EXISTS(SELECT 1 FROM sqlite_schema LIMIT 1 OFFSET 40)", [], |r| r.get(0))?;
+        if damaged {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        let mut statement =
+            db.prepare("SELECT name,coalesce(sql,'') FROM sqlite_schema ORDER BY name")?;
+        Ok(statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+    type Definition = Vec<(String, String)>;
+    static KNOWN: std::sync::OnceLock<Result<[Definition; 2], AccessError>> =
+        std::sync::OnceLock::new();
+    let known = KNOWN
+        .get_or_init(|| {
+            let reference = Connection::open_in_memory()?;
+            reference.execute_batch(SCHEMA)?;
+            let legacy = definitions(&reference)?;
+            reference.execute_batch(RETAINED_SCHEMA)?;
+            Ok([legacy, definitions(&reference)?])
+        })
+        .as_ref()
+        .map_err(|e| *e)?;
+    if definitions(db)? != known[(version - 1) as usize] {
+        return Err(bad);
+    }
+    if version == 2 {
+        custody.require_private()?;
+        let linked: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM retention_store WHERE singleton=1 AND binding=?1)",
+            [&binding[..]],
+            |r| r.get(0),
+        )?;
+        if !linked {
+            return Err(bad);
+        }
+    }
+    let valid_clock: bool = db.query_row("SELECT count(*)=1 AND min(last_clock)>=0 AND min(hold_until)>=0 FROM provider WHERE singleton=1", [], |r| r.get(0))?;
+    if !valid_clock {
+        return Err(bad);
+    }
+    Ok(version)
+}
+
+fn validate_legacy(db: &Connection) -> Result<(), AccessError> {
+    let bad = AccessError::LocalStateUnavailable;
+    let integrity: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    if integrity != "ok" {
+        return Err(bad);
+    }
+    let inconsistent: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM attempts WHERE length(CAST(consent AS BLOB)) != 36 OR length(CAST(brief AS BLOB)) != 36 OR length(operation)!=32 OR started<0 OR started>(SELECT last_clock FROM provider) OR (state='retryable' AND retry_at<started) OR (state!='retryable' AND retry_at!=0)) OR EXISTS(SELECT 1 FROM attempts GROUP BY brief HAVING count(*)>4 OR count(DISTINCT operation)>2) OR EXISTS(SELECT 1 FROM attempts GROUP BY brief,operation HAVING count(*)>2)", [], |r| r.get(0))?;
+    if inconsistent {
+        return Err(bad);
+    }
+    let mut statement = db.prepare("SELECT consent,brief FROM attempts")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        for col in [0, 1] {
+            let text: String = row.get(col)?;
+            if Uuid::parse_str(&text)
+                .ok()
+                .is_none_or(|id| id.to_string() != text)
+            {
+                return Err(bad);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Capture the original objects once for both the passive query and the consent
+/// that the caller may retain after it. An absent ledger carries no write authority.
+pub(crate) struct ReadOrigin {
+    pub(crate) profile: [u8; 16],
+    pub(crate) ledger: Option<[u8; 32]>,
+}
+
+impl ReadOrigin {
+    pub(crate) fn capture(profile: &Path) -> Result<Self, AccessError> {
+        #[cfg(not(windows))]
+        budget_file::require_retention_custody()?;
+        let origin = Self {
+            profile: budget_file::profile_identity(profile)?,
+            ledger: budget_file::binding(profile)?,
+        };
+        origin.verify(profile)?;
+        Ok(origin)
+    }
+
+    fn verify(&self, profile: &Path) -> Result<(), AccessError> {
+        if budget_file::profile_identity(profile)? != self.profile
+            || budget_file::binding(profile)? != self.ledger
+        {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn snapshot<T>(
+        &self,
+        profile: &Path,
+        read: impl FnOnce(&Connection, i64) -> Result<T, AccessError>,
+    ) -> Result<Option<T>, AccessError> {
+        self.verify(profile)?;
+        let Some(binding) = self.ledger else {
+            return Ok(None);
+        };
+        let held = budget_file::linux::HeldBudget::pin(profile)?;
+        Self::read_held(
+            &held,
+            profile,
+            &binding,
+            || self.verify(profile).is_ok(),
+            read,
+        )
+        .map(Some)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_held<T>(
+        held: &budget_file::linux::HeldBudget,
+        profile: &Path,
+        binding: &[u8; 32],
+        current: impl FnMut() -> bool,
+        read: impl FnOnce(&Connection, i64) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        held.read_original(binding, current, |db| {
+            let custody = budget_file::OperationCustody::begin(db, profile, true, false)?;
+            let version = schema_version(db, binding, &custody)?;
+            if version == 1 {
+                validate_legacy(db)?;
+            }
+            read(db, version)
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn snapshot<T>(
+        &self,
+        profile: &Path,
+        read: impl FnOnce(&Connection, i64) -> Result<T, AccessError>,
+    ) -> Result<Option<T>, AccessError> {
+        let _preflight = budget_file::windows::Custody::inspect(profile)?;
+        self.verify(profile)?;
+        let Some(binding) = self.ledger else {
+            return Ok(None);
+        };
+        let mut db = Connection::open_with_flags(
+            budget_file::path(profile),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        let custody = budget_file::OperationCustody::begin(&db, profile, true, false)?;
+        db.busy_timeout(Duration::ZERO)?;
+        db.pragma_update(None, "trusted_schema", false)?;
+        let tx = db.transaction()?;
+        let version = schema_version(&tx, &binding, &custody)?;
+        if version == 1 {
+            validate_legacy(&tx)?;
+        }
+        let value = read(&tx, version)?;
+        self.verify(profile)?;
+        custody.verify(&tx, false)?;
+        tx.commit()?;
+        Ok(Some(value))
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub(crate) fn snapshot<T>(
+        &self,
+        _profile: &Path,
+        _read: impl FnOnce(&Connection, i64) -> Result<T, AccessError>,
+    ) -> Result<Option<T>, AccessError> {
+        Err(AccessError::LocalStateUnavailable)
+    }
+}
+
+/// Retain the original store handles and observe relevant namespace transitions between reads.
+pub(crate) struct PinnedShelf {
+    #[cfg(target_os = "linux")]
+    origin: ReadOrigin,
+    #[cfg(target_os = "linux")]
+    watch: budget_file::linux::ShelfWatch,
+}
+impl PinnedShelf {
+    pub(crate) fn capture(profile: &Path) -> Result<Self, AccessError> {
+        #[cfg(target_os = "linux")]
+        {
+            let watch = budget_file::linux::ShelfWatch::new(profile)?;
+            let origin = ReadOrigin::capture(profile)?;
+            if watch.held().is_some() != origin.ledger.is_some() || !watch.unchanged() {
+                return Err(AccessError::LocalStateUnavailable);
+            }
+            Ok(Self { origin, watch })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = profile;
+            Err(AccessError::LocalStateUnavailable)
+        }
+    }
+
+    pub(crate) fn verify(&self, profile: &Path) -> Result<(), AccessError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.origin.verify(profile)?;
+            if self.watch.unchanged() {
+                return Ok(());
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = profile;
+        Err(AccessError::LocalStateUnavailable)
+    }
+
+    pub(crate) fn snapshot<T>(
+        &self,
+        profile: &Path,
+        read: impl FnOnce(Option<(&Connection, i64)>) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.verify(profile)?;
+            let result = match (self.watch.held(), self.origin.ledger.as_ref()) {
+                (Some(held), Some(binding)) => ReadOrigin::read_held(
+                    held,
+                    profile,
+                    binding,
+                    || self.verify(profile).is_ok(),
+                    |db, version| read(Some((db, version))),
+                )?,
+                (None, None) => read(None)?,
+                _ => return Err(AccessError::LocalStateUnavailable),
+            };
+            self.verify(profile)?;
+            Ok(result)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (profile, read);
+            Err(AccessError::LocalStateUnavailable)
+        }
+    }
+}
+
+pub(crate) fn snapshot<T>(
+    profile: &Path,
+    read: impl FnOnce(&Connection, i64) -> Result<T, AccessError>,
+) -> Result<Option<T>, AccessError> {
+    ReadOrigin::capture(profile)?.snapshot(profile, read)
+}
 
 impl Budget {
     /// Use a directory as the first-use marker. An existing directory with a missing,
     /// unreadable or unrecognized database cannot establish that a previous hold expired.
     pub(crate) fn open(profile: &Path) -> Result<Self, AccessError> {
+        Self::open_for(profile, false)
+    }
+
+    pub(crate) fn open_for(profile: &Path, retained: bool) -> Result<Self, AccessError> {
+        #[cfg(windows)]
+        let preflight = if retained {
+            Some(budget_file::windows::Custody::inspect(profile)?)
+        } else {
+            None
+        };
+        // Check the app-owned profile and any existing store before touching it.
+        let prior_binding = budget_file::binding(profile)?;
         let directory = profile.join("swiss-listing-access");
+        #[cfg(windows)]
+        let private_creation = if let Some(guard) = &preflight {
+            guard.initialize(profile)?
+        } else {
+            false
+        };
+        #[cfg(unix)]
+        let private_creation = false;
         let builder = DirBuilder::new();
         #[cfg(unix)]
         let builder = {
@@ -61,7 +354,7 @@ impl Budget {
         };
         let fresh = match builder.create(&directory) {
             Ok(()) => true,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => private_creation,
             Err(_) => return Err(AccessError::LocalStateUnavailable),
         };
         let metadata =
@@ -70,7 +363,7 @@ impl Budget {
             return Err(AccessError::LocalStateUnavailable);
         }
         let path = directory.join("request-budget.sqlite3");
-        if fresh {
+        if fresh && !private_creation {
             let mut file = OpenOptions::new();
             file.write(true).create_new(true);
             #[cfg(unix)]
@@ -86,11 +379,18 @@ impl Budget {
         if !metadata.file_type().is_file() {
             return Err(AccessError::LocalStateUnavailable);
         }
+        let binding = budget_file::binding(profile)?.ok_or(AccessError::LocalStateUnavailable)?;
+        if prior_binding.is_some_and(|prior| prior != binding) {
+            return Err(AccessError::LocalStateUnavailable);
+        }
         let mut db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        let custody = budget_file::OperationCustody::begin(&db, profile, retained, fresh)?;
         db.busy_timeout(Duration::from_millis(300))?;
+        db.pragma_update(None, "trusted_schema", false)?;
+        db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "synchronous", "EXTRA")?;
         let journal: String = db.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
         let sync: i64 = db.query_row("PRAGMA synchronous", [], |row| row.get(0))?;
@@ -102,20 +402,36 @@ impl Budget {
             tx.execute_batch(SCHEMA)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
+            custody.verify(&tx, true)?;
             tx.commit()?;
         }
-        let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let application: i64 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-        let integrity: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-        if version != 1 || application != APPLICATION_ID || integrity != "ok" {
+        let tx = db.transaction()?;
+        schema_version(&tx, &binding, &custody)?;
+        let integrity: String = tx.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if integrity != "ok" {
             return Err(AccessError::LocalStateUnavailable);
         }
-        db.query_row(
-            "SELECT last_clock,hold_until FROM provider WHERE singleton=1",
-            [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        )?;
-        Ok(Self(db))
+        custody.verify(&tx, false)?;
+        tx.commit()?;
+        if budget_file::binding(profile)? != Some(binding) {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        Ok(Self {
+            db,
+            profile: profile.to_owned(),
+            binding,
+            #[cfg(test)]
+            before_reservation_commit: None,
+        })
+    }
+
+    pub(crate) fn matches_review(
+        &self,
+        root: [u8; 16],
+        ledger: Option<[u8; 32]>,
+    ) -> Result<bool, AccessError> {
+        Ok(budget_file::profile_identity(&self.profile)? == root
+            && ledger.is_none_or(|old| old == self.binding))
     }
 
     /// Charge the exact attempt before handing it to the transport. If the process
@@ -128,9 +444,82 @@ impl Budget {
         kind: AttemptKind,
         now: i64,
     ) -> Result<(), AccessError> {
+        self.reserve_with_collection(consent, brief, operation, kind, now, None)
+    }
+
+    pub(crate) fn reserve_with_collection(
+        &mut self,
+        consent: Uuid,
+        brief: Uuid,
+        operation: &[u8; 32],
+        kind: AttemptKind,
+        now: i64,
+        retained: Option<&RetainedAdmission>,
+    ) -> Result<(), AccessError> {
+        if retained.is_some() {
+            budget_file::require_retention_custody()?;
+        }
+        let custody = budget_file::OperationCustody::begin(
+            &self.db,
+            &self.profile,
+            retained.is_some(),
+            false,
+        )?;
         let tx = self
-            .0
+            .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if budget_file::binding(&self.profile)? != Some(self.binding) {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        let version = schema_version(&tx, &self.binding, &custody)?;
+        Self::check_admission(&tx, brief, operation, kind, now)?;
+        let origin = if let Some(retained) = retained {
+            custody.require_private()?;
+            if version == 1 {
+                validate_legacy(&tx)?;
+                tx.execute_batch(RETAINED_SCHEMA)?;
+                tx.execute(
+                    "INSERT INTO retention_store VALUES (1,?1)",
+                    [&self.binding[..]],
+                )?;
+                tx.pragma_update(None, "user_version", 2)?;
+            }
+            Some(retained.admit(&tx, consent, brief, operation, now)?)
+        } else {
+            None
+        };
+        let insert = if version == 2 || retained.is_some() {
+            "INSERT INTO attempts(consent,brief,operation,started,state,retry_at,admission_version)
+                VALUES (?1,?2,?3,?4,'in_flight',0,2)"
+        } else {
+            "INSERT INTO attempts(consent,brief,operation,started,state,retry_at)
+                VALUES (?1,?2,?3,?4,'in_flight',0)"
+        };
+        tx.execute(
+            insert,
+            params![consent.to_string(), brief.to_string(), &operation[..], now],
+        )?;
+        if let Some((retained, origin)) = retained.zip(origin) {
+            tx.execute("INSERT INTO collection_attempts(collection,consent,ordinal,origin) VALUES (?1,?2,1,?3)",
+                params![retained.collection.to_string(),consent.to_string(),&origin[..]])?;
+        }
+        tx.execute("UPDATE provider SET last_clock=?1 WHERE singleton=1", [now])?;
+        #[cfg(test)]
+        if let Some(before_commit) = self.before_reservation_commit {
+            before_commit(&tx);
+        }
+        custody.verify(&tx, true)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn check_admission(
+        tx: &Connection,
+        brief: Uuid,
+        operation: &[u8; 32],
+        kind: AttemptKind,
+        now: i64,
+    ) -> Result<(), AccessError> {
         let (last, hold): (i64, i64) = tx.query_row(
             "SELECT last_clock,hold_until FROM provider WHERE singleton=1",
             [],
@@ -197,13 +586,6 @@ impl Budget {
             }
             (AttemptKind::Retry, _) => return Err(AccessError::RetryNotEligible),
         }
-        tx.execute(
-            "INSERT INTO attempts(consent, brief, operation, started, state, retry_at)
-             VALUES (?1, ?2, ?3, ?4, 'in_flight', 0)",
-            params![consent.to_string(), brief, &operation[..], now],
-        )?;
-        tx.execute("UPDATE provider SET last_clock=?1 WHERE singleton=1", [now])?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -213,9 +595,14 @@ impl Budget {
         settlement: Settlement,
         now: i64,
     ) -> Result<(), AccessError> {
+        let custody = budget_file::OperationCustody::begin(&self.db, &self.profile, false, false)?;
         let tx = self
-            .0
+            .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if budget_file::binding(&self.profile)? != Some(self.binding) {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        schema_version(&tx, &self.binding, &custody)?;
         let last: i64 = tx.query_row(
             "SELECT last_clock FROM provider WHERE singleton=1",
             [],
@@ -252,6 +639,7 @@ impl Budget {
             "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1",
             params![now, provider_hold],
         )?;
+        custody.verify(&tx, true)?;
         tx.commit()?;
         Ok(())
     }

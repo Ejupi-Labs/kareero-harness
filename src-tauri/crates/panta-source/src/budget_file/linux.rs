@@ -1,0 +1,397 @@
+//! Borrow only SQLite's already-open descriptors. Opening and closing a second
+//! readable database file can release the connection's POSIX advisory locks.
+use crate::AccessError;
+use rusqlite::Connection;
+#[cfg(test)]
+use rusqlite::ffi;
+#[cfg(test)]
+use rustix::fd::BorrowedFd;
+use rustix::{
+    fd::{AsFd, OwnedFd},
+    fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, open, openat, statat},
+    io::Errno,
+};
+#[cfg(test)]
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::ptr::{NonNull, null_mut};
+use std::{
+    ffi::CStr,
+    path::{Path, PathBuf},
+};
+
+const UNAVAILABLE: AccessError = AccessError::LocalStateUnavailable;
+const DIRECTORY: &CStr = c"swiss-listing-access";
+const LEDGER: &CStr = c"request-budget.sqlite3";
+#[cfg(test)]
+const JOURNAL: &CStr = c"request-budget.sqlite3-journal";
+#[cfg(test)]
+const SOURCE: &CStr =
+    c"2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity(u64, u64);
+impl From<private_sqlite::PrivateStoreUnavailable> for AccessError {
+    fn from(_: private_sqlite::PrivateStoreUnavailable) -> Self {
+        UNAVAILABLE
+    }
+}
+
+fn checked(stat: Stat, kind: FileType, private: bool) -> Result<Identity, AccessError> {
+    if stat.st_uid != rustix::process::geteuid().as_raw()
+        || FileType::from_raw_mode(stat.st_mode) != kind
+        || stat.st_mode & if private { 0o077 } else { 0o022 } != 0
+        || (kind == FileType::RegularFile && stat.st_nlink != 1)
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(Identity(stat.st_dev, stat.st_ino))
+}
+fn child(dir: &OwnedFd, name: &CStr) -> Result<Option<Stat>, AccessError> {
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+#[cfg(test)]
+#[derive(Deserialize)]
+struct Report {
+    h: i32,
+    vfs: String,
+}
+#[cfg(test)]
+struct SqliteString(*mut std::ffi::c_char);
+#[cfg(test)]
+impl Drop for SqliteString {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::sqlite3_free(self.0.cast());
+        }
+    }
+}
+
+/// SQLite 3.54.1's documented FILESTAT control reports the owned fd of the Unix
+/// VFS currently serving this object. Another VFS or a build lacking the option
+/// supplies no evidence. The fd is borrowed inside this call and never closed.
+#[cfg(test)]
+fn actual_file(db: &Connection, journal: bool) -> Result<Option<Identity>, AccessError> {
+    let sqlite = unsafe { db.handle() };
+    if unsafe { CStr::from_ptr(ffi::sqlite3_sourceid()) } != SOURCE {
+        return Err(UNAVAILABLE);
+    }
+    let mut file: *mut ffi::sqlite3_file = null_mut();
+    let op = if journal {
+        ffi::SQLITE_FCNTL_JOURNAL_POINTER
+    } else {
+        ffi::SQLITE_FCNTL_FILE_POINTER
+    };
+    let rc = unsafe {
+        ffi::sqlite3_file_control(
+            sqlite,
+            c"main".as_ptr(),
+            op,
+            (&mut file as *mut *mut ffi::sqlite3_file).cast(),
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return Err(UNAVAILABLE);
+    }
+    let Some(file) = NonNull::new(file) else {
+        return if journal { Ok(None) } else { Err(UNAVAILABLE) };
+    };
+    let methods = unsafe { file.as_ref().pMethods.as_ref() };
+    let Some(methods) = methods else {
+        return if journal { Ok(None) } else { Err(UNAVAILABLE) };
+    };
+    let control = methods.xFileControl.ok_or(UNAVAILABLE)?;
+    let builder = NonNull::new(unsafe { ffi::sqlite3_str_new(sqlite) }).ok_or(UNAVAILABLE)?;
+    let rc = unsafe {
+        control(
+            file.as_ptr(),
+            ffi::SQLITE_FCNTL_FILESTAT,
+            builder.as_ptr().cast(),
+        )
+    };
+    let bytes = unsafe { ffi::sqlite3_str_length(builder.as_ptr()) };
+    let error = unsafe { ffi::sqlite3_str_errcode(builder.as_ptr()) };
+    let payload = SqliteString(unsafe { ffi::sqlite3_str_finish(builder.as_ptr()) });
+    if rc != ffi::SQLITE_OK
+        || error != ffi::SQLITE_OK
+        || !(1..=16_384).contains(&bytes)
+        || payload.0.is_null()
+    {
+        return Err(UNAVAILABLE);
+    }
+    let raw = unsafe { std::slice::from_raw_parts(payload.0.cast::<u8>(), bytes as usize) };
+    let report: Report = serde_json::from_slice(raw).map_err(|_| UNAVAILABLE)?;
+    if report.h < 0 || report.vfs != "unix" {
+        return Err(UNAVAILABLE);
+    }
+    let fd = unsafe { BorrowedFd::borrow_raw(report.h) };
+    checked(
+        fstat(fd).map_err(|_| UNAVAILABLE)?,
+        FileType::RegularFile,
+        true,
+    )
+    .map(Some)
+}
+
+pub(crate) struct HeldBudget {
+    profile: PathBuf,
+    root: OwnedFd,
+    directory: OwnedFd,
+    file: Identity,
+    leaf: OwnedFd,
+}
+impl HeldBudget {
+    pub(crate) fn pin(profile: &Path) -> Result<Self, AccessError> {
+        let root = Self::open_profile(profile)?;
+        Self::from_profile(profile, root)
+    }
+
+    fn open_profile(profile: &Path) -> Result<OwnedFd, AccessError> {
+        if !profile.is_absolute() {
+            return Err(UNAVAILABLE);
+        }
+        open(
+            profile,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| UNAVAILABLE)
+    }
+
+    fn from_profile(profile: &Path, root: OwnedFd) -> Result<Self, AccessError> {
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let directory = openat(&root, DIRECTORY, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+        let leaf = openat(
+            &directory,
+            LEDGER,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        let file = checked(
+            fstat(&leaf).map_err(|_| UNAVAILABLE)?,
+            FileType::RegularFile,
+            true,
+        )?;
+        let held = Self {
+            profile: profile.to_owned(),
+            root,
+            directory,
+            file,
+            leaf,
+        };
+        held.check_path()?;
+        Ok(held)
+    }
+    pub(crate) fn read_original<T>(
+        &self,
+        expected: &[u8; 32],
+        current: impl FnMut() -> bool,
+        read: impl FnOnce(&Connection) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        let root = checked(
+            fstat(&self.root).map_err(|_| UNAVAILABLE)?,
+            FileType::Directory,
+            false,
+        )?;
+        let directory = checked(
+            fstat(&self.directory).map_err(|_| UNAVAILABLE)?,
+            FileType::Directory,
+            true,
+        )?;
+        let mut digest = Sha256::new();
+        for Identity(device, inode) in [root, directory, self.file] {
+            digest.update(device.to_be_bytes());
+            digest.update(inode.to_be_bytes());
+        }
+        let actual: [u8; 32] = digest.finalize().into();
+        if &actual != expected {
+            return Err(UNAVAILABLE);
+        }
+        let store = private_sqlite::PrivateStore {
+            root_path: &self.profile,
+            root: self.root.as_fd(),
+            directory_name: DIRECTORY.to_str().map_err(|_| UNAVAILABLE)?,
+            directory: self.directory.as_fd(),
+            leaf_name: LEDGER.to_str().map_err(|_| UNAVAILABLE)?,
+            leaf: self.leaf.as_fd(),
+        };
+        private_sqlite::read_snapshot(store, current, read)
+    }
+    fn check_path(&self) -> Result<(), AccessError> {
+        let directory = FileType::Directory;
+        if checked(
+            fstat(&self.root).map_err(|_| UNAVAILABLE)?,
+            directory,
+            false,
+        )? != checked(
+            statat(CWD, &self.profile, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| UNAVAILABLE)?,
+            directory,
+            false,
+        )? || checked(
+            fstat(&self.directory).map_err(|_| UNAVAILABLE)?,
+            directory,
+            true,
+        )? != checked(
+            child(&self.root, DIRECTORY)?.ok_or(UNAVAILABLE)?,
+            directory,
+            true,
+        )? || checked(
+            child(&self.directory, LEDGER)?.ok_or(UNAVAILABLE)?,
+            FileType::RegularFile,
+            true,
+        )? != self.file
+            || child(&self.directory, c"request-budget.sqlite3-wal")?.is_some()
+            || child(&self.directory, c"request-budget.sqlite3-shm")?.is_some()
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn verify_read(&self, db: &Connection) -> Result<(), AccessError> {
+        self.check_path()?;
+        if actual_file(db, false)? != Some(self.file)
+            || actual_file(db, true)?.is_some()
+            || child(&self.directory, JOURNAL)?.is_some()
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    fn verify_open_journal(&self, db: &Connection) -> Result<(), AccessError> {
+        self.check_path()?;
+        let named = checked(
+            child(&self.directory, JOURNAL)?.ok_or(UNAVAILABLE)?,
+            FileType::RegularFile,
+            true,
+        )?;
+        if actual_file(db, false)? != Some(self.file) || actual_file(db, true)? != Some(named) {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::Budget;
+    use rusqlite::TransactionBehavior;
+    fn fixture() -> (tempfile::TempDir, Connection, HeldBudget) {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Budget::open(dir.path()).unwrap());
+        let held = HeldBudget::pin(dir.path()).unwrap();
+        let db = Connection::open_with_flags(
+            super::super::path(dir.path()),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap();
+        (dir, db, held)
+    }
+    #[test]
+    #[ignore = "requires the qualified SQLite FILESTAT build"]
+    fn qualified_read_binds_sqlites_actual_ledger_and_refuses_another_live_connection() {
+        let (_first, a, first) = fixture();
+        let (_second, b, second) = fixture();
+        first.verify_read(&a).unwrap();
+        second.verify_read(&b).unwrap();
+        assert_eq!(first.verify_read(&b), Err(UNAVAILABLE));
+        assert_eq!(second.verify_read(&a), Err(UNAVAILABLE));
+    }
+    #[test]
+    #[ignore = "requires the qualified SQLite FILESTAT build"]
+    fn qualified_journal_observation_joins_the_live_rollback_file_and_holds_passive_read() {
+        let (dir, mut db, held) = fixture();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute("UPDATE provider SET last_clock=7 WHERE singleton=1", [])
+            .unwrap();
+        assert!(
+            dir.path()
+                .join("swiss-listing-access/request-budget.sqlite3-journal")
+                .is_file()
+        );
+        assert_eq!(held.verify_read(&tx), Err(UNAVAILABLE));
+        held.verify_open_journal(&tx).unwrap();
+        tx.rollback().unwrap();
+        held.verify_read(&db).unwrap();
+    }
+    #[test]
+    #[ignore = "requires the qualified SQLite FILESTAT build"]
+    fn a_read_losing_private_directory_custody_withholds_its_computed_result() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, db, held) = fixture();
+        held.verify_read(&db).unwrap();
+        let directory = dir.path().join("swiss-listing-access");
+        let permissions = std::fs::metadata(&directory).unwrap().permissions();
+        let file = super::super::path(dir.path());
+        let before = std::fs::read(&file).unwrap();
+        let result = crate::budget::snapshot(dir.path(), |db, version| {
+            assert_eq!(version, 1);
+            let observations: i64 =
+                db.query_row("SELECT count(*) FROM attempts", [], |r| r.get(0))?;
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o750)).unwrap();
+            Ok(observations)
+        });
+        std::fs::set_permissions(&directory, permissions).unwrap();
+        assert_eq!(result, Err(UNAVAILABLE));
+        assert_eq!(std::fs::read(file).unwrap(), before);
+        held.verify_read(&db).unwrap();
+    }
+    #[test]
+    #[ignore = "requires the default SQLite build without FILESTAT"]
+    fn a_build_without_the_actual_file_control_keeps_existing_private_data_untouched() {
+        let (dir, db, held) = fixture();
+        let file = super::super::path(dir.path());
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(held.verify_read(&db), Err(UNAVAILABLE));
+        assert_eq!(std::fs::read(file).unwrap(), before);
+        assert!(
+            std::fs::read_dir(dir.path().join("swiss-listing-access"))
+                .unwrap()
+                .count()
+                == 1
+        );
+    }
+}
+
+#[test]
+fn an_unqualified_retained_writer_never_creates_a_fresh_budget_or_grants_transport() {
+    use crate::{RetainedSearches, ReviewedBrief};
+    let root = tempfile::tempdir().unwrap();
+    let mut searches = RetainedSearches::new(root.path());
+    let goal = uuid::Uuid::new_v4();
+    let preview = searches
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                current.review_start(
+                    ReviewedBrief::new("software engineer", None, None, false).unwrap(),
+                    true,
+                    1,
+                )
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let charge = searches.with_current_goal(
+        goal,
+        |_, _| Ok(()),
+        |current| current.reserve_start(preview.consent, 1),
+    );
+    assert!(matches!(charge, Err(AccessError::LocalStateUnavailable)));
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+mod shelf_watch;
+pub(crate) use shelf_watch::ShelfWatch;

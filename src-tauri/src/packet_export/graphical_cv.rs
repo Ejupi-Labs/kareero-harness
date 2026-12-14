@@ -1,0 +1,212 @@
+//! Editable, photo-free comparison output. All text comes from the materialized
+//! CV. The caller supplies explicit presentation choices for that same ledger.
+use super::{DOC_RELS, ROOT_RELS, TYPES};
+use crate::campaign_materials::{
+    Draft, DraftParagraph, FactChoice, Kind, NarrativeChoice, Provenance,
+};
+use std::io::{self, Cursor, Write};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+#[derive(Clone, Copy)]
+pub(crate) enum ColumnWidths {
+    Equal,
+    WiderLeft,
+    WiderRight,
+}
+
+pub(crate) struct Layout<'a> {
+    /// Explicit designation of the selected narrative's two leading lines.
+    pub name_and_contact: Option<&'a NarrativeChoice>,
+    /// Each selected contribution starts with an existing heading paragraph.
+    pub headings: &'a [&'a FactChoice],
+    pub widths: ColumnWidths,
+    pub start_next: Option<&'a FactChoice>,
+}
+
+pub(crate) struct Composition {
+    pub bytes: Vec<u8>,
+    pub identity_applied: bool,
+}
+
+const PAGE: &str = r#"<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>"#;
+const FACE: &str = r#"<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/>"#;
+const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+fn styles() -> String {
+    format!(
+        r#"<w:styles xmlns:w="{WORD}">
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+<w:name w:val="Normal"/><w:qFormat/>
+<w:pPr><w:widowControl/><w:spacing w:before="0" w:after="120" w:line="240" w:lineRule="auto"/></w:pPr>
+<w:rPr>{FACE}<w:sz w:val="24"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Title">
+<w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>
+<w:pPr><w:keepNext/></w:pPr>
+<w:rPr>{FACE}<w:b/><w:color w:val="17365D"/><w:spacing w:val="5"/><w:kern w:val="28"/><w:sz w:val="44"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1">
+<w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>
+<w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="0"/></w:pPr>
+<w:rPr>{FACE}<w:b/><w:color w:val="365F91"/><w:sz w:val="32"/></w:rPr></w:style>
+</w:styles>"#
+    )
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "CV layout does not match the selected paragraphs",
+    )
+}
+
+// A label or equal sentence in a different occurrence cannot move the break.
+fn match_group(
+    paragraphs: &[DraftParagraph],
+    next: &mut usize,
+    text: &str,
+    source: Provenance,
+) -> io::Result<()> {
+    let first = *next;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let paragraph = paragraphs.get(*next).ok_or_else(invalid)?;
+        if paragraph.text != line || paragraph.provenance != source {
+            return Err(invalid());
+        }
+        *next += 1;
+    }
+    if *next == first {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composition> {
+    let request = &draft.request;
+    let paragraphs = &draft.paragraphs;
+    if request.kind != Kind::Cv
+        || request.facts.is_empty()
+        || request.facts.len() != draft.facts.len()
+        || paragraphs.len() > 64
+        || paragraphs.first().is_none_or(|p| {
+            p.provenance != Provenance::Opportunity || p.text != draft.source.listing_title
+        })
+    {
+        return Err(invalid());
+    }
+    let mut next = 1;
+    if let Some(selected) = &request.narrative {
+        match_group(
+            paragraphs,
+            &mut next,
+            &selected.excerpt,
+            Provenance::Narrative {
+                file_version_id: selected.file_version_id.clone(),
+                content_digest: selected.content_digest.clone(),
+            },
+        )?;
+    }
+    let body_start = next;
+    let identity_applied = body_start == 3 && layout.name_and_contact == request.narrative.as_ref();
+    let mut headings = Vec::new();
+    let mut column_break = None;
+    for (choice, fact) in request.facts.iter().zip(&draft.facts) {
+        if choice.id != fact.id
+            || choice.revision != fact.revision
+            || choice.wording != fact.contribution
+        {
+            return Err(invalid());
+        }
+        let first = next;
+        match_group(
+            paragraphs,
+            &mut next,
+            &choice.wording,
+            Provenance::Fact {
+                id: choice.id.clone(),
+                revision: choice.revision.clone(),
+            },
+        )?;
+        if layout.headings.contains(&choice) {
+            if next - first < 2 {
+                return Err(invalid());
+            }
+            headings.push(first);
+            if Some(choice) == layout.start_next {
+                if first == body_start || column_break.is_some() {
+                    return Err(invalid());
+                }
+                column_break = Some(first);
+            }
+        }
+    }
+    if next != paragraphs.len()
+        || headings.len() != layout.headings.len()
+        || column_break.is_some() != layout.start_next.is_some()
+    {
+        return Err(invalid());
+    }
+
+    let mut xml = format!(r#"<w:document xmlns:w="{WORD}"><w:body>"#);
+    for (index, line) in paragraphs.iter().enumerate() {
+        let style = if identity_applied && index == 1 {
+            "Title"
+        } else if headings.contains(&index) {
+            "Heading1"
+        } else {
+            "Normal"
+        };
+        xml.push_str(&format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>"#));
+        // Attach the section boundary to the last real header paragraph.
+        if index + 1 == body_start {
+            xml.push_str(&format!(
+                r#"<w:sectPr>{PAGE}<w:cols w:num="1"/></w:sectPr>"#
+            ));
+        }
+        xml.push_str("</w:pPr>");
+        if column_break == Some(index) {
+            xml.push_str(r#"<w:r><w:br w:type="column"/></w:r>"#);
+        }
+        if line
+            .text
+            .chars()
+            .any(|c| c < ' ' || matches!(c, '\u{fffe}' | '\u{ffff}'))
+        {
+            return Err(invalid());
+        }
+        let text = line
+            .text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        xml.push_str(&format!(
+            r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+        ));
+    }
+    let (left, right) = match layout.widths {
+        ColumnWidths::Equal => (4333, 4333),
+        ColumnWidths::WiderLeft => (5070, 3596),
+        ColumnWidths::WiderRight => (3596, 5070),
+    };
+    xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols></w:sectPr></w:body></w:document>"#));
+
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let style_sheet = styles();
+    for (name, value) in [
+        ("[Content_Types].xml", TYPES),
+        ("_rels/.rels", ROOT_RELS),
+        ("word/styles.xml", style_sheet.as_str()),
+        ("word/_rels/document.xml.rels", DOC_RELS),
+        ("word/document.xml", xml.as_str()),
+    ] {
+        archive.start_file(
+            name,
+            SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored)
+                .last_modified_time(zip::DateTime::default()),
+        )?;
+        archive.write_all(value.as_bytes())?;
+    }
+    Ok(Composition {
+        bytes: archive.finish()?.into_inner(),
+        identity_applied,
+    })
+}

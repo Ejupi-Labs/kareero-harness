@@ -148,6 +148,92 @@ fn load(tx: &Transaction<'_>, goal: Uuid, scope: Occurrence) -> Result<(Plan, Ev
     Ok((plan, evidence))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContinuationReceipt {
+    version: u8,
+    kind: String,
+    goal_id: Uuid,
+    scope: Occurrence,
+    children: Vec<(Uuid, Uuid)>,
+    source_policy: Option<SourcePolicy>,
+    last_worker_admission: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HeldAssessmentReceipt {
+    version: u8,
+    kind: String,
+    child_id: Uuid,
+    reason: String,
+}
+
+/// Rejoin the original admitted search and immutable target review. This never consults
+/// current scheduling permission or starts a continuation.
+pub(super) fn prove_historical_request(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hash: &str,
+    kind: &str,
+    raw: &str,
+    plans: &std::collections::BTreeMap<(Uuid, i64), Plan>,
+) -> Result<bool> {
+    if kind == "candidate_assessment_hold" {
+        let saved: HeldAssessmentReceipt = stored(raw)?;
+        ids(saved.version, &[saved.child_id])?;
+        let (expected, digest) = hold_key(saved.child_id)?;
+        return Ok(saved.kind == kind
+            && expected == id
+            && digest == hash
+            && matches!(
+                saved.reason.as_str(),
+                "evaluation_unavailable" | "connection_unavailable"
+            ));
+    }
+    if kind != KIND {
+        return Ok(false);
+    }
+    let saved: ContinuationReceipt = stored(raw)?;
+    let scope = saved.scope;
+    ids(saved.version, &[saved.goal_id])?;
+    ids(scope.version, &[scope.campaign_id, scope.operation_id])?;
+    if saved.kind != KIND
+        || scope.expected_revision < 1
+        || id != stable_id(KIND, (saved.goal_id, scope))?
+        || saved.last_worker_admission.is_some_and(|at| at < 0)
+        || saved
+            .children
+            .iter()
+            .any(|(a, b)| ids(1, &[*a, *b]).is_err() || a == b)
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let Some(plan) = plans.get(&(scope.campaign_id, scope.expected_revision)) else {
+        return Ok(false);
+    };
+    let source_policy_matches =
+        saved.source_policy.is_none() || saved.source_policy == plan.source_policy;
+    if plan.goal_id != saved.goal_id || !source_policy_matches {
+        return Err(Error::StoreUnavailable);
+    }
+    let Some(evidence) = verify::historical_attempt(
+        tx,
+        scope.campaign_id,
+        scope.operation_id,
+        scope.expected_revision,
+    )?
+    else {
+        return Ok(false);
+    };
+    Ok(evidence.prior_response_rejection().is_none()
+        && evidence.lead_rejection.is_none()
+        && evidence.leads.len() == saved.children.len()
+        && evidence.leads.len() <= usize::from(plan.max_candidates)
+        && evidence.leads.iter().all(|lead| lead_is_valid(lead, plan))
+        && hash == review_digest(saved.goal_id, scope, plan, &evidence)?)
+}
+
 fn blocked(
     tx: &Transaction<'_>,
     scope: Occurrence,

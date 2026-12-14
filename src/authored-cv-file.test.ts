@@ -1,0 +1,503 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { draftFixture, fixtureId as id } from './campaign-cv-draft.test-fixture';
+import { occurrence, type WordingReceipt } from './campaign-cv-wording';
+import type { MaterialReview } from './campaign-reviewed-material';
+import type { CampaignShortlist } from './campaign-shortlist';
+import { createAgentAdapter } from './local-agent-session';
+import type { Goal, Invoke } from './local-goals';
+import { mountApp } from './main';
+
+const disposals: Array<() => void> = [];
+afterEach(() => {
+  for (const dispose of disposals.splice(0)) dispose();
+  document.body.replaceChildren();
+});
+
+const routes = ['Campaign shortlist', 'Agent retained Panta'] as const;
+type Route = typeof routes[number];
+
+async function openAuthoredDraft(route: Route) {
+  const agent = route === 'Agent retained Panta';
+  const goal: Goal = { id: id(1), title: 'Find a warehouse position', aim: null, createdAt: '2026-12-01T10:20:30Z' };
+  const campaignId = id(2), contextId = id(3), assessmentId = id(4);
+  const selection = { goalId: goal.id, vacancyId: '4'.repeat(64), revision: '5'.repeat(64), postingIndex: 2 };
+  const context = { ...(agent ? { pantaContextId: contextId } : { campaignId }), assessmentId, selection };
+  const identity = agent ? { authority: 'lever', tenant: 'sample', postingId: id(6) }
+    : { authority: 'greenhouse', tenant: 'sample', postingId: '42' };
+  const original = draftFixture(context, identity);
+  const draft = draftFixture(context, identity, 2, original.head.order, original.head);
+  const fact = draft.review.draft.facts[0];
+  const wording = 'Recorded each delivery before dispatch.';
+  draft.head.authoredWordingDigest = '9'.repeat(64);
+  draft.review.draft.paragraphs[2].text = wording;
+  draft.review.draft.authoredWording = {
+    version: '1', draftId: draft.binding.draftId, root: draft.root,
+    edits: [{ anchor: { factId: fact.id, factRevision: fact.revision, emittedOrdinal: 2 },
+      text: wording, confirmedSourceDigest: 'a'.repeat(64), originalTextSha256: 'c'.repeat(64) }],
+  };
+  const candidate = { version: 1, title: 'Warehouse role', organization: 'Sample Warehouse', assessmentId,
+    officialIdentity: identity, candidateDigest: '9'.repeat(64),
+    ...(agent ? { contextId, sourceKind: 'panta_local' } : { campaignId }) };
+  const shortlist: CampaignShortlist = { goalId: goal.id, otherDecisions: [], eligible: agent ? [] : [{
+    campaignId, assessmentId, title: candidate.title, disposition: 'eligible', location: null,
+    sourceHost: 'boards.greenhouse.io', rank: 1, findings: [], holds: [], unresolvedCitations: [],
+  }] };
+  const lookup = { ...candidate, goalId: goal.id, vacancyId: selection.vacancyId, selection, eligibility: draft.review.draft.eligibility };
+  const bound = { binding: draft.binding, revision: draft.head.operation };
+  const input = { ...draft.binding, revision: bound.revision };
+  const saved = { ...bound, origin: { kind: 'generated', review: bound.revision }, document: {
+    fileVersionId: id(8), contentDigest: draft.review.contentDigest, filename: 'CV variant.docx',
+    format: 'docx' as const, interpretation: 'document' as const, byteLength: 3341, parentVersionId: null, duplicateOf: null,
+  } };
+  type HistoryPage = { reviews: MaterialReview[]; nextBefore: null };
+  const catalog = vi.fn(async (_operationId?: string): Promise<HistoryPage> => ({ reviews: [], nextBefore: null }));
+  const readDraft = vi.fn(async () => draft);
+  const present = vi.fn<Invoke>(async () => ({ ...bound, review: draft.review }));
+  const save = vi.fn<Invoke>(async () => saved);
+  const check = vi.fn<Invoke>(async () => saved);
+  const wordingCalls = vi.fn(async (input: unknown): Promise<WordingReceipt> => {
+    expect(input).toEqual({ action: 'latest', binding: draft.binding });
+    const target = draft.review.draft.authoredWording!.edits[0].anchor;
+    const source = occurrence(original, target)!;
+    return {
+      accuracyConfirmed: true, reviewDigest: 'f'.repeat(64), outcome: { state: 'committed', revision: draft.head.operation },
+      wording: {
+        request: { binding: draft.binding, requestId: draft.head.operation.operationId, parent: original.head.operation, target, proposed: wording },
+        root: draft.root, actor: 'Local editor', candidate: draft.head.operation, contentDigest: draft.review.contentDigest,
+        source: { fact: source.fact, originalText: source.original.text, originalSourceLine: source.original.sourceLine, effectiveText: source.effective },
+      },
+    };
+  });
+  const native = vi.fn<Invoke>(async (command, args) => {
+    switch (command) {
+      case 'manage_goal_packet_candidate': {
+        const action = (args?.input as { action: string }).action;
+        if (action === 'list') return { version: 1, status: 'candidates', goalId: goal.id, candidates: [candidate], nextBefore: null };
+        if (action === (agent ? 'get_panta' : 'get')) return { ...lookup, status: 'candidate' };
+        if (action === (agent ? 'adopt_panta' : 'adopt')) return { ...lookup, status: 'adopted' };
+        break;
+      }
+      case 'read_campaign_cv_draft':
+        expect((args?.input as { context: unknown }).context).toEqual(context);
+        return readDraft();
+      case 'campaign_cv_wording': return wordingCalls(args?.input);
+      case 'list_career_documents': return { documents: [], nextBefore: null };
+      case 'list_campaign_materials': return catalog((args?.input as { operationId?: string }).operationId);
+      case 'list_campaign_document_packets': return { packets: [], nextBefore: null };
+      case 'list_profile_facts': return { facts: draft.review.draft.facts };
+      case 'present_campaign_cv_draft_export': return present(command, args);
+      case 'save_campaign_cv_draft_export': return save(command, args);
+      case 'check_campaign_cv_draft_export': return check(command, args);
+    }
+    throw new Error('Unexpected native action ' + command);
+  });
+  const root = document.body.appendChild(document.createElement('main'));
+  const mount = () => mountApp(root, {
+    entrance: false, careerDocumentsInvoke: native, readCampaignShortlist: async () => shortlist,
+    adapter: { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+      listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
+      create: async () => { throw Error('Unexpected goal creation'); } },
+    agentAdapter: createAgentAdapter(async () => ({ goalId: goal.id, revision: 0,
+      context: { note: '', selectedVacancyId: null, selectedVacancy: null }, plan: [], events: [],
+      vacancies: [], assessment: null, packet: null, applications: [], turns: [] })),
+    readAgentChoices: async () => ({ models: [], accounts: [] }),
+  });
+  const app = mount();
+  disposals.push(app.dispose);
+  const find = (label: string) => Array.from(root.querySelectorAll('button')).find(button => button.textContent === label);
+  const click = async (label: string) => {
+    const button = find(label);
+    if (!button) throw Error('Missing button ' + label);
+    button.focus();
+    button.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  };
+  await vi.waitFor(() => expect(find('Open goal')).toBeDefined());
+  await click('Open goal');
+  if (agent) {
+    await click('Open agent session');
+    await click('Review campaign documents');
+    await click(candidate.title + ' · ' + candidate.organization + ' · Publication lever / sample / ' + id(6));
+  } else {
+    await click('Prepare application');
+    await click('Review documents for this vacancy');
+  }
+  const prepare = root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!;
+  await click(prepare.textContent!);
+  await click('Open saved CV draft');
+  expect(root.querySelector('.campaign-cv-sections')?.textContent).toContain(wording);
+  native.mockClear();
+  const reopenGoal = async () => {
+    app.dispose();
+    const next = mount();
+    disposals.push(next.dispose);
+    await vi.waitFor(() => expect(find('Open goal')).toBeDefined());
+    await click('Open goal');
+  };
+  return { root, find, click, bound, input, saved, draft, original, native, present, save, check, readDraft, catalog, reopenGoal, wordingCalls };
+}
+
+function recordReveals() {
+  const reveal = vi.fn();
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: reveal });
+  disposals.push(() => {
+    if (original) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', original);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+  });
+  return reveal;
+}
+
+it.each(routes)('reveals the label and field when opening a moved paragraph from the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  await app.click('Move down');
+  const edit = app.find('Edit paragraph 2 · Checked stock.')!;
+  expect(edit.closest('li')).toBe(app.root.querySelectorAll('.campaign-cv-sections li')[1]);
+  const reveal = recordReveals();
+  await app.click(edit.textContent!);
+
+  const field = app.root.querySelector<HTMLTextAreaElement>('textarea')!;
+  expect(document.activeElement).toBe(field);
+  expect(field.labels![0].textContent).toBe('Your CV wording');
+  expect(field.value).toBe('Recorded each delivery before dispatch.');
+  expect(reveal.mock.contexts).toEqual([field.labels![0].parentElement]);
+  expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  expect(app.native).not.toHaveBeenCalled();
+});
+
+it.each(routes)('reveals the entire labelled wording field after Undo from the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  await app.click('Edit paragraph 2 · Checked stock.');
+  const field = app.root.querySelector<HTMLTextAreaElement>('textarea')!;
+  const label = field.labels![0];
+  const group = field.parentElement!;
+  const reveal = group.scrollIntoView = vi.fn();
+  field.value = 'Recorded a later delivery.';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+
+  await app.click('Undo wording change');
+
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe('Recorded each delivery before dispatch.');
+  expect(group.contains(label)).toBe(true);
+  expect(label.textContent).toBe('Your CV wording');
+  expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  expect(app.native).not.toHaveBeenCalled();
+});
+
+it.each(routes)('returns passive Check feedback alongside the exact paragraph action from the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  await app.click('Check saved CV wording');
+  const expose = recordReveals();
+  await app.click('Check this save');
+
+  const returnedAction = app.find('Edit paragraph 2 · Checked stock.')!;
+  expect(document.activeElement).toBe(returnedAction);
+  const result = document.getElementById(returnedAction.getAttribute('aria-details')!);
+  expect(result?.textContent).toMatch(/^CV wording saved in revision 2\. Local editor · /);
+  const group = returnedAction.parentElement!;
+  expect(result?.parentElement).toBe(group);
+  expect(app.find('Edit paragraph 1 · Checked stock.')?.hasAttribute('aria-details')).toBe(false);
+  expect(expose.mock.contexts).toEqual([group]);
+  expect(expose).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  expect(Array.from(app.root.querySelectorAll('[role="status"]')).filter(node => node.textContent === result?.textContent)).toHaveLength(1);
+  expect(app.wordingCalls).toHaveBeenCalledExactlyOnceWith({ action: 'latest', binding: app.draft.binding });
+  expect(app.native.mock.calls.map(([command]) => command)).toEqual(['campaign_cv_wording', 'read_campaign_cv_draft']);
+});
+
+it.each(routes)('reviews the exact authored revision before a separate file Save from the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  expect(app.find('Save this document')).toBeUndefined();
+  expect(app.native).not.toHaveBeenCalled();
+  await app.click('Review CV file');
+  expect(document.activeElement).toBe(app.find('Save this document'));
+  expect(app.save).not.toHaveBeenCalled();
+  await app.click('Save this document');
+  expect(app.root.textContent).toContain('Saved file version ' + app.saved.document.fileVersionId);
+  expect(app.find('Save this document')).toBeUndefined();
+  expect(app.native.mock.calls).toEqual([
+    ['present_campaign_cv_draft_export', { input: app.input }],
+    ['save_campaign_cv_draft_export', { input: app.input }],
+  ]);
+});
+
+it.each(routes)('recovers only the original authored file after an uncertain Save from the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  app.save.mockRejectedValueOnce('write_outcome_unknown');
+  const olderDocument = { ...app.saved.document, fileVersionId: id(9) };
+  app.check.mockResolvedValueOnce({ ...app.saved, document: olderDocument,
+    origin: { kind: 'generated', review: app.original.head.operation } });
+  await app.click('Review CV file');
+  await app.click('Save this document');
+  expect(app.find('Save this document')).toBeUndefined();
+  await app.click('Check this file save');
+  expect(app.root.textContent).toContain('This file save is unconfirmed');
+  expect(app.root.textContent).not.toContain(olderDocument.fileVersionId);
+  await app.click('Check this file save');
+  expect(app.root.textContent).toContain('Saved file version ' + app.saved.document.fileVersionId);
+  expect(app.native.mock.calls).toEqual([
+    ['present_campaign_cv_draft_export', { input: app.input }], ['save_campaign_cv_draft_export', { input: app.input }],
+    ['check_campaign_cv_draft_export', { input: app.input }], ['check_campaign_cv_draft_export', { input: app.input }],
+  ]);
+});
+
+it.each(routes)('withholds file Save on a crossed review and requires refresh after the head changes on the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  app.present.mockResolvedValueOnce({ ...app.bound, review: app.original.review });
+  await app.click('Review CV file');
+  expect(app.find('Save this document')).toBeUndefined();
+  expect(app.root.textContent).toContain('This CV file could not be reviewed');
+  await app.click('Review CV file');
+  const previousSave = app.find('Save this document')!;
+  app.save.mockRejectedValueOnce('stale_parent');
+  await app.click('Save this document');
+  expect(app.root.textContent).toContain('The saved CV changed');
+  expect(app.find('Save this document')).toBeUndefined();
+  expect(document.activeElement).toBe(app.find('Refresh saved CV draft'));
+  const next = draftFixture(app.draft.binding.scope.context, app.draft.binding.scope.publication.identity,
+    3, app.draft.head.order, app.draft.head);
+  app.readDraft.mockResolvedValueOnce(next);
+  await app.click('Refresh saved CV draft');
+  expect(app.root.textContent).toContain('Saved revision 3.');
+  expect(app.find('Review CV file')).toBeDefined();
+  expect(app.find('Save this document')).toBeUndefined();
+  previousSave.click();
+  expect(app.check).not.toHaveBeenCalled();
+  expect(app.save).toHaveBeenCalledExactlyOnceWith('save_campaign_cv_draft_export', { input: app.input });
+});
+
+it.each(routes)('reopens the original authored file operation and its older immutable file through goal History after leaving the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  app.save.mockRejectedValueOnce('write_outcome_unknown');
+  await app.click('Review CV file');
+  await app.click('Save this document');
+  expect(app.find('Check this file save')).toBeDefined();
+
+  const earlier: MaterialReview = { ...app.original.review, state: 'saved',
+    document: { ...app.saved.document, fileVersionId: id(9) } };
+  let current: MaterialReview = { ...app.draft.review, state: 'save_pending', document: null };
+  app.catalog.mockImplementation(async operationId => ({
+    reviews: [current, earlier].filter(row => operationId === undefined || row.operation.operationId === operationId),
+    nextBefore: null,
+  }));
+  await app.reopenGoal();
+  app.native.mockClear();
+  await app.click('Document review history');
+  function reviewButton(row: MaterialReview) {
+    const source = row.draft.source.officialSource;
+    const references = `Source ${source.authority} / ${source.tenant} / ${source.postingId} · Review ID ${row.operation.operationId}`;
+    const state = row.document ? `File recorded · ${row.document.filename} · File version ${row.document.fileVersionId}` : 'Save pending';
+    const name = `CV variant · Warehouse role · ${state} · ${references}`;
+    const buttons = Array.from(app.root.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === name);
+    expect(buttons, name).toHaveLength(1);
+    expect(buttons[0].textContent).toContain(references);
+    if (row.document) expect(buttons[0].textContent).toContain(`File version ${row.document.fileVersionId}`);
+    else expect(buttons[0].textContent).not.toContain('File version');
+    return buttons[0];
+  }
+  async function openReview(button: HTMLButtonElement) {
+    button.focus();
+    button.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  const pending = reviewButton(current);
+  await openReview(pending);
+  expect(app.root.textContent).toContain('Document save unconfirmed.');
+  expect(app.root.textContent).toContain('Recorded each delivery before dispatch.');
+  expect(app.find('Check this file save')).toBeUndefined();
+  await openReview(reviewButton(earlier));
+  const detail = app.root.querySelector('.document-history > section')!;
+  expect(detail.textContent).toContain('Saved document version: ' + earlier.document!.fileVersionId);
+  expect(detail.textContent).not.toContain('Recorded each delivery before dispatch.');
+  current = { ...current, document: app.saved.document, state: 'saved' };
+  await openReview(pending);
+  expect(reviewButton(current)).toBe(pending);
+  expect(detail.textContent).toContain('Saved document version: ' + app.saved.document.fileVersionId);
+  expect(detail.textContent).not.toContain(earlier.document!.fileVersionId);
+  const scope = { goalId: current.draft.request.selection.goalId, before: null };
+  expect(app.native.mock.calls).toEqual([scope, ...[current, earlier, current].map(row => ({
+    ...scope, operationId: row.operation.operationId,
+  }))].map(input => ['list_campaign_materials', { input }]));
+});
+
+it.each(routes)('requires a refresh after a stale Review and keeps an earlier pending file out of Save on the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  app.present.mockRejectedValueOnce('stale_parent');
+  await app.click('Review CV file');
+  expect(document.activeElement).toBe(app.find('Refresh saved CV draft'));
+  expect(app.find('Review CV file')?.getAttribute('aria-disabled')).toBe('true');
+  await app.click('Review CV file');
+  expect(app.present).toHaveBeenCalledTimes(1);
+  await app.click('Refresh saved CV draft');
+  app.present.mockResolvedValueOnce({ ...app.bound, review: { ...app.draft.review, state: 'save_pending' } });
+  await app.click('Review CV file');
+  expect(app.root.textContent).toContain('An earlier file save is unconfirmed');
+  expect(app.root.textContent).toContain('document review history');
+  expect(app.find('Save this document')).toBeUndefined();
+  expect(app.save).not.toHaveBeenCalled();
+  expect(app.check).not.toHaveBeenCalled();
+});
+
+it.each(routes.flatMap(route => (['Review', 'later focus', 'outside focus', 'selected wording', 'selected Review label', 'selected progress'] as const)
+  .map(attention => ({ route, attention }))))(
+  'settles a pending authored file review with $attention from the $route',
+  async ({ route, attention }) => {
+    const app = await openAuthoredDraft(route);
+    let release!: () => void;
+    app.present.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...app.bound, review: { ...app.draft.review, state: 'save_pending' } });
+    }));
+    await app.click('Review CV file');
+    const review = app.find('Review CV file')!;
+    const later = app.find('Back to document preparation')!;
+    const selection = document.getSelection()!;
+    const selected = attention === 'selected Review label' ? review : attention === 'selected wording'
+      ? Array.from(app.root.querySelectorAll('p')).find(p => p.textContent === 'Recorded each delivery before dispatch.')!
+      : Array.from(app.root.querySelectorAll('p')).find(p => p.textContent === 'Reviewing the retained CV file…')!;
+    if (attention === 'later focus' || attention === 'selected progress') later.focus();
+    if (attention === 'outside focus') {
+      const outside = document.body.appendChild(document.createElement('button'));
+      outside.textContent = 'Other workspace action';
+      outside.focus();
+    }
+    if (attention.startsWith('selected')) {
+      const range = document.createRange();
+      range.selectNodeContents(selected);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    const selectedBefore = selection.toString();
+    const previousFocus = document.activeElement;
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const held = Array.from(app.root.querySelectorAll('h3')).find(h => h.textContent === 'CV file save unconfirmed');
+    expect(held?.isConnected).toBe(true);
+    expect(held?.tabIndex).toBe(-1);
+    expect(held?.closest('[hidden]')).toBeNull();
+    expect(document.getElementById(held!.getAttribute('aria-describedby')!)?.textContent).toContain('document review history');
+    expect(document.activeElement).toBe(attention === 'Review' ? held : previousFocus);
+    if (attention.startsWith('selected')) {
+      expect(selected.isConnected).toBe(true);
+      expect(selection.toString()).toBe(selectedBefore);
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      expect(document.activeElement).toBe(previousFocus);
+      if (attention === 'selected progress') expect(selected.hidden).toBe(true);
+    }
+    expect(app.find('Save this document')).toBeUndefined();
+    expect(app.find('Check this file save')).toBeUndefined();
+    review.click();
+    expect(app.native.mock.calls).toEqual([['present_campaign_cv_draft_export', { input: app.input }]]);
+    expect(app.find('Restore previous order')?.hasAttribute('aria-disabled')).toBe(false);
+  },
+);
+
+it.each(routes.flatMap(route => ['review', 'progress'].map(item => ({ route, item }))))(
+  'shows the pending file without replacing a pressed $item on the $route', async ({ route, item }) => {
+    const app = await openAuthoredDraft(route);
+    let release!: () => void;
+    app.present.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...app.bound, review: { ...app.draft.review, state: 'save_pending' } });
+    }));
+    await app.click('Review CV file');
+    const review = app.find('Review CV file')!;
+    const pressed = item === 'review' ? review : [...app.root.querySelectorAll('p')]
+      .find(node => node.textContent === 'Reviewing the retained CV file…')!;
+    const text = pressed.firstChild!, selection = document.getSelection()!;
+    const result = app.root.querySelector<HTMLElement>('[data-cv-focus="file-held"]')!;
+    pressed.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 7 }));
+    release(); await new Promise(resolve => setTimeout(resolve, 0));
+    expect(result.closest('[hidden]')).not.toBeNull();
+    expect(pressed.isConnected && !pressed.hidden).toBe(true);
+    selection.setBaseAndExtent(text, 8, text, 2);
+    document.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7 }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(result.closest('[hidden]')).toBeNull();
+    expect(pressed.firstChild).toBe(text);
+    expect(selection.anchorNode).toBe(text);
+    expect([selection.anchorOffset, selection.focusOffset]).toEqual([8, 2]);
+    expect(document.activeElement).toBe(review);
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    app.find('Back to document preparation')!.focus();
+    expect(review.isConnected).toBe(false);
+    expect(app.native.mock.calls).toEqual([['present_campaign_cv_draft_export', { input: app.input }]]);
+  });
+
+it.each(routes.flatMap(route => ['review', 'progress'].flatMap(item =>
+  ['pointerup', 'pointercancel', 'blur', 'selected'].map(end => ({ route, item, end })))))(
+  'retains a pending $item during a second press through $end on the $route', async ({ route, item, end }) => {
+    const app = await openAuthoredDraft(route);
+    let release!: () => void;
+    app.present.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...app.bound, review: { ...app.draft.review, state: 'save_pending' } });
+    }));
+    await app.click('Review CV file');
+    const review = app.find('Review CV file')!;
+    const pressed = item === 'review' ? review : [...app.root.querySelectorAll('p')]
+      .find(node => node.textContent === 'Reviewing the retained CV file…')!;
+    const text = pressed.firstChild!, selection = document.getSelection()!;
+    app.find('Back to document preparation')!.focus();
+    selection.setBaseAndExtent(text, 8, text, 1);
+    release(); await new Promise(resolve => setTimeout(resolve, 0));
+    const result = app.root.querySelector<HTMLElement>('[data-cv-focus="file-held"]')!;
+    expect(result.closest('[hidden]')).toBeNull();
+    pressed.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 7 }));
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    document.dispatchEvent(new PointerEvent('pointerup', { pointerId: 8 }));
+    expect(pressed.isConnected && !pressed.hidden).toBe(true);
+    if (end === 'selected') selection.setBaseAndExtent(text, 2, text, 9);
+    if (end === 'blur') window.dispatchEvent(new Event('blur'));
+    else document.dispatchEvent(new PointerEvent(end === 'selected' ? 'pointerup' : end, { pointerId: 7 }));
+    if (end === 'selected') {
+      expect(pressed.isConnected && !pressed.hidden).toBe(true);
+      expect(selection.anchorNode).toBe(text);
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    }
+    expect(pressed.isConnected && !pressed.hidden).toBe(false);
+    expect(result.isConnected).toBe(true);
+    expect(app.native.mock.calls).toEqual([['present_campaign_cv_draft_export', { input: app.input }]]);
+  });
+
+it.each(routes.flatMap(route => (['focus', 'selection'] as const).map(first => ({ route, first }))))(
+  'retires the held Review after both protections release with $first first on the $route',
+  async ({ route, first }) => {
+    const app = await openAuthoredDraft(route);
+    let release!: () => void;
+    app.present.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...app.bound, review: { ...app.draft.review, state: 'save_pending' } });
+    }));
+    await app.click('Review CV file');
+    const review = app.find('Review CV file')!;
+    const back = app.find('Back to document preparation')!;
+    if (first === 'focus') back.focus();
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(review);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const result = app.root.querySelector<HTMLElement>('[data-cv-focus="file-held"]')!;
+    expect(result.textContent).toBe('CV file save unconfirmed');
+    expect(document.activeElement).toBe(first === 'focus' ? back : review);
+    expect(selection.toString()).toBe('Review CV file');
+
+    const clearSelection = () => { selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); };
+    if (first === 'selection') {
+      clearSelection();
+      expect(document.activeElement).toBe(review);
+    }
+    expect(review.isConnected).toBe(true);
+    if (first === 'focus') clearSelection(); else back.focus();
+    expect(review.isConnected).toBe(false);
+    expect(app.find('Review CV file')).toBeUndefined();
+    expect(document.activeElement).toBe(back);
+    expect(result.isConnected).toBe(true);
+    expect(result.closest('[hidden]')).toBeNull();
+    review.click();
+    expect(app.native.mock.calls).toEqual([['present_campaign_cv_draft_export', { input: app.input }]]);
+  },
+);

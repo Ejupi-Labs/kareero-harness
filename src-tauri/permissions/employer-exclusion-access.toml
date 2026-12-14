@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-employer-exclusion-access"
+description = "Read whether the current main window can access employer exclusion."
+commands.allow = ["get_employer_exclusion_access"]

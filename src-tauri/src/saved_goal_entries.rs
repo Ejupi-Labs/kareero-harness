@@ -1,0 +1,367 @@
+//! One in-process owner of person-operated saved-goal and Agent navigation.
+mod feature;
+pub(crate) use feature::*;
+mod application_history;
+mod goal;
+use crate::{
+    goal_store::GoalStore,
+    goals::{ErrorCode, GetGoalInput, Goal, GoalError},
+};
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use application_history::tests::{
+    with_fixture_history_child, with_fixture_navigation_during_save, with_fixture_reopened_history,
+    with_fixture_report_form, with_fixture_selected_posting,
+};
+pub(crate) use application_history::*;
+use goal::OriginalGoal;
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::{Manager, State, WebviewWindow};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct Unavailable;
+
+#[cfg(target_os = "linux")]
+impl From<private_sqlite::PrivateStoreUnavailable> for Unavailable {
+    fn from(_: private_sqlite::PrivateStoreUnavailable) -> Self {
+        Self
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Caller {
+    pub(crate) window: String,
+    pub(crate) profile: PathBuf,
+}
+
+impl Caller {
+    pub(crate) fn from_window(window: &WebviewWindow) -> Result<Self, Unavailable> {
+        if window.label() != "main" {
+            return Err(Unavailable);
+        }
+        Ok(Self {
+            window: window.label().to_owned(),
+            profile: window
+                .path()
+                .app_local_data_dir()
+                .map_err(|_| Unavailable)?,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Route {
+    Direct,
+    Feature(FeatureChild),
+    PriorApplicationHistory {
+        parent_generation: Uuid,
+        original: Arc<crate::campaign::prior_application_history::OriginalPosting>,
+    },
+    Agent {
+        session: Uuid,
+    },
+    AgentSearch {
+        parent: Uuid,
+    },
+    AwayFromAgent {
+        parent: Uuid,
+    },
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Move {
+    OpenAgent,
+    OpenSearch,
+    LeaveAgentView,
+}
+#[derive(Clone)]
+pub(crate) struct Entry {
+    handle: Uuid,
+    window_instance: Uuid,
+    pub(crate) caller: Caller,
+    pub(crate) goal: Arc<OriginalGoal>,
+    pub(crate) opened: Goal,
+    applicant: Option<ApplicantSelection>,
+    pub(crate) route: Route,
+}
+struct Current {
+    window_instance: Uuid,
+    opening: Option<Uuid>,
+    entry: Option<Entry>,
+}
+impl Default for Current {
+    fn default() -> Self {
+        Self {
+            window_instance: Uuid::new_v4(),
+            opening: None,
+            entry: None,
+        }
+    }
+}
+#[derive(Default)]
+pub(crate) struct Entries(Mutex<Current>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OpenedGoal {
+    pub(crate) goal: Goal,
+    pub(crate) entry: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EntryInput {
+    entry: String,
+}
+
+impl Entries {
+    pub(crate) fn begin_open(&self) -> Result<Uuid, Unavailable> {
+        let handle = Uuid::new_v4();
+        let mut current = self.0.lock().map_err(|_| Unavailable)?;
+        current.opening = Some(handle);
+        current.entry = None;
+        Ok(handle)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accept_goal(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        requested: Uuid,
+    ) -> Result<OpenedGoal, Unavailable> {
+        self.accept_goal_with_applicant(caller, handle, requested, None)
+    }
+
+    fn accept_goal_with_applicant(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        requested: Uuid,
+        issuer: Option<&dyn ApplicantAuthority>,
+    ) -> Result<OpenedGoal, Unavailable> {
+        let goal = Arc::new(OriginalGoal::open(&caller.profile, requested)?);
+        let held = issuer.and_then(|owner| owner.hold(&caller.profile, requested).ok());
+        let applicant = held
+            .as_deref()
+            .and_then(|owner| checked_selection(owner, &goal).ok());
+        let opening = || self.0.lock().is_ok_and(|s| s.opening == Some(handle));
+        let result = goal.read(opening, Ok)?;
+        let mut current = self.0.lock().map_err(|_| Unavailable)?;
+        if current.opening != Some(handle) {
+            return Err(Unavailable);
+        }
+        current.opening = None;
+        current.entry = Some(Entry {
+            handle,
+            window_instance: current.window_instance,
+            caller: caller.clone(),
+            goal: Arc::clone(&goal),
+            opened: result.clone(),
+            applicant: applicant.filter(|selection| {
+                held.as_deref()
+                    .and_then(|owner| checked_selection(owner, &goal).ok())
+                    == Some(*selection)
+            }),
+            route: Route::Direct,
+        });
+        Ok(OpenedGoal {
+            goal: result,
+            entry: Some(handle.to_string()),
+        })
+    }
+
+    pub(crate) fn get(&self, caller: &Caller, handle: Uuid) -> Result<Entry, Unavailable> {
+        self.0
+            .lock()
+            .map_err(|_| Unavailable)?
+            .entry
+            .as_ref()
+            .filter(|e| e.caller == *caller && e.handle == handle)
+            .cloned()
+            .ok_or(Unavailable)
+    }
+
+    pub(crate) fn transition(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        movement: Move,
+        check_session: impl FnOnce(&Path, Uuid) -> Result<(), Unavailable>,
+    ) -> Result<String, Unavailable> {
+        let original = self.get(caller, handle)?;
+        let next_handle = Uuid::new_v4();
+        let next = match (original.route, movement) {
+            (Route::Direct, Move::OpenAgent) => Route::Agent {
+                session: next_handle,
+            },
+            (Route::AgentSearch { parent } | Route::AwayFromAgent { parent }, Move::OpenAgent) => {
+                Route::Agent { session: parent }
+            }
+            (Route::Agent { session }, Move::OpenSearch) => Route::AgentSearch { parent: session },
+            (Route::Agent { session }, Move::LeaveAgentView) => {
+                Route::AwayFromAgent { parent: session }
+            }
+            (
+                Route::AgentSearch { parent } | Route::AwayFromAgent { parent },
+                Move::LeaveAgentView,
+            ) => Route::AwayFromAgent { parent },
+            _ => return Err(Unavailable),
+        };
+        original.goal.read(
+            || self.get(caller, handle).is_ok(),
+            |_| {
+                if matches!(movement, Move::OpenAgent) {
+                    check_session(&caller.profile, original.goal.id)?;
+                }
+                Ok(())
+            },
+        )?;
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        let entry = state
+            .entry
+            .as_mut()
+            .filter(|e| e.handle == handle && e.caller == *caller)
+            .ok_or(Unavailable)?;
+        entry.handle = next_handle;
+        entry.route = next;
+        Ok(entry.handle.to_string())
+    }
+
+    pub(crate) fn leave(&self, caller: &Caller, handle: Uuid) -> Result<(), Unavailable> {
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        if state
+            .entry
+            .as_ref()
+            .is_some_and(|e| e.caller == *caller && e.handle == handle)
+        {
+            state.entry = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn teardown(&self, window: &str) {
+        if window == "main"
+            && let Ok(mut state) = self.0.lock()
+        {
+            *state = Current::default();
+        }
+    }
+
+    pub(crate) fn with_locked_entry<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        action: impl FnOnce(&Entry) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        let state = self.0.lock().map_err(|_| Unavailable)?;
+        let entry = state
+            .entry
+            .as_ref()
+            .filter(|e| e.caller == *caller && e.handle == handle)
+            .ok_or(Unavailable)?;
+        action(entry)
+    }
+}
+
+pub(crate) fn handle(input: EntryInput) -> Result<Uuid, Unavailable> {
+    Uuid::parse_str(&input.entry).map_err(|_| Unavailable)
+}
+
+#[tauri::command]
+pub(crate) async fn open_saved_goal_entry(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: GetGoalInput,
+) -> Result<OpenedGoal, GoalError> {
+    let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+    let caller = Caller::from_window(&window).map_err(|_| unavailable())?;
+    let entries = Arc::clone(&state);
+    let issuer = applicant_issuer(&window);
+    let opening = entries.begin_open().map_err(|_| unavailable())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::goals::validate_id(&input.id)?;
+        if let Ok(id) = Uuid::parse_str(&input.id)
+            && let Ok(opened) =
+                entries.accept_goal_with_applicant(&caller, opening, id, issuer.as_deref())
+        {
+            return Ok(opened);
+        }
+        // The ordinary saved goal remains available on profiles without a qualified retained reader.
+        GoalStore::new(&caller.profile)
+            .get_existing_goal(&input.id)
+            .map(|goal| OpenedGoal { goal, entry: None })
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+pub(crate) async fn transition(
+    window: WebviewWindow,
+    state: &Arc<Entries>,
+    input: EntryInput,
+    movement: Move,
+) -> Result<String, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let handle = handle(input)?;
+    let entries = Arc::clone(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        entries.transition(&caller, handle, movement, |_, _| Err(Unavailable))
+    })
+    .await
+    .map_err(|_| Unavailable)?
+}
+
+#[derive(Serialize)]
+pub(crate) struct OpenedPersonAgent {
+    entry: String,
+    session: crate::goal_agent::PersonSession,
+}
+
+#[tauri::command]
+pub(crate) async fn enter_person_agent(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    live: State<'_, crate::goal_agent::LiveOperations>,
+    input: EntryInput,
+) -> Result<OpenedPersonAgent, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let handle = handle(input)?;
+    let worker_caller = caller.clone();
+    let entries = Arc::clone(&state);
+    let (entry, session) = tauri::async_runtime::spawn_blocking(move || {
+        let mut session = None;
+        let entry = entries.transition(&worker_caller, handle, Move::OpenAgent, |root, goal| {
+            session = Some(
+                crate::goal_agent::original_person_session(root, &goal.to_string())
+                    .map_err(|_| Unavailable)?,
+            );
+            Ok(())
+        })?;
+        Ok::<_, Unavailable>((entry, session.ok_or(Unavailable)?))
+    })
+    .await
+    .map_err(|_| Unavailable)??;
+    let session = crate::goal_agent::present_person_session(session, &caller.profile, &live);
+    state.get(&caller, Uuid::parse_str(&entry).map_err(|_| Unavailable)?)?;
+    Ok(OpenedPersonAgent { entry, session })
+}
+#[tauri::command]
+pub(crate) async fn suspend_person_agent_view(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<String, Unavailable> {
+    transition(window, &state, input, Move::LeaveAgentView).await
+}
+#[tauri::command]
+pub(crate) fn leave_saved_goal_entry(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<(), Unavailable> {
+    state.leave(&Caller::from_window(&window)?, handle(input)?)
+}

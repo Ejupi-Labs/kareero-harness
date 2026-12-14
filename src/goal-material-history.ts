@@ -1,11 +1,21 @@
+import { createLetterRecovery } from './campaign-letter-recovery';
+import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import { invoke } from '@tauri-apps/api/core';
-import { appendMaterialText, validHistoricalMaterial, type MaterialReview } from './campaign-reviewed-material';
+import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, type LetterHistoryAnchor, type MaterialReview, type UnavailableSectionReview } from './campaign-reviewed-material';
 import { isGoalId, type Invoke } from './local-goals';
-import { createNativeCvDraftService, readMaterialPage } from './native-campaign-reviewed-material';
+import { createNativeCvDraftService, readMaterialHistoryPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
 import { bindingForReview, sameValue, validOrderCheck, validOrderPage, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 import { observeReviewText } from './review-text-interaction';
+import { captureDocumentScroll } from './document-recovery-feedback';
+import { SavedCvReceipts } from './saved-cv-receipt';
+import { revealSavedCvControl, savedCvReceiptControl, unconfirmedCvFile } from './saved-cv-receipt-view';
+import { revealWorkspaceControl } from './workspace-focus';
+import type { SavedDocument } from './career-documents';
 
-export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke) {
+let historyNumber = 0;
+
+export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
+export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke, initialLetter?: HistoryLetterEntry) {
   const doc = host.ownerDocument;
   const heading = doc.createElement('h1');
   heading.textContent = 'Document review history';
@@ -14,18 +24,38 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   catalogMessage.setAttribute('role', 'status');
   reviewMessage.setAttribute('role', 'status');
   const list = doc.createElement('ul'), detail = doc.createElement('section');
-  const textInteraction = observeReviewText(detail);
   const rows = new Map<string, MaterialReview>();
+  const receipts = new SavedCvReceipts(goalId, call);
+  const heldFiles = new Set<string>();
+  const heldInteractions = new Set<AbortController>();
+  let fileRefusal: { id: string; message: string } | undefined;
+  const unavailable = new Map<string, UnavailableSectionReview>();
+  // A refresh replaces the visible pages. Keep the first section identity even when its row moves off the page.
+  const sectionIdentities = new Map<string, UnavailableSectionReview>();
   const drafts = createNativeCvDraftService(call);
+  const letter = initialLetter && structuredClone(initialLetter);
+  const knownLetterFiles = new Map<string, LetterHistoryAnchor>();
+  if (letter?.file || letter?.recordedFile) knownLetterFiles.set(letter.original.operationId, letter);
+  const recordedChoices = new Map<string, ReturnType<typeof choiceIdentity>>();
+  const letterChoices = new Map<string, { review?: MaterialReview; refusal?: string }>();
   let disposed = false, catalogRead = 0, reviewRead = 0, displayedReview = 0, cursor: string | null = null;
-  let lookupVersion = 0, requestedLookup: number | undefined;
-  let displayed: { review: MaterialReview; title: HTMLElement } | null = null;
-  function button(label: string, action: () => void) {
+  let pendingSectionRead: number | undefined, pendingRefresh: number | undefined;
+  let lookupVersion = 0, requestedLookup: HTMLElement | undefined;
+  let displayed: { review: MaterialReview; title: HTMLElement; status: HTMLElement } | null = null;
+  let cvDetail: { id: string; status: HTMLElement; controls: HTMLElement;
+    receipt?: ReturnType<typeof savedCvReceiptControl> } | undefined;
+  // Keep the last stable message until its replacement is actually visible.
+  const progress = new Map<HTMLElement, { previous: string; previousLetterId?: string;
+    waiting?: AbortController; resultLetterId?: string }>();
+  const letterConfirmationOwners = new Map<HTMLElement, string>();
+  function button(label: string | DocumentFragment, action: () => void) {
     const control = doc.createElement('button');
     control.type = 'button';
     control.className = 'button button-secondary';
-    control.textContent = label;
-    control.onclick = action;
+    control.append(label);
+    control.onclick = () => {
+      if (currentHost() && section.contains(control)) action();
+    };
     return control;
   }
   const more = button('More reviews', () => {
@@ -33,136 +63,724 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   });
   more.hidden = true;
   const refresh = button('Refresh history', () => void loadPage(null));
+  const paging = doc.createElement('div'); paging.className = 'actions'; paging.append(more, refresh);
   const exit = button('Back to goal', back);
   const lookup = doc.createElement('form'), label = doc.createElement('label'), idField = doc.createElement('input');
-  label.textContent = 'Review ID ';
-  label.append(idField);
+  const field = doc.createElement('div'), validation = doc.createElement('p');
+  idField.id = `history-review-id-${++historyNumber}`;
+  label.htmlFor = idField.id;
+  label.textContent = 'Review ID';
+  validation.id = idField.id + '-error';
+  validation.className = 'field-error';
+  validation.setAttribute('aria-live', 'polite');
+  validation.setAttribute('aria-atomic', 'true');
+  field.append(label, idField, validation);
   const find = doc.createElement('button');
-  find.className = 'button button-secondary'; find.type = 'submit'; find.textContent = 'Find review';
-  lookup.append(label, find);
+  find.className = 'button button-primary'; find.type = 'submit'; find.textContent = 'Find review';
+  lookup.append(field, find);
+  function clearValidation() {
+    idField.removeAttribute('aria-invalid');
+    idField.removeAttribute('aria-describedby');
+    validation.textContent = '';
+  }
   idField.oninput = () => {
+    clearValidation();
     lookupVersion++;
-    if (requestedLookup !== undefined) reviewMessage.textContent = '';
+    if (requestedLookup !== undefined) {
+      pendingSectionRead = undefined;
+      if (requestedLookup === letterMessage) restoreProgress(letterMessage);
+      else clearReviewProgress();
+    }
     requestedLookup = undefined;
   };
   lookup.onsubmit = event => {
     event.preventDefault();
+    if (!currentHost() || !section.contains(lookup)) return;
     const id = idField.value.trim(), version = ++lookupVersion;
     const trigger = doc.activeElement === idField ? idField : find;
-    if (isGoalId(id)) void open(id, trigger, rows.get(id), version);
-    else {
-      requestedLookup = undefined;
+    if (isGoalId(id)) {
+      clearValidation();
+      void open(id, trigger, rows.get(id), version);
+    } else {
       // This submit owns the next validation and focus even if an earlier read is waiting.
-      reviewRead++;
-      reviewMessage.textContent = 'Enter a valid review ID.';
-      if (doc.hasFocus() && section.parentElement === host && doc.activeElement === trigger) idField.focus();
+      claimRecoveryIntent();
+      idField.setAttribute('aria-invalid', 'true');
+      idField.setAttribute('aria-describedby', validation.id);
+      validation.textContent = 'Enter a valid review ID.';
+      if (activeElement() === trigger) {
+        if (trigger === idField) revealHistoryFocus(idField);
+        else idField.focus();
+      }
     }
   };
   const section = doc.createElement('section');
-  section.append(heading, exit, lookup, catalogMessage, list, more, refresh, reviewMessage, detail);
+  section.className = 'document-history';
+  list.setAttribute('role', 'list');
+  const textInteraction = observeReviewText(section);
+  // A gesture at the end of the page or switching away and back can leave the same scroll offsets.
+  const gestures = new AbortController();
+  const observing = { capture: true, signal: gestures.signal };
+  let readingVersion = 0;
+  const readingChanged = () => { readingVersion++; };
+  for (const name of ['keydown', 'pointerdown', 'touchstart', 'wheel', 'copy', 'input', 'visibilitychange']) {
+    doc.addEventListener(name, readingChanged, observing);
+  }
+  doc.defaultView?.addEventListener('blur', readingChanged, { signal: gestures.signal });
+  let arrival = 0, observed = captureDocumentScroll(doc);
+  doc.addEventListener('focusin', () => { arrival++; }, observing);
+  idField.addEventListener('select', () => {
+    if (idField.selectionStart !== idField.selectionEnd) readingChanged();
+  }, observing);
+  doc.addEventListener('selectionchange', () => {
+    if (!doc.getSelection()?.isCollapsed) readingChanged();
+  }, observing);
+  // A queued notification from the initial reveal is already at the observed position.
+  function observeScroll() {
+    if (observed.unchanged()) return;
+    readingChanged();
+    observed = captureDocumentScroll(doc);
+  }
+  doc.addEventListener('scroll', observeScroll, observing);
+  function readingPosition() {
+    observeScroll();
+    const version = readingVersion, start = observed, owner = doc.activeElement, entry = arrival;
+    return {
+      unchanged: () => version === readingVersion && start.unchanged() &&
+        (owner !== doc.activeElement || entry === arrival),
+    };
+  }
+  const letterMessage = doc.createElement('p');
+  letterMessage.id = 'original-cover-letter-check-status';
+  letterMessage.setAttribute('role', 'status');
+  const letterAnnouncement = doc.createElement('span');
+  letterAnnouncement.className = 'visually-hidden';
+  letterAnnouncement.setAttribute('role', 'status');
+  letterAnnouncement.setAttribute('aria-label', 'Cover letter History result');
+  letterAnnouncement.setAttribute('aria-live', 'polite');
+  letterAnnouncement.setAttribute('aria-atomic', 'true');
+  let retainedStatusSelection: AbortController | undefined, retainedPageSelection: AbortController | undefined;
+  const checkLetter = button('Check this cover letter', () => {
+    if (letter) void open(letter.original.operationId, checkLetter);
+  });
+  checkLetter.setAttribute('aria-describedby', letterMessage.id);
+  section.append(heading, exit);
+  if (letter) section.append(letterMessage, checkLetter);
+  section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement);
   host.replaceChildren(section);
   const currentHost = () => !disposed && host.isConnected && section.parentElement === host;
   const activeElement = () => currentHost() && doc.hasFocus() ? doc.activeElement : null;
-  const reviewBinding = (row: MaterialReview) =>
+  const reviewBinding = (row: Pick<MaterialReview, 'operation' | 'contentDigest'>) =>
     `${row.operation.operationId}:${row.operation.reviewDigest}:${row.contentDigest}`;
-  if (activeElement()) heading.focus();
+  // A new keyboard arrival owns its outline. A restored row already has a reading position.
+  let restoring = false;
+  function revealHistoryFocus(target: HTMLElement) {
+    if (target !== activeElement() || !doc.getSelection()?.isCollapsed) return;
+    const context = target === idField ? (validation.textContent ? field : label)
+      : target === displayed?.title ? target.nextElementSibling as HTMLElement : null;
+    const view = doc.defaultView;
+    if (!view) return;
+    const box = target.getBoundingClientRect();
+    const viewport = view.visualViewport;
+    if (box.height + 20 > (viewport?.height ?? view.innerHeight)) {
+      // Start a tall row at its title, leaving the full source reachable by ordinary scrolling.
+      view.scrollTo({ top: view.scrollY + box.top - (viewport?.offsetTop ?? 0) - 10, behavior: 'instant' });
+    } else revealWorkspaceControl(target, context);
+  }
+  section.addEventListener('focusin', event => {
+    const target = event.target;
+    if (restoring || !(target instanceof HTMLElement)) return;
+    if (target === heading || target === exit || target === checkLetter || target === idField || target === find ||
+        list.contains(target) || paging.contains(target) || target === displayed?.title) revealHistoryFocus(target);
+  });
+  if (initialLetter?.focusOnMount ?? !!activeElement()) heading.focus();
 
-  function claimRecoveryIntent() {
-    reviewRead++;
-    requestedLookup = undefined;
-    reviewMessage.textContent = '';
+  function rememberLetterFile(row: MaterialReview) {
+    const id = row.operation.operationId;
+    if (row.draft.request.kind !== 'letter' || id === letter?.original.operationId && !sameValue(row.operation, letter.original)) return;
+    const known = knownLetterFiles.get(id);
+    if (known && (!sameValue(row.operation, known.original) || known.file)) return;
+    const recorded = recordedLetterFile(row);
+    if (row.document && confirmsMaterialFile(row.document, known?.recordedFile ?? null)) {
+      knownLetterFiles.set(id, structuredClone({ original: row.operation, file: row.document }));
+    } else if (recorded && !known) {
+      knownLetterFiles.set(id, structuredClone({ original: row.operation, file: null, recordedFile: recorded }));
+    }
   }
 
+  function claimRecoveryIntent() {
+    cvDetail?.receipt?.close();
+    pendingSectionRead = undefined;
+    retainedStatusSelection?.abort();
+    reviewRead++;
+    requestedLookup = undefined;
+    if (letterAnnouncement.textContent) writeStatus(letterAnnouncement, '');
+    restoreProgress(letterMessage);
+    clearReviewProgress();
+  }
+
+  function clearReviewProgress() {
+    if (progress.has(reviewMessage)) settleProgress(reviewMessage, '', false);
+    else writeStatus(reviewMessage, '');
+  }
+
+  function restoreProgress(status: HTMLElement) {
+    const earlier = progress.get(status);
+    if (earlier) settleProgress(status, earlier.previous, false, earlier.previousLetterId);
+  }
+
+  function selectedStatus(status: HTMLElement) {
+    const range = doc.getSelection();
+    return !!range && !range.isCollapsed && range.rangeCount > 0 && range.getRangeAt(0).intersectsNode(status);
+  }
+
+  function writeStatus(status: HTMLElement, message: string, confirmedLetterId?: string) {
+    if (confirmedLetterId) letterConfirmationOwners.set(status, confirmedLetterId);
+    else letterConfirmationOwners.delete(status);
+    status.textContent = message;
+  }
+
+  function settleProgress(status: HTMLElement, message: string, announce: boolean, confirmedLetterId?: string) {
+    const read = progress.get(status);
+    if (!read) return;
+    read.waiting?.abort();
+    const waiting = new AbortController();
+    read.waiting = waiting;
+    read.resultLetterId = confirmedLetterId;
+    function present() {
+      // Clearing a selection may begin another press. Keep the same text node
+      // until both are released, including when retiring an obsolete result.
+      if (textInteraction.deferWhilePressed(present) || waiting.signal.aborted || !currentHost()) return;
+      if (selectedStatus(status)) {
+        if (announce) writeStatus(letterAnnouncement, message, confirmedLetterId);
+        announce = false;
+        return;
+      }
+      waiting.abort();
+      progress.delete(status);
+      if (!announce) status.setAttribute('aria-live', 'off');
+      writeStatus(status, message, confirmedLetterId);
+    }
+    doc.addEventListener('selectionchange', present, { signal: waiting.signal });
+    present();
+  }
+
+  function choiceIdentity(row: MaterialReview) {
+    const source = row.draft.source.officialSource;
+    const kind = row.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant';
+    return { binding: reviewBinding(row), title: `${kind} · ${row.draft.source.listingTitle}`,
+      source: `Source ${source.authority} / ${source.tenant} / ${source.postingId}` };
+  }
+
+  function rememberChoice(row: MaterialReview) {
+    const id = row.operation.operationId;
+    const known = knownLetterFiles.get(id);
+    const sameLetter = known && sameValue(known.original, row.operation) && agreesWithLetterFile(row, known.file ?? known.recordedFile ?? null);
+    if (!recordedChoices.has(id) && (receipts.last(id) || sameLetter)) recordedChoices.set(id, choiceIdentity(row));
+  }
+
+  function agreesWithLetterReview(value: MaterialReview, expected: MaterialReview) {
+    const file = recordedLetterFile(value) ?? value.document;
+    const recorded = recordedLetterFile(expected) ?? expected.document;
+    return sameMaterialReview(value, expected) && (!file || !recorded || confirmsMaterialFile(file, recorded));
+  }
+
+  function letterRefusal(file: SavedDocument | null, recorded: SavedDocument | null) {
+    return 'This recorded review could not be confirmed.' + (file ? ` Last confirmed file: ${materialFileIdentity(file)}.`
+      : recorded ? ` Previously recorded file: ${materialFileIdentity(recorded)}.` : '');
+  }
+
+  function reconcileLetterChoice(row: MaterialReview) {
+    const id = row.operation.operationId, exact = letterChoices.get(id);
+    if (!exact?.review || exact.refusal || agreesWithLetterReview(row, exact.review)) return;
+    const known = knownLetterFiles.get(id);
+    const refusal = letterRefusal(known?.file ?? null, known?.recordedFile ?? null);
+    if (!recordedChoices.has(id)) recordedChoices.set(id, choiceIdentity(exact.review));
+    letterChoices.set(id, { review: exact.review, refusal });
+    for (const [status, read] of progress) {
+      if (read.previousLetterId === id) { read.previous = refusal; read.previousLetterId = undefined; }
+      if (read.resultLetterId === id) settleProgress(status, refusal, false);
+    }
+    for (const [status, owner] of letterConfirmationOwners) {
+      if (owner !== id) continue;
+      if (status !== letterAnnouncement) status.setAttribute('aria-live', 'off');
+      writeStatus(status, status === letterAnnouncement ? '' : refusal);
+    }
+    if (displayed?.review.operation.operationId === id) displayed.status.textContent = refusal;
+  }
+
+  function reviewChoice(row: MaterialReview | UnavailableSectionReview) {
+    const id = row.operation.operationId, original = recordedChoices.get(id);
+    const knownLetter = knownLetterFiles.get(id), exactLetter = letterChoices.get(id);
+    const last = receipts.last(id);
+    if (!('draft' in row)) {
+      return { id, ...(original ?? { binding: reviewBinding(row), title: 'CV section review unavailable', source: '' }),
+        state: last ? `CV section review unavailable · ${unconfirmedCvFile(last)} · Check this review` : 'Check this review' };
+    }
+    if (heldFiles.has(id) || receipts.held(id) || last && original && !sameValue(original, choiceIdentity(row))) {
+      return { id, ...(original ?? choiceIdentity(row)), state: `${unconfirmedCvFile(last, receipts.recorded(row))} · Check this review` };
+    }
+    const exact = exactLetter?.review;
+    const evidence = exact?.letterFileCustody || exact?.document ? exact : row;
+    const letterFile = knownLetter?.file ?? null, recorded = knownLetter?.recordedFile ?? null;
+    const hold = exactLetter?.refusal ?? letterFileHold(evidence, letterFile, recorded);
+    const conflict = knownLetter && (!sameValue(knownLetter.original, evidence.operation) ||
+      original && !sameValue(original, choiceIdentity(evidence)) ||
+      !agreesWithLetterFile(evidence, letterFile ?? recorded));
+    if (hold || conflict) {
+      const identity = original ?? (exact && choiceIdentity(exact)) ??
+        (conflict ? { binding: reviewBinding(row), title: 'Cover letter', source: '' } : choiceIdentity(row));
+      return { id, ...identity, state: `${hold ?? letterRefusal(letterFile, recorded)} · Check this review` };
+    }
+    return { id, ...choiceIdentity(evidence), state: evidence.document ? 'File recorded'
+      : evidence.state === 'save_pending' ? 'Save pending' : 'Review only', file: evidence.document };
+  }
+
+  function paintChoice(control: HTMLButtonElement, row: MaterialReview | UnavailableSectionReview) {
+    const choice = reviewChoice(row);
+    const file: SavedDocument | null | undefined = 'file' in choice ? choice.file : undefined;
+    const fileVersion = file ? `${file.filename} · File version ${file.fileVersionId}` : '';
+    const references = [choice.source, `Review ID ${choice.id}`].filter(Boolean).join(' · ');
+    const values = [choice.title, choice.state, fileVersion, references];
+    const name = values.filter(Boolean).join(' · ');
+    if (!control.children.length) {
+      const summary = doc.createElement('span'), status = doc.createElement('span'), version = doc.createElement('span');
+      const refs = doc.createElement('span');
+      summary.className = 'review-choice-summary'; status.className = 'review-choice-state';
+      version.className = 'review-choice-file'; refs.className = 'review-reference';
+      summary.append(status, version); control.append(summary, refs);
+    }
+    const [summary, refs] = control.children;
+    const [status, version] = summary.children;
+    const title = control.firstChild as Text;
+    if (title.data !== `${choice.title} `) title.data = `${choice.title} `;
+    if (status.textContent !== `${choice.state} `) status.textContent = `${choice.state} `;
+    if (version.textContent !== (fileVersion ? `${fileVersion} ` : '')) version.textContent = fileVersion ? `${fileVersion} ` : '';
+    if (refs.textContent !== references) refs.textContent = references;
+    if (control.getAttribute('aria-label') !== name) control.setAttribute('aria-label', name);
+    control.dataset.reviewBinding = choice.binding;
+  }
+
+  function paintLetterChoice(control: HTMLButtonElement, row: MaterialReview, current: () => boolean) {
+    updateLetterText(control, () => current() && rows.get(row.operation.operationId) === row, () => paintChoice(control, row));
+  }
+
+  function updateLetterText(target: HTMLElement, current: () => boolean, update: () => void) {
+    const waiting = new AbortController();
+    function present() {
+      if (waiting.signal.aborted) return;
+      if (current() && target.isConnected) {
+        if (textInteraction.deferWhilePressed(present) || selectedStatus(target)) return;
+        const scroll = captureDocumentScroll(doc);
+        update();
+        scroll.restore();
+      }
+      waiting.abort(); heldInteractions.delete(waiting);
+    }
+    heldInteractions.add(waiting);
+    doc.addEventListener('selectionchange', present, { signal: waiting.signal });
+    present();
+  }
+
+  function showFile(id: string) {
+    if (!cvDetail || cvDetail.id !== id || !displayed) return;
+    const { status, controls, receipt } = cvDetail;
+    const row = displayed.review;
+    const held = heldFiles.has(id) || receipts.held(id);
+    if (!row.document && !held) return;
+    if (!held && receipt) {
+      receipt.action.removeAttribute('aria-disabled');
+      return;
+    }
+    const focused = controls.contains(activeElement());
+    receipt?.close();
+    cvDetail.receipt = undefined;
+    controls.replaceChildren();
+    const selection = !held && receipts.select(row, 'history');
+    let target: HTMLButtonElement;
+    if (selection) {
+      delete controls.dataset.savedCvReceipt;
+      status.textContent = `Saved document version: ${selection.document.fileVersionId} · ${selection.document.filename}`;
+      const owner = cvDetail;
+      const control = savedCvReceiptControl(doc, selection, () => currentHost() && cvDetail === owner &&
+        owner.controls.contains(control.panel) && !heldFiles.has(id) && !receipts.held(id) &&
+        pendingRefresh === undefined && pendingSectionRead === undefined);
+      cvDetail.receipt = control;
+      controls.append(control.panel);
+      target = control.action;
+    } else {
+      status.textContent = unconfirmedCvFile(receipts.last(id), receipts.recorded(row));
+      const recheck = button('Recheck saved file', () => {
+        if (currentHost() && recheck.isConnected && cvDetail?.id === id) void open(id, recheck);
+      });
+      recheck.setAttribute('aria-label', `Recheck saved file · Review ${id}`);
+      controls.dataset.savedCvReceipt = '';
+      controls.append(recheck);
+      target = recheck;
+    }
+    if (focused) target.focus({ preventScroll: true });
+  }
+
+  const rowControl = (id: string) => Array.from(list.querySelectorAll('button'))
+    .find(control => control.dataset.reviewBinding?.startsWith(id + ':'));
+  function holdFile(id: string) {
+    receipts.hold(id);
+    if (!receipts.last(id)) return;
+    heldFiles.add(id);
+    const control = rowControl(id), row = unavailable.get(id) ?? rows.get(id);
+    if (control && row) paintChoice(control, row);
+    showFile(id);
+  }
+
+  function checkOriginal(id: string, value?: MaterialReview | null) {
+    if (receipts.checkOriginal(id, value)) return true;
+    if (cvDetail?.id === id) cvDetail.receipt?.action.setAttribute('aria-disabled', 'true');
+    return false;
+  }
+
+  // A new request can retire the old presentation while the person is
+  // selecting text. Only a separate matching source can release a refusal.
+  async function finishInteraction(wait: { controller: AbortController; released: Promise<void> },
+    refused: string[], current: () => boolean) {
+    if (refused.length) heldInteractions.add(wait.controller);
+    await wait.released;
+    heldInteractions.delete(wait.controller);
+    if (!currentHost() || current()) return;
+    for (const id of refused) if (receipts.held(id)) holdFile(id);
+  }
+
+  function reportCatalogSize(recovered: string[] = []) {
+    const count = rows.size + unavailable.size;
+    const notice = recovered.length === 1 ? `CV section review ${recovered[0]} is available. `
+      : recovered.length ? `${recovered.length} CV section reviews are available again. ` : '';
+    catalogMessage.textContent = count ? `${notice}${count} document reviews shown.${unavailable.size ? ` Unavailable CV section reviews: ${unavailable.size}.` : ''}`
+      : 'No document reviews have been recorded for this goal.';
+  }
+  function rememberSection(row: MaterialReview | UnavailableSectionReview) {
+    const { operation, contentDigest } = row;
+    const known = sectionIdentities.get(operation.operationId);
+    if (known) return known;
+    const root = 'draft' in row ? row.draft.sectionMembership?.root : row.root;
+    if (!root) return;
+    const identity = structuredClone({ operation, contentDigest, root });
+    sectionIdentities.set(operation.operationId, identity);
+    return identity;
+  }
+  const matchesSection = (review: MaterialReview, identity: UnavailableSectionReview | undefined) => !identity ||
+    (reviewBinding(review) === reviewBinding(identity) && sameValue(review.draft.sectionMembership?.root, identity.root));
+
   async function loadPage(before: string | null) {
+    cvDetail?.receipt?.close();
     const current = ++catalogRead;
+    retainedPageSelection?.abort();
+    pendingRefresh = before === null ? current : undefined;
+    if (before === null && pendingSectionRead === reviewRead) claimRecoveryIntent();
+    const position = readingPosition();
     more.setAttribute('aria-disabled', 'true');
     catalogMessage.textContent = 'Reading document reviews…';
-    const result = await readMaterialPage(call, goalId, before);
+    const result = await readMaterialHistoryPage(call, goalId, before);
     if (!currentHost() || current !== catalogRead) return;
+    const refused: string[] = [];
+    if (result.outcome === 'available') {
+      for (const item of result.value.items) {
+        const id = ('review' in item ? item.review : item.unavailable).operation.operationId;
+        if (!checkOriginal(id, 'review' in item ? item.review : null)) refused.push(id);
+      }
+    } else if (!before) {
+      const observed = new Set(rows.keys());
+      if (cvDetail) observed.add(cvDetail.id);
+      for (const id of observed) if (!checkOriginal(id)) refused.push(id);
+    }
+    const selection = textInteraction.waitForRelease(catalogMessage);
+    if (selection) {
+      if (!refused.length) retainedPageSelection = selection.controller;
+      await finishInteraction(selection, refused, () => current === catalogRead);
+      if (!currentHost() || current !== catalogRead) return;
+    }
+    pendingRefresh = undefined;
     more.removeAttribute('aria-disabled');
     if (result.outcome === 'available') {
-      const { reviews, nextBefore } = result.value;
-      const ids = reviews.map(row => row?.operation?.operationId);
-      if (reviews.length <= 20 && new Set(ids).size === ids.length
-          && reviews.every(row => validHistoricalMaterial(row, goalId))
-          && (!before || ids.every(id => !rows.has(id)))
-          && (nextBefore === null || (isGoalId(nextBefore) && reviews.length === 20 && ids.at(-1) === nextBefore))) {
+      const { items, nextBefore } = result.value;
+      const ids = items.map(item => ('review' in item ? item.review : item.unavailable)?.operation?.operationId);
+      if (new Set(ids).size === ids.length && items.every(item => 'unavailable' in item || validHistoricalMaterial(item.review, goalId))
+          && (!before || ids.every(id => !rows.has(id) && !unavailable.has(id)))
+          && (nextBefore === null || (isGoalId(nextBefore) && items.length === 20 && ids.at(-1) === nextBefore))) {
         const focused = activeElement();
-        const focusedReview = before === null && focused instanceof HTMLElement && list.contains(focused)
-          ? focused.dataset.reviewBinding : undefined;
-        if (before === null) { rows.clear(); list.replaceChildren(); }
-        for (const row of reviews) {
-          rows.set(row.operation.operationId, row);
-          const item = doc.createElement('li');
-          const source = row.draft.source.officialSource;
-          const kind = row.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant';
+        const laterScroll = !selection && position.unchanged() ? undefined : captureDocumentScroll(doc);
+        const active = doc.activeElement;
+        const reader = before === null && active instanceof HTMLButtonElement && list.contains(active) ? active : undefined;
+        const focusedReview = reader?.dataset.reviewBinding;
+        const previouslyHeld = new Set(unavailable.keys());
+        const elements: HTMLLIElement[] = [];
+        let retained: HTMLLIElement | undefined;
+        if (before === null) { rows.clear(); unavailable.clear(); heldFiles.clear(); }
+        for (const observed of items) {
+          const identity = rememberSection('review' in observed ? observed.review : observed.unavailable);
+          const item = identity && ('unavailable' in observed || !matchesSection(observed.review, identity))
+            ? { unavailable: identity } : observed;
+          const row = 'review' in item ? item.review : item.unavailable;
           const id = row.operation.operationId;
-          const control = button(`${kind} · ${row.draft.source.listingTitle} · ${source.authority} / ${source.tenant} / ${source.postingId} · ${id}`, () => void open(id, control, row));
-          control.dataset.reviewBinding = reviewBinding(row);
-          item.append(control); list.append(item);
+          if ('review' in item) {
+            rows.set(id, item.review);
+            reconcileLetterChoice(item.review);
+            if (!letterChoices.has(id) && !receipts.observe(item.review)) heldFiles.add(id);
+            else {
+              if (fileRefusal?.id === id && fileRefusal.message === reviewMessage.textContent && receipts.last(id)) {
+                fileRefusal = undefined;
+                reviewMessage.textContent = 'The original CV receipt is available.';
+              }
+              if (!letterChoices.get(id)?.refusal) {
+                rememberLetterFile(item.review);
+                rememberChoice(item.review);
+              }
+              if (cvDetail?.id === id && displayed && item.review.document && sameMaterialReview(item.review, displayed.review)) {
+                displayed.review = item.review;
+              }
+            }
+          } else { unavailable.set(id, item.unavailable); receipts.hold(id); }
+          if (reader && focusedReview === reviewChoice(row).binding && reader.parentElement instanceof HTMLLIElement) {
+            retained = reader.parentElement;
+            paintChoice(reader, row);
+            elements.push(retained);
+          } else {
+            const control = button('', () => { if (list.contains(control)) void open(id, control, rows.get(id)); });
+            paintChoice(control, row);
+            const element = doc.createElement('li');
+            element.append(control); elements.push(element);
+          }
         }
+        if (before) list.append(...elements);
+        else if (retained) {
+          const position = elements.indexOf(retained);
+          for (const element of [...list.children]) if (element !== retained) element.remove();
+          retained.before(...elements.slice(0, position)); retained.after(...elements.slice(position + 1));
+        } else list.replaceChildren(...elements);
+        if (cvDetail) showFile(cvDetail.id);
         const moreHadFocus = focused === more;
         cursor = nextBefore;
         more.hidden = cursor === null;
-        catalogMessage.textContent = rows.size ? `${rows.size} document reviews shown.` : 'No document reviews have been recorded for this goal.';
-        if (focusedReview) {
-          const restored = Array.from(list.querySelectorAll('button')).find(control => control.dataset.reviewBinding === focusedReview);
-          (restored ?? refresh).focus();
-        } else if (moreHadFocus && more.hidden) refresh.focus();
+        reportCatalogSize(ids.filter(id => previouslyHeld.has(id) && rows.has(id)));
+        const restored = focusedReview && Array.from(list.querySelectorAll('button'))
+          .find(control => control.dataset.reviewBinding === focusedReview);
+        if (focused && focusedReview && !retained || (moreHadFocus && more.hidden)) {
+          restoring = !!laterScroll;
+          try { (restored || refresh).focus({ preventScroll: restoring }); }
+          finally { restoring = false; }
+        }
+        if (cvDetail && !laterScroll && focused === refresh) {
+          revealSavedCvControl(refresh, receipts.held(cvDetail.id) ? cvDetail.status : refresh);
+        }
+        laterScroll?.restore();
         return;
       }
     }
     more.hidden = cursor === null;
+    if (!before) {
+      for (const id of rows.keys()) holdFile(id);
+      if (cvDetail && !rows.has(cvDetail.id)) holdFile(cvDetail.id);
+    }
     catalogMessage.textContent = before ? 'Older document reviews are unavailable. Try More reviews again.'
       : 'Document review history is unavailable. You can refresh to try again.';
+    if (cvDetail && !selection && position.unchanged()) revealSavedCvControl(refresh);
   }
 
   async function open(id: string, trigger: HTMLElement, row?: MaterialReview, lookup?: number) {
+    cvDetail?.receipt?.close();
+    retainedStatusSelection?.abort();
+    if (letterAnnouncement.textContent) writeStatus(letterAnnouncement, '');
     const current = ++reviewRead;
-    const laterTextInteraction = textInteraction.checkpoint();
-    requestedLookup = lookup;
-    reviewMessage.textContent = 'Reading the recorded review…';
-    const result = await readMaterialPage(call, goalId, null, id);
-    if (!currentHost() || current !== reviewRead || (lookup !== undefined && (lookup !== lookupVersion || idField.value.trim() !== id))) return;
+    const original = letter?.original.operationId === id ? letter : null;
+    const statusMessage = original ? letterMessage : reviewMessage;
+    restoreProgress(original ? reviewMessage : letterMessage);
+    const previous = progress.get(statusMessage);
+    previous?.waiting?.abort();
+    progress.set(statusMessage, { previous: previous?.previous ?? statusMessage.textContent ?? '',
+      previousLetterId: previous ? previous.previousLetterId : letterConfirmationOwners.get(statusMessage) });
+    const laterTextInteraction = textInteraction.checkpoint(statusMessage);
+    const position = readingPosition();
+    const requestFocus = activeElement();
+    requestedLookup = lookup === undefined ? undefined : statusMessage;
+    statusMessage.removeAttribute('aria-live');
+    const prompt = original ? 'Checking the original cover letter…' : 'Reading the recorded review…';
+    if (statusMessage.textContent !== prompt) writeStatus(statusMessage, prompt);
+    const known = knownLetterFiles.get(id);
+    const listed = rows.get(id), held = unavailable.get(id) ?? (!listed ? sectionIdentities.get(id) : undefined);
+    const checkingCv = !!held || !!receipts.last(id) || heldFiles.has(id);
+    pendingSectionRead = checkingCv ? current : undefined;
+    if (checkingCv && pendingRefresh === catalogRead) {
+      catalogRead++;
+      retainedPageSelection?.abort();
+      pendingRefresh = undefined;
+      more.removeAttribute('aria-disabled');
+      reportCatalogSize();
+    }
+    const stillCurrent = () => currentHost() && current === reviewRead &&
+      (lookup === undefined || lookup === lookupVersion && idField.value.trim() === id);
+    const exactReview = (page: Awaited<ReturnType<typeof readOriginalLetterHistory>>) =>
+      page.outcome === 'available' && page.value.nextBefore === null && page.value.reviews.length === 1 ? page.value.reviews[0] : null;
+    const listedLetter = row ?? listed;
+    let exact = original?.original ?? known?.original ?? letterChoices.get(id)?.review?.operation ??
+      (listedLetter?.draft.request.kind === 'letter' ? listedLetter.operation : undefined);
+    let discovered: MaterialReview | null = null;
+    let found: MaterialReview | null = null;
+    if (exact) found = exactReview(await readOriginalLetterHistory(call, goalId, exact));
+    else {
+      const page = await readMaterialHistoryPage(call, goalId, null, id);
+      if (!stillCurrent()) return;
+      if (page.outcome === 'available' && page.value.nextBefore === null && page.value.items.length === 1) {
+        const [item] = page.value.items;
+        if ('review' in item) found = item.review;
+        else if (item.unavailable.operation.operationId === id) rememberSection(item.unavailable);
+      }
+    }
+    if (!stillCurrent()) return;
+    if (!exact && !sectionIdentities.has(id) && found?.draft?.request?.kind === 'letter' && found.operation?.operationId === id && validHistoricalMaterial(found, goalId)) {
+      discovered = found;
+      exact = found.operation;
+      found = exactReview(await readOriginalLetterHistory(call, goalId, exact));
+      if (!stillCurrent()) return;
+    }
+    const refused = !checkOriginal(id, found);
+    const laterText = laterTextInteraction() || selectedStatus(statusMessage);
+    const letterRead = !!exact;
+    const release = (checkingCv || (!letterRead && laterText)) && textInteraction.waitForRelease(statusMessage);
+    if (release) {
+      if (!refused) retainedStatusSelection = release.controller;
+      await finishInteraction(release, refused ? [id] : [], stillCurrent);
+      if (!stillCurrent()) return;
+    }
+    pendingSectionRead = undefined;
+    if (!letterRead) progress.delete(statusMessage);
     requestedLookup = undefined;
-    if (laterTextInteraction()) {
-      reviewMessage.textContent = '';
+    const currentKnown = knownLetterFiles.get(id);
+    const file = currentKnown?.file ?? known?.file ?? original?.file ?? null;
+    const recorded = currentKnown?.recordedFile ?? known?.recordedFile ?? original?.recordedFile ?? null;
+    const previousLetter = letterChoices.get(id);
+    const matchesReview = (value: MaterialReview, expected: MaterialReview | null | undefined) =>
+      !expected || (receipts.held(id) && !letterRead) || (letterRead
+      ? sameMaterialReview(value, expected) : reviewBinding(value) === reviewBinding(expected));
+    const currentRow = rows.get(id);
+    // A new exact check can prove the original file against a stale catalogue projection.
+    // A file conflict first observed after the check started needs a later check.
+    const supersededLetter = letterRead && found && currentRow &&
+      (!listed || !agreesWithLetterReview(listed, currentRow)) && !agreesWithLetterReview(found, currentRow);
+    if (!found || !validHistoricalMaterial(found, goalId, letterRead) || found.operation.operationId !== id
+        || (exact && (found.draft.request.kind !== 'letter' || !sameValue(found.operation, exact) ||
+          !agreesWithLetterFile(found, file ?? recorded)))
+        || !matchesSection(found, sectionIdentities.get(id))
+        || supersededLetter || !matchesReview(found, discovered) || !matchesReview(found, row) || !matchesReview(found, currentRow)
+        || (letterRead && !matchesReview(found, previousLetter?.review))
+        || (!receipts.observe(found) && !(receipts.recorded(found) &&
+          (!row || sameMaterialReview(found, row) && sameValue(found.document, row.document))))) {
+      holdFile(id);
+      const refusal = letterRefusal(file, recorded);
+      if (letterRead) {
+        letterChoices.set(id, { review: previousLetter?.review, refusal });
+        const currentRow = rows.get(id), control = rowControl(id);
+        if (currentRow && control) paintLetterChoice(control, currentRow, stillCurrent);
+        settleProgress(statusMessage, refusal, true);
+      }
+      else if (receipts.last(id)) {
+        fileRefusal = { id, message: `${unconfirmedCvFile(receipts.last(id))}. Recheck this review or refresh History.` };
+        statusMessage.textContent = fileRefusal.message;
+      } else statusMessage.textContent = held ? `CV section review ${id} is unavailable. Check this review again or refresh History.` : refusal;
       return;
     }
-    const page = result.outcome === 'available' ? result.value : null;
-    const found = page?.nextBefore === null && page.reviews.length === 1 ? page.reviews[0] : null;
-    const listed = rows.get(id);
-    if (!found || !validHistoricalMaterial(found, goalId) || found.operation.operationId !== id
-        || (row && reviewBinding(found) !== reviewBinding(row))
-        || (listed && reviewBinding(found) !== reviewBinding(listed))) {
-      reviewMessage.textContent = 'This recorded review could not be confirmed.';
+    const laterScroll = !position.unchanged() ? captureDocumentScroll(doc) : undefined;
+    const recordedOnly = receipts.recorded(found);
+    if (recordedOnly) heldFiles.add(id);
+    else heldFiles.delete(id);
+    const exactChoice = { review: found };
+    if (letterRead) letterChoices.set(id, exactChoice);
+    rememberLetterFile(found);
+    rememberChoice(found);
+    rememberSection(found);
+    const recovered = unavailable.delete(id);
+    if (rows.has(id) || recovered) {
+      rows.set(id, found);
+      const control = rowControl(id);
+      if (control) {
+        if (letterRead) paintLetterChoice(control, found, stillCurrent);
+        else paintChoice(control, found);
+      }
+    }
+    if (cvDetail?.id === id && displayed && sameMaterialReview(found, displayed.review)) {
+      displayed.review = found;
+      showFile(id);
+    }
+    if (recovered) reportCatalogSize([id]);
+    const fileHold = letterFileHold(found, file, recorded);
+    const pendingFile = found.letterFileCustody?.status === 'pending';
+    const confirmed = fileHold ?? (pendingFile ? 'The original save is pending.' : `${original ? 'The original cover letter is confirmed.' : 'The recorded cover letter is confirmed.'}${
+      found.document ? ` ${materialFileIdentity(found.document)}` : ''}`);
+    const summary = fileHold ?? (pendingFile ? 'The original save is pending.' : letterRead && found.document ? `Saved original file: ${materialFileIdentity(found.document)}`
+      : found.document ? `Saved document version: ${found.document.fileVersionId}`
+      : found.state === 'save_pending' ? 'Document save unconfirmed.' : 'Reviewed draft.');
+    function presentResult(message: string, delayed = false) {
+      const confirmedId = letterRead && !fileHold && !pendingFile && message ? id : undefined;
+      if (delayed) settleProgress(statusMessage, message, true, confirmedId);
+      else writeStatus(statusMessage, message, confirmedId);
+    }
+    if (previousLetter?.refusal && displayed?.review.operation.operationId === id) {
+      const activeDetail = displayed;
+      updateLetterText(activeDetail.status, () => currentHost() && displayed === activeDetail && letterChoices.get(id) === exactChoice,
+        () => { activeDetail.status.textContent = summary; });
+    }
+    if (laterText) {
+      if (letterRead) presentResult(confirmed, true);
+      else statusMessage.textContent = held && !recovered
+        ? `CV section review ${id} is available. Choose Find review again to open it.` : '';
+      laterScroll?.restore();
       return;
     }
+    progress.delete(statusMessage);
     const focus = activeElement();
     const ownsFocus = focus === trigger || (!!trigger.dataset.reviewBinding && focus instanceof HTMLElement
       && list.contains(focus) && focus.dataset.reviewBinding === trigger.dataset.reviewBinding);
     if (displayed && sameValue(displayed.review, found)) {
-      reviewMessage.textContent = '';
-      if (ownsFocus) displayed.title.focus();
+      const focusResult = ownsFocus && !laterScroll;
+      presentResult(original || letterRead && !focusResult ? confirmed : '');
+      if (focusResult) displayed.title.focus();
+      else if (!laterScroll && cvDetail?.receipt && cvDetail.id === id && requestFocus === trigger) {
+        revealSavedCvControl(cvDetail.receipt.action, cvDetail.status);
+      }
+      laterScroll?.restore();
       return;
     }
     const replacesFocusedDetail = focus !== null && detail.contains(focus);
+    // The review being read may have a file even if the arriving draft has none.
+    // Keep an active receipt or a deliberate return to the earlier material.
+    if ((letterRead || checkingCv || cvDetail?.receipt || laterScroll) &&
+        replacesFocusedDetail && !ownsFocus && focus !== requestFocus) {
+      presentResult(letterRead ? `${confirmed} Choose the review again to open it.` : '');
+      laterScroll?.restore();
+      return;
+    }
     displayedReview = current;
+    cvDetail = undefined;
     detail.replaceChildren();
     const title = doc.createElement('h2'); title.tabIndex = -1;
     title.textContent = found.draft.source.listingTitle;
-    displayed = { review: found, title };
     const status = doc.createElement('p');
-    status.textContent = found.document ? `Saved document version: ${found.document.fileVersionId}`
-      : found.state === 'save_pending' ? 'Document save unconfirmed.' : 'Reviewed draft.';
+    displayed = { review: found, title, status };
+    status.textContent = summary;
     detail.append(title, status);
+    if (found.draft.request.kind === 'cv') {
+      const controls = doc.createElement('div');
+      cvDetail = { id, status, controls };
+      detail.append(controls);
+      showFile(id);
+    }
     appendMaterialText(detail, found);
     if (found.draft.request.kind === 'cv') {
       const anchor = { goalId, review: found.operation };
       detail.append(...recoveryControls(found, anchor, current));
+    } else if (found.draft.request.kind === 'letter') {
+      detail.append(letterRecoveryPanel(doc, createLetterRecovery(call, { goal: goalId, original: found.operation })).panel);
     }
-    reviewMessage.textContent = '';
-    if (ownsFocus || replacesFocusedDetail) title.focus();
+    const focusResult = !laterScroll && (ownsFocus || replacesFocusedDetail);
+    presentResult(original || letterRead && !focusResult ? confirmed : '');
+    if (focusResult) title.focus();
+    laterScroll?.restore();
   }
 
   function recoveryControls(review: MaterialReview, anchor: HistoryAnchor, current: number) {
@@ -275,5 +893,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   void loadPage(null);
-  return { dispose() { disposed = true; textInteraction.dispose(); section.remove(); } };
+  if (letter) void open(letter.original.operationId, heading);
+  return { dispose() {
+    disposed = true;
+    retainedPageSelection?.abort(); retainedStatusSelection?.abort();
+    for (const pending of progress.values()) pending.waiting?.abort();
+    for (const interaction of heldInteractions) interaction.abort();
+    gestures.abort(); textInteraction.dispose(); section.remove();
+  } };
 }

@@ -1,57 +1,258 @@
-import type { MaterialReview } from './campaign-reviewed-material';
+import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
+import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
+import { changesMembership, fitOrderCheck, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
+import { compareSections, type SectionComparison } from './campaign-cv-section-comparison';
+import { provesReapplication, supersededOrder } from './campaign-cv-order-choice';
+import type { MaterialOperation, MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
-import { captureDocumentScroll, documentRecoveryFeedback, focusDocumentRecovery, watchDocumentRecoveryFocus } from './document-recovery-feedback';
+import { distinctGeneratedVersion } from './campaign-material-document';
+import type { SavedCvReceipts } from './saved-cv-receipt';
+import { revealSavedCvControl, savedCvReceiptControl, watchCvFilePointer, watchCvFileReader } from './saved-cv-receipt-view';
+import { focusWordingControl, mountCampaignCvWordingEditor, type OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { ParagraphTarget } from './campaign-cv-wording';
+import { captureDocumentScroll, documentRecoveryFeedback, visibleMaterialFocus } from './document-recovery-feedback';
+import { observeReviewText } from './review-text-interaction';
+import type { StatusPublication } from './workspace-controls';
+import { focusWorkspaceControl } from './workspace-focus';
+import { attachSectionDrag } from './campaign-cv-section-drag';
+import { createCvOrderFeedback, type CvOrderOutcome, type PublishOrderResult } from './campaign-cv-order-feedback';
 import {
-  exactOperation, sameValue, sameOrder, sameGroups, validDraftView, validOrderCheck, validOrderPage, validOrderSave,
-  type DraftView, type CvDraftService, type ExportReceipt, type ExportReference, type FactReference, type OrderAdvisory,
-  type OrderIntent, type OrderRequest, type OrderRevision, type OrderSave,
+  exactOperation, sameValue, sameOrder, sameGroups, validDraftSaveHistory, validDraftView, validOrder, validOrderCheck, validOrderPage, validOrderSave,
+  type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReceipt, type ExportReference, type FactReference, type OrderAdvisory, type OrderCheck,
+  type LocalMove, type LocalOrderIntent, type OrderIntent, type OrderRequest, type OrderRevision, type OrderSave,
 } from './campaign-cv-draft';
 
 type Options = {
   initial: DraftView;
   focusOnMount?: boolean;
   service: CvDraftService;
+  receipts?: SavedCvReceipts;
   onBack: () => void;
   makeId: () => string;
-  announce?: (text: string) => void;
+  announce?: (text: string) => StatusPublication | void;
+  correctSource?: OpenCareerProfile;
+  workspace?: CvDraftWorkspace;
   reviewIsValid: (value: MaterialReview) => boolean;
+  verifyRestoreSources?: (original: MaterialReview) => Promise<boolean>;
+  readEarlierSection?: (operation: MaterialOperation) => Promise<MaterialReview | undefined>;
   documentIsValid: (value: SavedDocument, review: MaterialReview) => boolean;
 };
+
+export function moveCvSection(order: FactReference[], moved: FactReference, next: FactReference[]) {
+  if (!validOrder(order) || !validOrder([moved]) || !validOrder(next) ||
+      !order.some(ref => sameSection(ref, moved)) || sameOrder(next, order) || !sameGroups(order, next) ||
+      !sameOrder(withoutSection(next, moved), withoutSection(order, moved))) return null;
+  return { order: structuredClone(next), undo: { id: moved.id, order: structuredClone(order) } };
+}
+
+function sameLocalDraft(intent: LocalOrderIntent, view: DraftView) {
+  return sameValue(intent.binding, view.binding) && exactOperation(intent.parent, view.head.operation)
+    && (intent.root === undefined ? intent.moves === undefined && intent.priorOrders === undefined : exactOperation(intent.root, view.root));
+}
+
+function validLocalOrder(intent: LocalOrderIntent, view: DraftView) {
+  const { order, moves, omission, restoredSection: restored } = intent;
+  const saved = view.head.order;
+  if (!sameLocalDraft(intent, view) || !validOrder(order) || (moves !== undefined && !Array.isArray(moves))) return false;
+  if (intent.priorOrders !== undefined) {
+    const original = view.review.draft.sectionMembership?.original;
+    if (!original || !Array.isArray(intent.priorOrders) || intent.priorOrders.some(prior =>
+      !validOrder(prior) || prior.length < 2 || !prior.every(ref => original.some(item => sameSection(item, ref))))) return false;
+  }
+  if (omission) {
+    if (restored || !validOrder([omission.target]) || !validOrder(omission.orderAtOmission)
+        || !sameGroups(omission.orderAtOmission, saved) || !saved.some(ref => sameSection(ref, omission.target))
+        || !sameGroups(order, withoutSection(saved, omission.target))) return false;
+  } else if (restored) {
+    if (!validOrder([restored]) || !view.review.draft.sectionMembership?.omitted.some(block => sameSection(block.source, restored))
+        || !isSectionInsertion(saved, order, restored)) return false;
+  } else if (!sameGroups(order, saved)) return false;
+
+  // Earlier moves can precede an omission. Only the later moves use the changed set of sections.
+  let membershipChanged = false;
+  for (const move of moves ?? []) {
+    if (!move || !validOrder(move.order) || !move.order.some(ref => ref.id === move.id)) return false;
+    if (sameGroups(move.order, saved)) {
+      if (membershipChanged) return false;
+    } else {
+      if (!sameGroups(move.order, order) || (restored && !isSectionInsertion(saved, move.order, restored))) return false;
+      membershipChanged = true;
+    }
+  }
+  return true;
+}
 
 export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument, service = options.service, binding = options.initial.binding;
   let mountedSection: HTMLElement | null = null;
+  const releaseKeys = watchCvDecisionKeys(host, () => mountedSection, () => saveRead?.orderSave === true);
+  const actionsFor = new WeakMap<HTMLButtonElement, { action(): void; disabled: boolean }>();
+  const controlIdentity = new WeakMap<HTMLElement, OrderRequest | FactReference | ExportReference>();
+  const receiptActions = new WeakMap<HTMLElement, ExportReceipt>();
+  let removeFinishedCheck: (() => void) | undefined;
+  let fitLaterOrderReader = false;
+  let retireDrag: (() => void) | undefined;
+  let wordingEditor: ReturnType<typeof mountCampaignCvWordingEditor> | null = null;
+  let releaseWordingLeave: (() => void) | undefined;
   let view = options.initial, order = [...view.head.order];
   let retainedSaves = [...view.requests.saves], nextSave = view.requests.nextBefore;
-  let savesOpen = false, readingSaves = false, savesGeneration = 0;
-  let pending: { request: OrderRequest; digest?: string } | null = null;
-  const last = retainedSaves[0];
-  if (last?.outcome.state === 'pending') {
-    pending = { request: last.request, digest: last.payloadDigest };
-    order = [...last.request.order];
+  let savesOpen = false, readingSaves = false;
+  let pageRead: ReturnType<typeof watchSaveRead> | undefined;
+  let saveRead: ReturnType<typeof watchSaveRead> | undefined;
+  let refusedProposal: OrderRequest | undefined;
+  const recovery = sectionRecovery(view, options.workspace);
+  const inconsistent = retainedSaves.some(save => !recovery.accepts(save));
+  let conflictingHistory = !validDraftSaveHistory(view, retainedSaves) || !recovery.consistent(view, view.requests);
+  if (inconsistent || conflictingHistory) {
+    retainedSaves = []; nextSave = null;
+  } else {
+    recovery.recordHistory(view, view.requests);
+    retainedSaves.forEach(save => recovery.observe(save, view));
   }
-  let moves: { order: FactReference[]; id: string }[] = [];
+  const first = retainedSaves[0];
+  const firstPending = first && recovery.pending.get(first.request.requestId);
+  let pending: PendingOrder | null = inconsistent ? null : (firstPending && !recovery.choseOrder(firstPending, view) ? firstPending : null) ??
+    Array.from(recovery.pending.values()).find(item => changesMembership(item.request.intent)) ?? null;
+  if (pending && exactOperation(view.head.operation, pending.request.parent)) order = [...pending.request.order];
+  function localPendingOmission(request: OrderRequest): LocalOmission | undefined {
+    return request.intent.kind === 'omit_section' && exactOperation(view.head.operation, request.parent)
+      ? { target: request.intent.target, orderAtOmission: [...view.head.order] } : undefined;
+  }
+  let omission = pending ? localPendingOmission(pending.request) : undefined;
+  const savedBlock = (target: FactReference) =>
+    view.review.draft.sectionMembership?.omitted.find(block => sameSection(block.source, target));
+  function pendingRestoration(request: OrderRequest) {
+    return request.intent.kind === 'restore_section' && exactOperation(view.head.operation, request.parent)
+      && savedBlock(request.intent.target) && isSectionInsertion(view.head.order, request.order, request.intent.target)
+      ? request.intent.target : undefined;
+  }
+  let restoration = pending ? pendingRestoration(pending.request) : undefined;
+  let checkingRestoreSources = false;
+  let deferredRestore: AbortController | undefined;
+  let previewOmissionUndo = false;
+  const retainedOrder = options.workspace?.orderIntent(binding);
+  let readingOverLocalMoves = false;
+  let moves: LocalMove[] = [];
+  let priorOrders: FactReference[][] = [];
+  if (retainedOrder && validLocalOrder(retainedOrder, view)) {
+    const local = structuredClone(retainedOrder);
+    priorOrders = local.priorOrders ?? [];
+    // An older request may only have become visible after a local Move.
+    // Keep that edit independently of the pending request being read.
+    if (recovery.holdsEdits() && local.moves?.length) pending = null;
+    if (!pending) {
+      order = local.order; moves = local.moves ?? [];
+      omission = local.omission; restoration = local.restoredSection;
+    }
+  }
+  let savedOrderChanged = false;
   let advisory: OrderAdvisory | null = null;
-  let busy = false, disposed = false, confirming = false, refreshRequired = false;
+  let sectionComparison: SectionComparison | undefined;
+  let orderComparison: { head: OrderRevision; ready: boolean } | undefined;
+  let busy = false, disposed = false, confirming = false, refreshRequired = inconsistent;
   let checkingFromContinue = false;
   let unsettledHeadReceipt: OrderRevision | null = null;
   let operationMessage = 0, pageMessage = '';
-  let fileReview: MaterialReview | null = null, filePending: ExportReference | null = null;
-  let checkedReceipt = last && last.outcome.state !== 'pending' ? last : null;
+  let orderProgress: StatusPublication | void;
+  let reviewingFile = false;
+  let reviewMessageAtAction = false, quietFileResult = false;
+  let fileProgress: StatusPublication | void;
+  let showFileReviewInPlace: ((ownsFocus: boolean) => void) | undefined;
+  let pendingReviewCleanup: AbortController | undefined;
+  let deferredFile: AbortController | undefined;
+  const filePointer = watchCvFilePointer(doc);
+  let fileReader: ReturnType<typeof watchCvFileReader> | undefined;
+  const savedFileMessage = 'CV file saved on this device.';
+  const pendingFileMessage = 'An earlier file save is unconfirmed. Its original receipt is available in document review history when confirmed.';
+  const unconfirmedFile = 'This file save is unconfirmed. Check this file save for its receipt.';
+  const exportReference = (): ExportReference => ({ binding, revision: view.head.operation });
+  const pendingMembershipFile = () => view.review.draft.sectionMembership && view.review.state === 'save_pending'
+    ? exportReference() : null;
+  let fileReview: MaterialReview | null = null, filePending: ExportReference | null = pendingMembershipFile();
+  let fileFeedback = unconfirmedFile;
+  let checkedReceipt = !inconsistent && !pending && first && first.outcome.state !== 'pending' ? first : null;
   let savedFile: SavedDocument | null = view.review.document;
   let confirmedFile: ExportReceipt | null = null;
+  // Remember only verified versions in this editor. A later passive read
+  // cannot withdraw an existing file or assign it to a different revision.
+  const knownFiles = new Map<string, { revision: OrderRevision; document: SavedDocument }>();
+  function acceptFileVersion(revision: OrderRevision, document: SavedDocument | null) {
+    const id = revision.operation.operationId, known = knownFiles.get(id);
+    if (!document) return !known;
+    const metadata = { ...document, duplicateOf: document.duplicateOf ?? null };
+    if (known) return sameValue(known.revision, revision) && sameValue(known.document, metadata);
+    if (!distinctGeneratedVersion(document, knownFiles.values())) return false;
+    knownFiles.set(id, structuredClone({ revision, document: metadata }));
+    return true;
+  }
+  acceptFileVersion(view.head, savedFile);
+
+  function retireOrdinaryReview() {
+    // Undo can restore the same sequence, but a real edit ended this review.
+    if (fileReview?.state === 'reviewed' && !view.review.draft.sectionMembership && !savedFile) fileReview = null;
+  }
+
+  function readFileState() {
+    fileReview = null;
+    if (confirmedFile && (!exactOperation(confirmedFile.revision, view.head.operation) ||
+        !options.documentIsValid(confirmedFile.document, view.review))) confirmedFile = null;
+    savedFile = confirmedFile?.document ?? view.review.document;
+    filePending = savedFile ? null : pendingMembershipFile();
+    fileFeedback = unconfirmedFile;
+  }
   const terminalSaves = new Map<string, OrderSave>();
-  let message = pending ? 'An order save is unconfirmed. Check this save to recover its result.' : '';
-  const say = (text: string) => {
+  // Check can see a later head before the draft is refreshed. Selecting an
+  // older request changes the question but cannot erase that observation.
+  const observedHeads = new Map<number, OrderRevision>();
+  let message = pending ? changesMembership(pending.request.intent) ? 'Section save unconfirmed.'
+    : 'An order save is unconfirmed. Check this save to recover its result.' : filePending ? fileFeedback : '';
+  let summaryMessage: string | undefined;
+  let wordingResult: { target: ParagraphTarget; alreadyAnnounced: boolean } | undefined;
+  const feedback = createCvOrderFeedback(host,
+    section => !disposed && !wordingEditor && section === mountedSection, options.announce);
+  let orderMessage = false;
+  let orderDecisionDestination: 'result' | 'kept' | 'order-check' | undefined;
+  let checkFeedback = !!pending && changesMembership(pending.request.intent);
+  const record = (text: string, summary?: string, wording?: typeof wordingResult) => {
+    fileProgress?.retire?.();
+    fileProgress = undefined;
+    reviewMessageAtAction = quietFileResult = false;
+    orderMessage = false;
+    orderDecisionDestination = undefined;
+    checkFeedback = false;
     operationMessage++;
     message = text;
+    summaryMessage = summary;
+    wordingResult = wording;
     pageMessage = '';
-    options.announce?.(text);
   };
+  const say = (text: string, summary?: string, wording?: typeof wordingResult) => {
+    record(text, summary, wording);
+    if (!wording?.alreadyAnnounced) return options.announce?.(text);
+  };
+  function sayCheck(text: string, owned = true) {
+    const publication = owned ? say(text) : record(text);
+    checkFeedback = true;
+    return publication;
+  }
+  function retireOrderProgress() {
+    const progress = orderProgress;
+    orderProgress = undefined;
+    progress?.retire();
+  }
+  const reportOrder = (text: string, input: CvOrderOutcome, paint: () => void, publish = feedback.begin()) => {
+    record(text);
+    orderMessage = true;
+    checkFeedback = !['moved', 'undone', 'canceled', 'unchanged'].includes(input.outcome);
+    const generation = operationMessage;
+    paint();
+    if (mountedSection && operationMessage === generation) publish(mountedSection, input, text);
+  };
+  const sayFile = (text: string) => { fileFeedback = text; return say(text); };
   const focused = () => doc.activeElement instanceof HTMLElement && mountedSection?.contains(doc.activeElement)
     ? doc.activeElement.dataset.cvFocus : undefined;
   const brief = (text: string) => text.length > 88 ? `${text.slice(0, 85)}…` : text;
-  const labels = view.review.draft.facts.map(fact => {
+  const labels = (view.membershipRoot ?? view.review).draft.facts.map(fact => {
     const [first, ...later] = fact.contribution.split('\n').map(line => line.trim()).filter(Boolean);
     return { ...fact, primary: brief(first ?? 'Confirmed fact'), later: later.map(brief) };
   });
@@ -73,100 +274,432 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (index < 0) return 'Confirmed fact';
     return collide ? `Section ${stableIds.indexOf(id) + 1} · ${composed[index]}` : composed[index];
   };
+  const sourceCue = (reference: FactReference) => {
+    const fact = labels.find(item => sameSection(item, reference));
+    const label = labelFor(reference);
+    if (!fact) return label;
+    const source = `${fact.source} · Revision ${reference.revision}`;
+    return label.endsWith(source) ? label : `${label} · ${source}`;
+  };
+  const draftAllows = (intent: OrderIntent, parent: OrderRevision, next: FactReference[]) => {
+    if (intent.kind === 'restore_section') {
+      return exactOperation(parent.operation, view.head.operation) && !!savedBlock(intent.target) &&
+        isSectionInsertion(parent.order, next, intent.target);
+    }
+    if (intent.kind === 'restore') {
+      return !!view.previous && exactOperation(parent.operation, view.head.operation) &&
+        exactOperation(view.previous.operation, intent.revision) && sameOrder(view.previous.order, next) &&
+        sameGroups(parent.order, next);
+    }
+    if (intent.kind === 'reorder') return sameGroups(parent.order, next) &&
+      (!view.head.sectionMembershipDigest || !!parent.sectionMembershipDigest);
+    const target = intent.target;
+    return parent.order.some(ref => sameSection(ref, target)) && sameOrder(withoutSection(parent.order, target), next)
+      && (next.length > 0 || !!view.review.draft.request.narrative);
+  };
+  const reapplyIntent = (request: OrderRequest): OrderIntent =>
+    request.intent.kind === 'omit_section' || request.intent.kind === 'restore_section' ? request.intent : { kind: 'reorder' };
+  function placement(references: FactReference[], index: number) {
+    const left = references[index - 1], right = references[index + 1];
+    const neighbors = [left && `after ${sourceCue(left)}`, right && `before ${sourceCue(right)}`].filter(Boolean).join(' and ');
+    return `position ${index + 1} of ${references.length}${neighbors ? `, ${neighbors}` : ''}`;
+  }
+  function suggestedOrder(target: FactReference) {
+    const block = savedBlock(target)!;
+    const next = [...view.head.order];
+    next.splice(restoredPosition(next, { target, orderAtOmission: block.orderAtOmission }), 0, target);
+    return next;
+  }
+  function canMove(index: number, step: -1 | 1) {
+    const neighbor = order[index + step];
+    return !!neighbor && (!restoration || sameSection(order[index], restoration) || sameSection(neighbor, restoration));
+  }
   const dirty = () => !sameOrder(order, view.head.order);
+  const editsHeld = () => busy || checkingRestoreSources || !!pending || recovery.holdsEdits() ||
+    confirming || refreshRequired || !!filePending || !!wordingEditor;
+  const membershipHeld = () => conflictingHistory || !!nextSave || recovery.heldOrders(view).length > 0;
+  const maySubmit = (operation: PendingOrder) => recovery.pending.get(operation.request.requestId) === operation &&
+    !operation.recorded && !terminalSaves.has(operation.request.requestId) &&
+    (changesMembership(operation.request.intent) ? !conflictingHistory : !recovery.holdsEdits());
+  const mayPrepare = () => !readingOverLocalMoves && !nextSave && !filePending && !conflictingHistory &&
+    recovery.heldOrders(view).length === 1 && !!sectionComparison?.proposal;
   const conflict = () => pending && advisory?.head && !exactOperation(advisory.head.operation, pending.request.parent) ? advisory.head : null;
   const selectedSave = () => pending?.request.requestId ?? checkedReceipt?.request.requestId;
-  const selectingHeld = () => busy || confirming || !!filePending || (pending ? !pending.digest : dirty());
+  const selectingHeld = () => busy || checkingRestoreSources || confirming || !!filePending || (pending ? !pending.digest && !changesMembership(pending.request.intent) : dirty());
 
   function saveStatus(save: OrderSave) {
     switch (save.outcome.state) {
-      case 'pending': return 'Pending order';
+      case 'pending': return recovery.kept(save, view) ? 'Earlier proposal · kept saved CV' : 'Pending order';
       case 'committed': return `Saved revision ${save.outcome.revision.ordinal}`;
       case 'unchanged': return `Order unchanged at revision ${save.outcome.revision.ordinal}`;
       case 'refused': return 'Order refused';
     }
   }
 
-  function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reveal') {
-    if (disposed || (mountedSection && mountedSection.parentElement !== host)) return;
-    const scroll = recoveryFocus === 'preserve' ? captureDocumentScroll(doc) : undefined;
-    const active = host.isConnected && doc.hasFocus();
-    const old = active ? focused() : undefined;
-    const focus = active && (initialFocus || old && (onlyFrom === undefined || old === onlyFrom)) ? target ?? old : old;
-    const section = doc.createElement('section');
-    section.className = 'profile campaign-cv-draft';
-    const text = (tag: 'p' | 'small', value: string) => {
-      const element = doc.createElement(tag); element.textContent = value; return element;
+  // Resolve both ends independently so a backward range can span a heading, words and source note.
+  function retainDraftSelection(moving = false) {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount || !mountedSection) return;
+    const keyFor = (element: HTMLElement) =>
+      element.dataset.cvText ?? element.dataset.cvParagraph ?? element.dataset.cvFocus;
+    const range = selection.getRangeAt(0);
+    const included = (section: HTMLElement, span: Range) => [...section.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')]
+      .filter(row => span.intersectsNode(row)).map(keyFor);
+    const before = moving ? { rows: included(mountedSection, range), text: selection.toString() } : undefined;
+    const endpoint = (node: Node | null, offset: number) => {
+      if (!node || !mountedSection?.contains(node)) return;
+      const element = node instanceof HTMLElement ? node : node.parentElement;
+      if (!element || (node !== element && (element.childNodes.length !== 1 || node.nodeType !== Node.TEXT_NODE))) return;
+      // A range can include a whole row with neither endpoint inside its text.
+      if (moving && element.dataset.cvText === 'section-list' && node === element) {
+        const edge = range.startContainer === node && range.startOffset === offset ? 0 : 1;
+        const row = element.children[offset - edge] as HTMLElement | undefined;
+        if (row) return { key: keyFor(row), edge, offset, text: row.textContent, inText: false };
+      }
+      const key = keyFor(element);
+      if (key) return { key, offset, text: node.textContent, inText: node !== element };
     };
-    const heading = (tag: 'h1' | 'h2' | 'h3', title: string, key?: string) => {
+    const anchor = endpoint(selection.anchorNode, selection.anchorOffset);
+    const end = endpoint(selection.focusNode, selection.focusOffset);
+    if (!anchor || !end) return;
+    return (section: HTMLElement) => {
+      const candidates = [...section.querySelectorAll<HTMLElement>('[data-cv-text], [data-cv-paragraph], [data-cv-focus]')];
+      const resolve = (point: typeof anchor) => {
+        const element = candidates.find(item => keyFor(item) === point.key && item.textContent === point.text
+          && (point.edge !== undefined || point.inText || point.offset <= item.childNodes.length));
+        if (point.edge !== undefined && element?.parentElement) {
+          const node = element.parentElement;
+          return { node, offset: [...node.children].indexOf(element) + point.edge };
+        }
+        const node = point.inText ? element?.firstChild : element;
+        return node && { node, offset: point.offset };
+      };
+      const first = resolve(anchor), last = resolve(end);
+      if (!first || !last) return;
+      selection.setBaseAndExtent(first.node, first.offset, last.node, last.offset);
+      if (before && (selection.toString() !== before.text || !sameValue(included(section, selection.getRangeAt(0)), before.rows))) {
+        selection.collapse(last.node, last.offset);
+      }
+    };
+  }
+
+  function keepOrderReader(root: HTMLElement, nextRoot: HTMLElement, active: HTMLElement, next: HTMLElement) {
+    const activeReceipt = receiptActions.get(active);
+    if (activeReceipt !== receiptActions.get(next)) return;
+    const original = activeReceipt ? active.parentElement! : active;
+    const proposed = activeReceipt ? next.parentElement! : next;
+    const pairs: [HTMLElement, HTMLElement][] = [[original, proposed]];
+    for (let old = original, fresh = proposed; old !== root || fresh !== nextRoot;) {
+      const oldParent = old.parentElement, newParent = fresh.parentElement;
+      if (!oldParent || !newParent || old === root || fresh === nextRoot || oldParent.tagName !== newParent.tagName ||
+          oldParent.dataset.cvText !== newParent.dataset.cvText) return;
+      pairs.push([oldParent, newParent]);
+      old = oldParent; fresh = newParent;
+    }
+    if (!activeReceipt) {
+      if (active.tagName !== next.tagName || active.dataset.cvText !== next.dataset.cvText) return;
+      if (active instanceof HTMLButtonElement && next instanceof HTMLButtonElement) {
+        const action = actionsFor.get(next);
+        if (action) actionsFor.set(active, action); else actionsFor.delete(active);
+      }
+      if (active.textContent !== next.textContent) active.replaceChildren(...next.childNodes);
+    }
+    // Keep only this reader's ancestor path. The current render supplies all
+    // other children in their normal order. Never move a connected ancestor.
+    for (let index = 1; index < pairs.length; index++) {
+      const [child, nextChild] = pairs[index - 1], [parent, nextParent] = pairs[index];
+      const siblings = [...nextParent.childNodes], slot = siblings.indexOf(nextChild);
+      for (const node of [...parent.childNodes]) if (node !== child) node.remove();
+      child.before(...siblings.slice(0, slot)); child.after(...siblings.slice(slot + 1));
+    }
+    for (const [old, fresh] of activeReceipt ? pairs.slice(1) : pairs) {
+      for (const { name } of [...old.attributes]) if (!fresh.hasAttribute(name)) old.removeAttribute(name);
+      for (const { name, value } of fresh.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+    }
+    return true;
+  }
+
+  function holdFinishedOrderCheck(check: HTMLElement, group: HTMLElement) {
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    let arriving: EventTarget | null = null;
+    const remove = () => {
+      lifetime.abort(); removeFinishedCheck = undefined;
+      const next = doc.activeElement;
+      const keep = !doc.hidden && next instanceof HTMLElement && group.parentElement === mountedSection && mountedSection?.contains(next) &&
+        !group.contains(next) && doc.getSelection()?.isCollapsed && visibleMaterialFocus(next);
+      group.remove();
+      if (keep && next instanceof HTMLElement) keep(next);
+    };
+    function leave() {
+      const next = doc.activeElement;
+      if (signal.aborted || next === check) return;
+      // WebKit can expose the body during a window switch or before the
+      // next control receives focus. Neither proves departure from Check.
+      if ((!next || next === doc.body) && (doc.hidden || !doc.hasFocus() ||
+          arriving instanceof HTMLElement && arriving.isConnected)) return;
+      remove();
+    }
+    check.addEventListener('blur', event => { arriving = event.relatedTarget; queueMicrotask(leave); }, { signal });
+    doc.addEventListener('focusin', () => { arriving = null; leave(); }, { signal });
+    removeFinishedCheck = () => { lifetime.abort(); removeFinishedCheck = undefined; };
+  }
+
+  function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reader' | 'reveal' | 'drop',
+    orderSettlement?: OrderRequest) {
+    if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
+    retireDrag?.(); retireDrag = undefined;
+    removeFinishedCheck?.();
+    feedback.clearCheckName();
+    const active = host.isConnected && doc.hasFocus();
+    const foreground = active && !doc.hidden;
+    const scroll = recoveryFocus && recoveryFocus !== 'reveal' && (!orderSettlement || foreground)
+      ? captureDocumentScroll(doc) : undefined;
+    const old = active ? focused() : undefined;
+    const returningToOrder = initialFocus && target === 'heading' &&
+      doc.activeElement?.matches('[data-material-focus="open-cv-draft"]:focus-visible') &&
+      Array.from(recovery.pending.values()).some(item => recovery.choseOrder(item, view));
+    const focus = active && (initialFocus || old && (onlyFrom === undefined || old === onlyFrom)) ? target ?? old : old;
+    // Editing controls, grip instructions and feedback can reflow above a
+    // later reader. Only keep a fully visible, surviving control in view.
+    const retainReader = recoveryFocus === 'reader' && old && old === focus && old !== 'file-check' &&
+      old !== 'present-file' && !doc.hidden && doc.getSelection()?.isCollapsed && doc.activeElement instanceof HTMLElement
+      ? visibleMaterialFocus(doc.activeElement) : undefined;
+    pendingReviewCleanup?.abort();
+    showFileReviewInPlace = undefined;
+    const restoreSelection = retainDraftSelection(recoveryFocus === 'drop');
+    const controlsHeldForReview: HTMLButtonElement[] = [];
+    let section = doc.createElement('section');
+    section.className = 'profile campaign-cv-draft';
+    const text = (tag: 'p' | 'small' | 'span', value: string, identity?: string) => {
+      const element = doc.createElement(tag); element.textContent = value;
+      if (identity) element.dataset.cvText = identity;
+      return element;
+    };
+    const heading = (tag: 'h1' | 'h2' | 'h3', title: string, key?: string, identity?: string) => {
       const element = doc.createElement(tag); element.textContent = title;
       if (key) { element.tabIndex = -1; element.dataset.cvFocus = key; }
+      if (identity) element.dataset.cvText = identity;
       return element;
     };
     const button = (label: string, key: string, action: () => void, disabled = false, name?: string) => {
       const control = doc.createElement('button');
       control.type = 'button'; control.className = 'button button-secondary';
       control.textContent = label; control.dataset.cvFocus = key;
-      if (disabled) control.setAttribute('aria-disabled', 'true');
+      const heldForReview = reviewingFile && !disabled && key !== 'back' && key !== 'show-saves';
+      if (heldForReview) controlsHeldForReview.push(control);
+      if (disabled || heldForReview) control.setAttribute('aria-disabled', 'true');
       if (name) control.setAttribute('aria-label', name);
-      control.onclick = () => {
-        if (!disabled && !disposed && section.contains(control) && host.contains(section)) action();
+      actionsFor.set(control, { action, disabled });
+      control.onclick = event => {
+        const current = actionsFor.get(control);
+        if (!event.defaultPrevented && current && !current.disabled && !control.hasAttribute('aria-disabled') &&
+            !disposed && mountedSection === section && section.parentElement === host && section.contains(control)) current.action();
       };
       return control;
     };
     const source = view.review.draft.source, publication = binding.scope.publication.identity;
     const goalTitle = 'goalTitle' in source && typeof source.goalTitle === 'string' ? source.goalTitle : source.goalId;
+    const resultHeading = heading('h2', source.listingTitle, 'result');
     section.append(heading('h1', 'Campaign CV draft', 'heading'),
-      button('Back to document preparation', 'back', options.onBack), heading('h2', source.listingTitle, 'result'),
-      text('p', `Goal ${goalTitle} · Opportunity ${publication.authority} / ${publication.tenant} / ${publication.postingId}`),
-      text('p', `${refreshRequired ? 'Last known revision' : 'Revision'} ${view.head.ordinal} · ${view.head.author} · Saved ${new Date(view.head.savedAt).toLocaleString()}`));
-    const status = text('p', message); status.hidden = !message;
-    if (!options.announce) status.setAttribute('role', 'status');
-    if (!filePending) {
-      status.className = 'feedback';
-      section.append(status);
+      button('Back to document preparation', 'back', () => {
+        if (wordingEditor) wordingEditor.requestLeave(options.onBack); else options.onBack();
+      }), resultHeading,
+      text('p', `Goal ${goalTitle} · Opportunity ${publication.authority} / ${publication.tenant} / ${publication.postingId}`, 'draft-opportunity'),
+      text('p', `${refreshRequired ? 'Last known revision' : 'Revision'} ${view.head.ordinal} · ${view.head.author} · Saved ${new Date(view.head.savedAt).toLocaleString()}`,
+        `revision-${view.head.operation.operationId}`));
+    const keptOrder = orderDecisionDestination === 'kept';
+    const besideTitle = keptOrder || orderDecisionDestination === 'result';
+    const status = text(keptOrder ? 'span' : 'p', summaryMessage ?? message, keptOrder ? 'kept-order' : undefined);
+    status.hidden = !message || message === pendingFileMessage;
+    if (!options.announce && !quietFileResult && !orderMessage && !orderDecisionDestination && !wordingResult?.alreadyAnnounced &&
+        message !== savedFileMessage) {
+      const announcement = summaryMessage ? text('p', message) : status;
+      announcement.setAttribute('role', 'status');
+      if (announcement !== status) { announcement.className = 'visually-hidden'; section.append(announcement); }
     }
-    if (refreshRequired) {
-      const confirmed = unsettledHeadReceipt ? `Saved revision ${unsettledHeadReceipt.ordinal} confirmed. ` : '';
-      section.append(text('p', `${confirmed}The current draft could not be refreshed.`),
-        button('Refresh saved CV draft', 'refresh', () => void refreshHead('refresh'), busy));
+    const separateFileStatus = filePending && view.review.draft.sectionMembership && message !== fileFeedback;
+    if ((!filePending || separateFileStatus) && !wordingResult) {
+      status.className = 'feedback';
+      // The goal and publication can fill the viewport at larger text sizes.
+      // Keep this one outcome next to the destination of the explicit choice.
+      if (keptOrder) {
+        // A reader can skip the description of a heading on arrival. Read
+        // the one visible decision inline, keeping the title as its name.
+        const title = text('span', source.listingTitle, 'result');
+        title.id = 'campaign-cv-kept-title';
+        resultHeading.className = 'campaign-cv-kept-order';
+        resultHeading.setAttribute('aria-labelledby', title.id);
+        resultHeading.replaceChildren(title, ' ', status);
+      } else if (besideTitle) resultHeading.after(status);
+      else section.append(status);
+    }
+    if (refreshRequired || conflictingHistory) {
+      if (conflictingHistory) section.append(text('p', 'Some CV saves do not match this draft. Refresh before changing sections.'));
+      if (unsettledHeadReceipt) section.append(text('p', `Saved revision ${unsettledHeadReceipt.ordinal} confirmed. The current draft could not be refreshed.`));
+      section.append(button('Refresh saved CV draft', 'refresh', () => void refreshHead('refresh'), busy));
     }
 
+    let narrativeOccurrence = 0;
     for (const paragraph of view.review.draft.paragraphs) {
       if (paragraph.provenance.kind !== 'narrative') continue;
       const fixed = text('p', paragraph.text);
-      fixed.className = 'profile-text';
-      section.append(fixed, text('small', `Selected narrative · Version ${paragraph.provenance.fileVersionId}`));
+      fixed.className = 'profile-text'; fixed.dataset.cvParagraph = `narrative-${paragraph.provenance.fileVersionId}-${++narrativeOccurrence}`;
+      section.append(fixed, text('small', `Selected narrative · Version ${paragraph.provenance.fileVersionId}`, `source-${fixed.dataset.cvParagraph}`));
     }
-    section.append(heading('h2', 'Fact sections'));
-    const groups = doc.createElement('ol'); groups.className = 'campaign-cv-sections';
-    const editHeld = busy || !!pending || confirming || refreshRequired || !!filePending;
+    section.append(heading('h2', 'Fact sections', undefined, 'fact-sections'));
+    if (savedOrderChanged && dirty() && !pending) {
+      section.append(text('p', 'The saved order changed. Your unsaved order is shown below.', 'order-changed'));
+    }
+    let groups = doc.createElement('ol'); groups.className = 'campaign-cv-sections'; groups.dataset.cvText = 'section-list';
+    if (order.length > 1) groups.classList.add('campaign-cv-spaced');
+    const savedMembership = view.review.draft.sectionMembership;
+    const editHeld = editsHeld();
+    const wordingHeld = editHeld || !!omission || !!restoration;
+    function membershipAction(owner: HTMLElement, action: HTMLButtonElement) {
+      owner.append(action);
+      if (!membershipHeld()) return;
+      const explanation = conflictingHistory ? 'Choose Refresh saved CV draft to check which sections can change.'
+        : nextSave ? 'Check earlier saves with Review CV saves, then More CV saves.'
+        : 'Check the unconfirmed save before changing sections.';
+      const note = text('p', explanation);
+      note.id = 'cv-save-required-' + action.dataset.cvFocus;
+      action.setAttribute('aria-describedby', note.id);
+      owner.append(note);
+    }
+    const comparisonId = 'campaign-cv-order-comparison';
     order.forEach((reference, index) => {
-      const fact = view.review.draft.facts.find(value => value.id === reference.id && value.revision === reference.revision);
+      const restored = restoration && sameSection(reference, restoration) ? savedBlock(reference) : undefined;
+      const fact = (restored ? view.membershipRoot?.draft.facts : view.review.draft.facts)?.find(value => sameSection(value, reference));
       if (!fact) return;
       const item = doc.createElement('li'); item.className = 'profile-fact';
+      item.dataset.cvText = `item-${fact.id}-${fact.revision}`;
       const label = labelFor(fact);
-      item.append(heading('h3', label, `section-${fact.id}`));
-      for (const paragraph of view.review.draft.paragraphs) {
-        const origin = paragraph.provenance;
-        if (origin.kind === 'fact' && origin.id === fact.id && origin.revision === fact.revision) {
-          const wording = text('p', paragraph.text); wording.className = 'profile-text'; item.append(wording);
+      item.append(heading('h3', label, `section-${fact.id}`, `heading-${fact.id}-${fact.revision}`));
+      let emittedOrdinal = 0;
+      const words = restored?.effectiveParagraphs ?? sectionParagraphs(view.review.draft.paragraphs, reference).map(p => p.text);
+      for (const value of words) {
+        const wording = text('p', value); wording.className = 'profile-text'; item.append(wording);
+        emittedOrdinal++; wording.dataset.cvParagraph = `${fact.id}-${fact.revision}-${emittedOrdinal}`;
+        if (service.wording) {
+          const target = { factId: fact.id, factRevision: fact.revision, emittedOrdinal };
+          const name = `Edit paragraph ${emittedOrdinal} · ${label}`;
+          const edit = markCvWordingOpener(button(name, wordingFocus(target), () => openWording(target), wordingHeld));
+          if (wordingResult && edit.dataset.cvFocus === wordingFocus(wordingResult.target)) {
+            const group = doc.createElement('div'); group.className = 'campaign-cv-wording-result';
+            status.className = 'feedback feedback-success'; status.id = 'campaign-cv-saved-wording';
+            edit.setAttribute('aria-details', status.id);
+            if (priorOrders.length) edit.setAttribute('aria-describedby', comparisonId);
+            group.append(edit, status);
+            item.append(group);
+          } else item.append(edit);
         }
       }
-      item.append(text('small', `Confirmed source · ${fact.source} · Revision ${fact.revision}`));
+      item.append(text('small', `Confirmed source · ${fact.source} · Revision ${fact.revision}`, `source-${fact.id}-${fact.revision}`));
       const controls = doc.createElement('div'); controls.className = 'campaign-cv-actions';
+      controls.dataset.cvText = `actions-${fact.id}-${fact.revision}`;
       controls.append(
-        button('Move up', `up-${fact.id}`, () => move(reference, -1), editHeld || index === 0, `Move up ${label}`),
-        button('Move down', `down-${fact.id}`, () => move(reference, 1), editHeld || index === order.length - 1, `Move down ${label}`),
+        button('Move up', `up-${fact.id}`, () => move(reference, -1), editHeld || !canMove(index, -1), `Move up ${label}`),
+        button('Move down', `down-${fact.id}`, () => move(reference, 1), editHeld || !canMove(index, 1), `Move down ${label}`),
       );
+      membershipAction(controls, button('Omit from this CV', `omit-${fact.id}`, () => omitSection(reference),
+        editHeld || membershipHeld() || !!omission || !!restoration,
+        `Omit from this CV · ${sourceCue(reference)} · Position ${index + 1} of ${order.length}`));
       item.append(controls); groups.append(item);
     });
     section.append(groups);
-
+    function enableDrag() {
+      if (order.length <= 1 || editHeld || reviewingFile) return;
+      const help = text('p', 'Drag a grip to reorder sections, or use Move up and Move down.', 'drag-instruction');
+      groups.before(help);
+      const notice = text('p', '');
+      notice.className = 'feedback';
+      const reference = ({ id, revision }: FactReference) => ({ id, revision });
+      retireDrag = attachSectionDrag(groups, {
+        order, restored: restoration,
+        labelFor(reference) {
+          const fact = labels.find(item => sameSection(item, reference));
+          if (fact && labels.every(item => item === fact || item.source !== fact.source)) {
+            return fact.source;
+          }
+          return labelFor(reference);
+        },
+        available: () => !disposed && !editsHeld() && !reviewingFile && mountedSection === section && host.contains(section),
+        identity: () => ({
+          binding: view.binding, root: view.root, head: view.head, operation: view.review.operation,
+          content: view.review.contentDigest, state: view.review.state,
+          eligibility: view.review.draft.eligibility, members: view.review.draft.sectionMembership?.included,
+          sources: view.review.draft.facts.map(reference),
+          requested: view.review.draft.request.facts.map(reference),
+          // A restored block still lives only in the original review until Save.
+          restoring: restoration && { source: view.membershipRoot?.operation,
+            content: view.membershipRoot?.contentDigest, block: savedBlock(restoration),
+            sources: view.membershipRoot?.draft.facts.map(reference),
+            requested: view.membershipRoot?.draft.request.facts.map(reference) },
+          order, restoration, omission,
+        }),
+        settle(reference, index, release) {
+          const from = order.findIndex(ref => sameSection(ref, reference)), name = labelFor(reference);
+          if (index === null || index === from) {
+            const outcome = index === null ? `${name} Move canceled.` : `${name} stayed at position ${index + 1} of ${order.length}.`;
+            const scroll = captureDocumentScroll(doc);
+            // Do not replace the list, a selected passage or its reading position.
+            if (!notice.isConnected) section.append(notice);
+            notice.textContent = outcome;
+            scroll.restore();
+            feedback.begin(release)(section, index === null ? { outcome: 'canceled' }
+              : { outcome: 'unchanged', position: index + 1, count: order.length }, outcome);
+            return;
+          }
+          const next = withoutSection(order, reference);
+          next.splice(index, 0, reference);
+          // Use the actual focus at release. A changed drop can remove
+          // a file decision or a previously available movement direction.
+          const key = focused(), owner = doc.activeElement;
+          const wasEnabled = owner instanceof HTMLButtonElement && !owner.disabled && owner.getAttribute('aria-disabled') !== 'true';
+          const before = order;
+          if (!applyMove(reference, next)) return;
+          const edge = wasEnabled && order.find((item, i) => (key === 'up-' + item.id && !canMove(i, -1)) ||
+            (key === 'down-' + item.id && !canMove(i, 1)));
+          const destination = key === 'present-file' || key === 'save-file' ? reference : edge;
+          reportMove(before, reference, 'moved', () => {
+            render(destination ? 'section-' + destination.id : key, key, false, 'drop');
+            mountedSection?.querySelector('.campaign-cv-sections')?.children[index]?.classList.add('campaign-cv-placed');
+          }, release);
+        },
+      });
+    }
     const actions = doc.createElement('div'); actions.className = 'campaign-cv-actions';
-    actions.append(button('Undo move', 'undo', undo, editHeld || !moves.length),
-      button('Save order', 'order-save', () => void start(order, view.head, { kind: 'reorder' }, 'order-save'), editHeld || !dirty()));
-    if (view.previous && !confirming) actions.append(button('Restore previous order', 'restore', () => {
+    const previousMove = moves.at(-1);
+    actions.append(button('Undo move', 'undo', undo, editHeld || !previousMove || !sameGroups(previousMove.order, order)));
+    if (omission) {
+      const intent: OrderIntent = { kind: 'omit_section', target: omission.target };
+      const permitted = sameOrder(omission.orderAtOmission, view.head.order) && draftAllows(intent, view.head, order);
+      if (!pending) {
+        actions.append(text('p', `Unsaved omission · ${sourceCue(omission.target)}`));
+        if (!order.length && !view.review.draft.request.narrative) {
+          actions.append(text('p', 'Restore a section or choose a narrative before saving this CV.'));
+        } else if (!permitted) {
+          actions.append(text('p', 'Undo the omission and save your changed order first, then omit this section.'));
+        }
+        membershipAction(actions, button('Save omission', 'save-omission', () => void start(order, view.head, intent, 'save-omission'),
+          editHeld || membershipHeld() || !permitted || previewOmissionUndo));
+      }
+    } else if (restoration) {
+      const target = restoration;
+      const index = order.findIndex(ref => sameSection(ref, target));
+      const intent: OrderIntent = { kind: 'restore_section', target };
+      if (!pending) {
+        actions.append(text('p', `Unsaved restoration · ${sourceCue(target)} · ${placement(order, index)}.`));
+        membershipAction(actions, button('Save restoration', 'save-restoration', () => void start(order, view.head, intent, 'save-restoration'),
+          editHeld || membershipHeld() || !draftAllows(intent, view.head, order)));
+        actions.append(button('Undo restoration', 'undo-restoration', undoRestoration, editHeld, `Undo restoration · ${sourceCue(target)}`));
+      }
+    } else {
+      actions.append(button('Save order', 'order-save', () => void start(order, view.head, { kind: 'reorder' }, 'order-save'),
+        editHeld || !dirty()));
+    }
+    if (view.previous && sameGroups(view.previous.order, view.head.order) && !confirming) actions.append(button('Restore previous order', 'restore', () => {
       confirming = true; render('confirm-restore');
     }, editHeld || dirty()));
     if (view.previous && confirming) {
@@ -174,28 +707,201 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       actions.append(text('p', `Save the order from revision ${previous.ordinal} as a new revision.`),
         button('Confirm restore', 'confirm-restore', () => {
           confirming = false; void start(previous.order, view.head, { kind: 'restore', revision: previous.operation }, 'confirm-restore');
-        }), button('Cancel restore', 'cancel-restore', () => { confirming = false; render('restore'); }));
+        }, recovery.holdsEdits()), button('Cancel restore', 'cancel-restore', () => { confirming = false; render('restore'); }));
+    }
+    if (service.wording) {
+      const check = button('Check saved CV wording', 'wording-check', () => openWording(), wordingHeld);
+      if (priorOrders.length) check.setAttribute('aria-describedby', comparisonId);
+      actions.append(check);
     }
     section.append(actions);
 
+    if (priorOrders.length) {
+      const comparison = doc.createElement('section');
+      comparison.className = 'feedback'; comparison.dataset.cvOrderComparison = '';
+      const next = view.head.order.length > 1
+        ? 'Use Move up and Move down in Fact sections to change the current order.'
+        : 'Use Restore section to bring back an omitted section before moving it.';
+      const explanation = text('p', 'The included sections changed. Compare your unsaved order with the saved order. ' + next,
+        'order-comparison-message');
+      explanation.id = comparisonId;
+      comparison.append(explanation, heading('h2', 'Current saved order', undefined, 'comparison-saved'),
+        summary(view.head.order, 'comparison-current'));
+      priorOrders.forEach((prior, index) => {
+        const label = priorOrders.length === 1 ? 'Your unsaved order' : `Your unsaved order ${index + 1}`;
+        comparison.append(heading('h2', label, undefined, 'comparison-local-' + index), summary(prior, 'comparison-prior-' + index));
+      });
+      const dismiss = button('Dismiss comparison', 'dismiss-order-comparison', () => {
+        priorOrders = []; say('Order comparison dismissed.');
+        render(order.length ? 'section-' + order[0].id : 'omitted-sections', 'dismiss-order-comparison');
+      }, busy || checkingRestoreSources || !!pending);
+      dismiss.setAttribute('aria-describedby', explanation.id);
+      comparison.append(dismiss);
+      section.append(comparison);
+    }
+
+    const savedOmissions = (savedMembership?.omitted ?? []).filter(block => !restoration || !sameSection(block.source, restoration));
+    const localTarget = omission?.target ?? (pending?.request.intent.kind === 'omit_section' ? pending.request.intent.target : undefined);
+    if (localTarget || savedOmissions.length) {
+      const omitted = doc.createElement('section');
+      omitted.dataset.cvText = 'omitted-list';
+      omitted.append(heading('h2', 'Omitted sections', 'omitted-sections'));
+      const blocks = savedOmissions.map(block => ({ target: block.source, words: block.effectiveParagraphs, local: false }));
+      if (localTarget && !blocks.some(block => sameSection(block.target, localTarget))) {
+        blocks.push({ target: localTarget, words: sectionParagraphs(view.review.draft.paragraphs, localTarget).map(p => p.text), local: true });
+      }
+      for (const block of blocks) {
+        const name = sourceCue(block.target);
+        omitted.append(heading('h3', name, undefined, `heading-${block.target.id}-${block.target.revision}`));
+        block.words.forEach((words, index) => {
+          const paragraph = text('p', words); paragraph.className = 'profile-text';
+          paragraph.dataset.cvParagraph = `${block.target.id}-${block.target.revision}-${index + 1}`;
+          omitted.append(paragraph);
+        });
+        if (block.local && omission && !pending) {
+          if (previewOmissionUndo) {
+            const position = restoredPosition(order, omission);
+            const left = order[position - 1], right = order[position];
+            const neighbors = [left && `after ${sourceCue(left)}`, right && `before ${sourceCue(right)}`].filter(Boolean).join(' and ');
+            omitted.append(text('p', `Put ${name} at position ${position + 1} of ${order.length + 1}${neighbors ? `, ${neighbors}` : ''}.`),
+              button('Confirm undo omission', 'confirm-undo-omission', applyOmissionUndo, editHeld),
+              button('Keep omission', 'keep-omission', () => { previewOmissionUndo = false; render('undo-omission', 'keep-omission'); }, editHeld));
+          } else omitted.append(button('Undo omission', 'undo-omission', undoOmission, editHeld, `Undo omission · ${name}`));
+        } else if (!block.local) {
+          const proposed = suggestedOrder(block.target);
+          const index = proposed.findIndex(ref => sameSection(ref, block.target));
+          const position = placement(proposed, index);
+          omitted.append(text('p', `Suggested placement · ${position}.`, `placement-${block.target.id}-${block.target.revision}`));
+          const restore = button('Restore section', `restore-section-${block.target.id}`, () => restoreSection(block.target),
+            editHeld || membershipHeld() || dirty() || !view.membershipRoot || !options.verifyRestoreSources, `Restore section · ${name} · ${position}`);
+          controlIdentity.set(restore, block.target);
+          membershipAction(omitted, restore);
+          if (dirty() && !pending && !omission && !restoration) omitted.append(text('p', 'Undo your unsaved moves to restore a section into the saved order.'));
+        }
+      }
+      section.append(omitted);
+    }
+
     const changed = conflict();
+    const recoveryLabel = ({ intent, requestId }: OrderRequest) => {
+      const name = changesMembership(intent)
+        ? (intent.kind === 'omit_section' ? 'Omission' : 'Restoration') + ' · ' + sourceCue(intent.target)
+        : intent.kind === 'restore' ? 'Previous order' : 'Section order';
+      return name + ' · Save ' + requestId;
+    };
+    const saveActions = doc.createElement('div'); saveActions.className = 'campaign-cv-actions';
+    function appendCheck(group: HTMLElement, request: OrderRequest, action: () => void) {
+      const check = button('Check this save', 'order-check', action, busy || checkingRestoreSources,
+        'Check this save · ' + recoveryLabel(request));
+      controlIdentity.set(check, request);
+      // An unreadable recheck has no advisory head. Its owner is still
+      // the original order, never a sibling shown beside it.
+      const rechecking = pending?.request.requestId === request.requestId && pending.recheckingChoice;
+      if (checkFeedback && !status.hidden && (changesMembership(request.intent) || recovery.holdsEdits() ||
+          (request.intent.kind === 'reorder' && (rechecking || conflict() || recovery.reapplied.has(request.requestId))) ||
+          orderDecisionDestination === 'order-check')) {
+        // Move the existing status beside its owner. A second live node
+        // would duplicate the result and could refer to a different save.
+        status.id = 'campaign-cv-section-save-status';
+        const focusedOrder = request.intent.kind === 'reorder' && focus === 'order-check';
+        if (focusedOrder && onlyFrom === 'keep-saved' && orderDecisionDestination === 'order-check' &&
+            !recoveryFocus && !doc.hidden && !host.closest('[hidden], [inert]')) {
+          feedback.nameFailedCheck(check, status);
+        } else feedback.describeCheck(check, status, focusedOrder && (orderMessage || recoveryFocus === 'preserve'));
+        group.append(status);
+      }
+      group.append(check);
+    }
     if (pending) {
       if (changed) {
-        section.append(heading('h2', 'Current saved order', 'comparison'), summary(changed.order),
-          heading('h2', 'Your unsaved order'), summary(pending.request.order));
+        const panel = doc.createElement('section');
+        if (changesMembership(pending.request.intent)) panel.dataset.cvSectionComparison = '';
+        const caption = orderComparison && pending.observedHead && !sameValue(pending.observedHead, changed)
+          ? 'Last compared order' : 'Current saved order';
+        panel.append(heading('h2', caption, 'comparison'), summary(changed.order, 'winning-order'),
+          heading('h2', 'Your unsaved order', undefined, 'unsaved-order'), summary(pending.request.order, 'proposed-order'));
+        if (orderComparison) {
+          panel.append(heading('h3', 'Revision ' + changed.ordinal, undefined, 'winning-revision'));
+          const proposed = pending.request.order;
+          for (const [label, refs, others] of [['Omitted', proposed, changed.order], ['Restored', changed.order, proposed]] as const) {
+            for (const ref of refs) if (!others.some(other => sameSection(other, ref))) {
+              panel.append(text('p', label + ' · ' + sourceCue(ref), 'order-change-' + ref.id));
+            }
+          }
+          if (!sameGroups(proposed, changed.order)) {
+            panel.append(text('p', 'The included sections changed. Your earlier order cannot be reapplied.', 'different-sections'));
+          }
+          if (orderComparison.ready) panel.append(text('p',
+            'Keep saved CV changes no saved content. Your earlier order stays pending in CV saves.', 'keep-order-hint'));
+        }
+        if (sectionComparison) {
+          const { blocks, head, target, satisfied, proposal } = sectionComparison;
+          const restoring = pending.request.intent.kind === 'restore_section';
+          panel.append(heading('h3', 'Revision ' + head.ordinal + ' · ' + (restoring ? 'Restoration' : 'Omission') +
+            ' · ' + sourceCue(target), undefined, 'section-change'));
+          for (const { source, before, saved } of blocks) {
+            if (!sameSection(source, target)) panel.append(heading('h3', sourceCue(source), undefined, 'comparison-' + source.id));
+            for (const [phase, block] of [['Earlier', before], ['Current', saved]] as const) {
+              const key = 'comparison-' + phase + '-' + source.id + '-' + source.revision;
+              panel.append(text('p', phase + ' wording · ' + (block.included ? 'Included' : 'Omitted'), key));
+              block.words.forEach((value, i) => {
+                const paragraph = text('p', value, key + '-' + i); paragraph.className = 'profile-text';
+                panel.append(paragraph);
+              });
+            }
+          }
+          if (satisfied) panel.append(text('p', 'Another save has already ' + (restoring ? 'included' : 'omitted') +
+            ' this section. That is a different save.', 'already-changed'));
+          else if (proposal && restoring) {
+            const position = proposal.findIndex(source => sameSection(source, target));
+            panel.append(text('p', 'Suggested return · ' + placement(proposal, position) + '.', 'suggestion'));
+          } else if (!proposal) panel.append(text('p', 'At least one section or narrative must remain in this CV.'));
+        }
+        section.append(panel);
       }
       const recovery = doc.createElement('div'); recovery.className = 'campaign-cv-actions';
-      recovery.append(button('Check this save', 'order-check', () => void checkPending(), busy));
-      if (checkingFromContinue) {
+      const identity = recoveryLabel(pending.request);
+      if (changesMembership(pending.request.intent) || orderComparison) recovery.append(text('p', identity, 'active-section-save'));
+      appendCheck(recovery, pending.request, () => void checkPending());
+      if (orderComparison?.ready && changed) {
+        recovery.append(button('Keep saved CV', 'keep-saved', () => void keepSavedOrder(), busy,
+          'Keep saved CV · Revision ' + changed.ordinal + ' · ' + identity));
+      }
+      if (sectionComparison?.ready && changed) {
+        recovery.append(button('Keep saved CV', 'keep-saved', () => void reviewWinner(false), busy));
+        if (mayPrepare()) {
+          const action = pending.request.intent.kind === 'restore_section' ? 'restoration' : 'omission';
+          recovery.append(button('Review ' + action, 'review-' + action, () => void reviewWinner(true), busy));
+        } else if (sectionComparison.proposal) {
+          const help = nextSave ? 'Use Review CV saves and More CV saves to check the remaining pages.'
+            : readingOverLocalMoves ? 'Your local moves are separate. Keep the saved CV to return to them.'
+            : 'Check the other unconfirmed save before reviewing another change.';
+          recovery.append(text('p', help, 'section-review-held'));
+        }
+      } else if (checkingFromContinue) {
         recovery.append(button('Continue this save', 'continue', () => {}, true));
-      } else if (advisory?.head && advisory.evidence === 'current') {
-        if (changed) recovery.append(button('Reapply to current revision', 'reapply',
-          () => void start(pending!.request.order, changed, { kind: 'reorder' }, 'reapply'), busy));
-        else recovery.append(button('Continue this save', 'continue', () => void continueSave(), busy));
+      } else if (advisory?.head && advisory.evidence === 'current' && maySubmit(pending)) {
+        if (changed && !changesMembership(pending.request.intent)) recovery.append(button('Reapply to current revision', 'reapply',
+          () => void start(pending!.request.order, changed, reapplyIntent(pending!.request), 'reapply'),
+          busy || !draftAllows(reapplyIntent(pending.request), changed, pending.request.order)));
+        else if (!changed) recovery.append(button('Continue this save', 'continue', () => void continueSave(), busy));
       }
       section.append(recovery);
     } else if (checkedReceipt) {
-      section.append(button('Check this save', 'order-check', () => void checkTerminal(checkedReceipt!), busy));
+      const receipt = checkedReceipt, label = recoveryLabel(receipt.request);
+      if (recovery.pending.size) saveActions.append(text('p', saveStatus(receipt) + ' · ' + label, 'selected-receipt'));
+      appendCheck(saveActions, receipt.request, () => void checkTerminal(receipt));
+    }
+
+    for (const [id, operation] of recovery.pending) {
+      if (id === pending?.request.requestId) continue;
+      const group = doc.createElement('div'), label = recoveryLabel(operation.request);
+      group.className = 'campaign-cv-actions';
+      const check = button('Check this save', 'recover-save-' + id, () => recover(operation),
+        busy || checkingRestoreSources || (confirming && !recovery.holdsEdits()), 'Check this save · ' + label);
+      controlIdentity.set(check, operation.request);
+      group.append(text('p', 'Unconfirmed · ' + label, 'unconfirmed-' + id), check);
+      section.append(group);
     }
 
     if (retainedSaves.length || nextSave) {
@@ -218,55 +924,424 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       for (const save of retainedSaves) {
         const row = doc.createElement('li');
         const id = save.request.requestId;
+        const caption = changesMembership(save.request.intent)
+          ? (save.outcome.state === 'pending' && !recovery.kept(save, view) ? 'Pending' : saveStatus(save)) + ' · ' + recoveryLabel(save.request)
+          : `${saveStatus(save)} · ${id.slice(-8)}`;
         const select = button('Select this save', `select-${id}`, () => selectSave(save), selectingHeld(),
-          `Select this save · ${saveStatus(save)} · ${id.slice(-8)}`);
+          'Select this save · ' + caption);
+        controlIdentity.set(select, save.request);
         const selected = id === selectedSave();
         select.setAttribute('aria-pressed', String(selected));
-        row.append(text('p', `${saveStatus(save)} · ${id.slice(-8)}`), summary(save.request.order), select);
+        row.append(text('p', caption), summary(save.request.order), select);
         list.append(row);
       }
       saved.append(list);
       if (nextSave) saved.append(button('More CV saves', 'more-saves', () => void readMoreSaves(), readingSaves || busy));
-      section.append(open, saved);
-    }
+      saveActions.append(open);
+      section.append(saveActions, saved);
+    } else if (saveActions.childElementCount) section.append(saveActions);
 
     const files = doc.createElement('section');
-    files.append(heading('h2', 'CV file'));
-    if (savedFile) files.append(text('p', `Saved file version ${savedFile.fileVersionId} · ${savedFile.filename}`));
-    if (filePending) {
-      files.append(documentRecoveryFeedback(status, button('Check this file save', 'file-check', () => void checkFile(), busy),
-        'campaign-cv-file-recovery-status'));
+    files.className = 'campaign-cv-file';
+    const fileHeading = heading('h2', 'CV file', undefined, 'cv-file');
+    files.append(fileHeading);
+    const saveFileButton = () => button('Save this document', 'save-file', () => void saveFile(), editHeld);
+    function identifyReviewedRevision(submit: HTMLButtonElement) {
+      const reviewed = text('p', `Reviewed revision ${view.head.ordinal}. File not yet saved.`, 'reviewed-revision');
+      reviewed.id = 'campaign-cv-reviewed-revision';
+      submit.id = 'campaign-cv-save-document';
+      submit.setAttribute('aria-labelledby', submit.id + ' ' + reviewed.id);
+      files.append(reviewed);
+      return reviewed;
     }
-    else if (!savedFile && !dirty()) {
-      if (!fileReview) files.append(button('Review CV file', 'present-file', () => void presentFile(), editHeld));
-      else if (fileReview.state === 'reviewed') files.append(button('Save this document', 'save-file', () => void saveFile(), editHeld));
-      else if (fileReview.state === 'save_pending') files.append(text('p', 'An earlier file save is unconfirmed. Its original receipt is available in document review history when confirmed.'));
+    const fileScope = savedMembership && `Revision ${view.head.ordinal} · ${savedMembership.included.length} included · ${savedMembership.omitted.length} omitted`;
+    if (savedFile) {
+      const info = doc.createElement('div'), version = savedFile.fileVersionId;
+      info.append(text('p', savedFile.filename, 'file-name-' + version), ' ',
+        text('p', 'Saved file version ' + version, 'file-' + version), ' ',
+        text('p', `${fileScope ?? 'Revision ' + view.head.ordinal} · ${savedFile.byteLength} bytes`, 'file-revision-' + version));
+      info.tabIndex = -1; info.dataset.cvFocus = 'file-saved';
+      info.setAttribute('role', 'group');
+      files.append(info);
+      if (confirmedFile && options.receipts) {
+        const receipt = confirmedFile;
+        const entry = { ...view.review, state: 'saved' as const, document: receipt.document };
+        const selection = !refreshRequired && options.receipts.select(entry, { receipt, view });
+        if (selection) {
+          const control = savedCvReceiptControl(doc, selection, () => !disposed && !wordingEditor &&
+            mountedSection === section && section.parentElement === host && confirmedFile === receipt);
+          control.action.dataset.cvFocus = 'inspect-file';
+          receiptActions.set(control.action, receipt);
+          files.append(control.panel);
+        } else {
+          files.append(text('p', 'Unconfirmed. Recheck this saved file in Document review history.'));
+        }
+      } else if (options.receipts) {
+        files.append(text('p', 'To check this file, open Document review history.'));
+      }
+      // A focused paragraph can stop speaking at its first visual line. The
+      // complete visible text names this one group, including any recovery.
+      const hint = info.nextElementSibling;
+      info.setAttribute('aria-label', info.textContent + (hint?.tagName === 'P' ? ' ' + hint.textContent : ''));
+    }
+    if (filePending) {
+      if (fileScope) files.append(text('p', fileScope, 'file-scope'));
+      files.append(documentRecoveryFeedback(separateFileStatus ? text('p', fileFeedback) : status,
+        button('Check this file save', 'file-check', () => void checkFile(), busy),
+        'campaign-cv-file-recovery-status'));
+    } else if (!savedFile && !dirty()) {
+      if (!fileReview) {
+        if (reviewMessageAtAction) files.append(status);
+        files.append(button('Review CV file', 'present-file', () => void presentFile(), editHeld));
+      } else if (fileReview.state === 'reviewed') {
+        const submit = saveFileButton();
+        if (fileScope) {
+          const preview = doc.createElement('div');
+          preview.dataset.cvFilePreview = '';
+          fileReview.draft.paragraphs.forEach(({ text: words }, index) => {
+            const line = text('p', words, `file-line-${index}`); line.className = 'profile-text'; preview.append(line);
+          });
+          const scope = text('p', fileScope, 'file-scope');
+          scope.id = 'campaign-cv-file-scope';
+          submit.setAttribute('aria-describedby', scope.id);
+          files.append(heading('h3', 'Reviewed DOCX', 'file-review'), preview, scope);
+        } else {
+          identifyReviewedRevision(submit);
+        }
+        files.append(submit);
+      }
+      if (!savedMembership && (reviewingFile || fileReview?.state === 'save_pending')) {
+        const result = doc.createElement('div');
+        const title = heading('h3', 'CV file save unconfirmed', 'file-held');
+        const explanation = text('p', pendingFileMessage);
+        explanation.id = 'campaign-cv-pending-file-review';
+        title.setAttribute('aria-describedby', explanation.id);
+        result.append(title, explanation);
+        result.hidden = reviewingFile;
+        files.append(result);
+        const review = files.querySelector<HTMLButtonElement>('[data-cv-focus="present-file"]');
+        if (reviewingFile && review) showFileReviewInPlace = ownsFocus => {
+          const reviewed = fileReview?.state === 'reviewed';
+          let decision: { submit: HTMLButtonElement; note: HTMLElement } | undefined;
+          // Restoring grips and later releasing the old action can each push
+          // a different reader out of view. Measure only around that change.
+          const keepCurrent = () => {
+            const active = doc.activeElement;
+            if (!reviewed || doc.hidden || !doc.getSelection()?.isCollapsed || !(active instanceof HTMLElement) ||
+                !active.dataset.cvFocus || !section.contains(active) || active.closest('[hidden], [inert]')) return;
+            const keep = visibleMaterialFocus(active);
+            if (!keep) return;
+            // Removing the occupied Review can clip just the first line of
+            // the reason above Save. Respect a reason already scrolled away.
+            const note = decision?.submit === active ? decision.note : undefined;
+            const before = note?.getBoundingClientRect();
+            return () => {
+              keep(active);
+              if (!note || !before?.height || before.top < 0 || note.nextElementSibling !== active ||
+                !active.isConnected || doc.activeElement !== active || !doc.hasFocus() || doc.hidden ||
+                !doc.getSelection()?.isCollapsed) return;
+              const top = note.getBoundingClientRect().top;
+              if (top >= 0) return;
+              // Restore the old reading position up to the space left by
+              // the lower edge of the six-pixel focus indicator.
+              const limit = (doc.defaultView?.innerHeight ?? 0) - 6 - (active.getBoundingClientRect().bottom - top);
+              if (limit >= 0) (doc.scrollingElement ?? doc.documentElement).scrollTop += top - Math.min(before.top, limit);
+            };
+          };
+          const keep = keepCurrent();
+          // Restore the controls in place so the current focus and selected text stay connected.
+          for (const control of controlsHeldForReview) {
+            if (control !== review) control.removeAttribute('aria-disabled');
+          }
+          if (reviewed) {
+            // A late success is available for deliberate navigation. Rebuilding
+            // this section would refocus the reader and speak over their action.
+            result.remove();
+            review.tabIndex = -1;
+            const submit = saveFileButton();
+            decision = { submit, note: identifyReviewedRevision(submit) };
+            files.append(submit);
+            enableDrag();
+          } else result.hidden = false;
+          const selected = doc.getSelection();
+          const includes = (node: Node) => !!selected && !selected.isCollapsed && selected.rangeCount > 0 &&
+            selected.getRangeAt(0).intersectsNode(node);
+          if (ownsFocus && selected?.isCollapsed !== false) title.focus({ preventScroll: true });
+          const cleanup = new AbortController();
+          const reading = observeReviewText(section);
+          cleanup.signal.addEventListener('abort', reading.dispose, { once: true });
+          const removeUnused = () => {
+            if (!includes(status)) status.hidden = true;
+            if (review.isConnected && doc.activeElement !== review && !includes(review)) review.remove();
+            if (status.hidden && !review.isConnected) cleanup.abort();
+          };
+          let arriving: HTMLElement | null = null;
+          const retireReleasedNodes = () => {
+            if (cleanup.signal.aborted || reading.deferWhilePressed(retireReleasedNodes)) return;
+            // WebKit can drain microtasks with the body active between blur
+            // and focusin. Measure the actual destination before removing Review.
+            if (arriving?.isConnected && section.contains(arriving) && doc.activeElement === doc.body &&
+              doc.hasFocus() && !doc.hidden) return;
+            arriving = null;
+            const preserve = keepCurrent();
+            removeUnused();
+            preserve?.();
+          };
+          removeUnused();
+          keep?.();
+          if (ownsFocus) revealSavedCvControl(title, explanation);
+          if (!cleanup.signal.aborted) {
+            pendingReviewCleanup = cleanup;
+            const options = { signal: cleanup.signal };
+            doc.addEventListener('selectionchange', retireReleasedNodes, options);
+            doc.addEventListener('focusin', retireReleasedNodes, options);
+            // A blur to browser chrome or the document body may have no following focusin.
+            review.addEventListener('blur', event => {
+              arriving = reviewed && event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
+              queueMicrotask(retireReleasedNodes);
+            }, options);
+          }
+        };
+      }
     }
     section.append(files);
-    host.replaceChildren(section);
-    mountedSection = section;
-    if (focus && section.isConnected) {
+    for (const control of files.querySelectorAll<HTMLElement>('[data-cv-focus]')) controlIdentity.set(control, exportReference());
+    if (orderSettlement) {
+      const root = mountedSection;
+      const reader = root?.isConnected && doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement)
+        && !doc.activeElement.closest('[hidden], [inert]') ? doc.activeElement : undefined;
+      const keep = reader && foreground && fitLaterOrderReader && doc.getSelection()?.isCollapsed && visibleMaterialFocus(reader);
+      let next = reader?.dataset.cvFocus && [...section.querySelectorAll<HTMLElement>('[data-cv-focus]')].find(
+        control => control.dataset.cvFocus === reader.dataset.cvFocus && sameValue(controlIdentity.get(control), controlIdentity.get(reader)) &&
+          !control.closest('[hidden], [inert]'));
+      let finishedCheck: HTMLElement | undefined;
+      if (!next && reader?.dataset.cvFocus === 'order-check' && sameValue(controlIdentity.get(reader), orderSettlement)) {
+        finishedCheck = doc.createElement('div'); finishedCheck.className = 'campaign-cv-actions';
+        next = reader.cloneNode(true) as HTMLElement;
+        next.setAttribute('aria-disabled', 'true'); next.tabIndex = -1;
+        finishedCheck.append(next);
+        (saveActions.parentElement === section ? saveActions : files).before(finishedCheck);
+      }
+      const checkDescription = reader?.dataset.cvFocus === 'order-check' && next &&
+        (next.getAttribute('aria-describedby') ?? next.getAttribute('aria-details'));
+      if (reader?.dataset.cvFocus === 'order-check' && next) {
+        next.removeAttribute('aria-describedby'); next.removeAttribute('aria-details');
+      }
+      if (root && reader && next && keepOrderReader(root, section, reader, next)) {
+        section = root;
+        groups = section.querySelector<HTMLOListElement>('.campaign-cv-sections')!;
+        if (finishedCheck && reader.parentElement) holdFinishedOrderCheck(reader, reader.parentElement);
+        else if (checkDescription) reader.addEventListener('blur', () => {
+          if (root.contains(reader) && root.contains(doc.getElementById(checkDescription))) reader.setAttribute('aria-describedby', checkDescription);
+        }, { once: true });
+      } else {
+        finishedCheck?.remove();
+        revealSectionSaveHint(section);
+        host.replaceChildren(section);
+        mountedSection = section;
+      }
+      enableDrag();
+      restoreSelection?.(section);
+      scroll?.restore();
+      if (keep && reader) keep(reader);
+      return;
+    }
+    enableDrag();
+    revealSectionSaveHint(section);
+    let control: HTMLElement | undefined;
+    if (focus) {
       const targets = Array.from(section.querySelectorAll<HTMLElement>('[data-cv-focus]'));
       const byKey = (key: string) => targets.find(node => node.dataset.cvFocus === key);
       const retainedFallback = focus.startsWith('select-') && savesOpen
         ? byKey('more-saves') ?? byKey('saves-heading') ?? byKey('order-check') ?? byKey('result') : undefined;
-      const checkFallback = focus === 'order-check' ? byKey('result') : undefined;
-      const control = byKey(focus) ?? retainedFallback ?? checkFallback;
-      if (control && recoveryFocus) focusDocumentRecovery(control, recoveryFocus === 'reveal' && focus === 'file-check');
-      else control?.focus();
+      const checkFallback = focus === 'order-check' || focus === 'continue'
+        ? byKey('order-check') ?? byKey('result') : undefined;
+      control = byKey(focus) ?? retainedFallback ?? checkFallback;
     }
-    scroll?.restore();
+    feedback.restore(control, () => {
+      host.replaceChildren(section);
+      mountedSection = section;
+      if (control && section.isConnected) {
+        if (recoveryFocus) {
+          control.focus({ preventScroll: true });
+          if (recoveryFocus === 'reveal' && focus === 'file-check') {
+            revealSavedCvControl(control, files.querySelector<HTMLElement>('#campaign-cv-file-recovery-status') ?? control);
+          }
+        } else if (returningToOrder && focus === 'heading') focusWorkspaceControl(control);
+        else if (busy && onlyFrom === 'order-save' && target === onlyFrom && focus === target) {
+          // Removing the grips can move Save below the window. Settle that
+          // movement before the pending request starts watching for reading.
+          focusWorkspaceControl(control);
+        } else if (focus === target && focus === 'result' && besideTitle) {
+          focusWorkspaceControl(control, status);
+        } else if (focus === 'order-check' && status.id === 'campaign-cv-section-save-status') {
+          focusWorkspaceControl(control, status);
+        } else if (focus === target && (onlyFrom === 'review-omission' || onlyFrom === 'review-restoration' || onlyFrom === 'keep-saved')) {
+          focusWorkspaceControl(control, focus === 'save-omission' ? control.previousElementSibling as HTMLElement : null);
+        } else if (onlyFrom === 'dismiss-order-comparison' && focus === target) {
+          control.focus({ preventScroll: true });
+          if (doc.activeElement === control) control.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' });
+        } else if ((reviewMessageAtAction && focus === 'present-file') ||
+            (onlyFrom === 'present-file' && target === 'save-file' && focus === target)) {
+          // Finish our scroll before the reader starts observing movement.
+          // Restored order controls can then change where Save is painted.
+          control.focus({ preventScroll: true });
+          revealSavedCvControl(control, reviewMessageAtAction ? status : fileHeading);
+        } else if ((onlyFrom === 'present-file' || onlyFrom === 'file-check') && target === 'refresh' && focus === target) {
+          control.focus({ preventScroll: true });
+          revealSavedCvControl(control, status);
+        } else if (target === 'file-saved' && focus === target) {
+          control.focus({ preventScroll: true });
+          const next = files.querySelector<HTMLElement>('[data-cv-focus="inspect-file"]') ?? control.nextElementSibling;
+          revealSavedCvControl(control, next instanceof HTMLElement ? next : control);
+        } else if (target === 'file-review' && focus === target) {
+          control.focus({ preventScroll: true });
+          const fits = files.getBoundingClientRect().height + 24 <= (doc.defaultView?.innerHeight ?? 0);
+          files.scrollIntoView?.({ block: fits ? 'nearest' : 'start', inline: 'nearest', behavior: 'instant' });
+        } else control.focus();
+        // A synchronous focus handler can send the user elsewhere. Keep that
+        // destination without delivering the preceding action over it.
+        if (doc.activeElement !== control) feedback.retire();
+      }
+      restoreSelection?.(section);
+      scroll?.restore();
+      if (control && control.dataset.cvFocus === old) retainReader?.(control);
+    });
   }
 
-  function summary(references: FactReference[]) {
+  function wordingFocus(target: ParagraphTarget) {
+    return `edit-wording-${target.factId}-${target.factRevision}-${target.emittedOrdinal}`;
+  }
+
+  async function readHead(lastKnown: DraftView) {
+    const result = await service.read(binding.scope.context, binding.draftId);
+    if (disposed || !result.ok || !result.value || !validDraftView(result.value, binding.scope.context, options.reviewIsValid, binding)
+        || !exactOperation(result.value.root, lastKnown.root) || result.value.requests.saves.some(save => !matchesConfirmedSave(save))) return null;
+    const current = result.value;
+    if ((conflictingHistory && (!validDraftSaveHistory(current, current.requests.saves) || !recovery.consistent(current, current.requests))) ||
+        current.head.ordinal < lastKnown.head.ordinal ||
+        (current.head.ordinal === lastKnown.head.ordinal && (!sameValue(current.head, lastKnown.head)
+          || current.review.contentDigest !== lastKnown.review.contentDigest || !sameValue(current.review.draft, lastKnown.review.draft))) ||
+        (current.head.ordinal === lastKnown.head.ordinal + 1 && !exactOperation(current.head.parent, lastKnown.head.operation)) ||
+        !acceptFileVersion(current.head, current.review.document)) return null;
+    return current;
+  }
+
+  function adoptCurrent(current: DraftView, keepMoves = true) {
+    const unchanged = sameOrder(current.head.order, view.head.order);
+    // Never merge a proposal into a different set of sections. Keep the
+    // original sequence for comparison, outside the editable order and Undo.
+    if (keepMoves && (!pending || readingOverLocalMoves) && !omission && !restoration && dirty() &&
+        !sameGroups(current.head.order, view.head.order) && !priorOrders.some(prior => sameOrder(prior, order))) {
+      priorOrders.push(structuredClone(order));
+    }
+    // Opposite moves leave Undo available without creating an unsaved order.
+    const preserveLocalOrder = keepMoves && !omission && !restoration &&
+      (unchanged || dirty() && sameGroups(current.head.order, view.head.order));
+    savedOrderChanged = preserveLocalOrder && (savedOrderChanged || !unchanged) && !sameOrder(order, current.head.order);
+    observedHeads.set(view.head.ordinal, view.head);
+    if (view.previous) observedHeads.set(view.previous.ordinal, view.previous);
+    view = current;
+    if (refusedProposal && !readingOverLocalMoves && exactOperation(refusedProposal.parent, view.head.operation) &&
+        draftAllows(refusedProposal.intent, view.head, refusedProposal.order)) {
+      order = [...refusedProposal.order];
+      omission = localPendingOmission(refusedProposal);
+      restoration = pendingRestoration(refusedProposal);
+    } else if (!preserveLocalOrder) {
+      order = [...view.head.order]; moves = []; omission = undefined; restoration = undefined; previewOmissionUndo = false;
+    }
+    refusedProposal = undefined;
+    conflictingHistory = !validDraftSaveHistory(view, view.requests.saves) || !recovery.consistent(view, view.requests);
+    retainedSaves = view.requests.saves.map(reconcileSave); nextSave = view.requests.nextBefore;
+    if (!conflictingHistory) {
+      recovery.recordHistory(view, view.requests);
+      retainedSaves.forEach(save => recovery.observe(save, view));
+    }
+    retirePage(); readFileState();
+  }
+
+  function openWording(target?: ParagraphTarget) {
+    if (!service.wording || editsHeld() || omission || restoration || !mountedSection) return;
+    retirePage();
+    retireDrag?.(); retireDrag = undefined;
+    const editing = doc.createElement('div');
+    editing.className = 'campaign-cv-wording-host';
+    const original = mountedSection;
+    const priorScroll = captureDocumentScroll(doc);
+    // Keep the accepted draft, local order intent and original invoking row mounted.
+    original.append(editing);
+    const underlying = Array.from(original.children).filter(element => element !== editing
+      && !(element instanceof HTMLElement && element.dataset.cvFocus === 'back')) as HTMLElement[];
+    underlying.forEach(element => { element.inert = true; element.hidden = true; });
+    function close(anchor?: ParagraphTarget, revealResult = false) {
+      const ownedFocus = doc.hasFocus() && original.contains(doc.activeElement);
+      releaseWordingLeave?.(); releaseWordingLeave = undefined;
+      wordingEditor?.dispose(); wordingEditor = null;
+      editing.remove();
+      render();
+      if (ownedFocus && host.isConnected) {
+        const key = anchor ? wordingFocus(anchor) : 'wording-check';
+        const control = Array.from(host.querySelectorAll<HTMLElement>('[data-cv-focus]'))
+          .find(node => node.dataset.cvFocus === key) ?? host.querySelector<HTMLElement>('[data-cv-focus="result"]');
+        priorScroll.restore();
+        if (revealResult && control?.hasAttribute('aria-details')) focusWordingControl(control);
+        else control?.focus();
+      }
+    }
+    // A recheck can observe several revisions before the draft itself becomes visible again.
+    let lastKnown = view;
+    wordingEditor = mountCampaignCvWordingEditor(editing, {
+      view, target, service: service.wording, makeId: options.makeId,
+      announce: options.announce, correctSource: options.correctSource,
+      close(anchor, checkedHead) {
+        if (checkedHead !== undefined) {
+          wordingResult = undefined;
+          summaryMessage = undefined;
+          message = '';
+          if (checkedHead) adoptCurrent(checkedHead);
+          else {
+            if (lastKnown !== view) adoptCurrent(lastKnown);
+            refreshRequired = true;
+          }
+        }
+        close(anchor);
+      },
+      async readCurrent() {
+        const current = await readHead(lastKnown);
+        if (current) lastKnown = current;
+        return current;
+      },
+      openSaved({ view: current, target, message }, alreadyAnnounced) {
+        adoptCurrent(current);
+        say(message, undefined, { target, alreadyAnnounced });
+        close(target, true);
+      },
+    });
+    releaseWordingLeave = options.workspace?.holdLeave(wordingEditor.beforeLeave);
+  }
+
+  function summary(references: FactReference[], identity?: string) {
     const list = doc.createElement('ol');
+    if (identity) list.dataset.cvText = identity;
     for (const reference of references) {
-      const item = doc.createElement('li'); item.textContent = labelFor(reference); list.append(item);
+      const item = doc.createElement('li'); item.textContent = labelFor(reference);
+      if (identity) item.dataset.cvText = `${identity}-${reference.id}-${reference.revision}`;
+      list.append(item);
     }
     return list;
   }
 
   function matchesConfirmedSave(save: OrderSave) {
+    if (!recovery.accepts(save)) return false;
+    // An unchanged result can observe another request's revision. Only the
+    // request that appended it can also name it as a committed successor.
+    if (save.outcome.state === 'committed') {
+      const revision = save.outcome.revision;
+      for (const prior of terminalSaves.values()) {
+        if (prior.request.requestId !== save.request.requestId && prior.outcome.state === 'committed' &&
+            prior.outcome.revision.ordinal === revision.ordinal) return false;
+      }
+    }
     const terminal = terminalSaves.get(save.request.requestId);
     return !terminal || (terminal.payloadDigest === save.payloadDigest && sameValue(terminal.request, save.request)
       && (save.outcome.state === 'pending' || sameValue(terminal.outcome, save.outcome)));
@@ -281,86 +1356,345 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   retainedSaves = retainedSaves.map(reconcileSave);
 
+  function recover(operation: PendingOrder) {
+    if (busy || checkingRestoreSources || (confirming && !recovery.holdsEdits()) ||
+        recovery.pending.get(operation.request.requestId) !== operation) return;
+    confirming = false;
+    if (!pending) readingOverLocalMoves = !omission && !restoration && (dirty() || !!moves.length);
+    if (!readingOverLocalMoves) {
+      const request = operation.request;
+      order = [...(exactOperation(view.head.operation, request.parent) ? request.order : view.head.order)];
+      omission = localPendingOmission(request);
+      restoration = pendingRestoration(request);
+    }
+    pending = operation; sectionComparison = undefined; orderComparison = undefined;
+    previewOmissionUndo = false; checkedReceipt = null; advisory = null;
+    render('order-check', 'recover-save-' + operation.request.requestId);
+    void checkPending();
+  }
+
   function selectSave(projection: OrderSave) {
     if (selectingHeld() || !matchesConfirmedSave(projection)) return;
     const save = reconcileSave(projection);
-    advisory = null;
-    if (save.outcome.state === 'pending') {
-      pending = { request: save.request, digest: save.payloadDigest };
+    const outstanding = save.outcome.state === 'pending' && !recovery.kept(save, view);
+    if (!readingOverLocalMoves) {
+      omission = outstanding ? localPendingOmission(save.request) : undefined;
+      restoration = outstanding ? pendingRestoration(save.request) : undefined;
+    }
+    previewOmissionUndo = false;
+    advisory = null; sectionComparison = undefined; orderComparison = undefined;
+    if (outstanding) {
+      pending = recovery.pending.get(save.request.requestId) ?? null;
+      if (!pending) return;
       checkedReceipt = null;
-      order = [...save.request.order];
-      say('Pending order selected. Check this save to recover its result.');
+      if (!readingOverLocalMoves) order = [...(exactOperation(view.head.operation, save.request.parent) ? save.request.order : view.head.order)];
+      sayCheck('Pending order selected. Check this save to recover its result.');
     } else {
       pending = null;
       checkedReceipt = save;
-      order = [...view.head.order];
-      say(`${saveStatus(save)}. Check this save to confirm its receipt.`);
+      if (!readingOverLocalMoves) order = [...view.head.order];
+      sayCheck(`${saveStatus(save)}. Check this save to confirm its receipt.`);
     }
     render('order-check', `select-${save.request.requestId}`);
   }
 
+  function retirePage() {
+    pageRead?.dispose(); pageRead = undefined; readingSaves = false;
+  }
+
   async function readMoreSaves() {
     if (!nextSave || readingSaves || busy) return;
-    const before = nextSave, generation = savesGeneration, previousMessage = operationMessage;
+    const before = nextSave, previousMessage = operationMessage;
     pageMessage = '';
     readingSaves = true;
     render();
+    const owner = pageRead = watchSaveRead(host, 'more-saves');
     const response = await service.history({
       goalId: binding.scope.context.selection.goalId, review: view.root, before,
     });
-    if (disposed || generation !== savesGeneration) return;
-    readingSaves = false;
+    if (disposed || owner !== pageRead || nextSave !== before) return;
     const known = new Set(retainedSaves.map(save => save.request.requestId));
-    if (!response.ok || !validOrderPage(response.value, binding.scope, binding) ||
-        response.value.saves.some(save => known.has(save.request.requestId) || !matchesConfirmedSave(save))) {
-      pageMessage = 'Older CV saves are unavailable. Try More CV saves again.';
-      if (previousMessage === operationMessage) options.announce?.(pageMessage);
-      render();
-      return;
+    // Native supplies a cursor only after observing another request. An
+    // empty continuation can mean the scope or its anchor has disappeared.
+    const page = response.ok && validOrderPage(response.value, binding.scope, binding) && response.value.saves.length &&
+      response.value.saves.every(save => !known.has(save.request.requestId) && matchesConfirmedSave(save)) &&
+      validDraftSaveHistory(view, [...retainedSaves, ...response.value.saves]) &&
+      recovery.consistent(view, { saves: [...retainedSaves, ...response.value.saves], nextBefore: response.value.nextBefore }) ? response.value : null;
+    // Block a newly discovered pending change even if the person is still
+    // copying a row. Publishing the new list can wait until they finish.
+    if (page) {
+      recovery.recordHistory(view, { saves: [...retainedSaves, ...page.saves], nextBefore: page.nextBefore });
+      page.saves.forEach(save => recovery.observe(reconcileSave(save), view));
     }
-    const page = response.value.saves.map(reconcileSave);
-    const first = page[0];
-    retainedSaves.push(...page);
-    nextSave = response.value.nextBefore;
-    if (previousMessage === operationMessage) {
-      pageMessage = first ? 'Older CV saves are ready to review.' : 'There are no older CV saves.';
-      options.announce?.(pageMessage);
+    const release = owner.wait();
+    if (release) await release;
+    if (disposed || owner !== pageRead || nextSave !== before) return;
+    const reveal = owner.owned() && previousMessage === operationMessage;
+    retirePage();
+    if (page) {
+      retainedSaves.push(...page.saves.map(reconcileSave));
+      nextSave = page.nextBefore;
+      if (previousMessage === operationMessage) pageMessage = 'Older CV saves are ready to review.';
+    } else pageMessage = 'Older CV saves are unavailable. Try More CV saves again.';
+    if (reveal) options.announce?.(pageMessage);
+    const destination = page && reveal ? 'select-' + page.saves[0].request.requestId
+      : nextSave ? 'more-saves' : 'saves-heading';
+    render(destination, 'more-saves', false, reveal ? undefined : 'preserve');
+  }
+
+  function selectedDraftRange() {
+    const selected = doc.getSelection();
+    if (!mountedSection || !selected || selected.isCollapsed || !selected.rangeCount) return;
+    const range = selected.getRangeAt(0);
+    if (range.intersectsNode(mountedSection)) return range;
+  }
+
+  function waitForSelectedSection(index: number) {
+    const range = selectedDraftRange();
+    if (!range || !mountedSection) return;
+    const status = mountedSection.querySelector('.feedback');
+    const list = mountedSection.querySelector('.campaign-cv-sections');
+    const readingStatus = status && range.intersectsNode(status);
+    const active = doc.activeElement;
+    let movesFocus = false;
+    if (active && mountedSection.contains(active) && list && index >= 0) {
+      const focus = doc.createRange();
+      focus.selectNode(active);
+      movesFocus = focus.comparePoint(list, index) <= 0;
     }
-    render(first ? `select-${first.request.requestId}` : 'show-saves', 'more-saves');
+    // A boundary on the list itself loses its exact text match even when the insertion follows
+    // the selected words. Unidentified wrappers cannot rejoin either, even after a refusal.
+    const listChanges = index >= 0 && (range.startContainer === list || range.endContainer === list);
+    const canRejoin = !listChanges && retainDraftSelection();
+    if (canRejoin && !readingStatus && !movesFocus && (index < 0 || !list || range.comparePoint(list, index) > 0)) return;
+    // A single paragraph can follow its exact occurrence if the person isn't reading it on screen.
+    // Otherwise inserting before or through a range can move it or add unrelated words to a copy.
+    if (canRejoin && !movesFocus && range.startContainer === range.endContainer && range.startContainer.parentElement?.dataset.cvParagraph) {
+      const rect = range.getBoundingClientRect?.();
+      if (!rect || rect.bottom <= 0 || rect.top >= (doc.defaultView?.innerHeight ?? 0)) return;
+    }
+    const wait = new AbortController();
+    deferredRestore = wait;
+    const notice = index < 0 ? 'Clear the selection to review the source check.'
+      : 'Source verified. Clear the selection to review the placement.';
+    say(notice);
+    if (status && !readingStatus) status.textContent = notice;
+    else {
+      const note = doc.createElement('p');
+      note.textContent = notice;
+      if (!options.announce) note.setAttribute('role', 'status');
+      mountedSection.append(note);
+    }
+    return new Promise<void>(resolve => {
+      wait.signal.addEventListener('abort', () => resolve(), { once: true });
+      doc.addEventListener('selectionchange', () => {
+        if (!selectedDraftRange()) wait.abort();
+      }, { signal: wait.signal });
+    });
+  }
+
+  // Once the selection clears, keep a later visible control at its reading position if the
+  // insertion would push it out of the window. Never pull an offscreen control back into view.
+  function keepVisibleFocus() {
+    const key = focused(), before = doc.activeElement?.getBoundingClientRect();
+    const height = doc.defaultView?.innerHeight ?? 0;
+    if (!doc.hasFocus() || !key || !before?.height || before.top < 0 || before.bottom > height) return;
+    return () => {
+      if (focused() !== key || !doc.hasFocus()) return;
+      const after = doc.activeElement?.getBoundingClientRect();
+      if (after && (after.top < 0 || after.bottom > height)) {
+        (doc.scrollingElement ?? doc.documentElement).scrollTop += after.top - before.top;
+      }
+    };
+  }
+
+  async function restoreSection(target: FactReference) {
+    const original = view.membershipRoot;
+    if (editsHeld() || membershipHeld() || dirty() || !original || !savedBlock(target) || !options.verifyRestoreSources) return;
+    checkingRestoreSources = true;
+    const identity = () => ({ binding: view.binding, root: view.root, parent: view.head, material: view.review.contentDigest,
+      source: view.membershipRoot?.operation, content: view.membershipRoot?.contentDigest, block: savedBlock(target) });
+    const expected = structuredClone(identity());
+    const applicable = () => !pending && !membershipHeld() && !dirty() && sameValue(expected, identity());
+    const origin = `restore-section-${target.id}`;
+    const scroll = captureDocumentScroll(doc);
+    say('Checking original CV sources…'); render(undefined, undefined, false, 'preserve');
+    const verified = await options.verifyRestoreSources(original).catch(() => false);
+    if (disposed || mountedSection?.parentElement !== host) return;
+    const proposed = verified && applicable() ? suggestedOrder(target) : undefined;
+    const index = proposed?.findIndex(ref => sameSection(ref, target)) ?? -1;
+    const release = waitForSelectedSection(index);
+    if (release) {
+      await release;
+      deferredRestore = undefined;
+      if (disposed || mountedSection?.parentElement !== host) return;
+    }
+    checkingRestoreSources = false;
+    // Keep the reading position when the original action has lost ownership. The placement review
+    // beside Save and the announcement retain the exact source, revision and neighbors.
+    const reveal = !release && focused() === origin && scroll.unchanged() && doc.getSelection()?.isCollapsed !== false;
+    if (!proposed || !applicable()) {
+      fileReview = null;
+      say('Original source could not be verified. The section remains omitted. Check again or return to document preparation.',
+        reveal ? undefined : 'Original source could not be verified. Try again or go back.');
+      render(undefined, undefined, false, 'preserve'); return;
+    }
+    const keepFocus = release && keepVisibleFocus();
+    order = proposed;
+    restoration = target;
+    say(`${sourceCue(target)} restored to ${placement(order, index)}. Unsaved change.`,
+      reveal ? undefined : `Section restored to position ${index + 1} of ${order.length}. Unsaved change.`);
+    render(`section-${target.id}`, origin, false, reveal ? undefined : 'preserve');
+    keepFocus?.();
+  }
+  function undoRestoration() {
+    if (!restoration) return;
+    const target = restoration;
+    order = [...view.head.order];
+    moves = moves.filter(move => sameGroups(move.order, order));
+    restoration = undefined;
+    say(`${sourceCue(target)} remains omitted. Saved order restored.`);
+    render(`restore-section-${target.id}`, 'undo-restoration');
+  }
+
+  function omitSection(target: FactReference) {
+    const index = order.findIndex(ref => sameSection(ref, target));
+    if (editsHeld() || membershipHeld() || omission || restoration || index < 0) return;
+    retireOrdinaryReview();
+    omission = { target, orderAtOmission: [...order] };
+    order = withoutSection(order, target);
+    const neighbor = order[index] ?? order[index - 1];
+    say(`${sourceCue(target)} omitted from this CV. Unsaved change.`);
+    render(neighbor ? `section-${neighbor.id}` : 'omitted-sections', `omit-${target.id}`);
+  }
+
+  function undoOmission() {
+    if (!omission) return;
+    if (sameOrder(withoutSection(omission.orderAtOmission, omission.target), order)) { applyOmissionUndo(); return; }
+    previewOmissionUndo = true;
+    say('The included order changed. Review where to put the omitted section.');
+    render('confirm-undo-omission', 'undo-omission');
+  }
+
+  function applyOmissionUndo() {
+    if (!omission) return;
+    const original = omission;
+    const insert = (references: FactReference[]) => {
+      const result = [...references];
+      result.splice(restoredPosition(references, original), 0, original.target);
+      return result;
+    };
+    // Later local Move snapshots must still undo those moves after the block returns.
+    moves = moves.map(move => sameGroups(move.order, order) ? { ...move, order: insert(move.order) } : move);
+    order = insert(order);
+    omission = undefined;
+    const origin = previewOmissionUndo ? 'confirm-undo-omission' : 'undo-omission';
+    previewOmissionUndo = false;
+    const position = order.findIndex(ref => sameSection(ref, original.target)) + 1;
+    say(`${sourceCue(original.target)} returned to position ${position} of ${order.length}. ${dirty() ? 'Unsaved order.' : 'Saved order restored.'}`);
+    render(`section-${original.target.id}`, origin);
+  }
+
+  function applyMove(reference: FactReference, next: FactReference[]) {
+    if (disposed || editsHeld() || reviewingFile) return false;
+    const change = moveCvSection(order, reference, next);
+    if (!change || (restoration && !isSectionInsertion(view.head.order, change.order, restoration))) return false;
+    previewOmissionUndo = false;
+    retireOrdinaryReview();
+    moves.push(change.undo);
+    order = change.order;
+    return true;
+  }
+
+  // A drop leaves the viewport at the last edge-scroll position. A subsequent
+  // owned keyboard command can reveal a heading at the far end of a tall row.
+  function renderMovement(target: string, origin: string) {
+    const owned = focused() === origin;
+    render(target, origin);
+    const control = doc.activeElement;
+    if (!owned || !doc.hasFocus() || focused() !== target || !(control instanceof HTMLElement)) return;
+    const bounds = control.getBoundingClientRect();
+    if (bounds.top < 6 || bounds.bottom > doc.defaultView!.innerHeight - 6) {
+      control.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    }
+  }
+
+  function reportMove(before: FactReference[], moved: FactReference, outcome: 'moved' | 'undone', paint: () => void, release?: PointerEvent) {
+    // Either adjacent button can place a restored section. Its own position
+    // identifies the placement, independently of the focused button's row.
+    const source = restoration ?? moved;
+    const from = before.findIndex(ref => sameSection(ref, source)) + 1;
+    const position = order.findIndex(ref => sameSection(ref, source)) + 1;
+    const state = restoration ? 'unsaved_restoration' : dirty() ? 'unsaved' : 'saved_order_restored';
+    const result = dirty() ? 'Unsaved order.' : 'Saved order restored.';
+    const undo = outcome === 'undone' ? 'Move undone. ' : '';
+    const description = restoration
+      ? `Unsaved restoration · ${sourceCue(source)} · ${placement(order, position - 1)}.`
+      : `${labelFor(source)} moved to position ${position} of ${order.length}. ${result}`;
+    reportOrder(undo + description, { outcome, from, position, count: order.length, order: state }, paint, feedback.begin(release));
   }
 
   function move(reference: FactReference, step: -1 | 1) {
-    const index = order.findIndex(item => item.id === reference.id && item.revision === reference.revision);
+    const index = order.findIndex(item => sameSection(item, reference));
     const destination = index + step, item = order[index];
-    if (!item || pending || busy || destination < 0 || destination >= order.length) return;
-    moves.push({ id: item.id, order: [...order] });
-    [order[index], order[destination]] = [order[destination], order[index]];
-    say(`${labelFor(item)} moved to position ${destination + 1} of ${order.length}.`);
-    const operative = destination + step >= 0 && destination + step < order.length;
-    render(operative ? `${step === -1 ? 'up' : 'down'}-${item.id}` : `section-${item.id}`);
+    if (!item || !canMove(index, step)) return;
+    const next = [...order];
+    [next[index], next[destination]] = [next[destination], next[index]];
+    const before = order;
+    if (!applyMove(item, next)) return;
+    const action = `${step === -1 ? 'up' : 'down'}-${item.id}`;
+    reportMove(before, item, 'moved', () =>
+      renderMovement(canMove(destination, step) ? action : `section-${item.id}`, action));
   }
 
   function undo() {
+    if (editsHeld() || !moves.length || !sameGroups(moves[moves.length - 1].order, order)) return;
+    previewOmissionUndo = false;
     const prior = moves.pop();
     if (!prior) return;
+    const before = order;
+    retireOrdinaryReview();
     order = prior.order;
-    say(dirty() ? 'Move undone.' : 'Saved order restored.');
-    render(`section-${prior.id}`);
+    reportMove(before, order.find(item => item.id === prior.id)!, 'undone', () => renderMovement(`section-${prior.id}`, 'undo'));
+  }
+
+  function knownRevisions() {
+    const rows = [view.head, ...observedHeads.values()];
+    if (view.previous) rows.push(view.previous);
+    if (pending?.parent) rows.push(pending.parent);
+    for (const operation of recovery.pending.values()) if (operation.observedHead) rows.push(operation.observedHead);
+    for (const { outcome } of terminalSaves.values()) {
+      if ('revision' in outcome) rows.push(outcome.revision);
+    }
+    return rows;
+  }
+
+  // A cold draft can expose an operation through a parent link without
+  // supplying its full revision. Compare only the fields actually known.
+  function agreesWithHistory(row: OrderRevision, receipt?: OrderRevision) {
+    const agrees = (operation: OrderRevision['operation'], ordinal: number) => {
+      const match = (candidate: OrderRevision['operation'], position: number) =>
+        position === ordinal ? exactOperation(candidate, operation) : candidate.operationId !== operation.operationId;
+      return match(row.operation, row.ordinal) && (!row.parent || match(row.parent, row.ordinal - 1));
+    };
+    return row.parent?.operationId !== row.operation.operationId && agrees(view.root, 1) &&
+      [...knownRevisions(), receipt].every(known => !known || (
+        agrees(known.operation, known.ordinal) && (!known.parent || agrees(known.parent, known.ordinal - 1)) &&
+        (row.ordinal !== known.ordinal || sameValue(row, known))));
+  }
+
+  function currentHead(row: OrderRevision, receipt?: OrderRevision) {
+    return agreesWithHistory(row, receipt) && knownRevisions().every(known =>
+      row.ordinal >= known.ordinal && (!known.sectionMembershipDigest || !!row.sectionMembershipDigest) &&
+      (!known.authoredWordingDigest || !!row.authoredWordingDigest));
   }
 
   async function reload(minimum = unsettledHeadReceipt) {
-    const result = await service.read(binding.scope.context, binding.draftId);
-    if (disposed) return false;
-    if (!result.ok || !result.value || !validDraftView(result.value, binding.scope.context, options.reviewIsValid, binding) ||
-        !exactOperation(result.value.root, view.root) || result.value.head.ordinal < view.head.ordinal ||
-        result.value.requests.saves.some(save => !matchesConfirmedSave(save)) ||
-        (minimum && (result.value.head.ordinal < minimum.ordinal ||
-          (result.value.head.ordinal === minimum.ordinal && !exactOperation(result.value.head.operation, minimum.operation))))) return false;
+    const current = await readHead(view);
+    if (!current || (minimum && (current.head.ordinal < minimum.ordinal || !currentHead(current.head, minimum) ||
+        (current.previous && !agreesWithHistory(current.previous, minimum))))) return false;
     unsettledHeadReceipt = null;
-    view = result.value; order = [...view.head.order]; moves = [];
-    retainedSaves = view.requests.saves.map(reconcileSave); nextSave = view.requests.nextBefore;
-    savesGeneration++; readingSaves = false;
-    fileReview = null; savedFile = view.review.document;
+    adoptCurrent(current, !minimum || readingOverLocalMoves);
     return true;
   }
 
@@ -370,168 +1704,717 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const loaded = await reload();
     if (disposed) return;
     busy = false; refreshRequired = !loaded;
-    say(loaded ? `Saved revision ${view.head.ordinal}.` : 'The saved draft is unavailable. Try refreshing again.');
+    say(loaded ? `Current draft refreshed. Saved revision ${view.head.ordinal}.` : 'The saved draft is unavailable. Try refreshing again.');
     render(loaded ? 'result' : origin, origin);
   }
 
-  async function settled(result: OrderSave, origin: string, keepCheck = false) {
+  function watchSectionSave(origin: string, receipt?: OrderSave) {
+    if (!saveRead && (origin === 'order-save' || pageRead || recovery.holdsEdits() || (receipt && changesMembership(receipt.request.intent)) ||
+        receipt?.request.intent.kind === 'reorder' ||
+        (pending?.request.intent.kind === 'reorder' && options.verifyRestoreSources))) {
+      saveRead = watchSaveRead(host, origin);
+    }
+  }
+
+  async function finishSectionRead() {
+    const observer = saveRead;
+    if (!observer) return true;
+    let release = observer.wait();
+    while (release) {
+      await release;
+      if (saveRead !== observer) return false;
+      release = observer.orderSave ? observer.wait() : undefined;
+    }
+    const owned = observer.owned();
+    if (observer.orderSave) {
+      fitLaterOrderReader = observer.keepOrderReaderPosition();
+      retireOrderProgress();
+    }
+    if (!owned) feedback.retire();
+    observer.dispose(); saveRead = undefined;
+    return owned;
+  }
+
+  function renderOrderResult(target: 'result' | 'order-check' | 'comparison', origin: string, request?: OrderRequest) {
+    const orderSettlement = origin === 'order-save' ? request : undefined;
+    if (!feedback.current() || orderSettlement && (doc.hidden || !doc.hasFocus())) {
+      return render(undefined, undefined, false, 'preserve', orderSettlement);
+    }
+    if (origin === 'order-save' && target !== 'comparison') orderDecisionDestination = target;
+    render(target, origin);
+  }
+
+  async function confirmedReplacement(save: OrderSave, current: DraftView) {
+    const link = recovery.reapplied.get(save.request.requestId);
+    if (!link || conflictingHistory || !currentHead(current.head) ||
+        !sameValue(view.head, current.head) || !sameValue(view.previous, current.previous)) return;
+    const history = joinedRequests(current);
+    if (!recovery.consistent(current, history) || !validDraftSaveHistory(current, history.saves) ||
+        !provesReapplication(link, save, current, history)) return;
+    const verified = await options.verifyRestoreSources?.(current.membershipRoot ?? current.review).catch(() => false);
+    if (verified && !disposed && recovery.reapplied.get(save.request.requestId) === link) return () => {
+      if (recovery.keepOrder(link.original, current, link.winner)) recovery.reapplied.delete(save.request.requestId);
+    };
+  }
+
+  async function settled(result: OrderSave, origin: string, publish: PublishOrderResult, keepCheck = false) {
     if (result.outcome.state === 'pending') return;
+    const replacement = recovery.reapplied.has(result.request.requestId);
+    const paint = () => {
+      const target = keepCheck ? 'order-check' : 'result';
+      if (replacement) orderDecisionDestination = target;
+      renderOrderResult(target, origin, result.request);
+    };
     reconcileSave(result);
+    recovery.observe(result, view);
     retainedSaves = retainedSaves.map(reconcileSave);
     if (result.outcome.state === 'refused') {
+      recovery.reapplied.delete(result.request.requestId);
+      if (changesMembership(result.request.intent)) {
+        refusedProposal = result.request;
+        refreshRequired = !await reload();
+      }
+      if (saveRead) await finishSectionRead();
+      if (disposed) return;
       pending = null; advisory = null; busy = false;
       checkedReceipt = keepCheck ? result : null;
-      say('The order was refused. Review the saved draft and try again.');
-      render(keepCheck ? 'order-check' : 'result', origin); return;
+      reportOrder(refreshRequired ? 'The save was refused. Refresh the saved CV draft to review your change.'
+        : 'The order was refused. Review the saved draft and try again.', { outcome: 'save_refused' },
+        paint, publish);
+      return;
     }
     const outcome = result.outcome;
     // Keep Check mounted until the exact receipt and then the active head have been read.
     const loaded = await reload(outcome.revision);
+    const release = loaded ? await confirmedReplacement(result, view) : undefined;
+    if (saveRead) await finishSectionRead();
     if (disposed) return;
+    release?.();
     busy = false; refreshRequired = !loaded; advisory = null;
     if (!loaded) unsettledHeadReceipt = outcome.revision;
     pending = null;
     checkedReceipt = keepCheck ? result : null;
     const receipt = outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`;
-    say(loaded ? receipt : `${receipt} The current draft could not be refreshed. You can try refreshing again.`);
-    render(keepCheck ? 'order-check' : 'result', origin);
+    const newer = loaded && view.head.ordinal > outcome.revision.ordinal;
+    const message = !loaded ? `${receipt} The current draft could not be refreshed. You can try refreshing again.`
+      : newer ? `${receipt} A newer revision is current.` : receipt;
+    const input: CvOrderOutcome = outcome.state === 'unchanged' ? { outcome: 'save_unchanged' }
+      : { outcome: !loaded ? 'revision_head_unavailable' : newer ? 'revision_superseded' : 'revision_saved',
+        revision: outcome.revision.ordinal };
+    reportOrder(message, input, paint, publish);
+  }
+
+  // The Check still belongs to this receipt after its provisional link
+  // has been released. An exact receipt alone cannot establish today's head.
+  function terminalOrderResult(save: OrderSave, observed: boolean, missing: boolean, current: DraftView | null) {
+    const { outcome } = save;
+    const result = (text: string, input: CvOrderOutcome) => ({ text, input });
+    if (!observed || outcome.state === 'pending') {
+      return result(missing ? 'No record was found for this exact save. Check again.'
+        : 'The recorded result could not be read. Check this save again.', { outcome: 'save_unconfirmed' });
+    }
+    const receipt = saveStatus(save) + '.';
+    if (outcome.state === 'refused') return result(receipt, { outcome: 'save_refused' });
+    const revision = outcome.revision.ordinal;
+    const newer = (current ?? view).head.ordinal > revision;
+    const same = current && sameValue(current.head, outcome.revision);
+    const text = newer ? receipt + ' A newer revision is current.'
+      : same ? receipt : receipt + ' The current revision could not be verified.';
+    return result(text, outcome.state === 'unchanged' ? { outcome: 'save_unchanged' }
+      : { outcome: newer ? 'revision_superseded' : same ? 'revision_saved' : 'revision_head_unavailable', revision });
   }
 
   async function checkTerminal(save: OrderSave) {
     if (busy) return;
-    busy = true; say('Checking the saved order…'); render();
+    const publish = save.request.intent.kind === 'reorder' ? feedback.begin() : undefined;
+    busy = true; sayCheck('Checking the saved order…'); render();
+    watchSectionSave('order-check', save);
     const response = await service.check({ binding, requestId: save.request.requestId });
     if (disposed) return;
-    busy = false;
     const result = response.ok && validOrderCheck(response.value, save.request, save.payloadDigest) ? response.value : null;
-    say(sameValue(result?.save?.outcome, save.outcome) ? `${saveStatus(save)}.`
+    // A lost reply can first surface as a terminal row after Back. Only
+    // this exact Check can confirm the replacement, never opening its row.
+    const replacement = recovery.reapplied.has(save.request.requestId);
+    const exact = !!publish && sameValue(result?.save, save) && matchesOrderParent(save);
+    const current = replacement && exact ? await readHead(view) : null;
+    const release = current ? await confirmedReplacement(save, current) : undefined;
+    const owned = !saveRead || await finishSectionRead();
+    if (disposed) return;
+    release?.();
+    busy = false;
+    if (publish) {
+      const outcome = terminalOrderResult(save, exact, result?.observation === 'unobserved', current);
+      reportOrder(outcome.text, outcome.input, () => {
+        orderDecisionDestination = 'order-check';
+        renderOrderResult('order-check', 'order-check');
+      }, publish);
+      return;
+    }
+    sayCheck(sameValue(result?.save?.outcome, save.outcome) ? `${saveStatus(save)}.`
       : result?.observation === 'unobserved' ? 'No record was found for this exact save. Check again.'
-        : 'The recorded result could not be read. Check this save again.');
-    render();
+        : 'The recorded result could not be read. Check this save again.', owned);
+    render(undefined, undefined, false, owned ? undefined : 'preserve');
   }
 
   async function start(next: FactReference[], parent: OrderRevision, intent: OrderIntent, origin: string) {
-    if (busy || (pending && origin !== 'reapply') || !sameGroups(parent.order, next)) return;
+    if (busy || recovery.holdsEdits() || (changesMembership(intent) && membershipHeld()) ||
+        (pending && origin !== 'reapply') || !draftAllows(intent, parent, next) ||
+        (origin === 'save-restoration' && (!restoration || intent.kind !== 'restore_section' || !sameSection(restoration, intent.target))) ||
+        (origin === 'save-omission' && (!omission || !sameOrder(omission.orderAtOmission, parent.order)))) return;
     const request = { binding, requestId: options.makeId(), parent: parent.operation, order: [...next], intent };
-    pending = { request }; advisory = null; order = [...next]; checkedReceipt = null; busy = true;
-    const recoveryFocus = origin === 'confirm-restore' || origin === 'reapply' ? 'order-check' : origin;
-    say('Saving order…'); render(recoveryFocus, origin);
+    if (recovery.used(request.requestId) || terminalSaves.has(request.requestId)) return;
+    const original = origin === 'reapply' && pending?.request.intent.kind === 'reorder' && pending.digest &&
+      orderComparison?.ready && sameValue(orderComparison.head, parent) && sameValue(view.head, parent) &&
+      sameOrder(next, pending.request.order) && maySubmit(pending) ? pending : undefined;
+    readingOverLocalMoves = false;
+    pending = recovery.remember(request, view); pending.parent = parent;
+    // Pair before dispatch. A matching order, another successful save or
+    // opening History later must never reconstruct this deliberate link.
+    if (original?.digest) recovery.reapplied.set(request.requestId, {
+      original, originalDigest: original.digest, replacement: pending,
+      winner: structuredClone(parent), previous: structuredClone(view.previous),
+    });
+    advisory = null; orderComparison = undefined; order = [...next]; checkedReceipt = null; busy = true;
+    const recoveryFocus = intent.kind === 'omit_section' || intent.kind === 'restore_section' || origin === 'confirm-restore' || origin === 'reapply' ? 'order-check' : origin;
+    const publish = feedback.begin();
+    const progress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…' : 'Saving order…');
+    if (origin === 'order-save') orderProgress = progress;
+    render(recoveryFocus, origin);
+    watchSectionSave(recoveryFocus);
     const result = await service.stage(request);
     if (disposed) return;
-    if (!result.ok || !validOrderSave(result.value, binding, request)) {
-      busy = false; say('The order save is unconfirmed. Check this save before continuing.');
-      render('order-check', recoveryFocus); return;
+    if (!result.ok || !validOrderSave(result.value, binding, request) || !matchesOrderParent(result.value)) {
+      if (!result.ok && result.reason === 'stale_evidence' && changesMembership(intent)) pending.declined = true;
+      if (saveRead) await finishSectionRead();
+      if (disposed) return;
+      busy = false;
+      const text = intent.kind === 'restore_section' && !result.ok && ['stale_evidence', 'review_unavailable'].includes(result.reason)
+        ? 'Original source could not be verified. Your restoration is retained. Check this save before continuing.'
+        : 'The order save is unconfirmed. Check this save before continuing.';
+      reportOrder(text, { outcome: 'save_unconfirmed' }, () => renderOrderResult('order-check', recoveryFocus, request), publish);
+      return;
     }
     pending.digest = result.value.payloadDigest;
-    if (result.value.outcome.state !== 'pending') { await settled(result.value, recoveryFocus); return; }
-    await submit(request, result.value.payloadDigest, recoveryFocus);
+    if (result.value.outcome.state !== 'pending') { await settled(result.value, recoveryFocus, publish); return; }
+    await submit(request, result.value.payloadDigest, recoveryFocus, publish);
   }
 
-  async function submit(request: OrderRequest, digest: string, origin: string) {
+  // A reorder of included sections cannot discard membership or change an authored
+  // occurrence. Recheck the same parent for direct, continued and recovered saves.
+  function matchesOrderParent(save: OrderSave, observedHead?: OrderRevision | null) {
+    const { request, outcome } = save;
+    const positions = knownRevisions();
+    const matchesParent = (operation: OrderRevision['operation']) =>
+      operation.operationId !== request.parent.operationId || exactOperation(operation, request.parent);
+    if (!matchesConfirmedSave(save) || !matchesParent(view.root) || positions.some(row => !matchesParent(row.operation) ||
+        (row.parent && !matchesParent(row.parent))) || (observedHead && !currentHead(observedHead))) return false;
+    if (outcome.state === 'pending' || outcome.state === 'refused') return true;
+    const next = outcome.revision;
+    if (!agreesWithHistory(next)) return false;
+    if (outcome.state === 'unchanged') return true;
+    const parent = positions.find(row => exactOperation(row.operation, request.parent));
+    // The root always occupies revision one and precedes any wording or
+    // membership change, even after it has left the two-row draft view.
+    if (!parent && !exactOperation(view.root, request.parent)) return true;
+    if (next.ordinal !== (parent?.ordinal ?? 1) + 1 ||
+        next.authoredWordingDigest !== parent?.authoredWordingDigest) return false;
+    // Only the first omission can introduce section membership. A reorder
+    // cannot add wording or claim that a previously included section was hidden.
+    if (!parent?.sectionMembershipDigest) return request.intent.kind === 'omit_section'
+      ? !!next.sectionMembershipDigest : !next.sectionMembershipDigest;
+    return !!next.sectionMembershipDigest &&
+      (next.sectionMembershipDigest === parent.sectionMembershipDigest) === sameOrder(next.order, parent.order);
+  }
+
+  async function submit(request: OrderRequest, digest: string, origin: string, publish: PublishOrderResult) {
+    // A user-requested older page can reveal a section change while the
+    // order is being admitted. Keep both IDs without issuing the next write.
+    if (!pending || !maySubmit(pending) || pending.digest !== digest || !sameValue(pending.request, request)) {
+      if (saveRead) await finishSectionRead();
+      if (disposed) return;
+      busy = false; advisory = null;
+      reportOrder('Your order is pending. Check the unconfirmed section change first.', { outcome: 'save_pending' },
+        () => renderOrderResult('order-check', origin, request), publish);
+      return;
+    }
     const result = await service.save({ binding, requestId: request.requestId, payloadDigest: digest });
     if (disposed) return;
-    if (result.ok && validOrderSave(result.value, binding, request, digest) && result.value.outcome.state !== 'pending') {
-      await settled(result.value, origin); return;
+    const receipt = result.ok && validOrderSave(result.value, binding, request, digest) && matchesOrderParent(result.value)
+      ? result.value : null;
+    if (receipt && receipt.outcome.state !== 'pending') {
+      await settled(receipt, origin, publish); return;
     }
-    busy = false;
-    if (!result.ok && result.reason === 'stale_parent') { await checkPending(origin); return; }
-    advisory = null;
-    say(!result.ok && result.reason === 'stale_evidence'
-      ? 'Source evidence changed. Your intended order is retained.' : 'The order save is unconfirmed. Check this save before continuing.');
-    render('order-check', origin);
+    if (!result.ok && result.reason === 'stale_parent') { busy = false; await checkPending(origin, publish); return; }
+    if (saveRead) await finishSectionRead();
+    if (disposed) return;
+    busy = false; advisory = null;
+    const text = receipt ? 'This order save is pending. Check this save before continuing.'
+      : !result.ok && result.reason === 'stale_evidence'
+        ? 'Source evidence changed. Your intended order is retained.' : 'The order save is unconfirmed. Check this save before continuing.';
+    reportOrder(text, { outcome: receipt ? 'save_pending' : 'save_unconfirmed' }, () => renderOrderResult('order-check', origin, request), publish);
   }
 
-  async function checkPending(origin = 'order-check') {
+  async function noAdmission(operation: PendingOrder) {
+    const prefix = 'No record was found for this exact save. ';
+    const unresolved = prefix + 'This save is still unconfirmed. Your proposal is retained. Check again or go back.';
+    if (!operation.declined || operation.digest || !operation.parent) return unresolved;
+    const current = await readHead(view);
+    if (!current || !currentHead(current.head) || !validDraftSaveHistory(current, current.requests.saves)) return unresolved;
+    // Even a conflicting sequence can disprove the absence of the exact
+    // request. It cannot establish that an unrelated operation is pending.
+    const exact = current.requests.saves.find(save => save.request.requestId === operation.request.requestId);
+    if (exact) recovery.witness(exact, current);
+    if (!sameValue(operation.parent, current.head) || !recovery.consistent(current, current.requests)) return unresolved;
+    current.requests.saves.forEach(save => recovery.witness(reconcileSave(save), current));
+    recovery.recordHistory(current, current.requests);
+    if (current.requests.nextBefore) {
+      retirePage();
+      retainedSaves = current.requests.saves.map(reconcileSave);
+      nextSave = current.requests.nextBefore;
+      return unresolved;
+    }
+    if (operation.digest || retainedSaves.some(known => !current.requests.saves.some(row => sameValue(row, known)))) return unresolved;
+    // Unobserved Check has no live source advisory. The historical draft
+    // corroborates the refusal but cannot authorize a second submission.
+    return prefix + 'The earlier attempt was declined. Your proposal is retained. Current eligibility cannot be verified here. Check again or go back.';
+  }
+
+  // Reuse a deliberately paged continuation only behind the very same
+  // verified first page. A different cursor always starts a new chain.
+  function joinedRequests(current: DraftView) {
+    const first = current.requests;
+    if (first.nextBefore && retainedSaves.length > first.saves.length &&
+        sameValue(first.saves, retainedSaves.slice(0, first.saves.length)) &&
+        validDraftSaveHistory(current, retainedSaves)) return { saves: retainedSaves, nextBefore: nextSave };
+    return first;
+  }
+
+  // Only the passive comparison can admit a newly returned sibling.
+  // This requires a complete current membership and immutable original.
+  async function checkWithCurrentDraft(reply: OrderCheck | null, operation: PendingOrder) {
+    const { request, digest } = operation;
+    if (reply && validOrderCheck(reply, request, digest)) return { checked: reply };
+    if (request.intent.kind !== 'restore' && reply?.save?.outcome?.state === 'pending' &&
+        reply.advisory?.head?.sectionMembershipDigest && validOrderSave(reply.save, binding, request, digest) &&
+        !exactOperation(reply.advisory.head.operation, request.parent)) {
+      const measured = await readHead(view);
+      if (measured) {
+        const proof = request.intent.kind === 'reorder' ? { ...measured, requests: joinedRequests(measured) } : measured;
+        if (validOrderCheck(reply, request, digest, false, proof)) return { checked: reply, measured };
+      }
+    }
+    return { checked: null };
+  }
+
+  async function readOrderWinner(operation: PendingOrder, advice: OrderAdvisory, measured?: DraftView) {
+    const current = measured ?? await readHead(view);
+    if (!current || !sameValue(current.head, advice.head) || !currentHead(current.head) ||
+        !current.previous || !agreesWithHistory(current.previous) ||
+        (sameValue(view.head, current.head) && !sameValue(view.previous, current.previous)) ||
+        !validDraftSaveHistory(current, current.requests.saves)) return;
+    const history = joinedRequests(current);
+    if (!recovery.consistent(current, history)) return;
+    history.saves.forEach(save => recovery.witness(reconcileSave(save), current));
+    if (!history.nextBefore && !supersededOrder(operation, current, history)) return;
+    const verified = !history.nextBefore && advice.evidence === 'current' &&
+      await options.verifyRestoreSources?.(current.membershipRoot ?? current.review).catch(() => false);
+    if (disposed || pending !== operation) return;
+    return { current, history, ready: verified === true };
+  }
+
+  async function keepSavedOrder() {
+    const operation = pending, comparison = orderComparison;
+    if (busy || !operation || operation.request.intent.kind !== 'reorder' || !comparison?.ready ||
+        !sameValue(comparison.head, conflict()) || !sameValue(comparison.head, view.head)) return;
+    const origin = 'keep-saved';
+    const renew = recovery.recheckChoice(operation);
+    busy = true;
+    record('Checking the saved revision…'); render(undefined, undefined, false, 'preserve');
+    watchSectionSave(origin);
+    // Recheck the original admission and its live advisory. A historical
+    // draft by itself cannot establish source eligibility for this choice.
+    const response = await service.check({ binding, requestId: operation.request.requestId });
+    if (disposed) return;
+    const { checked, measured } = await checkWithCurrentDraft(response.ok ? response.value : null, operation);
+    if (disposed) return;
+    const advice = checked?.save?.outcome.state === 'pending' && matchesOrderParent(checked.save, checked.advisory?.head)
+      ? checked.advisory : null;
+    if (advice?.head) {
+      observedHeads.set(advice.head.ordinal, advice.head);
+      operation.observedHead = structuredClone(advice.head);
+    }
+    const proof = advice?.evidence === 'current' && sameValue(advice.head, comparison.head)
+      ? await readOrderWinner(operation, advice, measured) : undefined;
+    const read = saveRead;
+    const owned = await finishSectionRead();
+    if (disposed || operation !== pending) return;
+    const newer = !owned && read?.keepFocus();
+    const finish = (target: 'order-check' | 'result') => {
+      const id = operation.request.requestId;
+      if (newer && recovery.pending.get(id) === operation) {
+        const key = target === 'result' ? 'recover-save-' + id : 'order-check';
+        render(key, newer.key, false, 'preserve');
+        if (key !== newer.key) fitOrderCheck(host, key, newer.before);
+      } else render(target, origin, false, owned ? undefined : 'preserve');
+    };
+    busy = false;
+    if (!proof?.ready || (renew && !renew()) || !recovery.keepOrder(operation, proof.current)) {
+      advisory = { evidence: 'unavailable', head: comparison.head };
+      orderComparison = { head: comparison.head, ready: false };
+      record('The saved order could not be verified. Check this save again or go back.');
+      checkFeedback = true;
+      orderDecisionDestination = 'order-check';
+      finish('order-check');
+      return;
+    }
+    pending = null; advisory = null; checkedReceipt = null; orderComparison = undefined;
+    adoptCurrent(proof.current, readingOverLocalMoves);
+    retainedSaves = proof.history.saves.map(reconcileSave); nextSave = proof.history.nextBefore;
+    readingOverLocalMoves = false;
+    // The existing result heading owns the local decision. There is no
+    // order Save to announce, and a live region would repeat the heading.
+    record('Kept saved revision ' + view.head.ordinal + '. Your earlier order stays pending in CV saves.');
+    orderDecisionDestination = owned ? 'kept' : 'result';
+    finish('result');
+  }
+
+  async function compareWinner(operation: PendingOrder, advice: OrderAdvisory, measured?: DraftView) {
+    const { request } = operation;
+    const current = measured ?? await readHead(view);
+    if (!current || !sameValue(current.head, advice.head) || !currentHead(current.head) ||
+        (current.previous && !agreesWithHistory(current.previous)) ||
+        !validDraftSaveHistory(current, current.requests.saves)) return;
+    const history = joinedRequests(current);
+    const record = history.saves.find(row => row.request.requestId === request.requestId);
+    const coherent = recovery.consistent(current, history);
+    if (coherent) history.saves.forEach(save => recovery.witness(reconcileSave(save), current));
+    const earlier = operation.material ?? (exactOperation(request.parent, current.root) ? current.membershipRoot : undefined)
+      ?? await options.readEarlierSection?.(request.parent).catch(() => undefined);
+    if (!earlier || disposed) return;
+    const parent = [current.previous, ...knownRevisions()].find(row => row && exactOperation(row.operation, request.parent));
+    const comparison = compareSections(operation, earlier, current, parent ?? undefined, options.reviewIsValid);
+    if (!comparison) return;
+    const confirmed = record?.outcome.state === 'pending' && sameValue(record.request, request) &&
+      record.payloadDigest === operation.digest;
+    if (!coherent || (!confirmed && (record || !history.nextBefore))) return comparison;
+    const original = current.membershipRoot ?? current.review;
+    const verified = confirmed && advice.evidence === 'current' &&
+      await options.verifyRestoreSources?.(original).catch(() => false);
+    if (disposed || pending !== operation) return;
+    // The full current read is authoritative for the working copy. Keep the
+    // old body bound to the outstanding request rather than assigning its order.
+    operation.material ??= structuredClone(earlier);
+    adoptCurrent(current, readingOverLocalMoves);
+    retainedSaves = history.saves.map(reconcileSave); nextSave = history.nextBefore;
+    comparison.ready = verified === true && !conflictingHistory;
+    return comparison;
+  }
+
+  async function reviewWinner(prepare: boolean) {
+    const operation = pending, comparison = sectionComparison;
+    if (busy || !operation || !comparison?.ready || !changesMembership(operation.request.intent) ||
+        !sameValue(comparison.head, conflict()) || !sameValue(comparison.head, view.head) ||
+        (prepare && !mayPrepare())) return;
+    const { intent } = operation.request, restore = intent.kind === 'restore_section';
+    const action = restore ? 'restoration' : 'omission';
+    const origin = prepare ? 'review-' + action : 'keep-saved';
+    busy = true;
+    record('Checking the saved revision…'); render(undefined, undefined, false, 'preserve');
+    watchSectionSave(origin);
+    const current = await readHead(view);
+    if (disposed || operation !== pending) return;
+    const sameWinner = current && sameValue(current.head, comparison.head) && currentHead(current.head) &&
+      sameValue(current.previous, view.previous) && (!current.previous || agreesWithHistory(current.previous)) &&
+      validDraftSaveHistory(current, current.requests.saves) && recovery.consistent(current, current.requests);
+    const history = sameWinner ? joinedRequests(current) : null;
+    if (history && current) history.saves.forEach(save => recovery.witness(reconcileSave(save), current));
+    const exact = history?.saves.some(save => save.outcome.state === 'pending' &&
+      sameValue(save.request, operation.request) && save.payloadDigest === operation.digest);
+    const verified = current && exact && (!prepare || (!history?.nextBefore && mayPrepare() &&
+      await options.verifyRestoreSources?.(current.membershipRoot ?? current.review).catch(() => false)));
+    const owned = await finishSectionRead();
+    if (disposed || operation !== pending) return;
+    busy = false;
+    const announce = owned ? say : record;
+    if (!verified || !current || !history || (prepare && !mayPrepare()) || !recovery.keep(operation, current.head)) {
+      sectionComparison = undefined;
+      sayCheck('The section comparison is incomplete. Check this save again or go back.', owned);
+      render('order-check', origin, false, owned ? undefined : 'preserve');
+      return;
+    }
+    // Dismiss only this superseded proposal. Its native save remains in
+    // History. Nothing here submits, continues, or changes the earlier ID.
+    pending = null; advisory = null; sectionComparison = undefined; checkedReceipt = null;
+    adoptCurrent(current, readingOverLocalMoves);
+    retainedSaves = history.saves.map(reconcileSave); nextSave = history.nextBefore;
+    readingOverLocalMoves = false;
+    if (prepare && comparison.proposal) {
+      order = [...comparison.proposal];
+      if (restore) restoration = intent.target;
+      else omission = { target: intent.target, orderAtOmission: [...current.head.order] };
+      announce('Review your unsaved ' + action + ' against revision ' + current.head.ordinal + '.');
+      render(restore ? 'section-' + intent.target.id : 'save-omission', origin, false, owned ? undefined : 'preserve');
+    } else {
+      announce('Kept saved revision ' + current.head.ordinal + '. The earlier request remains in CV saves.');
+      render('result', origin, false, owned ? undefined : 'preserve');
+    }
+  }
+
+  async function checkPending(origin = 'order-check', publish = feedback.begin()) {
     if (!pending || busy) return;
     const operation = pending;
-    busy = true; advisory = null; checkingFromContinue = origin === 'continue';
-    say('Checking the saved order…'); render();
+    const renew = recovery.recheckChoice(operation);
+    busy = true; advisory = null; sectionComparison = undefined; orderComparison = undefined; checkingFromContinue = origin === 'continue';
+    // A stale parent continues the same Save. Replacing its disabled
+    // button here would invalidate the original reading checkpoint.
+    if (origin !== 'order-save' && feedback.current()) {
+      sayCheck('Checking the saved order…'); render();
+    }
+    watchSectionSave(origin);
     const result = await service.check({ binding, requestId: operation.request.requestId });
     if (disposed) return;
-    busy = false; checkingFromContinue = false;
-    const checked = result.ok && validOrderCheck(result.value, operation.request, operation.digest) ? result.value : null;
-    if (checked?.save) {
+    checkingFromContinue = false;
+    const { request } = operation;
+    const { checked, measured } = await checkWithCurrentDraft(result.ok ? result.value : null, operation);
+    if (disposed) return;
+    let message: string;
+    let outcome: 'save_pending' | 'save_superseded' | 'save_unconfirmed' = 'save_unconfirmed';
+    if (checked?.save && matchesOrderParent(checked.save, checked.advisory?.head)) {
       const observed = checked.save;
       if (observed.outcome.state !== 'pending') {
-        busy = true; await settled(observed, origin, origin === 'order-check'); return;
+        busy = true; await settled(observed, origin, publish, origin === 'order-check'); return;
       }
       pending.digest = observed.payloadDigest;
       advisory = checked.advisory;
-      if (conflict()) {
-        const evidence = advisory?.evidence === 'current' ? 'Source evidence is current. You can reapply your order.'
+      if (advisory?.head) {
+        observedHeads.set(advisory.head.ordinal, advisory.head);
+        if (request.intent.kind !== 'restore') operation.observedHead = structuredClone(advisory.head);
+      }
+      const winner = conflict();
+      outcome = winner ? 'save_superseded' : 'save_pending';
+      if (winner) {
+        if (changesMembership(request.intent) && advisory) {
+          sectionComparison = await compareWinner(operation, advisory, measured);
+          if (disposed) return;
+        } else if (request.intent.kind === 'reorder' && advisory && options.verifyRestoreSources) {
+          const proof = await readOrderWinner(operation, advisory, measured);
+          if (disposed) return;
+          if (proof) {
+            adoptCurrent(proof.current, readingOverLocalMoves);
+            retainedSaves = proof.history.saves.map(reconcileSave); nextSave = proof.history.nextBefore;
+            orderComparison = { head: proof.current.head, ready: proof.ready };
+          }
+        }
+        const evidence = changesMembership(request.intent)
+          ? sectionComparison?.ready ? 'Compare the orders and wording above.'
+            : 'The section comparison is incomplete. Check again or go back.'
+          : recovery.holdsEdits() ? 'Check the unconfirmed section change before making another edit.'
+          : orderComparison && nextSave ? 'Use Review CV saves, then More CV saves. Check this order again.'
+          : orderComparison?.ready ? 'Compare both orders. You can keep revision ' + winner.ordinal + '.'
+          : (renew || orderComparison) && advisory?.evidence === 'current'
+          ? 'Section changes are on hold. Check this order again or go back.'
+          : advisory?.evidence === 'current'
+          ? draftAllows(reapplyIntent(operation.request), advisory.head!, operation.request.order)
+            ? 'Source evidence is current. You can reapply your order.' : 'The included sections changed. The original edit cannot be reapplied as shown.'
           : advisory?.evidence === 'stale_evidence' ? 'Source evidence changed. Review the source before reapplying.'
           : 'Current evidence is unavailable. Check this save again.';
-        say(`The saved order changed. Compare both orders. ${evidence}`);
+        message = changesMembership(request.intent) ? 'Another save created revision ' + winner.ordinal + '. ' + evidence
+          : `The saved order changed. ${orderComparison?.ready ? '' : 'Compare both orders. '}${evidence}`;
       }
-      else if (advisory?.head && advisory.evidence === 'current') say('This save is pending. You can continue it.');
-      else if (advisory?.evidence === 'stale_evidence') say('Source evidence changed. Your intended order is retained.');
-      else say('Current evidence is unavailable. Your intended order is retained.');
-    } else say(checked?.observation === 'unobserved' ? 'No record was found for this exact save. Your intended order is retained. Check again.'
-      : 'This save could not be read. Your intended order is retained. Check again.');
-    render(origin === 'order-check' ? origin : conflict() ? 'comparison' : 'order-check', origin);
+      else if (!maySubmit(operation)) message = changesMembership(request.intent)
+        ? 'This section save is unconfirmed. Refresh the saved CV draft or check again.'
+        : 'This save is pending. Check the unconfirmed section change first.';
+      else if (advisory?.head && advisory.evidence === 'current') message = 'This save is pending. You can continue it.';
+      else if (advisory?.evidence === 'stale_evidence') message = 'This save is pending. Source evidence changed. Your intended order is retained.';
+      else message = 'This save is pending. Current evidence is unavailable. Your intended order is retained.';
+    } else if (checked?.observation === 'unobserved') {
+      message = changesMembership(operation.request.intent) ? await noAdmission(operation)
+        : 'No record was found for this exact save. Your intended order is retained. Check again.';
+    } else message = 'This save could not be read. Your intended order is retained. Check again.';
+    if (saveRead) await finishSectionRead();
+    if (disposed) return;
+    if (orderComparison?.ready && pending === operation) renew?.();
+    busy = false;
+    reportOrder(message, { outcome }, () => {
+      // Even the first unreadable response belongs to the exact original
+      // Check. There may be no advisory or previously recorded choice.
+      if (request.intent.kind === 'reorder' && outcome === 'save_unconfirmed') orderDecisionDestination = 'order-check';
+      renderOrderResult(origin === 'order-check' || !conflict() ? 'order-check' : 'comparison', origin, request);
+    }, publish);
   }
 
   async function continueSave() {
-    if (!pending?.digest || busy || advisory?.evidence !== 'current' || !advisory.head ||
+    if (!pending?.digest || !maySubmit(pending) || busy || advisory?.evidence !== 'current' || !advisory.head ||
         !exactOperation(advisory.head.operation, pending.request.parent)) return;
+    const publish = feedback.begin();
     busy = true; say('Continuing this save…'); render();
-    await submit(pending.request, pending.digest, 'continue');
+    watchSectionSave('continue');
+    await submit(pending.request, pending.digest, 'continue', publish);
   }
 
-  const exportReference = (): ExportReference => ({ binding, revision: view.head.operation });
   const exactExport = (value: ExportReference | null, expected: ExportReference) =>
     !!value && sameValue(value.binding, expected.binding) && exactOperation(value.revision, expected.revision);
 
-  async function presentFile() {
-    if (busy || pending || dirty()) return;
-    const input = exportReference(); busy = true; say('Reviewing the retained CV file…'); render();
-    const result = await service.presentFile(input);
-    if (disposed) return;
-    busy = false;
-    if (result.ok && exactExport(result.value, input) && options.reviewIsValid(result.value.review) &&
-        exactOperation(result.value.review.operation, input.revision) && result.value.review.contentDigest === view.review.contentDigest &&
-        sameValue(result.value.review.draft, view.review.draft)) {
-      fileReview = result.value.review;
-      savedFile = fileReview.document;
-      say('Reviewed the retained CV file for this revision.');
-      render(savedFile ? 'result' : 'save-file', 'present-file');
-    } else { say('This CV file could not be reviewed. Refresh the draft if its revision changed.'); render(); }
+  function watchFileAction(key: 'present-file' | 'file-check', parked: ReturnType<typeof filePointer.beforeReveal>) {
+    fileReader?.dispose();
+    const action = host.querySelector<HTMLButtonElement>(`[data-cv-focus="${key}"]`);
+    fileReader = watchCvFileReader(action, host, parked());
+    return fileReader;
   }
 
-  async function saveFile() {
-    if (busy || pending || dirty() || fileReview?.state !== 'reviewed') return;
-    const input = exportReference(); filePending = input; busy = true;
-    say('Saving the CV file…'); render('file-check', 'save-file', false, 'preserve');
-    const ownsRecoveryFocus = watchDocumentRecoveryFocus(host, '[data-cv-focus="file-check"]');
-    const result = await service.saveFile(input);
-    if (disposed) return;
-    busy = false;
-    if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
-        exactOperation(result.value.origin.review, input.revision) && options.documentIsValid(result.value.document, view.review)) {
-      confirmedFile = structuredClone(result.value);
-      savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.');
-      render('result', 'file-check', false, ownsRecoveryFocus.unchanged() ? undefined : 'preserve');
-    } else {
-      say('This file save is unconfirmed. Check this file save for its receipt.');
-      render(undefined, undefined, false, ownsRecoveryFocus.unchanged() ? 'reveal' : 'preserve');
+  function waitForFileSelection(reader: ReturnType<typeof watchCvFileReader>, inPlace = false) {
+    if (!mountedSection || reader !== fileReader) return;
+    const status = mountedSection.querySelector<HTMLElement>(
+      '#campaign-cv-file-recovery-status, .campaign-cv-file > .feedback, :scope > .feedback') ?? undefined;
+    const files = mountedSection.querySelector('.campaign-cv-file');
+    const selection = reader.waitForRelease(status, () => {
+      // A local result can appear alongside a selected Review label or
+      // progress message. Its own cleanup keeps both original nodes alive.
+      if (inPlace) return true;
+      const range = selectedDraftRange();
+      return !!range && !!retainDraftSelection() && !(status && range.intersectsNode(status)) && !(files && range.intersectsNode(files));
+    });
+    deferredFile = selection?.controller;
+    return selection?.released;
+  }
+
+  function fileRefused(reason: string, saving = false) {
+    if (reason === 'stale_parent') return saving
+      ? 'The saved CV changed before this file could be saved. Refresh the draft to review its current file.'
+      : 'The saved CV changed. Refresh the draft to review its current file.';
+    if (view.review.draft.sectionMembership && ['stale_evidence', 'review_unavailable', 'original_source_unavailable'].includes(reason)) {
+      return 'Original source could not be verified. Refresh the saved draft or return to document preparation.';
     }
   }
 
-  async function checkFile() {
-    if (busy || !filePending) return;
-    const input = filePending; busy = true; render(undefined, undefined, false, 'preserve');
-    const ownsRecoveryFocus = watchDocumentRecoveryFocus(host, '[data-cv-focus="file-check"]');
-    const result = await service.checkFile(input);
-    if (disposed) return;
-    busy = false;
-    if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
-        exactOperation(result.value.origin.review, input.revision) && result.value.document && options.documentIsValid(result.value.document, view.review)) {
-      confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
-      savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.');
-      render('result', 'file-check', false, ownsRecoveryFocus.unchanged() ? undefined : 'preserve');
+  function acceptsFileReview(review: MaterialReview) {
+    return (view.review.draft.sectionMembership
+      ? validDraftView({ ...view, review }, binding.scope.context, options.reviewIsValid, binding)
+      : options.reviewIsValid(review)) && exactOperation(review.operation, view.head.operation) &&
+      review.contentDigest === view.review.contentDigest && sameValue(review.draft, view.review.draft);
+  }
+
+  async function presentFile() {
+    if (editsHeld() || reviewingFile || fileReview || savedFile || dirty()) return;
+    const parked = filePointer.beforeReveal();
+    const input = exportReference();
+    reviewingFile = true;
+    fileProgress = say('Reviewing the retained CV file…');
+    reviewMessageAtAction = true;
+    render();
+    const origin = watchFileAction('present-file', parked);
+    const result = await service.presentFile(input);
+    const inPlace = !!showFileReviewInPlace && result.ok && exactExport(result.value, input) &&
+      (result.value.review?.state === 'save_pending' || result.value.review?.state === 'reviewed') &&
+      acceptsFileReview(result.value.review);
+    const release = !disposed && waitForFileSelection(origin, inPlace);
+    if (release) await release;
+    const preserve = release || !origin.waiting() ? 'reader' : undefined;
+    origin.dispose();
+    if (disposed || fileReader !== origin || !exactExport(input, exportReference())) return;
+    fileReader = undefined;
+    reviewingFile = false;
+    // The local outcome is still useful when someone has moved on. A
+    // separate announcement may have taken the region, even with the same text.
+    const announce = !preserve && fileProgress?.current?.() !== false;
+    const report = (text: string) => {
+      record(text);
+      quietFileResult = !announce;
+      if (announce) options.announce?.(text);
+    };
+    const refused = !result.ok && fileRefused(result.reason);
+    if (result.ok && exactExport(result.value, input) && acceptsFileReview(result.value.review)) {
+      if (!acceptFileVersion(view.head, result.value.review.document)) {
+        refreshRequired = true;
+        report('The saved file could not be verified. Refresh the saved CV draft to review its file.');
+        render('refresh', 'present-file', false, preserve);
+        return;
+      }
+      fileReview = structuredClone(result.value.review);
+      savedFile = fileReview.document;
+      if (fileReview.state === 'save_pending' && view.review.draft.sectionMembership) {
+        filePending = input;
+        fileFeedback = unconfirmedFile;
+        report(fileFeedback);
+        render('file-check', 'present-file', false, preserve ?? 'reveal');
+        return;
+      }
+      if (fileReview.state === 'save_pending' && showFileReviewInPlace) {
+        const showResult = showFileReviewInPlace;
+        showFileReviewInPlace = undefined;
+        // The heading and its description are the one pending result.
+        record(pendingFileMessage);
+        showResult(!preserve);
+        return;
+      }
+      if (savedFile) record(savedFileMessage);
+      else if (view.review.draft.sectionMembership) report('Reviewed the retained CV file for this revision.');
+      else {
+        // The visible revision names Save on arrival and on a deliberate return.
+        // Retire only our own progress without competing with that name.
+        record('');
+        quietFileResult = true;
+        if (preserve && fileReview.state === 'reviewed' && showFileReviewInPlace) {
+          const showResult = showFileReviewInPlace;
+          showFileReviewInPlace = undefined;
+          showResult(false);
+          return;
+        }
+      }
+      render(savedFile ? 'file-saved' : view.review.draft.sectionMembership ? 'file-review' : 'save-file',
+        'present-file', false, preserve);
+    } else if (refused) {
+      refreshRequired = true;
+      report(refused);
+      render('refresh', 'present-file', false, preserve);
     } else {
-      say('This file save is unconfirmed. You can check it again.');
-      render(undefined, undefined, false, ownsRecoveryFocus.unchanged() ? 'reveal' : 'preserve');
+      report('This CV file could not be reviewed. Try again.');
+      reviewMessageAtAction = true;
+      render('present-file', 'present-file', false, preserve);
+    }
+  }
+
+  function saveFile() {
+    if (editsHeld() || dirty() || savedFile || fileReview?.state !== 'reviewed') return;
+    filePending = exportReference();
+    return settleFile(filePending, 'save');
+  }
+
+  function checkFile() {
+    if (busy || !filePending) return;
+    return settleFile(filePending, 'check');
+  }
+
+  async function settleFile(input: ExportReference, action: 'save' | 'check') {
+    busy = true;
+    const parked = filePointer.beforeReveal();
+    fileProgress = sayFile(action === 'save' ? 'Saving the CV file…' : 'Checking this CV file save…');
+    render('file-check', action === 'save' ? 'save-file' : 'file-check', false, 'reveal');
+    const origin = watchFileAction('file-check', parked);
+    const result = action === 'save' ? await service.saveFile(input) : await service.checkFile(input);
+    const release = !disposed && waitForFileSelection(origin);
+    if (release) await release;
+    const preserve = release || !origin.waiting() ? 'reader' : undefined;
+    origin.dispose();
+    if (disposed || fileReader !== origin || !exactExport(input, exportReference())) return;
+    fileReader = undefined;
+    busy = false;
+    const refused = action === 'save' && !result.ok && fileRefused(result.reason, true);
+    if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
+        exactOperation(result.value.origin.review, input.revision) && result.value.document && options.documentIsValid(result.value.document, view.review) &&
+        acceptFileVersion(view.head, result.value.document)) {
+      confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
+      options.receipts?.observe({ ...view.review, state: 'saved', document: confirmedFile.document },
+        { receipt: confirmedFile, view });
+      savedFile = confirmedFile.document; filePending = null; record(savedFileMessage);
+      render('file-saved', 'file-check', false, preserve);
+    } else if (refused) {
+      filePending = null; fileReview = null; refreshRequired = true;
+      say(refused);
+      render('refresh', 'file-check', false, preserve);
+    } else {
+      sayFile(action === 'save' ? unconfirmedFile : 'This file save is unconfirmed. You can check it again.');
+      render(undefined, undefined, false, preserve ?? 'reveal');
     }
   }
 
@@ -540,6 +2423,28 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     confirmedFileReceipt() {
       return !disposed && exactExport(confirmedFile, exportReference()) ? structuredClone(confirmedFile) : null;
     },
-    dispose() { disposed = true; },
+    dispose() {
+      releaseKeys();
+      feedback.retire();
+      retireOrderProgress();
+      fileProgress?.retire?.(); fileProgress = undefined;
+      retireDrag?.(); retireDrag = undefined;
+      removeFinishedCheck?.();
+      pendingReviewCleanup?.abort();
+      deferredRestore?.abort();
+      deferredFile?.abort(); fileReader?.dispose(); fileReader = undefined; filePointer.dispose();
+      if (disposed) return;
+      retirePage(); saveRead?.dispose(); saveRead = undefined;
+      if (!pending || readingOverLocalMoves) {
+        const existingOrder = options.workspace?.orderIntent(binding);
+        if (dirty() || moves.length || priorOrders.length) options.workspace?.rememberOrder(binding, structuredClone({
+          binding, root: view.root, parent: view.head.operation, order, moves,
+          ...(priorOrders.length ? { priorOrders } : {}),
+          ...(omission ? { omission } : {}), ...(restoration ? { restoredSection: restoration } : {}),
+        }));
+        else if (!existingOrder || sameLocalDraft(existingOrder, view)) options.workspace?.rememberOrder(binding, undefined);
+      }
+      disposed = true; releaseWordingLeave?.(); wordingEditor?.dispose();
+    },
   };
 }

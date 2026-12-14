@@ -1,0 +1,20 @@
+[package]
+name = "private-sqlite"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled", "hooks"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+rustix = { version = "1", features = ["fs"] }
+
+[patch.crates-io]
+libsqlite3-sys = { path = "../../vendor/libsqlite3-sys" }
+
+[workspace]

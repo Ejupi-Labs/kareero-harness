@@ -107,3 +107,19 @@ The applicant can revise the channel or date of their saved report on the same p
 - A report can be saved on an inactive but exactly identifiable official saved posting. Current actionability remains separate.
 - After both a native and renderer restart, recover the original owned request and intent or hold. A later matching report and an empty History cannot prove the original Save outcome. Deliberate same-request/intent retry follows positively established absence, a fence against late commit by the earlier invocation and current exact authority.
 - A saved correction keeps the same original posting and first attribution. A posting correction withdraws the inaccurate original before a separate deliberate Save on the intended posting.
+
+### Original Campaign mail in a History response · 2026-12-13
+
+Proposed clarification of FR-002, FR-004, FR-009 and SC-005. The earlier approved behavior remains in force pending independent review of this addition.
+
+- An uncertain Campaign mail attempt belongs to its original saved posting. History may show its existing reference, preview, uncertainty and absent receipt only while both the original mail record and its exact saved document packet support the same response. If the person’s current selection changes, a store is busy or either original cannot be verified through completion, withhold the response. Never replace uncertainty with a sent result or a report.
+- A different posting with the same title can have no matching Campaign mail. Establish that from its own complete recognized mail population without opening a packet. Missing History leaves the answer unavailable. A verified empty mail population establishes nothing about another channel, a report or the right to retry.
+- [AC-003a](acceptance-matrix.md) is a controlled Linux check of this part of History. Use independently selected synthetic applicants and postings. Keep the ordinary entry unavailable until the real enrollment, selected occurrence, report ownership and all applicable channels independently qualify. No new user action, contact or permission follows from this check.
+
+### The saved vacancy behind an original Campaign application · 2026-12-13
+
+Proposed clarification of FR-002, FR-004, FR-009 and SC-005 for [AC-003b](acceptance-matrix.md). Keep [the previous comparison](contracts/prior-application-history.md#original-campaign-packet-during-a-history-read) as a separate control.
+
+- For an official posting saved directly from a Campaign, read the saved version for the selected goal and assessment. The same title, employer or web address cannot choose a posting. The applicant can still recognize an otherwise verified original after the option to prepare an application expires.
+- Keep the original uncertain attempt and preview without a confirmed receipt. A namesake requires its own evidence. If a required original is missing, busy, inconsistent or changes during the read, withhold the response. A later successful read must establish the originals again.
+- Limit the comparison to existing synthetic records on Linux. Preserve the current report, eligibility, applicant and action boundaries. No new control or authority follows from this work.

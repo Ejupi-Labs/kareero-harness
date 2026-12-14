@@ -1,0 +1,276 @@
+//! Shared passive lookup for the confirmed saved CV and scoped History entries.
+use super::*;
+use crate::{
+    campaign::{
+        HistoricalAdoption, HistoricalAdoptionError,
+        matching::historical_file::{self as campaign_file, CampaignAssessment, SavedCampaign},
+        read_historical_adoption,
+    },
+    career_documents::{DocumentStore, GeneratedFileBinding, StoredDocument},
+    profile_facts::ProfileFact,
+    saved_cv_inspection::{
+        contract::{
+            OfficialObservation, Opportunity, OpportunityContext, ReviewKey, VerifiedSavedVersion,
+        },
+        saved_file::{
+            DraftFileReceipt, DraftRevision, FileClaim, GeneratedCv, SavedDraftEvidence,
+            SavedFileEntry, SavedFileUnconfirmed, resolve_saved_draft_file,
+        },
+    },
+};
+
+const MAX_SAVED_DRAFT_ANCESTORS: u32 = 128;
+
+#[derive(Clone, Copy)]
+pub(crate) enum SavedCvEntry<'a> {
+    Receipt(&'a ExportReceipt),
+    History {
+        anchor: &'a HistoryAnchor,
+        document: &'a StoredDocument,
+    },
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum HistoricalFileError {
+    EntryMismatch,
+    MaterialUnavailable,
+    ClaimUnobserved,
+    DocumentUnavailable,
+    FileMismatch,
+    Adoption(HistoricalAdoptionError),
+    CampaignUnavailable,
+    Binding(SavedFileUnconfirmed),
+}
+
+/// Direct Campaign selection has an assessment and frozen official source, not a
+/// separate adoption request. Keep that proof distinct from a Panta adoption.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum HistoricalSelection {
+    Campaign(CampaignAssessment),
+    Panta(HistoricalAdoption),
+}
+
+pub(crate) struct HistoricalSavedCv {
+    pub version: VerifiedSavedVersion,
+    pub adoption: HistoricalSelection,
+    pub(super) token: String,
+}
+
+struct ClaimedDraft {
+    input: ExportInput,
+    ancestry: Ancestry,
+    material: Stored,
+}
+
+pub(crate) fn read_historical_saved_cv(
+    root: &Path,
+    entry: SavedCvEntry<'_>,
+) -> std::result::Result<HistoricalSavedCv, HistoricalFileError> {
+    use HistoricalFileError::*;
+
+    let (review, document) = match entry {
+        SavedCvEntry::Receipt(receipt) => {
+            if !matches!(&receipt.origin, FileOrigin::Generated { review } if review == &receipt.revision)
+            {
+                return Err(EntryMismatch);
+            }
+            (&receipt.revision, &receipt.document)
+        }
+        SavedCvEntry::History { anchor, document } => {
+            if !valid_id(anchor.goal_id) {
+                return Err(EntryMismatch);
+            }
+            (&anchor.review, document)
+        }
+    };
+    validate_operation(review).map_err(|_| EntryMismatch)?;
+    let claimed = read(root, |db| {
+        let draft = match entry {
+            SavedCvEntry::Receipt(receipt) => {
+                RetainedDraft::exact(db, &receipt.binding.scope, receipt.binding.draft_id)?
+            }
+            SavedCvEntry::History { anchor, .. } => {
+                history_draft(db, anchor)?.ok_or(Error::ReviewUnavailable)?
+            }
+        };
+        let input = ExportInput {
+            scope: draft.scope.clone(),
+            draft_id: draft.id,
+            revision: review.clone(),
+        };
+        let Some(material) = claimed_export(db, &input)? else {
+            return Ok(None);
+        };
+        let ancestry = saved_ancestry(db, &draft, review)?;
+        Ok(Some(ClaimedDraft {
+            input,
+            ancestry,
+            material,
+        }))
+    })
+    .map_err(|_| MaterialUnavailable)?
+    .ok_or(MaterialUnavailable)?
+    .ok_or(ClaimUnobserved)?;
+
+    let key = review_key(review);
+    let (actual, retained_bytes) = DocumentStore::new(root)
+        .read_saved_campaign_cv(GeneratedFileBinding {
+            operation: &key.operation_id,
+            review_digest: &key.review_digest,
+            token: &claimed.material.token,
+            filename: super::super::filename(&Kind::Cv),
+            content_digest: &claimed.material.digest,
+            bytes: &claimed.material.bytes,
+        })
+        .map_err(|_| DocumentUnavailable)?;
+    if &actual != document || retained_bytes != claimed.material.bytes {
+        return Err(FileMismatch);
+    }
+    let scope = &claimed.input.scope;
+    let selection = &scope.context.selection;
+    let publication = &scope.publication;
+    let (context, adoption) = match (scope.context.campaign_id, scope.context.panta_context_id) {
+        (Some(campaign_id), None) => {
+            let proof = campaign_file::read(
+                root,
+                SavedCampaign {
+                    campaign_id,
+                    assessment_id: scope.context.assessment_id,
+                    selection,
+                    publication,
+                    eligibility: &claimed.material.draft.eligibility,
+                    source: &claimed.material.draft.source,
+                    facts: &claimed.ancestry.facts,
+                },
+            )
+            .map_err(|_| CampaignUnavailable)?;
+            (
+                OpportunityContext::Campaign {
+                    campaign_id: campaign_id.to_string(),
+                },
+                HistoricalSelection::Campaign(proof),
+            )
+        }
+        (None, Some(context_id)) => {
+            let proof = read_historical_adoption(
+                root,
+                context_id,
+                scope.context.assessment_id,
+                selection,
+                publication,
+                &claimed.material.draft.eligibility,
+            )
+            .map_err(Adoption)?;
+            (
+                OpportunityContext::Panta {
+                    panta_context_id: context_id.to_string(),
+                },
+                HistoricalSelection::Panta(proof),
+            )
+        }
+        _ => return Err(EntryMismatch),
+    };
+    let opportunity = Opportunity {
+        goal_id: selection.goal_id.clone(),
+        context,
+        assessment_id: scope.context.assessment_id.to_string(),
+        vacancy_id: selection.vacancy_id.clone(),
+        posting_index: selection
+            .posting_index
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| EntryMismatch)?,
+        selection_revision: selection.revision.clone(),
+        observation: OfficialObservation {
+            authority: publication.identity.authority.clone(),
+            tenant: publication.identity.tenant.clone(),
+            posting_id: publication.identity.posting_id.clone(),
+            verification_id: publication.verification_id.to_string(),
+            response_sha256: publication.response_sha256.clone(),
+            content_sha256: publication.content_sha256.clone(),
+            text_sha256: publication.text_sha256.clone(),
+        },
+    };
+    let receipt = DraftFileReceipt {
+        opportunity,
+        draft_id: claimed.input.draft_id.to_string(),
+        revision: key.clone(),
+        file: GeneratedCv {
+            origin: key,
+            version_id: actual.file_version_id,
+            filename: actual.filename,
+            byte_length: u64::from(actual.byte_length),
+            digest: actual.content_digest,
+        },
+    };
+    let entry = match entry {
+        SavedCvEntry::Receipt(_) => SavedFileEntry::Receipt(&receipt),
+        SavedCvEntry::History { .. } => SavedFileEntry::History {
+            goal_id: &selection.goal_id,
+            review: &receipt.revision,
+            file: &receipt.file,
+        },
+    };
+    let version = resolve_saved_draft_file(
+        entry,
+        SavedDraftEvidence {
+            root: &claimed
+                .ancestry
+                .chain
+                .first()
+                .ok_or(MaterialUnavailable)?
+                .review,
+            revisions: &claimed.ancestry.chain,
+            claim: FileClaim::Confirmed(&receipt),
+            retained_opportunity: Some(&receipt.opportunity),
+            review_content_digest: &claimed.material.digest,
+            file: &receipt.file,
+            file_bytes: &retained_bytes,
+        },
+    )
+    .map_err(Binding)?;
+    Ok(HistoricalSavedCv {
+        version,
+        adoption,
+        token: claimed.material.token,
+    })
+}
+
+fn review_key(review: &Operation) -> ReviewKey {
+    ReviewKey {
+        operation_id: review.operation_id.to_string(),
+        review_digest: review.review_digest.clone(),
+    }
+}
+
+struct Ancestry {
+    chain: Vec<DraftRevision>,
+    /// The exported revision can deliberately omit a fact used for the assessment.
+    facts: Vec<ProfileFact>,
+}
+
+fn saved_ancestry(
+    db: &Connection,
+    draft: &RetainedDraft,
+    review: &Operation,
+) -> Result<Ancestry, Error> {
+    let mut revision = draft.exact_revision(db, review)?;
+    if revision.ordinal > MAX_SAVED_DRAFT_ANCESTORS {
+        return Err(Error::ReviewUnavailable);
+    }
+    let mut chain = Vec::new();
+    let facts = loop {
+        let material = verified_material(db, &draft.scope, &revision)?;
+        chain.push(DraftRevision {
+            review: review_key(&revision.operation),
+            parent: revision.parent.as_ref().map(review_key),
+            ordinal: revision.ordinal,
+        });
+        let Some(parent) = revision.parent else {
+            break material.draft.facts;
+        };
+        revision = draft.exact_revision(db, &parent)?;
+    };
+    chain.reverse();
+    Ok(Ancestry { chain, facts })
+}

@@ -33,6 +33,7 @@ type Options = {
   connections: () => void;
   inbox: () => void;
   online: () => void;
+  verifiedOpenings?: () => void;
   panta: () => void;
   assess: (vacancyId: string) => void;
   packet: (vacancyId: string) => void;
@@ -305,6 +306,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     sourceOptions.hidden = !view.choosingSource;
     if (view.choosingSource) sourceOptions.replaceChildren(actions(
       button('Use saved vacancies', 'source-saved', () => focusWorkspaceControl(terms, searchArea)),
+      ...(options.verifiedOpenings ? [button('Previously verified openings', 'verified-openings', options.verifiedOpenings)] : []),
       button('Search online', 'source-online', options.online),
       button('Open Browser Inbox', 'source-inbox', options.inbox),
       button('Open Panta search', 'search-panta', options.panta),

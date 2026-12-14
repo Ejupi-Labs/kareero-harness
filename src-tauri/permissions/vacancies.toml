@@ -7,3 +7,8 @@ commands.allow = ["prepare_vacancy_read", "dismiss_vacancy_read", "confirm_vacan
 identifier = "allow-local-vacancy-assessments"
 description = "Review, explicitly save, and reopen local assessments of vacancies kept with a saved goal."
 commands.allow = ["list_assessment_postings", "preview_vacancy_assessment", "save_vacancy_assessment", "check_vacancy_assessment", "list_vacancy_assessments", "list_goal_campaign_shortlist"]
+
+[[permission]]
+identifier = "allow-person-retained-search"
+description = "Use person-operated Panta search and read the current entry's retained collections."
+commands.allow = ["enter_agent_panta_search", "list_retained_panta_collections"]

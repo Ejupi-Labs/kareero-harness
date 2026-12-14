@@ -1,0 +1,14 @@
+[[permission]]
+identifier = "allow-applicant-enrollment-check"
+description = "Passively check the current applicant or an authorized original enrollment in the main window."
+commands.allow = ["check_applicant_enrollment"]
+
+[[permission]]
+identifier = "allow-applicant-registry-preparation"
+description = "Check or deliberately prepare the original registry for a natively reviewed applicant without activating enrollment."
+commands.allow = ["prepare_applicant_registry"]
+
+[[permission]]
+identifier = "allow-local-applicant-review"
+description = "Review or withdraw a separate applicant proposal in the main window without selecting or enrolling anyone."
+commands.allow = ["review_local_applicant"]

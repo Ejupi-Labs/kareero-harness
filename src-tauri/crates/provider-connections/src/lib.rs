@@ -11,12 +11,16 @@ pub mod discovery;
 pub mod discovery_diagnostics;
 pub mod generation;
 pub mod gmail;
+mod gmail_active_write;
 pub mod gmail_correspondence;
+pub mod gmail_handoff;
+mod gmail_handoff_transport;
 pub mod greenhouse;
 pub mod job_posting;
 pub mod oauth;
 mod official_get;
 pub mod source_text;
+pub mod sqlite_header;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};

@@ -35,6 +35,10 @@ The applicant can review the exact saved revision and explicitly save its CV fil
 
 **Independent test** Compare actual extracted DOCX paragraph text and order, native lineage, physical bytes and retained History. Test both first-claim orders against a competing head change.
 
+### Stop at the next decision (P1)
+
+I can hold Return or keypad Enter on **Restore previous order** and read the confirmation before deciding. Holding the key on **Review CV file** lets me review the file. Even when the next button already has focus, I must be able to release the key without saving anything. If the review fails, I choose when to try again. Pressing or releasing Shift while I hold Return must still leave that decision to me. I can select and copy part of the wording I just opened without the held key replacing my selection.
+
 ## Functional requirements
 
 - **FR-001** Expose one keyboard-accessible edit for a factual paragraph in the saved CV. Anchor it to the typed draft and immutable root material operation/digest, fact ID and revision, its emitted nonblank occurrence, and original line bytes or digest. Use a distinct visible and accessible source-group label plus a paragraph occurrence and show current order independently. Visible text, title, display index and wrapping carry no native authority.
@@ -46,10 +50,14 @@ The applicant can review the exact saved revision and explicitly save its CV fil
 - **FR-007** Keep revision Save and file Save distinct. Bind first file claim to the exact eligible native revision and frozen bytes. A newer head that wins first holds the old first claim with zero imports. When the claim wins, its original owner may finish only that revision. Join exact Generated version, bytes and native claim, including after a later head.
 - **FR-008** Preserve earlier letters, files, packets and approvals. An authored CV stays unavailable for new packet approval in this slice. No model, mail, submission, employer action, letter editing or CV layout redesign is part of this flow.
 - **FR-009** Associate the target, original and proposed wording, accuracy prompt, save result and recovery status programmatically. **Edit paragraph** moves focus to the labelled **Your CV wording** field. Retain visible focus and readable wrapping at supported narrow widths. In both cold directions, Tab from the draft heading reaches the same distinct group-and-occurrence action. After Save, restore focus to that action only while the original interaction still owns focus. Each async result makes one attributable announcement and respects later focus, on-screen position and selection.
+  - Leave [space around Edit paragraph](contracts/sourced-cv-wording.md#space-around-edit-paragraph) so its focus outline never obscures the wording, source or revision. Keep the complete action readable on arrival from either direction.
+- **FR-010** Require [a fresh activation for each CV decision](contracts/sourced-cv-wording.md#one-press-per-decision) across focus changes, redraws and delayed replies. A modifier or lock change alone cannot make the same held Enter a new press, even if the platform resets its repeat flag. Keep the [directly opened proposal](contracts/sourced-cv-wording.md#reading-the-directly-opened-field) intact during reading, caret movement, selection and copy. Preserve both Enter keys independently, ordinary section movement, typing, composition and later reading. Existing request and receipt rules apply to every eligible deliberate action.
 
 ## Success criteria
 
 - **SC-001** In a fixture with byte-identical paragraphs from the same and a second fact, only the selected native occurrence changes. Unedited text, source snapshots and their exact confirmed revisions compare equal.
 - **SC-002** Both ordinary entry directions recover the same native revision, wording, source and order after normal cold restart. The exact action name, outcome and visible focus are fully readable through the keyboard journey.
+  - Verify [all four painted edges](quickstart.md#check-paragraph-focus-clearance) as soon as the person tabs to the action, including beside a wrapped source and within the existing saved wording group.
 - **SC-003** A successful revision Save creates one attributed successor and zero imports. Both competing commit orders, the exact lost or repeated reply, same-ID changed intent, and cold History establish their individual outcomes.
 - **SC-004** Separate file Save yields exactly one claim and one Generated file bound to its reviewed revision. Actual extracted DOCX text matches the complete expected sequence. Later passive History and Check rejoin its original bytes and leave earlier files, facts, letters, packets and approvals unchanged.
+- **SC-005** On both routes, [hold each key through the reply](quickstart.md#hold-and-release-enter). Observe zero extra decisions, retries, admissions, commits or imports from repeats or release. A separate eligible activation still works once, including after a lost reply. Verify exact text, selection, movement and the owned result.

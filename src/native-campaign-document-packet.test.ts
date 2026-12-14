@@ -132,6 +132,126 @@ it.each(['Campaign', 'Panta'])('keeps the exact %s file choice across a document
   } finally { controller.dispose(); }
 });
 
+describe.each(['Campaign', 'Panta'])('%s return after checking saved work', route => {
+  const scope: PacketContext = route === 'Campaign' ? context : {
+    pantaContextId: id(45), assessmentId: context.assessmentId, selection: context.selection,
+  };
+  const first = { ...doc, filename: 'CV variant.docx', format: 'docx' };
+  const second = { ...first, fileVersionId: id(46), duplicateOf: first.fileVersionId };
+  const earlier = { ...review, state: 'saved', binding: {
+    ...scope, members: [{ ...member, filename: first.filename }], eligibility: review.binding.eligibility,
+    source: review.binding.source,
+  } };
+  const chosen = { role: 'cover_letter', fileVersionId: second.fileVersionId,
+    filename: second.filename, contentDigest: second.contentDigest };
+
+  function setup() {
+    let finishSources!: (reply: { facts: unknown[] }) => void;
+    let finishDraft!: (reply: null) => void;
+    const facts = new Promise<{ facts: unknown[] }>(resolve => { finishSources = resolve; });
+    const draft = new Promise<null>(resolve => { finishDraft = resolve; });
+    const call = vi.fn(async (command: string, args: Record<string, unknown>) => {
+      if (command === 'list_career_documents') return { documents: [first, second], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return { packets: [earlier], nextBefore: null };
+      if (command === 'list_profile_facts') return facts;
+      if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (command === 'read_campaign_cv_draft') return draft;
+      if (command === 'present_campaign_document_packet') return earlier;
+      if (command === 'review_campaign_document_packet') return {
+        ...review, operation: { ...review.operation, packetVersionId: id(47) },
+        binding: { ...earlier.binding, members: (args.input as { members: unknown }).members },
+      };
+      throw Error('Unexpected command ' + command);
+    });
+    const check = vi.fn(async () => true);
+    const announce = vi.fn();
+    const host = document.createElement('main');
+    document.body.append(host);
+    const controller = createNativeCampaignPacket({
+      context: scope, onBack: vi.fn(), call, announce, checkPrepareMaterial: route === 'Panta' ? check : undefined,
+    });
+    const packet = <T extends HTMLElement = HTMLButtonElement>(key: string) =>
+      host.querySelector<T>(`[data-packet-focus="${key}"]`)!;
+    const back = (target = host) => target.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!;
+    controller.mount(host);
+    return { finishSources, finishDraft, call, check, announce, host, controller, packet, back };
+  }
+
+  it.each(['source', 'draft'])('keeps the active Back when the %s read settles first', async firstRead => {
+    const app = setup();
+    try {
+      await flush();
+      const { packet, call } = app;
+      packet('doc-' + second.fileVersionId).click();
+      const role = () => packet<HTMLSelectElement>('role-' + second.fileVersionId);
+      role().value = 'cover_letter'; role().dispatchEvent(new Event('change'));
+      const prepare = packet('prepare-material');
+      prepare.focus(); prepare.click(); await flush();
+      const back = app.back();
+      const intro = back.previousElementSibling!.firstChild!;
+      back.focus();
+      const selection = document.getSelection()!;
+      selection.setBaseAndExtent(intro, 12, intro, 3);
+
+      const settle = (read: string) => read === 'source' ? app.finishSources({ facts: [] }) : app.finishDraft(null);
+      settle(firstRead); await flush();
+      expect.soft(app.back()).toBe(back);
+      settle(firstRead === 'source' ? 'draft' : 'source'); await flush();
+      expect.soft(app.back()).toBe(back);
+      expect.soft(document.activeElement).toBe(back);
+      expect.soft(selection.anchorNode).toBe(intro);
+      expect.soft([selection.anchorOffset, selection.focusOffset]).toEqual([12, 3]);
+      expect(app.check).toHaveBeenCalledTimes(route === 'Panta' ? 1 : 0);
+      expect(app.announce).not.toHaveBeenCalled();
+      selection.removeAllRanges();
+
+      back.click(); await flush();
+      expect(document.activeElement).toBe(packet('prepare-material'));
+      packet('refresh-all').click(); await flush();
+      expect(packet<HTMLInputElement>('doc-' + first.fileVersionId).checked).toBe(false);
+      expect(packet<HTMLInputElement>('doc-' + second.fileVersionId).checked).toBe(true);
+      expect(role().value).toBe('cover_letter');
+      packet('open-' + earlier.operation.packetVersionId).click(); await flush();
+      expect(call.mock.calls.filter(([name]) => name === 'present_campaign_document_packet')).toEqual([
+        ['present_campaign_document_packet', { input: { operation: earlier.operation } }],
+      ]);
+      expect(app.host.querySelector('[data-packet-focus="review"]')?.parentElement?.textContent).toContain('CV · Version ' + first.fileVersionId);
+      expect(role().value).toBe('cover_letter');
+      expect(call.mock.calls.filter(([name]) => /^(review_|save_|stage_|send_|submit_)/.test(name))).toEqual([]);
+      packet('start').click(); await flush();
+      expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...scope, members: [chosen] } });
+    } finally { document.getSelection()?.removeAllRanges(); app.controller.dispose(); }
+  });
+
+  it.each(['unmount', 'replace'])('rejects a reconnected Back from the previous material host after %s', async mode => {
+    const app = setup();
+    const next = document.createElement('main'); document.body.append(next);
+    try {
+      await flush();
+      const prepare = app.packet('prepare-material');
+      prepare.focus(); prepare.click(); await flush();
+      const retired = app.back();
+      if (mode === 'unmount') app.controller.unmount();
+      app.controller.mount(next);
+      const current = app.back(next);
+      expect(current).not.toBe(retired);
+      next.append(retired);
+      const before = app.call.mock.calls.length;
+      retired.click(); await flush();
+      expect.soft(app.back(next)).toBe(current);
+      expect.soft(app.call.mock.calls).toHaveLength(before);
+      const names = () => app.call.mock.calls.map(([name]) => name);
+      const packets = () => names().filter(name => name === 'list_campaign_document_packets').length;
+      const beforeBack = packets();
+      current.focus(); current.click(); await flush();
+      expect(next.querySelector('[data-packet-focus="prepare-material"]')).toBe(document.activeElement);
+      retired.click(); current.click(); await flush();
+      expect(packets()).toBe(beforeBack + 1);
+      expect(names().filter(name => /^(review_|save_|stage_|send_|submit_)/.test(name))).toEqual([]);
+    } finally { app.finishSources({ facts: [] }); app.finishDraft(null); app.controller.dispose(); }
+  });
+});
+
 describe('reading the packet during a Panta document entry check', () => {
   const second = { ...doc, fileVersionId: id(82), duplicateOf: doc.fileVersionId };
   const entry = 'prepare-material';

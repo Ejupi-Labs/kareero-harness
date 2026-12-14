@@ -19,6 +19,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 mod worker;
+pub(super) use worker::EmployerMailClaim;
 pub(crate) use worker::poll_ready;
 #[cfg(test)]
 pub(crate) use worker::tests as worker_tests;
@@ -294,13 +295,18 @@ fn time_now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
+fn reviewed_account(review: &ClassReview) -> Account {
+    Account {
+        id: review.draft.account_id.clone(),
+        generation: review.draft.account_generation.clone(),
+        label: review.account_label.clone(),
+        sender_key: review.sender_key.clone(),
+    }
+}
+
 fn bound_account(review: &ClassReview, mail: &impl Mail) -> Result<Account> {
     let account = mail.account(&review.draft.account_id, &review.draft.account_generation)?;
-    if account.id != review.draft.account_id
-        || account.generation != review.draft.account_generation
-        || account.label != review.account_label
-        || account.sender_key != review.sender_key
-    {
+    if account != reviewed_account(review) {
         return Err(AgentError::new("account_changed"));
     }
     Ok(account)

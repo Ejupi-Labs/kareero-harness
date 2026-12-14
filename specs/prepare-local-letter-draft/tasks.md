@@ -12,6 +12,8 @@
 ## Phase 2: User Story 1 - Review exact inputs
 
 - [ ] T003 [US1] Add exact native disclosure for one typed vacancy, confirmed fact and Provided literal versions, chosen target locale and reviewed local destination. Verify allowlisted input, stale or substituted source, wrong owner, held context and omitted inputs at the native Materials boundary.
+- [ ] T003a [US1] [Return the measured input for review](contracts/local-letter-preparation.md#return-the-measured-input-for-review) on the controlled T003 source and T002 measurement boundary. First reproduce changed evidence after counting and after staging the answer. Recheck the exact original selection and worker through release, then exercise actual native success and hold serialization in the isolated T004 component. Follow the [offline checks](quickstart.md#check-the-measured-input-review) for FR-001–FR-004, FR-010 and the preapproval portions of SC-001 and SC-003.
+- [ ] T003b [US1] [Preserve the boundaries of the reviewed vacancy](contracts/local-letter-preparation.md#preserve-the-boundaries-of-the-reviewed-vacancy) in the native display projection and isolated renderer. Compare [actual serialized delimiter controls](quickstart.md#check-structured-attribution-against-the-measured-words), including individually crossed fields and a joined-display collision. Keep the request, budget, native guards and authority unchanged.
 - [ ] T004 [US1] Add the distinct Cover letter action and its named missing-proof status, setup/Check/reselection and deterministic return in `src/campaign-reviewed-material.ts` and its native adapter. Verify keyboard reachability of the full disclosed text and instructions and visible and programmatic context at approval. Exercise later eligibility, change, decline and refusal with zero letter-text requests.
 
 ## Phase 3: User Story 2 - Admit one draft and passively recover it
@@ -34,3 +36,5 @@
 ## Dependencies & Execution Order
 
 T001 and T002 precede production implementation. T003 precedes T004 and admission. T005 precedes T006, T008 and Save. T007 protects every claimed main-window path before an installed operation. T010 is a prerequisite for the separately released T011. Verify deterministic fallback throughout. Later writing-preference integration and vacancy-local human editing retain their own gates.
+
+T003a is a separately reviewable controlled comparison. It can proceed on the existing isolated components while ordinary applicant and worker proof is pending. It cannot complete ordinary T002 or T004, authorize T005 or enable an installed action.

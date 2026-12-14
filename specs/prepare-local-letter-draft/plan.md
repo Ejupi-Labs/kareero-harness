@@ -46,6 +46,21 @@ Add one explicitly approved local-model preparation to the ordinary Cover letter
 - `src/goal-material-history.ts` and the app-local receipt reader supply an existing scoped read-only route pattern. Add only the dedicated original-operation readback needed here.
 - `src-tauri/src/career_documents.rs` owns Generated import and byte/version custody. Keep acceptance/Save tied to the exact generated review after any deliberate omission.
 
+### Controlled review after measurement
+
+For T003a, [verify the original selection through return](contracts/local-letter-preparation.md#return-the-measured-input-for-review). The [guarded source read](../../src-tauri/src/campaign_materials/local_letter_disclosure.rs) can finish before the [measurement check](../../src-tauri/src/campaign_materials/local_letter_disclosure/input_budget.rs). A matching request digest alone misses a change to an equal-word source or a new selection of the same person. Recheck the original native evidence after measurement and again at publication. Keep long counts outside store transactions. Do not retain a database lock across a user decision.
+
+| Owner | Bounded change |
+| --- | --- |
+| Native disclosure | Keep the read in `src-tauri/src/campaign_materials/local_letter_disclosure.rs` and a private `local_letter_disclosure/review.rs` with focused tests. Reuse the guarded source reader and frozen request. Limit any changes in `input_budget.rs` and `native_counter.rs` to passing the existing measurement and budget checks through this boundary. Carry current applicant and worker proofs together through a native callback. Stage the actual serialized answer until final acceptance. Isolate synthetic proof suppliers and recorded counts in tests. |
+| Isolated review | Use [the existing component](../../src/local-letter-disclosure.ts) and [its tests](../../src/local-letter-disclosure.test.ts). Consume the real serialized answer without reconstructing the proposal in the renderer. Preserve keyboard access, exact excerpt context, one explanation and the two distinct return destinations. Keep approval disabled even on a measured success. Explain that only input review is available. |
+
+The [offline comparison](quickstart.md#check-the-measured-input-review) adds no command, permission, registration, persistent state, worker launch, transport, generation, save or enrollment. Removing this increment needs no data conversion. Keep the shared Materials editor and other consumers unchanged. The ordinary issuer, worker stability through first enqueue, consent, output checks and separate Save still require independent evidence.
+
+### Structured vacancy attribution
+
+For T003b, use the [review-only source fields](contracts/local-letter-preparation.md#preserve-the-boundaries-of-the-reviewed-vacancy) in the existing native `ConsentReview` and isolated renderer. Keep the original route, goal and public official identity. Build the repeated title and employer from the held observation and verify both against the existing ordered native units before rendering. Keep the frozen request constructor, counter, native guards and renderer interaction recovery at their existing boundaries. The previous joined source string belongs only to earlier isolated evidence. No installed compatibility or data migration is needed for this unregistered return.
+
 ## Delivery sequence
 
 1. Close exact written decisions on the supported profile, native ordering, full keyboard disclosure and missing-proof path, durable recovery, and controlled and genuine output checks. Require the accepted enrolled applicant binding for an installed positive. Controlled contract work may advance alongside enrollment once separately assigned.

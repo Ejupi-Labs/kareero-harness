@@ -3,11 +3,15 @@ use crate::{
     Failure, Result,
     config::{ProviderConnection, ProviderRoute, ProviderStore},
     discovery::{self, DiscoveryOutcome, DiscoveryRequest},
-    gmail::{self, ClaimedEmail, DeliveryOutcome, Endpoints, GmailAccount},
+    gmail::{
+        self, ClaimedEmail, ClaimedMailAuthority, DeliveryOutcome, Endpoints, GmailAccount,
+        GuardedDeliveryOutcome,
+    },
+    gmail_handoff::MailHandoff,
     greenhouse::{self, VerifyOutcome, VerifyRequest},
     vault::{SecretRef, Vault},
 };
-use std::path::Path;
+use std::{path::Path, sync::Mutex, time::SystemTime};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -20,6 +24,23 @@ pub struct Receiver {
     pub account: GmailAccount,
     key: SecretRef,
     port: u16,
+    handoff_observations: Mutex<Vec<MailHandoffObservation>>,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailHandoffObservation {
+    attempt_id: Uuid,
+    identity_accepted_unix_ns: Option<u64>,
+    message_accepted_unix_ns: Option<u64>,
+    connector_completed_unix_ns: u64,
+}
+
+fn unix_ns(time: SystemTime) -> u64 {
+    let elapsed = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("ordinary fixture time");
+    u64::try_from(elapsed.as_nanos()).expect("bounded fixture time")
 }
 
 impl Receiver {
@@ -53,6 +74,7 @@ impl Receiver {
             account,
             key,
             port,
+            handoff_observations: Mutex::new(Vec::new()),
         })
     }
 
@@ -120,6 +142,51 @@ impl Receiver {
             send: &send,
         };
         gmail::send_with(&self.account, message, self, &endpoints).await
+    }
+
+    pub async fn send_with_handoff(
+        &self,
+        account: &GmailAccount,
+        message: &ClaimedEmail,
+        cutoff: MailHandoff,
+        authority: &impl ClaimedMailAuthority,
+    ) -> GuardedDeliveryOutcome {
+        if account != &self.account {
+            return GuardedDeliveryOutcome::Delivery(DeliveryOutcome::NotSent);
+        }
+        let token = self.url("/token");
+        let userinfo = self.url("/userinfo");
+        let send = self.url("/gmail/v1/users/me/messages/send");
+        let endpoints = Endpoints {
+            token: &token,
+            userinfo: &userinfo,
+            send: &send,
+        };
+        let mut observed = gmail::GuardedMailObservations::default();
+        let result = gmail::send_with_handoff_at(
+            account,
+            message,
+            self,
+            &endpoints,
+            cutoff,
+            authority,
+            &mut observed,
+        )
+        .await;
+        self.handoff_observations
+            .lock()
+            .unwrap()
+            .push(MailHandoffObservation {
+                attempt_id: message.attempt_id,
+                identity_accepted_unix_ns: observed.identity_accepted_at.map(unix_ns),
+                message_accepted_unix_ns: observed.message_accepted_at.map(unix_ns),
+                connector_completed_unix_ns: unix_ns(SystemTime::now()),
+            });
+        result
+    }
+
+    pub fn mail_handoff_observations(&self) -> Vec<MailHandoffObservation> {
+        self.handoff_observations.lock().unwrap().clone()
     }
 }
 

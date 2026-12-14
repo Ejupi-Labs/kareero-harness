@@ -7,7 +7,7 @@ use crate::{
     vacancies::VacancyError,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -17,6 +17,7 @@ use std::{
 use uuid::{Uuid, Variant};
 
 const APP: i64 = 0x4b444f43;
+pub(crate) const FILE: &str = "career-documents.sqlite3";
 const SCHEMA: &str = "CREATE TABLE document_versions(operation TEXT PRIMARY KEY NOT NULL,token TEXT NOT NULL,version_id TEXT NOT NULL UNIQUE,filename TEXT NOT NULL,format TEXT NOT NULL,interpretation TEXT NOT NULL,digest TEXT NOT NULL,byte_length INTEGER NOT NULL,bytes BLOB NOT NULL,duplicate_of TEXT,parent_version_id TEXT) STRICT";
 const ORIGIN_SCHEMA: &str = "CREATE TABLE document_origins(version_id TEXT PRIMARY KEY NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('provided','generated')),review_operation TEXT,review_digest TEXT,CHECK((kind='provided' AND review_operation IS NULL AND review_digest IS NULL) OR (kind='generated' AND review_operation IS NOT NULL AND review_digest IS NOT NULL))) STRICT";
 const DOCUMENT_LIMIT: usize = 16 * 1024 * 1024;
@@ -286,8 +287,8 @@ pub fn inspect_history_document(
     })
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StoredDocument {
     pub file_version_id: String,
     pub filename: String,
@@ -297,6 +298,34 @@ pub struct StoredDocument {
     pub byte_length: u32,
     pub duplicate_of: Option<String>,
     pub parent_version_id: Option<String>,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct ClaimDestination {
+    pub profile: (u64, u64),
+    pub existing: Option<crate::store_file::Witness>,
+}
+pub(crate) struct GeneratedFileBinding<'a> {
+    pub operation: &'a str,
+    pub review_digest: &'a str,
+    pub token: &'a str,
+    pub filename: &'a str,
+    pub content_digest: &'a str,
+    pub bytes: &'a [u8],
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RecordedFileUnavailable {
+    MissingBytes,
+    LengthMismatch,
+    DigestMismatch,
+    UnreadableBytes,
+}
+
+pub(crate) enum GeneratedFileCustody {
+    Pending,
+    Verified(StoredDocument),
+    Unavailable(StoredDocument, RecordedFileUnavailable),
 }
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -324,59 +353,333 @@ pub struct DocumentList {
     pub documents: Vec<ListedDocument>,
     pub next_before: Option<String>,
 }
+
+fn document_schema_identity(db: &rusqlite::Connection) -> Result<(i64, i64, i64), VacancyError> {
+    Ok(db.query_row(
+        "SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?)
+}
+
+fn require_initialized_document_schema(
+    db: &rusqlite::Connection,
+    identity: (i64, i64, i64),
+) -> Result<(), VacancyError> {
+    let schema: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='document_versions'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let origin_schema: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='document_origins'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let valid = (identity == (APP, 1, 1) && origin_schema.is_none())
+        || (identity == (APP, 2, 2) && origin_schema.as_deref() == Some(ORIGIN_SCHEMA));
+    if !valid || schema.as_deref() != Some(SCHEMA) {
+        return Err(VacancyError::store());
+    }
+    Ok(())
+}
+
+fn generated_file_custody(
+    db: &rusqlite::Connection,
+    version: i64,
+    expected: GeneratedFileBinding<'_>,
+) -> Result<GeneratedFileCustody, VacancyError> {
+    let row: Option<(String, StoredDocument)> = db
+        .query_row(
+            "SELECT CASE WHEN length(CAST(token AS BLOB))<=36 THEN token END,
+                    CASE WHEN length(CAST(version_id AS BLOB))<=36 THEN version_id END,
+                    CASE WHEN length(CAST(filename AS BLOB))<=255 THEN filename END,
+                    CASE WHEN length(CAST(format AS BLOB))<=4 THEN format END,
+                    CASE WHEN length(CAST(interpretation AS BLOB))<=8 THEN interpretation END,
+                    CASE WHEN length(CAST(digest AS BLOB))<=64 THEN digest END, byte_length,
+                    CASE WHEN length(CAST(duplicate_of AS BLOB))>36 THEN '' ELSE duplicate_of END,
+                    parent_version_id IS NULL
+             FROM document_versions WHERE operation=?",
+            [expected.operation],
+            |r| {
+                if !r.get::<_, bool>(8)? {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                Ok((
+                    r.get(0)?,
+                    StoredDocument {
+                        file_version_id: r.get(1)?,
+                        filename: r.get(2)?,
+                        format: r.get(3)?,
+                        interpretation: r.get(4)?,
+                        content_digest: r.get(5)?,
+                        byte_length: r.get(6)?,
+                        duplicate_of: r.get(7)?,
+                        parent_version_id: None,
+                    },
+                ))
+            },
+        )
+        .optional()?;
+    let token_conflict: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM document_versions WHERE token=? AND operation<>?)",
+        params![expected.token, expected.operation],
+        |r| r.get(0),
+    )?;
+    let version_id = row.as_ref().map(|(_, file)| file.file_version_id.as_str());
+    let other_origin: bool = version == 2
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM document_origins WHERE review_operation=?1 AND (?2 IS NULL OR version_id<>?2))",
+            params![expected.operation, version_id],
+            |r| r.get(0),
+        )?;
+    if token_conflict || other_origin {
+        return Err(conflict());
+    }
+    let Some((token, mut file)) = row else {
+        return Ok(GeneratedFileCustody::Pending);
+    };
+    if token != expected.token
+        || !valid_uuid(&file.file_version_id)
+        || file.filename != expected.filename
+        || file.format != "docx"
+        || file.interpretation != "document"
+        || file.content_digest != expected.content_digest
+        || file.byte_length as usize != expected.bytes.len()
+        || origin(db, &file.file_version_id, expected.operation)?
+            != (DocumentOrigin::Generated {
+                review_operation: expected.operation.into(),
+                review_digest: expected.review_digest.into(),
+            })
+    {
+        return Err(conflict());
+    }
+    if let Some(duplicate) = &file.duplicate_of {
+        let matches = valid_uuid(duplicate)
+            && duplicate != &file.file_version_id
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM document_versions WHERE version_id=? AND digest=? AND byte_length=?)",
+                params![duplicate, file.content_digest, file.byte_length],
+                |r| r.get::<_, bool>(0),
+            )?;
+        if !matches {
+            return Err(conflict());
+        }
+    }
+
+    // The bound metadata and Generated origin are known before attempting to
+    // read bytes. A corrupt or oversized blob cannot enlarge that read.
+    let bytes: Result<(i64, Option<Vec<u8>>), _> = db.query_row(
+        "SELECT length(bytes),CASE WHEN length(bytes)=?1 THEN bytes END
+         FROM document_versions WHERE operation=?2 AND version_id=?3",
+        params![file.byte_length, expected.operation, file.file_version_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
+    let reason = match bytes {
+        Ok((0, _)) => RecordedFileUnavailable::MissingBytes,
+        Ok((length, _)) if length != i64::from(file.byte_length) => {
+            RecordedFileUnavailable::LengthMismatch
+        }
+        Ok((_, Some(bytes))) if bytes == expected.bytes => {
+            if let Some(duplicate) = &file.duplicate_of {
+                let peer_bytes: Option<Vec<u8>> = db.query_row(
+                    "SELECT CASE WHEN length(bytes)=? THEN bytes END
+                     FROM document_versions WHERE version_id=?",
+                    params![file.byte_length, duplicate],
+                    |r| r.get(0),
+                )?;
+                if peer_bytes.as_deref() != Some(expected.bytes) {
+                    return Err(conflict());
+                }
+            }
+            return Ok(GeneratedFileCustody::Verified(file));
+        }
+        Ok((_, Some(_))) => RecordedFileUnavailable::DigestMismatch,
+        _ => RecordedFileUnavailable::UnreadableBytes,
+    };
+    // Recorded identity survives unavailable bytes, but equality cannot be reverified.
+    file.duplicate_of = None;
+    Ok(GeneratedFileCustody::Unavailable(file, reason))
+}
+
 #[derive(Clone)]
 pub struct DocumentStore(PathBuf);
 impl DocumentStore {
     pub fn new(private_profile: &Path) -> Self {
-        Self(private_profile.join("career-documents.sqlite3"))
+        Self(private_profile.join(FILE))
     }
-    fn connection(&self, create: bool) -> Result<Option<BoundDatabase>, VacancyError> {
+    pub(crate) fn identity(&self) -> Result<Option<crate::store_file::Witness>, VacancyError> {
         let root = self.0.parent().ok_or_else(VacancyError::store)?;
-        let Some(mut bound) = career_document_db::open(
-            root,
-            "career-documents.sqlite3",
-            create,
-            StoreKind::Documents,
-        )?
-        else {
+        match std::fs::symlink_metadata(&self.0) {
+            Ok(_) => crate::store_file::StoreFile::bind(root, FILE, true)
+                .and_then(|store| store.witness())
+                .map(Some)
+                .map_err(|_| VacancyError::store()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                for suffix in ["-wal", "-shm", "-journal"] {
+                    if !matches!(std::fs::symlink_metadata(root.join(format!("{FILE}{suffix}"))),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        return Err(VacancyError::store());
+                    }
+                }
+                Ok(None)
+            }
+            Err(_) => Err(VacancyError::store()),
+        }
+    }
+
+    /// Describe a possible Generated destination without creating a store or an
+    /// origin. Existing stores must pass the ordinary read-only schema check.
+    pub(crate) fn read_file_destination(
+        &self,
+    ) -> Result<Option<crate::store_file::Witness>, VacancyError> {
+        let existing = self.connection(false)?;
+        let observed = existing
+            .as_ref()
+            .map(|bound| {
+                bound.recheck()?;
+                bound.witness.witness().map_err(|_| VacancyError::store())
+            })
+            .transpose()?;
+        if self.identity()? != observed {
+            return Err(VacancyError::store());
+        }
+        Ok(observed)
+    }
+
+    /// Called only by a deliberately settling, still-unspent Materials file claim.
+    pub(crate) fn claim_destination(
+        &self,
+        owner: ClaimDestination,
+    ) -> Result<crate::store_file::Witness, VacancyError> {
+        let bound = self
+            .connection_for_owner(true, Some(owner))?
+            .ok_or_else(VacancyError::store)?;
+        bound.witness.witness().map_err(|_| VacancyError::store())
+    }
+
+    fn connection(&self, create: bool) -> Result<Option<BoundDatabase>, VacancyError> {
+        self.connection_for_owner(create, None)
+    }
+
+    fn connection_for_owner(
+        &self,
+        create: bool,
+        owner: Option<ClaimDestination>,
+    ) -> Result<Option<BoundDatabase>, VacancyError> {
+        let root = self.0.parent().ok_or_else(VacancyError::store)?;
+        let opened = if owner.is_some_and(|owner| owner.existing.is_some()) {
+            career_document_db::open_existing_writer(root, FILE, StoreKind::Documents)?
+        } else {
+            career_document_db::open(root, FILE, create, StoreKind::Documents)?
+        };
+        let Some(mut bound) = opened else {
             return Ok(None);
         };
+        if let Some(owner) = owner {
+            let actual = bound.witness.witness().map_err(|_| VacancyError::store())?;
+            if owner.profile != actual.0
+                || owner.existing.is_some_and(|expected| actual != expected)
+            {
+                return Err(VacancyError::store());
+            }
+        }
         let tx = bound.db.transaction_with_behavior(if create {
             TransactionBehavior::Immediate
         } else {
             TransactionBehavior::Deferred
         })?;
-        let (app, version, count): (i64, i64, i64) = tx.query_row("SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        if create && (app, version, count) == (0, 0, 0) {
+        let identity = document_schema_identity(&tx)?;
+        if create && owner.is_none_or(|o| o.existing.is_none()) && identity == (0, 0, 0) {
             tx.execute(SCHEMA, [])?;
             tx.pragma_update(None, "application_id", APP)?;
             tx.pragma_update(None, "user_version", 1)?;
         } else {
-            let schema: Option<String> = tx
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name='document_versions'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let origin_schema: Option<String> = tx
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name='document_origins'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let valid = ((app, version, count) == (APP, 1, 1) && origin_schema.is_none())
-                || ((app, version, count) == (APP, 2, 2)
-                    && origin_schema.as_deref() == Some(ORIGIN_SCHEMA));
-            if !valid || schema.as_deref() != Some(SCHEMA) {
-                return Err(VacancyError::store());
-            }
+            require_initialized_document_schema(&tx, identity)?;
         }
         career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)?;
         tx.commit()?;
         bound.recheck()?;
         Ok(Some(bound))
+    }
+
+    /// Resolve a retained Generated import in one initialized, read-only snapshot.
+    pub(crate) fn read_generated_file(
+        &self,
+        expected: GeneratedFileBinding<'_>,
+    ) -> Result<GeneratedFileCustody, VacancyError> {
+        self.with_generated_file(expected, |_, custody| Ok(custody))
+    }
+
+    /// Check the selected CV and its direct duplicate reference in the same
+    /// snapshot that verified the generated origin, import token and bytes.
+    pub(crate) fn read_saved_campaign_cv(
+        &self,
+        expected: GeneratedFileBinding<'_>,
+    ) -> Result<(StoredDocument, Vec<u8>), VacancyError> {
+        self.with_generated_file(expected, |db, custody| {
+            let GeneratedFileCustody::Verified(file) = custody else {
+                return Err(conflict());
+            };
+            // Match import_for_owner's first exact file. A later damaged peer
+            // cannot change the reference the writer chose for this version.
+            let (first, original, bytes): (String, bool, Vec<u8>) = db.query_row(
+                "SELECT CASE WHEN length(CAST(peer.version_id AS BLOB))=36 THEN peer.version_id END,
+                        peer.duplicate_of IS NULL, selected.bytes
+                 FROM document_versions AS selected JOIN document_versions AS peer
+                   ON peer.digest=selected.digest AND peer.byte_length=selected.byte_length
+                  AND CASE WHEN length(peer.bytes)=selected.byte_length THEN peer.bytes=selected.bytes END
+                 WHERE selected.version_id=? AND length(selected.bytes)=?
+                 ORDER BY peer.rowid LIMIT 1",
+                params![file.file_version_id, file.byte_length],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let duplicate = (first != file.file_version_id).then_some(first.as_str());
+            if !original || !valid_uuid(&first) || file.duplicate_of.as_deref() != duplicate {
+                return Err(conflict());
+            }
+            if duplicate.is_some() {
+                origin_for_version(db, &first)?;
+            }
+            Ok((file, bytes))
+        })
+    }
+
+    fn with_generated_file<T>(
+        &self,
+        expected: GeneratedFileBinding<'_>,
+        read: impl FnOnce(&rusqlite::Connection, GeneratedFileCustody) -> Result<T, VacancyError>,
+    ) -> Result<T, VacancyError> {
+        if !valid_uuid(expected.operation)
+            || !valid_uuid(expected.token)
+            || !valid_digest(expected.review_digest)
+            || !valid_digest(expected.content_digest)
+            || !valid_filename(expected.filename)
+            || expected.bytes.is_empty()
+            || expected.bytes.len() > DOCUMENT_LIMIT
+            || digest(expected.bytes) != expected.content_digest
+        {
+            return Err(conflict());
+        }
+        let root = self.0.parent().ok_or_else(VacancyError::store)?;
+        let mut bound = career_document_db::open(root, FILE, false, StoreKind::Documents)?
+            .ok_or_else(VacancyError::store)?;
+        let tx = bound
+            .db
+            .transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let identity = document_schema_identity(&tx)?;
+        require_initialized_document_schema(&tx, identity)?;
+        let custody = generated_file_custody(&tx, identity.1, expected)?;
+        let result = read(&tx, custody)?;
+        career_document_db::check_read_snapshot(&bound.witness, root, FILE)?;
+        tx.commit()?;
+        bound.recheck()?;
+        Ok(result)
     }
     /// An exact comparison, not a digest-only inference; does not create storage.
     pub fn find_duplicate(
@@ -449,7 +752,38 @@ impl DocumentStore {
             interrupt: false,
         })
     }
+    /// Rejoin the selected profile and its existing leaf inside the real importer's bound open.
+    pub(crate) fn import_claimed_generated(
+        &self,
+        binding: GeneratedFileBinding<'_>,
+        owner: ClaimDestination,
+    ) -> Result<StoredDocument, VacancyError> {
+        let inspected = inspect(binding.filename, binding.bytes.to_vec())?
+            .bind_inspection(binding.token, binding.content_digest)?;
+        self.import_for_owner(
+            ImportOptions {
+                inspection: &inspected,
+                token: binding.token,
+                expected_digest: binding.content_digest,
+                interpretation: "document",
+                parent_version_id: None,
+                operation: binding.operation,
+                review_digest: Some(binding.review_digest),
+                interrupt: false,
+            },
+            Some(owner),
+        )
+    }
+
     fn import_inner(&self, input: ImportOptions<'_>) -> Result<StoredDocument, VacancyError> {
+        self.import_for_owner(input, None)
+    }
+
+    fn import_for_owner(
+        &self,
+        input: ImportOptions<'_>,
+        owner: Option<ClaimDestination>,
+    ) -> Result<StoredDocument, VacancyError> {
         let ImportOptions {
             inspection,
             token,
@@ -476,7 +810,9 @@ impl DocumentStore {
         {
             return Err(refused());
         }
-        let mut bound = self.connection(true)?.ok_or_else(VacancyError::store)?;
+        let mut bound = self
+            .connection_for_owner(true, owner)?
+            .ok_or_else(VacancyError::store)?;
         let tx = bound
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -805,16 +1141,40 @@ impl DocumentStore {
         file_version_id: &str,
         content_digest: &str,
     ) -> Result<String, VacancyError> {
+        self.narrative_version(file_version_id, content_digest)
+            .map(|(_, text)| text)
+    }
+
+    /// The displayed basename and the selected literal must come from the same
+    /// immutable Provided version, even when two versions contain identical bytes.
+    pub(crate) fn read_named_narrative_source(
+        &self,
+        file_version_id: &str,
+        content_digest: &str,
+    ) -> Result<(String, String), VacancyError> {
+        let (filename, text) = self.narrative_version(file_version_id, content_digest)?;
+        let filename = filename
+            .filter(|name| valid_filename(name))
+            .ok_or_else(conflict)?;
+        Ok((filename, text))
+    }
+
+    fn narrative_version(
+        &self,
+        file_version_id: &str,
+        content_digest: &str,
+    ) -> Result<(Option<String>, String), VacancyError> {
         if !valid_uuid(file_version_id) || !valid_digest(content_digest) {
             return Err(refused());
         }
-        let bound = self.connection(false)?.ok_or_else(VacancyError::store)?;
-        let row: Option<(String, u32, Vec<u8>)> = bound.db.query_row(
-            "SELECT digest,byte_length,bytes FROM document_versions WHERE version_id=? AND format IN ('text','markdown') AND interpretation='narrative' AND length(bytes)<=? AND length(CAST(digest AS BLOB))<=64",
+        let mut bound = self.connection(false)?.ok_or_else(VacancyError::store)?;
+        let tx = bound.db.transaction()?;
+        let row: Option<(Option<String>, String, u32, Vec<u8>)> = tx.query_row(
+            "SELECT CASE WHEN length(CAST(filename AS BLOB))<=255 THEN filename END, digest,byte_length,bytes FROM document_versions WHERE version_id=? AND format IN ('text','markdown') AND interpretation='narrative' AND length(bytes)<=? AND length(CAST(digest AS BLOB))<=64",
             params![file_version_id, TEXT_LIMIT as u32],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).optional()?;
-        let (stored_digest, length, bytes) = row.ok_or_else(conflict)?;
+        let (filename, stored_digest, length, bytes) = row.ok_or_else(conflict)?;
         if stored_digest != content_digest
             || length as usize != bytes.len()
             || digest(&bytes) != stored_digest
@@ -822,12 +1182,13 @@ impl DocumentStore {
         {
             return Err(conflict());
         }
-        if origin_for_version(&bound.db, file_version_id)? != DocumentOrigin::Provided {
+        if origin_for_version(&tx, file_version_id)? != DocumentOrigin::Provided {
             return Err(conflict());
         }
         let text = String::from_utf8(bytes).map_err(|_| conflict())?;
+        tx.commit()?;
         bound.recheck()?;
-        Ok(text)
+        Ok((filename, text))
     }
 
     /// Resolve a retained document's import operation only after checking its exact bytes.

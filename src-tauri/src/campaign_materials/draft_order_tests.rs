@@ -1,3 +1,4 @@
+use super::super::schema_version;
 use super::*;
 use crate::{
     campaign,
@@ -158,14 +159,13 @@ fn assert_docx_order(root: &Path, revision: &Review, phrases: &[&str]) {
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
-    let offsets: Vec<_> = phrases
-        .iter()
-        .map(|phrase| xml.find(phrase).unwrap())
-        .collect();
-    assert!(
-        offsets.windows(2).all(|pair| pair[0] < pair[1]),
-        "unexpected paragraph order"
-    );
+    let mut remaining = xml.as_str();
+    for &phrase in phrases {
+        let (_, after) = remaining
+            .split_once(phrase)
+            .expect("unexpected paragraph order");
+        remaining = after;
+    }
 }
 
 fn reviewed_synthetic_cv(
@@ -751,6 +751,67 @@ const CHILD_ACTION: &str = "KAREERO_CAMPAIGN_ORDER_TEST_ACTION";
 const CHILD_BARRIER: &str = "KAREERO_CAMPAIGN_ORDER_TEST_BARRIER";
 thread_local! {
     static PRESENTING_FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static INTERRUPT_AFTER_FIRST_MATERIALS_DDL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(in crate::campaign_materials) fn interrupt_after_first_materials_ddl_if_requested(
+    db: &Connection,
+) {
+    if !INTERRUPT_AFTER_FIRST_MATERIALS_DDL.replace(false) {
+        return;
+    }
+    assert!(!db.is_autocommit());
+    // The CV wording predecessor has eight catalogue objects. Its first new
+    // table stores letter revisions; the request table does not exist yet.
+    assert_eq!(schema_version(db).unwrap(), (super::super::APP, 3, 9));
+    let revision_count: i64 = db
+        .query_row("SELECT count(*) FROM letter_draft_revisions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(revision_count, 0);
+    let request_tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='letter_draft_saves'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(request_tables, 0);
+    db.cache_flush().unwrap();
+    std::process::exit(87);
+}
+
+pub(in crate::campaign_materials) fn interrupt_letter_file_claim(
+    root: &Path,
+    db: &Connection,
+    point: &str,
+) {
+    if std::env::var_os(CHILD_ROOT).as_deref() != Some(root.as_os_str())
+        || std::env::var(CHILD_ACTION).as_deref() != Ok(point)
+    {
+        return;
+    }
+    assert!(!db.is_autocommit());
+    if point == "before-file-upgrade" {
+        assert_eq!(
+            storage_schema::recognize(db).unwrap(),
+            storage_schema::Catalogue::LetterDraft
+        );
+        std::process::exit(89);
+    }
+    assert_eq!(
+        storage_schema::recognize(db).unwrap(),
+        storage_schema::Catalogue::AuthoredFiles
+    );
+    let claims: i64 = db
+        .query_row("SELECT count(*) FROM letter_file_claims", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(claims, i64::from(point == "after-file-insert"));
+    db.cache_flush().unwrap();
+    std::process::exit(if claims == 0 { 90 } else { 91 });
 }
 
 fn subprocess(root: &Path, action: &str) -> Command {
@@ -1210,6 +1271,87 @@ fn unchanged_verification_id_with_conflicting_custody_is_unavailable_for_all_dra
             assert_eq!(adopted, fs::read(vacancy).unwrap());
             assert!(!root.join("career-documents.sqlite3").exists());
         }
+    });
+}
+
+#[test]
+fn saved_cv_receipt_and_history_keep_frozen_panta_binding_after_current_vacancy_changes() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal = goal(root);
+        let adoption = draft_order_fixture::retained_panta(root, goal).await;
+        let Scope::Panta { context, .. } = adoption.scope else {
+            panic!("expected a retained Panta context");
+        };
+        let reviews = Reviews::default();
+        let original = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = export(&original);
+        present_file(&reviews, root, input.clone()).unwrap();
+        let receipt = save_file(&reviews, root, input).unwrap();
+        let baseline = read_historical_saved_cv(root, SavedCvEntry::Receipt(&receipt)).unwrap();
+
+        let reversed = original.head.order.iter().rev().cloned().collect();
+        let next = stage(root, request(&original, reversed)).unwrap();
+        settle(root, &next).unwrap();
+        assert_ne!(reopen(root, &original).head.operation, receipt.revision);
+
+        let newer = draft_order_fixture::prepare_panta_verification(root, goal, context).await;
+        let verified =
+            draft_order_fixture::persist_panta_verification(root, &newer, &"b".repeat(64))
+                .await
+                .unwrap();
+        let mut observation: crate::vacancy_assessment::official_observation::OfficialObservation =
+            serde_json::from_value(verified["observation"].clone()).unwrap();
+        // Both fixture publications can be recorded in the same clock tick.
+        observation.observed_at = original.binding.scope.publication.observed_at + 1;
+        VacancyStore::new(root)
+            .adopt_official(&goal.to_string(), &observation)
+            .unwrap();
+        let current =
+            crate::assessment_store::existing_adopted_choice(root, &adoption.selection).unwrap();
+        assert_ne!(current.selection, adoption.selection);
+
+        let stores = || {
+            let mut files: Vec<_> = fs::read_dir(root)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+                .map(|path| (path.clone(), fs::read(path).unwrap()))
+                .collect();
+            files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            files
+        };
+        let before = stores();
+        let history = Reviews::default()
+            .list_goal(root, goal, None, Some(receipt.revision.operation_id))
+            .unwrap();
+        let [saved] = history.reviews.as_slice() else {
+            panic!("expected the exact original CV from goal History");
+        };
+        let anchor = HistoryAnchor {
+            goal_id: goal,
+            review: saved.operation.clone(),
+        };
+        let document = saved.document.as_ref().unwrap();
+        let receipt_read = read_historical_saved_cv(root, SavedCvEntry::Receipt(&receipt)).unwrap();
+        let history_read = read_historical_saved_cv(
+            root,
+            SavedCvEntry::History {
+                anchor: &anchor,
+                document,
+            },
+        )
+        .unwrap();
+        assert_eq!(receipt_read.version.binding(), baseline.version.binding());
+        assert_eq!(history_read.version.binding(), baseline.version.binding());
+        assert_eq!(receipt_read.adoption, baseline.adoption);
+        assert_eq!(history_read.adoption, baseline.adoption);
+        assert_eq!(stores(), before);
+        assert!(matches!(
+            campaign::with_draft_evidence(root, adoption.scope, adoption.assessment, |_| Ok(())),
+            Err(campaign::Error::StaleRevision)
+        ));
     });
 }
 
@@ -2467,6 +2609,83 @@ fn campaign_order_subprocess() {
     let root = Path::new(&root);
     let action = std::env::var(CHILD_ACTION).unwrap();
     match action.as_str() {
+        #[cfg(unix)]
+        action if action.starts_with("profile-order-") => {
+            authored_storage::profile_order::run(root, action)
+        }
+        "before-file-upgrade" | "after-file-upgrade" | "after-file-insert" => {
+            authored_storage::authored_letter_file_claims::admit_controlled_file(root);
+        }
+        "settle-authored-letter-file" => {
+            let input = load_fixture(root, "reviewed-letter-file.json");
+            let result =
+                crate::campaign_materials::letter_draft::file_claims::finish(root, &input).unwrap();
+            assert!(matches!(
+                result,
+                crate::campaign_materials::letter_draft::file_claims::FileStatus::Saved(_)
+            ));
+        }
+        "materials-letter"
+        | "materials-letter-lost-admission"
+        | "materials-letter-malformed"
+        | "materials-interrupt-upgrade"
+        | "materials-interrupt-after-first-ddl" => {
+            let input = load_fixture(root, "materials-letter-input.json");
+            if action == "materials-interrupt-after-first-ddl" {
+                INTERRUPT_AFTER_FIRST_MATERIALS_DDL.set(true);
+            }
+            if action == "materials-interrupt-upgrade" {
+                observe_next_commit(root, |db, _| {
+                    assert_eq!(
+                        storage_schema::recognize(db).unwrap(),
+                        storage_schema::Catalogue::Authored
+                    );
+                    let pending: i64 = db.query_row("SELECT count(*) FROM letter_draft_saves WHERE json_extract(outcome,'$.status')='pending'", [], |row| row.get(0)).unwrap();
+                    assert_eq!(pending, 1);
+                    db.cache_flush().unwrap();
+                    std::process::exit(86);
+                });
+            }
+            let save = crate::campaign_materials::letter_draft::save_at_admission(
+                root,
+                input,
+                || {
+                    if action == "materials-letter-lost-admission" {
+                        std::process::exit(19);
+                    }
+                },
+                crate::campaign::now,
+            );
+            if action == "materials-letter-malformed" {
+                assert_eq!(save.unwrap_err(), Error::StoreUnavailable);
+            } else {
+                assert_eq!(
+                    serde_json::to_value(save.unwrap()).unwrap()["outcome"]["status"],
+                    "saved"
+                );
+            }
+        }
+        "materials-cv" | "materials-cv-stale" | "materials-cv-lost-admission" => {
+            let result = wording::stage(root, load_fixture(root, "materials-cv-input.json"));
+            if action == "materials-cv-stale" {
+                assert_eq!(result.unwrap_err(), Error::StaleParent);
+            } else {
+                assert_eq!(result.unwrap().outcome, wording::Outcome::Pending);
+                if action == "materials-cv-lost-admission" {
+                    std::process::exit(19);
+                }
+            }
+        }
+        "repeat-wording-admission" | "repeat-wording-settlement" => {
+            let actual = if action == "repeat-wording-admission" {
+                wording::stage(root, load_fixture(root, "wording-stage.json"))
+            } else {
+                wording::commit(root, load_fixture(root, "wording-commit.json"))
+            }
+            .unwrap();
+            let expected: serde_json::Value = load_fixture(root, "wording-expected-replay.json");
+            assert_eq!(serde_json::to_value(actual).unwrap(), expected);
+        }
         "observe" => {
             let save: OrderSave =
                 serde_json::from_slice(&fs::read(root.join("order-request.json")).unwrap())
@@ -2526,6 +2745,19 @@ fn campaign_order_subprocess() {
             assert_eq!(material_counts(root), (2, 2, 0));
             assert_eq!(bytes, fs::read(materials).unwrap());
             assert!(!root.join("goal-vacancies.sqlite3").exists());
+        }
+        "read-older-authored-file" => {
+            let input: ExportInput = load_fixture(root, "file-input.json");
+            let expected: String = load_fixture(root, "file-version.json");
+            let goal = Uuid::parse_str(&input.scope.context.selection.goal_id).unwrap();
+            let history = super::super::recorded_review(root, goal, input.revision.operation_id)
+                .unwrap()
+                .unwrap();
+            assert!(matches!(history.state, super::super::State::Saved));
+            assert_eq!(history.operation, input.revision);
+            assert_eq!(history.document.unwrap().file_version_id, expected);
+            let receipt = check_file(root, input).unwrap();
+            assert_eq!(receipt.document.unwrap().file_version_id, expected);
         }
         "read-earlier-packet" => {
             let earlier: EarlierPacket = load_fixture(root, "earlier-packet.json");
@@ -2617,7 +2849,7 @@ fn campaign_order_subprocess() {
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .unwrap();
-            upgrade(&tx).unwrap();
+            storage_schema::ensure_cv_drafts(&tx, || Ok(())).unwrap();
             tx.cache_flush().unwrap();
             assert!(
                 root.join(format!("{}-journal", super::super::FILE))
@@ -2831,3 +3063,1048 @@ fn interrupted_upgrade_recovers_only_the_offline_copy_and_keeps_legacy_custody()
         assert_eq!(fs::read(root.join(&journal)).unwrap(), original_journal);
     });
 }
+
+#[test]
+fn authored_cv_binds_duplicate_occurrence_and_frozen_docx_to_its_root() {
+    tauri::async_runtime::block_on(async {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let original = "I checked 12 deliveries on 8 March 2024.";
+        let contribution = format!("{original}\n\n{original}");
+        let proposed = " On 8 March 2024, I checked 12 deliveries. 𐀀e\u{301} ";
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::assessment_only(root, goal_id, "42").await;
+        let facts = vec![fact(root, &contribution), fact(root, &contribution)];
+        let reviews = Reviews::default();
+        let baseline = reviews
+            .review(root, material(&adoption, Kind::Cv, facts.clone()))
+            .unwrap();
+        let letter = reviews
+            .review(root, material(&adoption, Kind::Letter, facts))
+            .unwrap();
+        let view = selected(root, &baseline);
+        let historical = lookup_in_test(root, &baseline.operation);
+        assert!(historical.draft.authored_wording.is_none());
+        let serialized = serde_json::to_string(&historical.draft).unwrap();
+        assert!(!serialized.contains("authoredWording"));
+        assert_eq!(
+            serde_json::to_string(&serde_json::from_str::<Draft>(&serialized).unwrap()).unwrap(),
+            serialized
+        );
+        let legacy_letter = lookup_in_test(root, &letter.operation);
+        assert!(legacy_letter.draft.authored_wording.is_none());
+        assert_eq!(legacy_letter.draft.request.kind, Kind::Letter);
+
+        let a = &historical.draft.facts[0];
+        let b = &historical.draft.facts[1];
+        assert_ne!(a.id, b.id);
+        let wording = super::super::cv_wording::one_paragraph_fixture(
+            view.binding.draft_id,
+            view.root.clone(),
+            a,
+            2,
+            proposed.into(),
+        );
+        let mut candidate = historical.draft.clone();
+        candidate.request.operation_id = Some(Uuid::new_v4());
+        let authored = wording.apply(candidate.clone()).unwrap();
+        let expected = [
+            historical.draft.paragraphs[0].text.as_str(),
+            original,
+            proposed,
+            original,
+            original,
+        ];
+        assert_eq!(
+            authored
+                .paragraphs
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(wording.apply(legacy_letter.draft).is_err());
+        let mut graft = candidate.clone();
+        graft.facts[0].revision = b.revision.clone();
+        assert!(wording.apply(graft).is_err());
+        let mut changed_source = candidate.clone();
+        changed_source.facts[0]
+            .source
+            .push_str(" substituted source label");
+        assert!(wording.apply(changed_source).is_err());
+        let mut malformed = serde_json::to_value(&authored).unwrap();
+        malformed["authoredWording"]["version"] = json!("2");
+        assert!(serde_json::from_value::<Draft>(malformed).is_err());
+        let mut duplicate = serde_json::to_value(&wording).unwrap();
+        let same_edit = duplicate["edits"][0].clone();
+        duplicate["edits"].as_array_mut().unwrap().push(same_edit);
+        let duplicate: super::super::cv_wording::AuthoredWording =
+            serde_json::from_value(duplicate).unwrap();
+        assert!(duplicate.apply(candidate.clone()).is_err());
+        let mut explicit_null = serde_json::to_value(&candidate).unwrap();
+        explicit_null["authoredWording"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Draft>(explicit_null).is_err());
+
+        let regular = PreparedRevision::new(authored.clone(), &view.head).unwrap();
+        let authored_operation = regular.revision.operation.clone();
+        write(root, |db| {
+            let draft = RetainedDraft::exact(db, &view.binding.scope, view.binding.draft_id)?;
+            regular.append(db, &draft)
+        })
+        .unwrap();
+        let accepted = lookup_in_test(root, &authored_operation);
+        assert_eq!(accepted.draft, authored);
+        let document = authored_docx_body(&accepted.bytes);
+        let decoded = document
+            .split("<w:t xml:space=\"preserve\">")
+            .skip(1)
+            .map(|tail| tail.split_once("</w:t>").unwrap().0)
+            .collect::<Vec<_>>();
+        assert_eq!(decoded, expected);
+        assert_eq!(material_counts(root).2, 0);
+        assert_eq!(lookup_in_test(root, &view.root).bytes, historical.bytes);
+
+        let active = reopen(root, &view);
+        let mut moved_order = active.head.order.clone();
+        moved_order.reverse();
+        let moved = stage(root, request(&active, moved_order)).unwrap();
+        assert!(matches!(
+            settle(root, &moved).unwrap().outcome,
+            SaveOutcome::Committed { .. }
+        ));
+        let incoming = reopen(root, &view);
+        assert_eq!(incoming.review.draft.facts[0].id, b.id);
+        assert_eq!(incoming.review.draft.paragraphs[4].text, proposed);
+        assert_eq!(
+            incoming.review.draft.authored_wording.as_ref(),
+            Some(&wording)
+        );
+        let mut restore = request(&incoming, view.head.order.clone());
+        restore.intent = OrderIntent::Restore {
+            revision: authored_operation.clone(),
+        };
+        let restore = stage(root, restore).unwrap();
+        assert!(matches!(
+            settle(root, &restore).unwrap().outcome,
+            SaveOutcome::Committed { .. }
+        ));
+        let restored = reopen(root, &view);
+        assert_eq!(restored.review.draft.paragraphs[2].text, proposed);
+
+        let mut wrong_delta = restored.review.draft.clone();
+        wrong_delta.request.operation_id = Some(Uuid::new_v4());
+        wrong_delta.paragraphs[3].text = "Unreviewed change".into();
+        assert_invalid_authored_head(
+            root,
+            &restored,
+            PreparedRevision::new(wrong_delta, &restored.head).unwrap(),
+        );
+
+        let mut wrong_file = restored.review.draft.clone();
+        wrong_file.request.operation_id = Some(Uuid::new_v4());
+        let mut resealed = PreparedRevision::new(wrong_file.clone(), &restored.head).unwrap();
+        resealed.bytes.clone_from(&historical.bytes);
+        resealed.content_digest.clone_from(&historical.digest);
+        resealed.revision.operation.review_digest =
+            key(&(&wrong_file, &resealed.content_digest)).unwrap();
+        assert_invalid_authored_head(root, &restored, resealed);
+
+        let mut other_root = restored.review.draft.clone();
+        other_root.request.operation_id = Some(Uuid::new_v4());
+        other_root.authored_wording = None;
+        other_root
+            .paragraphs
+            .clone_from(&historical.draft.paragraphs);
+        let other = super::super::cv_wording::one_paragraph_fixture(
+            view.binding.draft_id,
+            letter.operation,
+            a,
+            2,
+            proposed.into(),
+        )
+        .apply(other_root)
+        .unwrap();
+        assert_invalid_authored_head(
+            root,
+            &restored,
+            PreparedRevision::new(other, &restored.head).unwrap(),
+        );
+        assert_eq!(reopen(root, &view).head.operation, restored.head.operation);
+
+        let restore_words = super::super::cv_wording::one_paragraph_fixture(
+            view.binding.draft_id,
+            view.root.clone(),
+            a,
+            2,
+            original.to_owned(),
+        );
+        candidate.request.operation_id = Some(Uuid::new_v4());
+        let restored_words = restore_words.apply(candidate).unwrap();
+        let restored_words = PreparedRevision::new(restored_words, &restored.head).unwrap();
+        let restored_words = write(root, |db| {
+            let draft = RetainedDraft::exact(db, &view.binding.scope, view.binding.draft_id)?;
+            restored_words.append(db, &draft)
+        })
+        .unwrap();
+        let same_bytes = lookup_in_test(root, &restored_words.operation);
+        assert_eq!(same_bytes.bytes, historical.bytes);
+        assert_eq!(
+            same_bytes.draft.authored_wording.as_ref(),
+            Some(&restore_words)
+        );
+        assert_ne!(
+            restored_words.operation.review_digest,
+            view.root.review_digest
+        );
+        assert_eq!(material_counts(root).2, 0);
+    });
+}
+
+fn lookup_in_test(root: &Path, operation: &Operation) -> Stored {
+    read(root, |db| lookup_in(db, operation))
+        .unwrap()
+        .flatten()
+        .unwrap()
+}
+
+fn authored_docx_body(bytes: &[u8]) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut document = String::new();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut document)
+        .unwrap();
+    document
+}
+
+fn assert_invalid_authored_head(root: &Path, parent: &DraftView, invalid: PreparedRevision) {
+    // Roll back the deliberately inconsistent record after a direct read of its fully resealed row.
+    let result = write::<()>(root, |db| {
+        let draft = RetainedDraft::exact(db, &parent.binding.scope, parent.binding.draft_id)?;
+        let revision = invalid.append(db, &draft)?;
+        assert!(lookup_in(db, &revision.operation).is_err());
+        Err(Error::ReviewUnavailable)
+    });
+    assert!(matches!(result, Err(Error::ReviewUnavailable)));
+}
+
+fn wording_input(view: &DraftView, text: &str) -> wording::ReviewInput {
+    let fact = &view.review.draft.facts[0];
+    wording::ReviewInput {
+        binding: view.binding.clone(),
+        request_id: Uuid::new_v4(),
+        parent: view.head.operation.clone(),
+        target: super::super::cv_wording::ParagraphAnchor {
+            fact_id: fact.id.clone(),
+            fact_revision: fact.revision.clone(),
+            emitted_ordinal: 2,
+        },
+        proposed: text.into(),
+    }
+}
+
+fn approved_wording(review: &wording::Review) -> wording::StageInput {
+    wording::StageInput {
+        request: review.wording.request.clone(),
+        review_digest: review.review_digest.clone(),
+        accuracy_confirmed: true,
+    }
+}
+
+fn wording_key(review: &wording::Review) -> wording::ReceiptInput {
+    wording::ReceiptInput {
+        binding: review.wording.request.binding.clone(),
+        request_id: review.wording.request.request_id,
+        review_digest: review.review_digest.clone(),
+    }
+}
+
+#[test]
+fn staged_wording_and_order_each_win_once_against_the_same_saved_parent() {
+    tauri::async_runtime::block_on(async {
+        let original = "Checked the deliveries.";
+        let proposal = "Checked the deliveries before dispatch.";
+        let second = "Recorded the warehouse counts.";
+        for wording_first in [true, false] {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path();
+            let adoption = draft_order_fixture::assessment_only(root, goal(root), "42").await;
+            let first_fact = fact(root, &format!("{original}\n\n{original}"));
+            let other_fact = fact(root, second);
+            let baseline = Reviews::default()
+                .review(
+                    root,
+                    material(&adoption, Kind::Cv, vec![first_fact, other_fact]),
+                )
+                .unwrap();
+            let view = selected(root, &baseline);
+            let original_bytes = lookup_in_test(root, &view.head.operation).bytes;
+            let original_counts = material_counts(root);
+            let materials = root.join(super::super::FILE);
+            let reverse: Vec<_> = view.head.order.iter().rev().cloned().collect();
+            let order = stage(root, request(&view, reverse.clone())).unwrap();
+            let with_order_only = fs::read(&materials).unwrap();
+            let mut collision = wording_input(&view, proposal);
+            collision.request_id = order.request.request_id;
+            let collision = wording::review(root, collision).unwrap();
+            assert!(matches!(
+                wording::stage(root, approved_wording(&collision)),
+                Err(Error::RequestConflict)
+            ));
+            assert_eq!(observe(root, &order, None).save, Some(order.clone()));
+            assert_eq!(fs::read(&materials).unwrap(), with_order_only);
+
+            let reviewed = wording::review(root, wording_input(&view, proposal)).unwrap();
+            let key = wording_key(&reviewed);
+            let duplicate = if wording_first {
+                None
+            } else {
+                save_fixture(
+                    root,
+                    "wording-stage.json",
+                    &serde_json::json!({
+                        "request": &reviewed.wording.request,
+                        "reviewDigest": &reviewed.review_digest,
+                        "accuracyConfirmed": true,
+                    }),
+                );
+                Some(PausedChild::start(
+                    root,
+                    "repeat-wording-admission",
+                    "wording-stage-after-absent",
+                ))
+            };
+            let wording = wording::stage(root, approved_wording(&reviewed)).unwrap();
+            assert_ne!(wording.wording.request.request_id, order.request.request_id);
+            assert_eq!(wording.wording.request.parent, order.request.parent);
+            assert_eq!(wording.outcome, wording::Outcome::Pending);
+            assert_eq!(order.outcome, SaveOutcome::Pending);
+            assert_eq!(material_counts(root), original_counts);
+
+            let (winner, expected_order, expected_text) = if wording_first {
+                let receipt = wording::commit(root, key.clone()).unwrap();
+                let wording::Outcome::Committed { revision } = &receipt.outcome else {
+                    panic!("original wording did not settle");
+                };
+                let winner = revision.clone();
+                let unchanged = fs::read(&materials).unwrap();
+                assert!(matches!(settle(root, &order), Err(Error::StaleParent)));
+                assert_eq!(observe(root, &order, None).save, Some(order.clone()));
+                assert_eq!(wording::commit(root, key.clone()).unwrap(), receipt);
+                assert_eq!(fs::read(&materials).unwrap(), unchanged);
+                (
+                    winner,
+                    view.head.order.clone(),
+                    [original, proposal, second],
+                )
+            } else {
+                let receipt = settle(root, &order).unwrap();
+                let SaveOutcome::Committed { revision } = &receipt.outcome else {
+                    panic!("original section order did not settle");
+                };
+                let winner = revision.operation.clone();
+                let unchanged = fs::read(&materials).unwrap();
+                save_fixture(root, "wording-expected-replay.json", &wording);
+                duplicate.unwrap().release();
+                assert_eq!(wording::check(root, &key).unwrap(), Some(wording));
+                assert!(matches!(
+                    wording::commit(root, key),
+                    Err(Error::StaleParent)
+                ));
+                assert_eq!(settle(root, &order).unwrap(), receipt);
+                assert_eq!(fs::read(&materials).unwrap(), unchanged);
+                (winner, reverse, [second, original, original])
+            };
+            let current = reopen(root, &view);
+            assert_eq!(current.head.operation, winner);
+            assert_eq!(current.head.parent, Some(view.head.operation.clone()));
+            assert_eq!(current.head.order, expected_order);
+            assert_eq!(
+                current
+                    .review
+                    .draft
+                    .paragraphs
+                    .iter()
+                    .skip(1)
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>(),
+                expected_text,
+            );
+            assert_docx_order(root, &current.review, &expected_text);
+            assert_eq!(
+                lookup_in_test(root, &view.head.operation).bytes,
+                original_bytes
+            );
+            assert_eq!(
+                material_counts(root),
+                (
+                    original_counts.0 + 1,
+                    original_counts.1 + 1,
+                    original_counts.2
+                )
+            );
+            assert!(!root.join("career-documents.sqlite3").exists());
+        }
+    });
+}
+
+#[test]
+fn exact_wording_settlement_survives_source_loss_and_rejects_contradictory_pending() {
+    tauri::async_runtime::block_on(async {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let adoption = draft_order_fixture::assessment_only(root, goal(root), "42").await;
+        let confirmed = fact(root, "Checked the deliveries.\n\nChecked the deliveries.");
+        let baseline = Reviews::default()
+            .review(root, material(&adoption, Kind::Cv, vec![confirmed]))
+            .unwrap();
+        let view = selected(root, &baseline);
+        let reviewed = wording::review(
+            root,
+            wording_input(&view, "Checked deliveries before dispatch."),
+        )
+        .unwrap();
+        let receipt_key = wording_key(&reviewed);
+        wording::stage(root, approved_wording(&reviewed)).unwrap();
+        save_fixture(root, "wording-commit.json", &receipt_key);
+        let waiting = PausedChild::start(
+            root,
+            "repeat-wording-settlement",
+            "wording-before-current-source",
+        );
+        let committed = wording::commit(root, receipt_key.clone()).unwrap();
+        assert!(matches!(
+            committed.outcome,
+            wording::Outcome::Committed { .. }
+        ));
+        save_fixture(root, "wording-expected-replay.json", &committed);
+        fs::rename(
+            root.join("goal-vacancies.sqlite3"),
+            root.join("held-vacancies.sqlite3"),
+        )
+        .unwrap();
+        let materials = root.join(super::super::FILE);
+        let settled_bytes = fs::read(&materials).unwrap();
+        waiting.release();
+        assert_eq!(wording::check(root, &receipt_key).unwrap(), Some(committed));
+        assert_eq!(fs::read(&materials).unwrap(), settled_bytes);
+
+        let original_bytes = lookup_in_test(root, &view.head.operation).bytes;
+        let successor_bytes = lookup_in_test(root, &reviewed.wording.candidate).bytes;
+        let count = material_counts(root);
+        write(root, |db| {
+            let changed = db
+                .execute(
+                    "UPDATE cv_wording_saves SET outcome=?1 WHERE request=?2",
+                    params![
+                        encode(&wording::Outcome::Pending)?,
+                        receipt_key.request_id.to_string(),
+                    ],
+                )
+                .map_err(|_| Error::StoreUnavailable)?;
+            assert_eq!(changed, 1);
+            Ok(())
+        })
+        .unwrap();
+        let contradictory_bytes = fs::read(&materials).unwrap();
+        assert!(matches!(
+            wording::check(root, &receipt_key),
+            Err(Error::StoreUnavailable)
+        ));
+        assert!(matches!(
+            wording::stage(root, approved_wording(&reviewed)),
+            Err(Error::StoreUnavailable)
+        ));
+        assert!(matches!(
+            wording::commit(root, receipt_key),
+            Err(Error::StoreUnavailable)
+        ));
+        assert_eq!(fs::read(&materials).unwrap(), contradictory_bytes);
+        assert_eq!(
+            lookup_in_test(root, &view.head.operation).bytes,
+            original_bytes
+        );
+        assert_eq!(
+            lookup_in_test(root, &reviewed.wording.candidate).bytes,
+            successor_bytes
+        );
+        assert_eq!(material_counts(root), count);
+        assert!(!root.join("goal-vacancies.sqlite3").exists());
+        assert!(!root.join("career-documents.sqlite3").exists());
+    });
+}
+
+#[test]
+fn wording_stage_parent_comparison_and_exact_passive_recovery() {
+    tauri::async_runtime::block_on(async {
+        for first in [0, 1] {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path();
+            let original = "Checked the deliveries.";
+            let contribution = format!("{original}\n\n{original}");
+            let adoption = draft_order_fixture::assessment_only(root, goal(root), "42").await;
+            let source = fact(root, &contribution);
+            let reviews = Reviews::default();
+            let baseline = reviews
+                .review(root, material(&adoption, Kind::Cv, vec![source.clone()]))
+                .unwrap();
+            let view = selected(root, &baseline);
+            let materials = root.join(super::super::FILE);
+            let unchanged = fs::read(&materials).unwrap();
+            assert!(matches!(
+                wording::review(root, wording_input(&view, original)),
+                Err(Error::InvalidRequest)
+            ));
+            assert_eq!(fs::read(&materials).unwrap(), unchanged);
+            read(root, |db| {
+                assert_eq!(schema_version(db)?.1, 2);
+                Ok(())
+            })
+            .unwrap();
+
+            let proposed = "  Checked the deliveries in spring. 𐀀e\u{301} ";
+            let stage_a = wording::review(root, wording_input(&view, proposed)).unwrap();
+            let stage_b = wording::review(root, wording_input(&view, proposed)).unwrap();
+            assert_ne!(stage_a.wording.candidate, stage_b.wording.candidate);
+            assert_eq!(
+                stage_a.wording.content_digest,
+                stage_b.wording.content_digest
+            );
+            let reviewed = [stage_a, stage_b];
+            assert_eq!(fs::read(&materials).unwrap(), unchanged);
+            let mut denied = approved_wording(&reviewed[0]);
+            denied.accuracy_confirmed = false;
+            assert!(matches!(
+                wording::stage(root, denied),
+                Err(Error::InvalidRequest)
+            ));
+            assert_eq!(fs::read(&materials).unwrap(), unchanged);
+            for item in &reviewed {
+                let staged = wording::stage(root, approved_wording(item)).unwrap();
+                assert_eq!(staged.outcome, wording::Outcome::Pending);
+                assert_eq!(
+                    wording::check(root, &wording_key(item)).unwrap(),
+                    Some(staged)
+                );
+            }
+            assert_eq!(reopen(root, &view).head.operation, view.head.operation);
+            assert_eq!(material_counts(root).2, 0);
+            let mut cross_kind = request(&view, view.head.order.clone());
+            cross_kind.request_id = reviewed[0].wording.request.request_id;
+            assert!(matches!(
+                stage(root, cross_kind),
+                Err(Error::RequestConflict)
+            ));
+
+            let admitted_latest = wording::latest(root, view.binding.clone())
+                .unwrap()
+                .unwrap();
+            assert_eq!(admitted_latest.wording.request, reviewed[1].wording.request);
+            assert_eq!(admitted_latest.outcome, wording::Outcome::Pending);
+            let winner = &reviewed[first];
+            let loser = &reviewed[1 - first];
+            let settled = wording::commit(root, wording_key(winner)).unwrap();
+            assert_eq!(
+                settled.outcome,
+                wording::Outcome::Committed {
+                    revision: winner.wording.candidate.clone()
+                }
+            );
+            assert!(matches!(
+                wording::commit(root, wording_key(loser)),
+                Err(Error::StaleParent)
+            ));
+            assert_eq!(
+                wording::check(root, &wording_key(loser))
+                    .unwrap()
+                    .unwrap()
+                    .outcome,
+                wording::Outcome::Pending
+            );
+            let later = reopen(root, &view);
+            assert_eq!(
+                later.review.draft.paragraphs[2].text,
+                winner.wording.request.proposed
+            );
+            assert_eq!(later.review.draft.paragraphs[1].text, original);
+            let before = fs::read(&materials).unwrap();
+            let stale_same = wording_input(&view, &winner.wording.request.proposed);
+            assert!(matches!(
+                wording::review(root, stale_same),
+                Err(Error::StaleParent)
+            ));
+            let current_same = wording_input(&later, &winner.wording.request.proposed);
+            assert!(matches!(
+                wording::review(root, current_same),
+                Err(Error::InvalidRequest)
+            ));
+            assert_eq!(fs::read(&materials).unwrap(), before);
+            let mut changed_replay = approved_wording(winner);
+            changed_replay.request.proposed.push('!');
+            assert!(matches!(
+                wording::stage(root, changed_replay),
+                Err(Error::RequestConflict)
+            ));
+            assert_eq!(
+                wording::stage(root, approved_wording(winner)).unwrap(),
+                settled
+            );
+
+            let other = wording::review(
+                root,
+                wording_input(&later, "Counted test deliveries before dispatch."),
+            )
+            .unwrap();
+            wording::stage(root, approved_wording(&other)).unwrap();
+            let ignored_ack = wording_key(&other);
+            fs::write(
+                root.join("wording-request.json"),
+                serde_json::to_vec(&ignored_ack).unwrap(),
+            )
+            .unwrap();
+            let actor = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "campaign_materials::draft_order::tests::wording_receipt_subprocess",
+                ])
+                .env("KAREERO_WORDING_TEST_ROOT", root)
+                .env("KAREERO_WORDING_TEST_ACTION", "commit")
+                .output()
+                .unwrap();
+            assert_eq!(actor.status.code(), Some(19), "{actor:?}");
+            assert!(
+                actor.stdout.is_empty()
+                    || !String::from_utf8_lossy(&actor.stdout).contains("Wording receipt")
+            );
+            assert_eq!(reopen(root, &view).head.operation, other.wording.candidate);
+            let before_generic_save = fs::read(&materials).unwrap();
+            let counts_before_generic_save = material_counts(root);
+            let generic_error = match reviews.save(root, &winner.wording.candidate) {
+                Err(error) => error,
+                Ok(_) => panic!("an authored review must not enter the generic import"),
+            };
+            assert_eq!(generic_error, Error::DraftOwnsReview);
+            assert!(!lookup_in_test(root, &winner.wording.candidate).save_attempted);
+            assert_eq!(material_counts(root), counts_before_generic_save);
+            assert_eq!(fs::read(&materials).unwrap(), before_generic_save);
+            println!("Generic Save refused before claim: {generic_error:?}");
+            assert!(matches!(
+                read(root, |db| require_legacy_file_claim(
+                    db,
+                    &winner.wording.candidate
+                )),
+                Err(Error::DraftOwnsReview)
+            ));
+
+            let legacy = reviews
+                .review(root, material(&adoption, Kind::Letter, vec![source]))
+                .unwrap();
+            reviews.present(root, &legacy.operation).unwrap();
+            assert!(reviews.save(root, &legacy.operation).is_ok());
+
+            let claims = material_counts(root).2;
+            fs::rename(
+                root.join("goal-vacancies.sqlite3"),
+                root.join("held-vacancies.sqlite3"),
+            )
+            .unwrap();
+            let before_cold = fs::read(&materials).unwrap();
+            let cold = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "campaign_materials::draft_order::tests::wording_receipt_subprocess",
+                    "--nocapture",
+                ])
+                .env("KAREERO_WORDING_TEST_ROOT", root)
+                .env("KAREERO_WORDING_TEST_ACTION", "check")
+                .output()
+                .unwrap();
+            assert!(cold.status.success(), "{cold:?}");
+            assert!(String::from_utf8_lossy(&cold.stdout).contains("Wording receipt"));
+            assert_eq!(
+                wording::check(root, &wording_key(winner)).unwrap(),
+                Some(settled.clone())
+            );
+            assert_eq!(wording::commit(root, wording_key(winner)).unwrap(), settled);
+            let latest = wording::latest(root, view.binding.clone())
+                .unwrap()
+                .unwrap();
+            assert_eq!(latest.wording.request, other.wording.request);
+            assert_eq!(
+                latest.outcome,
+                wording::Outcome::Committed {
+                    revision: other.wording.candidate.clone()
+                }
+            );
+            let mut foreign = view.binding.clone();
+            foreign.draft_id = Uuid::new_v4();
+            assert!(wording::latest(root, foreign).is_err());
+            assert_eq!(fs::read(&materials).unwrap(), before_cold);
+            assert_eq!(material_counts(root).2, claims);
+            assert!(!root.join("goal-vacancies.sqlite3").exists());
+
+            let reject_missing = write::<()>(root, |db| {
+                let exact = winner.wording.candidate.clone();
+                let mut stored = lookup_in(db, &exact)?.ok_or(Error::StoreUnavailable)?;
+                stored.draft.authored_wording = None;
+                let digest = key(&(&stored.draft, &stored.digest))?;
+                let (_, mut revision) =
+                    revision_in(db, exact.operation_id)?.ok_or(Error::StoreUnavailable)?;
+                revision.operation.review_digest = digest.clone();
+                db.execute("UPDATE material_reviews SET record=?1,review_digest=?2,draft_digest=?3 WHERE operation=?4",
+                    params![encode(&stored.draft)?, digest, key(&stored.draft)?, exact.operation_id.to_string()])
+                    .map_err(|_| Error::StoreUnavailable)?;
+                db.execute(
+                    "UPDATE cv_draft_revisions SET record=?1 WHERE operation=?2",
+                    params![encode(&revision)?, exact.operation_id.to_string()],
+                )
+                .map_err(|_| Error::StoreUnavailable)?;
+                assert!(lookup_in(db, &revision.operation).is_err());
+                Err(Error::ReviewUnavailable)
+            });
+            assert!(matches!(reject_missing, Err(Error::ReviewUnavailable)));
+            assert_eq!(fs::read(&materials).unwrap(), before_cold);
+        }
+    });
+}
+
+#[test]
+fn wording_receipt_subprocess() {
+    let Some(root) = std::env::var_os("KAREERO_WORDING_TEST_ROOT") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let request: wording::ReceiptInput =
+        serde_json::from_slice(&fs::read(root.join("wording-request.json")).unwrap()).unwrap();
+    if std::env::var("KAREERO_WORDING_TEST_ACTION").as_deref() == Ok("commit") {
+        assert!(matches!(
+            wording::commit(&root, request).unwrap().outcome,
+            wording::Outcome::Committed { .. }
+        ));
+        std::process::exit(19);
+    }
+    let outcome = wording::check(&root, &request).unwrap().unwrap();
+    assert!(matches!(
+        outcome.outcome,
+        wording::Outcome::Committed { .. }
+    ));
+    println!("Wording receipt retained");
+}
+
+fn append_authored_paragraph(root: &Path, view: &DraftView, text: &str) -> DraftView {
+    let review = wording::review(root, wording_input(view, text)).unwrap();
+    wording::stage(root, approved_wording(&review)).unwrap();
+    wording::commit(root, wording_key(&review)).unwrap();
+    let next = reopen(root, view);
+    assert_eq!(next.head.operation, review.wording.candidate);
+    next
+}
+
+#[test]
+fn authored_file_claim_and_head_preserve_both_native_winner_orders() {
+    use crate::career_documents::{DocumentMember, DocumentStore};
+
+    tauri::async_runtime::block_on(async {
+        for file_wins in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+            let reviews = Reviews::default();
+            let original = reviewed_synthetic_cv(root, &adoption, &reviews);
+            let draft = selected(root, &original);
+            assert_eq!(read(root, |db| Ok(schema_version(db)?.1)).unwrap(), Some(2));
+            assert!(matches!(
+                reviews.save(root, &original.operation),
+                Err(Error::DraftOwnsReview)
+            ));
+            let proposed = "Recorded exactly   five synthetic deliveries. 𐀀e\u{301}";
+            let exact = append_authored_paragraph(root, &draft, proposed);
+            assert_eq!(read(root, |db| Ok(schema_version(db)?.1)).unwrap(), Some(4));
+            assert!(matches!(
+                reviews.save(root, &original.operation),
+                Err(Error::DraftOwnsReview)
+            ));
+            let file = export(&exact);
+            present_file(&reviews, root, file.clone()).unwrap();
+            assert!(matches!(
+                reviews.save(root, &file.revision),
+                Err(Error::DraftOwnsReview)
+            ));
+            save_fixture(root, "file-input.json", &file);
+            let writer = if file_wins {
+                PausedChild::start(root, "save-draft-file", "after-draft-file-marker")
+            } else {
+                PausedChild::start(root, "outdated-draft-file", "before-draft-file-marker")
+            };
+            let current =
+                append_authored_paragraph(root, &exact, "Recorded six synthetic deliveries.");
+            assert_ne!(current.head.operation, file.revision);
+            let claimed = material_counts(root);
+            assert_eq!(claimed.2, i64::from(file_wins));
+            assert!(check_file(root, file.clone()).unwrap().document.is_none());
+            assert!(reviews.check(root, &file.revision).unwrap().is_none());
+            if file_wins {
+                assert!(matches!(
+                    save_file(&reviews, root, file.clone()),
+                    Err(Error::WriteOutcomeUnknown)
+                ));
+            } else {
+                assert!(matches!(
+                    save_file(&reviews, root, file.clone()),
+                    Err(Error::StaleParent)
+                ));
+            }
+            assert_eq!(material_counts(root), claimed);
+            assert!(!root.join("career-documents.sqlite3").exists());
+            writer.release();
+            if !file_wins {
+                assert!(check_file(root, file).unwrap().document.is_none());
+                assert_eq!(material_counts(root).2, 0);
+                assert!(!root.join("career-documents.sqlite3").exists());
+                continue;
+            }
+
+            let result = check_file(root, file.clone()).unwrap();
+            let document = result.document.unwrap();
+            assert!(
+                matches!(result.origin, Some(FileOrigin::Generated {review}) if review == file.revision)
+            );
+            let exact_read = DocumentStore::new(root)
+                .read_verified_members(&[DocumentMember {
+                    file_version_id: document.file_version_id.clone(),
+                    filename: document.filename.clone(),
+                    content_digest: document.content_digest.clone(),
+                }])
+                .unwrap();
+            assert_eq!(
+                exact_read[0].bytes,
+                lookup_in_test(root, &file.revision).bytes
+            );
+            assert!(authored_docx_body(&exact_read[0].bytes).contains(proposed));
+            assert_eq!(
+                exact_read[0].origin,
+                crate::career_documents::DocumentOrigin::Generated {
+                    review_operation: file.revision.operation_id.to_string(),
+                    review_digest: file.revision.review_digest.clone(),
+                }
+            );
+            assert!(matches!(
+                reviews.save(root, &file.revision),
+                Err(Error::DraftOwnsReview)
+            ));
+            assert_eq!(
+                save_file(&reviews, root, file.clone())
+                    .unwrap()
+                    .document
+                    .file_version_id,
+                document.file_version_id
+            );
+            assert_eq!(material_counts(root), claimed);
+            save_fixture(root, "file-version.json", &document.file_version_id);
+            fs::rename(
+                root.join("goal-vacancies.sqlite3"),
+                root.join("held-vacancies.sqlite3"),
+            )
+            .unwrap();
+            let materials = fs::read(root.join(super::super::FILE)).unwrap();
+            let files = fs::read(root.join("career-documents.sqlite3")).unwrap();
+            succeeded(child(root, "read-older-authored-file"));
+            assert_eq!(fs::read(root.join(super::super::FILE)).unwrap(), materials);
+            assert_eq!(
+                fs::read(root.join("career-documents.sqlite3")).unwrap(),
+                files
+            );
+        }
+    });
+}
+
+#[test]
+fn equal_generated_bytes_do_not_substitute_or_authorize_new_authored_packet_use() {
+    use crate::campaign_document_packet::{self as packet, Member, Role};
+
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let Scope::Campaign(campaign_id) = adoption.scope else {
+            unreachable!()
+        };
+        let reviews = Reviews::default();
+        let original = reviewed_synthetic_cv(root, &adoption, &reviews);
+        let deterministic = reviews.save(root, &original.operation).unwrap();
+        let draft = selected(root, &original);
+        let changed =
+            append_authored_paragraph(root, &draft, "Recorded a different synthetic total.");
+        let restored = append_authored_paragraph(root, &changed, "Recorded the total.");
+        let file = export(&restored);
+        assert!(
+            lookup_in_test(root, &file.revision)
+                .draft
+                .authored_wording
+                .is_some()
+        );
+        assert_eq!(restored.review.content_digest, deterministic.content_digest);
+        assert_ne!(file.revision, original.operation);
+        assert!(check_file(root, file.clone()).unwrap().document.is_none());
+        assert!(reviews.check(root, &file.revision).unwrap().is_none());
+        assert_eq!(
+            reviews
+                .check(root, &original.operation)
+                .unwrap()
+                .unwrap()
+                .file_version_id,
+            deterministic.file_version_id
+        );
+        present_file(&reviews, root, file.clone()).unwrap();
+        let authored = save_file(&reviews, root, file.clone()).unwrap().document;
+        assert_ne!(authored.file_version_id, deterministic.file_version_id);
+        assert_eq!(authored.content_digest, deterministic.content_digest);
+
+        let packet = packet::Reviews::default();
+        let exact_member = |saved: &super::super::StoredDocument| Member {
+            role: Role::Cv,
+            file_version_id: saved.file_version_id.clone(),
+            filename: saved.filename.clone(),
+            content_digest: saved.content_digest.clone(),
+        };
+        let letter = reviews
+            .review(
+                root,
+                material(
+                    &adoption,
+                    Kind::Letter,
+                    vec![fact(root, "Checked shipping allocations.")],
+                ),
+            )
+            .unwrap();
+        let letter = reviews.save(root, &letter.operation).unwrap();
+        let letter_member = Member {
+            role: Role::CoverLetter,
+            file_version_id: letter.file_version_id,
+            filename: letter.filename,
+            content_digest: letter.content_digest,
+        };
+        let earlier = packet
+            .review(
+                root,
+                campaign_id,
+                adoption.assessment,
+                &adoption.selection,
+                &[exact_member(&deterministic), letter_member.clone()],
+            )
+            .unwrap();
+        let earlier = packet.save(root, &earlier.operation).unwrap();
+        let before = fs::read(root.join("career-documents.sqlite3")).unwrap();
+        assert!(
+            packet
+                .review(
+                    root,
+                    campaign_id,
+                    adoption.assessment,
+                    &adoption.selection,
+                    &[exact_member(&authored), letter_member]
+                )
+                .is_err()
+        );
+        let substituted = packet::retain_equal_byte_member_for_approval_fixture(
+            root,
+            &earlier,
+            exact_member(&authored),
+        );
+        assert_eq!(
+            packet::check(root, &substituted.operation).unwrap(),
+            Some(substituted.clone())
+        );
+        crate::goal_agent::tests::assert_synthetic_approval_holds_equal_byte_authored_file(
+            root,
+            &adoption.selection.goal_id,
+            campaign_id,
+            adoption.assessment,
+            earlier.operation.clone(),
+            substituted.operation,
+        );
+        assert_eq!(
+            packet::check(root, &earlier.operation).unwrap(),
+            Some(earlier)
+        );
+        assert_eq!(
+            fs::read(root.join("career-documents.sqlite3")).unwrap(),
+            before
+        );
+
+        let connection = Connection::open(root.join(super::super::FILE)).unwrap();
+        connection
+            .execute(
+                "DELETE FROM cv_draft_file_claims WHERE operation=?",
+                [file.revision.operation_id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            check_file(root, file.clone()),
+            Err(Error::StoreUnavailable)
+        ));
+        assert!(matches!(
+            reviews.check(root, &file.revision),
+            Err(Error::StoreUnavailable)
+        ));
+        assert!(matches!(
+            super::super::document_origin(
+                root,
+                &authored.file_version_id,
+                &authored.content_digest
+            ),
+            Err(Error::StoreUnavailable)
+        ));
+    });
+}
+
+type CommitObserver = Box<dyn FnOnce(&Connection, i64)>;
+thread_local! {
+    static NEXT_COMMIT: std::cell::RefCell<Option<(std::path::PathBuf, CommitObserver)>> =
+        std::cell::RefCell::new(None);
+}
+
+fn observe_next_commit(root: &Path, observer: impl FnOnce(&Connection, i64) + 'static) {
+    NEXT_COMMIT.with(|next| {
+        assert!(
+            next.replace(Some((root.to_owned(), Box::new(observer))))
+                .is_none()
+        );
+    });
+}
+
+pub(super) fn inspect_next_commit(root: &Path, connection: &Connection, expires_at: i64) {
+    NEXT_COMMIT.with(|next| {
+        let observer = next.borrow_mut().take();
+        if let Some((expected, observe)) = observer {
+            if expected == root {
+                observe(connection, expires_at);
+            } else {
+                next.replace(Some((expected, observe)));
+            }
+        }
+    });
+}
+
+#[path = "authored_storage_tests.rs"]
+mod authored_storage;
+pub(in crate::campaign_materials) use authored_storage::project_predecessor;
+
+#[path = "saved_section_history_tests.rs"]
+mod saved_section_history;
+
+#[path = "section_membership_tests.rs"]
+mod section_membership_reads;
+
+#[path = "section_omission_tests.rs"]
+mod section_omission;
+
+#[path = "section_ancestry_tests.rs"]
+mod section_ancestry;
+
+#[path = "section_restore_tests.rs"]
+mod section_restore;
+
+#[path = "section_drag_baseline_tests.rs"]
+mod section_drag_baseline;

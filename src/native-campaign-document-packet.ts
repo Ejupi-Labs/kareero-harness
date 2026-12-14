@@ -2,11 +2,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketReceipt } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
+import type { LetterHistoryAnchor } from './campaign-reviewed-material';
 import type { PacketPublication } from './campaign-packet-row';
 import { watchPantaEntryPress } from './panta-document-entry-press';
+import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { CvDraftWorkspace } from './campaign-cv-draft';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
-type Options = { context: PacketContext; onBack: () => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; call?: Call; publication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; appStatus?: HTMLElement; call?: Call; publication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const receipt = (value: unknown): value is PacketReceipt => object(value) && object(value.operation) && object(value.binding);
 
@@ -72,16 +75,26 @@ export function createNativeCampaignPacket(options: Options) {
         }
       }
       packet.unmount();
-      material = createNativeCampaignReviewedMaterial({ context: options.context, publication: options.publication,
-        checkDraftEntry: options.checkPrepareMaterial, call: (command, args) => call(command, args ?? {}), announce: options.announce, onBack() {
-        material?.dispose(); material = null; if (host && !disposed) packet.mount(host, 'prepare-material', press?.continues);
-      } });
-      material.mount(host);
+      const next = createNativeCampaignReviewedMaterial({
+        context: options.context, goalTitle: options.goalTitle, publication: options.publication,
+        checkDraftEntry: options.checkPrepareMaterial, onLetterHistory: options.onLetterHistory,
+        cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource,
+        call: (command, args) => call(command, args ?? {}), announce: options.announce, appStatus: options.appStatus,
+        onBack() {
+          if (material !== next || !host || disposed) return;
+          material = null;
+          next.dispose();
+          packet.mount(host, 'prepare-material', press?.continues);
+        },
+      });
+      material = next;
+      next.mount(host);
     },
     onReviewEmail: options.onReviewEmail, onReviewDelivery: options.onReviewDelivery, announce: options.announce });
   return {
     mount(target: HTMLElement) {
       if (disposed) return;
+      if (host && material) material.unmount();
       preparing = undefined; host = target;
       press?.dispose();
       press = options.checkPrepareMaterial && options.context.pantaContextId ? watchPantaEntryPress(target) : undefined;

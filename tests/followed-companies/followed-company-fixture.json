@@ -1,0 +1,195 @@
+{
+  "workspaces": {
+    "primary": {
+      "identity": "synthetic-primary-applicant",
+      "goals": {
+        "rail": {
+          "id": "30f26c7a-3942-4c12-8f41-975f30e2e4a1",
+          "title": "Rail systems"
+        },
+        "operations": {
+          "id": "1bab8fc4-a74b-4359-881c-0337e84a7a5a",
+          "title": "Service operations"
+        }
+      }
+    },
+    "foreign": {
+      "identity": "synthetic-foreign-applicant",
+      "goals": {
+        "rail": {
+          "id": "30f26c7a-3942-4c12-8f41-975f30e2e4a1",
+          "title": "Rail systems"
+        },
+        "operations": {
+          "id": "63d46c69-2246-44be-917f-6dac80f64daf",
+          "title": "Service operations"
+        }
+      }
+    }
+  },
+  "companies": {
+    "rail": {
+      "organizationId": "alder-rail",
+      "displayName": "Alder Works",
+      "publisher": "Alder Works Rail Systems",
+      "qualifier": "Rail Systems, Bern",
+      "sourceUrl": "https://alder-rail.example/careers",
+      "sharedDomainUrl": "https://alder-group.example/rail/careers"
+    },
+    "hospitality": {
+      "organizationId": "alder-hospitality",
+      "displayName": "Alder Works",
+      "publisher": "Alder Works Hospitality",
+      "qualifier": "Hospitality, Basel",
+      "sourceUrl": "https://alder-hospitality.example/about",
+      "sharedDomainUrl": "https://alder-group.example/hospitality/about"
+    }
+  },
+  "observations": {
+    "railForRailGoal": {
+      "company": "rail",
+      "observedAt": "2026-10-05T10:00:00Z",
+      "publisherDate": "2026-10-01",
+      "excerpt": "We welcome unsolicited rail applications. Follow the directions at the Rail Applications page.",
+      "channel": {
+        "destination": "https://alder-rail.example/unsolicited-applications",
+        "scope": "Rail Systems"
+      },
+      "body": "<!doctype html><html lang=\"en\"><title>Alder Works</title><main><h1>Alder Works</h1><p>Alder Works Rail Systems · Rail Systems, Bern</p><p>Organization reference: alder-rail</p><time datetime=\"2026-10-01\">2026-10-01</time><p>We welcome unsolicited rail applications. Follow the directions at the Rail Applications page.</p><a href=\"https://alder-rail.example/unsolicited-applications\">Unsolicited application instructions for Rail Systems</a></main></html>"
+    },
+    "hospitalityForRailGoal": {
+      "company": "hospitality",
+      "observedAt": "2026-10-05T10:01:00Z",
+      "publisherDate": null,
+      "excerpt": "For general enquiries, contact hello@alder-hospitality.example.",
+      "vacancyOnlyExcerpt": "For the advertised night auditor vacancy only, contact vacancy@alder-hospitality.example.",
+      "channel": null,
+      "body": "<!doctype html><html lang=\"en\"><title>Alder Works</title><main><h1>Alder Works</h1><p>Alder Works Hospitality · Hospitality, Basel</p><p>Organization reference: alder-hospitality</p><p>For general enquiries, contact hello@alder-hospitality.example.</p><p>For the advertised night auditor vacancy only, contact vacancy@alder-hospitality.example.</p></main></html>"
+    },
+    "railForOperationsGoal": {
+      "company": "rail",
+      "observedAt": "2026-10-06T09:30:00Z",
+      "publisherDate": "2026-10-06",
+      "excerpt": "We are growing our regional maintenance teams. We welcome unsolicited rail applications through the Rail Applications page.",
+      "channel": {
+        "destination": "https://alder-rail.example/unsolicited-applications",
+        "scope": "Rail Systems"
+      },
+      "body": "<!doctype html><html lang=\"en\"><title>Alder Works</title><main><h1>Alder Works</h1><p>Alder Works Rail Systems · Rail Systems, Bern</p><p>Organization reference: alder-rail</p><time datetime=\"2026-10-06\">2026-10-06</time><p>We are growing our regional maintenance teams. We welcome unsolicited rail applications through the Rail Applications page.</p><a href=\"https://alder-rail.example/unsolicited-applications\">Unsolicited application instructions for Rail Systems</a></main></html>"
+    },
+    "railWithoutChannel": {
+      "company": "rail",
+      "observedAt": "2026-10-07T09:30:00Z",
+      "publisherDate": "2026-10-07",
+      "excerpt": "Rail Systems publishes role updates on this careers page.",
+      "channel": null,
+      "body": "<!doctype html><html lang=\"en\"><title>Alder Works</title><main><h1>Alder Works</h1><p>Alder Works Rail Systems · Rail Systems, Bern</p><p>Organization reference: alder-rail</p><time datetime=\"2026-10-07\">2026-10-07</time><p>Rail Systems publishes role updates on this careers page.</p></main></html>"
+    },
+    "railWithChangedScope": {
+      "company": "rail",
+      "observedAt": "2026-10-07T09:31:00Z",
+      "publisherDate": "2026-10-07",
+      "excerpt": "We welcome unsolicited rail maintenance applications through the Rail Applications page.",
+      "channel": {
+        "destination": "https://alder-rail.example/unsolicited-applications",
+        "scope": "Rail maintenance"
+      },
+      "body": "<!doctype html><html lang=\"en\"><title>Alder Works</title><main><h1>Alder Works</h1><p>Alder Works Rail Systems · Rail Systems, Bern</p><p>Organization reference: alder-rail</p><time datetime=\"2026-10-07\">2026-10-07</time><p>We welcome unsolicited rail maintenance applications through the Rail Applications page.</p><a href=\"https://alder-rail.example/unsolicited-applications\">Unsolicited application instructions for Rail maintenance</a></main></html>"
+    },
+    "hospitalityWithChannel": {
+      "company": "hospitality",
+      "observedAt": "2026-10-08T12:00:00Z",
+      "publisherDate": "2026-10-08",
+      "excerpt": "We welcome unsolicited hospitality applications through the Operations Applications page.",
+      "channel": {
+        "destination": "https://alder-hospitality.example/operations-applications",
+        "scope": "Hospitality operations"
+      },
+      "body": "<!doctype html><html lang=\"en\"><title>Alder Works</title><main><h1>Alder Works</h1><p>Alder Works Hospitality · Hospitality, Basel</p><p>Organization reference: alder-hospitality</p><time datetime=\"2026-10-08\">2026-10-08</time><p>We welcome unsolicited hospitality applications through the Operations Applications page.</p><a href=\"https://alder-hospitality.example/operations-applications\">Unsolicited application instructions for Hospitality operations</a></main></html>"
+    }
+  },
+  "follows": {
+    "railForRailGoal": {
+      "goal": "rail",
+      "observation": "railForRailGoal",
+      "reason": "Signalling maintenance training",
+      "association": "rail-company-for-rail-goal",
+      "request": "follow-rail-company-for-rail-goal"
+    },
+    "hospitalityForRailGoal": {
+      "goal": "rail",
+      "observation": "hospitalityForRailGoal",
+      "reason": "Regional service operations",
+      "association": "hospitality-company-for-rail-goal",
+      "request": "follow-hospitality-company-for-rail-goal"
+    },
+    "railForOperationsGoal": {
+      "goal": "operations",
+      "observation": "railForOperationsGoal",
+      "reason": "Operations team structure",
+      "association": "rail-company-for-operations-goal",
+      "request": "follow-rail-company-for-operations-goal"
+    }
+  },
+  "actionEffects": {
+    "lookupAllowedPage": {
+      "allowedSourceRequests": 1,
+      "sourceRequestsDispatched": 1
+    },
+    "lookupAllowedSameOriginRedirect": {
+      "allowedSourceRequests": 2,
+      "sourceRequestsDispatched": 2
+    },
+    "lookupDeniedResolution": {},
+    "lookupMismatchedPeer": {},
+    "lookupDeniedRedirect": {
+      "allowedSourceRequests": 1,
+      "sourceRequestsDispatched": 1
+    },
+    "lookupCancelledAfterRequest": {
+      "allowedSourceRequests": 1,
+      "sourceRequestsDispatched": 1
+    },
+    "followFirstCompany": {
+      "associationChanges": 1,
+      "observationChanges": 1,
+      "followOutcomeChanges": 1,
+      "companyIdentityChanges": 1
+    },
+    "followOriginalReplay": {},
+    "readAuthorizedAssociation": {},
+    "refuseForeignAssociation": {},
+    "refuseForeignObservation": {},
+    "refuseForeignRequest": {},
+    "readFollowOutcome": {},
+    "reopenCold": {},
+    "openSourceWebsite": {
+      "browserNavigations": 1
+    },
+    "checkSourceAdvances": {
+      "allowedSourceRequests": 1,
+      "observationChanges": 1,
+      "sourceStateChanges": 1,
+      "sourceRequestsDispatched": 1
+    },
+    "checkSourceLoses": {
+      "allowedSourceRequests": 1,
+      "sourceRequestsDispatched": 1
+    },
+    "checkWithdrawnBeforeDispatch": {},
+    "checkWithdrawnAfterDispatch": {
+      "allowedSourceRequests": 1,
+      "sourceRequestsDispatched": 1
+    },
+    "followWithdrawnBeforeCommit": {},
+    "deliverStaleReply": {},
+    "followExistingCompanyForAnotherGoal": {
+      "associationChanges": 1,
+      "observationChanges": 1,
+      "followOutcomeChanges": 1
+    },
+    "followRecordsDuplicateDecision": {
+      "followOutcomeChanges": 1
+    }
+  }
+}

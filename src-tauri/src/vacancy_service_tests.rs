@@ -1179,3 +1179,73 @@ fn reading_without_a_kept_vacancy_creates_no_store_and_preserves_orphan_journals
     assert_eq!(std::fs::read(orphan).unwrap(), b"existing journal");
     assert!(!path.exists());
 }
+
+#[test]
+fn a_fresh_process_cannot_recover_the_next_page_from_an_unretained_read() {
+    let fixture = Fixture::new();
+    let first = fixture.prepare(FIRST);
+    let mut body = page();
+    body["has_more"] = json!(true);
+    body["next_offset"] = json!(7);
+    let observed = fixture.confirm(&first, 200, body);
+    assert!(observed.can_read_next);
+    let review = fixture
+        .service
+        .prepare(PrepareInput::NextPage {
+            goal_id: FIRST.to_owned(),
+            from_read_id: observed.read_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(review.operation, "next_page");
+    assert!(
+        review
+            .fields
+            .iter()
+            .any(|field| field.name == "offset" && field.value == "7")
+    );
+    assert_eq!(fixture.count(), 1);
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            &format!("{module}::check_unretained_page_in_a_fresh_process"),
+        ])
+        .current_dir(fixture.dir.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &observed.read_id).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed")
+    );
+    assert_eq!(fixture.count(), 1);
+}
+
+#[test]
+#[ignore = "test-owned fresh process"]
+fn check_unretained_page_in_a_fresh_process() {
+    let read_id: String = serde_json::from_reader(std::io::stdin()).unwrap();
+    let service = VacancyService::new(std::env::current_dir().unwrap());
+    for goal in [FIRST, SECOND] {
+        let error = service
+            .prepare(PrepareInput::NextPage {
+                goal_id: goal.to_owned(),
+                from_read_id: read_id.clone(),
+            })
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "stale_read");
+        assert!(
+            service
+                .list(ListInput {
+                    goal_id: goal.into()
+                })
+                .unwrap()
+                .vacancies
+                .is_empty()
+        );
+    }
+}

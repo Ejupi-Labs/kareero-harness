@@ -93,6 +93,38 @@ pub fn directory_exists(path: &Path) -> Result<bool, FileError> {
         _ => Err(FileError),
     }
 }
+/// Keep existing Materials writes available on platforms without a demonstrated
+/// common writer gate. Such platforms cannot establish a fresh still-v1 inspection.
+#[cfg(windows)]
+pub(crate) struct ProfileLifecycle {
+    root: PathBuf,
+    directory: File,
+}
+
+#[cfg(windows)]
+impl ProfileLifecycle {
+    pub(crate) fn for_materials(root: &Path) -> Result<Self, FileError> {
+        Ok(Self {
+            root: root.into(),
+            directory: open_bound(root, true)?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_inspection(_: &Path) -> Result<Self, FileError> {
+        Err(FileError)
+    }
+
+    pub(crate) fn recheck(&self, expected: Identity) -> Result<(), FileError> {
+        if identity(&self.directory, true, false)? != expected
+            || identity(&open_bound(&self.root, true)?, true, false)? != expected
+        {
+            return Err(FileError);
+        }
+        Ok(())
+    }
+}
+
 pub struct StoreFile {
     root: PathBuf,
     path: PathBuf,

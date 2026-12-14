@@ -1,0 +1,597 @@
+//! Admission and settlement of the immutable DOCX for one reviewed, authored letter revision.
+use super::{
+    ActiveAnchor, Draft, Error, Kind, Operation, Revision, encode, evidence_digest, lookup_in,
+    read_revision, storage_schema, valid_id, validate_operation, with_current,
+};
+use crate::{
+    campaign_materials::{self, draft_order, filename},
+    career_document_db::{self, StoreKind},
+    career_documents::{
+        ClaimDestination, DocumentStore, GeneratedFileBinding, GeneratedFileCustody, StoredDocument,
+    },
+    store_file::{StoreFile, Witness},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FileRequest {
+    pub anchor: ActiveAnchor,
+    pub revision_id: Uuid,
+    pub request_id: Uuid,
+    pub review_digest: String,
+}
+
+impl FileRequest {
+    pub(crate) fn origin(&self) -> Operation {
+        Operation {
+            operation_id: self.request_id,
+            review_digest: self.review_digest.clone(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        validate_operation(&self.anchor.original)?;
+        validate_operation(&self.origin())?;
+        if !valid_id(self.revision_id) {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(())
+    }
+}
+
+/// Produced by the native review renderer from the original and selected immutable revision.
+pub(crate) struct PreparedFile {
+    pub review_digest: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Admission {
+    Earlier(Revision),
+    Existing(FileStatus),
+    First,
+}
+
+#[derive(Debug)]
+pub(crate) enum FileStatus {
+    Pending,
+    Uncertain,
+    Saved(StoredDocument),
+    Unavailable { recorded: Option<StoredDocument> },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Frozen {
+    request: FileRequest,
+    revision_digest: String,
+    materials: Witness,
+    documents: Option<Witness>,
+    token: Uuid,
+    filename: String,
+    byte_length: usize,
+    content_digest: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Execution {
+    actor: Uuid,
+    documents: Witness,
+    entered: bool,
+}
+
+struct Claim {
+    frozen: Frozen,
+    bytes: Vec<u8>,
+    executor: Option<Execution>,
+    receipt: Option<StoredDocument>,
+}
+
+/// A generated origin used by a letter file cannot later be claimed by a generic or CV operation.
+pub(in crate::campaign_materials) fn require_unused_request(
+    db: &Connection,
+    id: Uuid,
+) -> Result<(), Error> {
+    if storage_schema::recognize(db)? == storage_schema::Catalogue::AuthoredFiles {
+        let used: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM letter_file_claims WHERE request=?)",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::StoreUnavailable)?;
+        if used {
+            return Err(Error::RequestConflict);
+        }
+    }
+    Ok(())
+}
+
+fn read_claim(
+    db: &Connection,
+    materials: Witness,
+    request: &FileRequest,
+) -> Result<Option<Claim>, Error> {
+    if storage_schema::recognize(db)? != storage_schema::Catalogue::AuthoredFiles {
+        return Ok(None);
+    }
+    let raw = db.query_row(
+        "SELECT original,revision,CASE WHEN length(CAST(frozen AS BLOB)) <= 65536 THEN frozen END,
+            binding_digest,CASE WHEN length(docx) BETWEEN 1 AND ?2 THEN docx END,
+            CASE WHEN executor IS NULL OR length(CAST(executor AS BLOB)) <= 256 THEN executor ELSE '' END,
+            CASE WHEN receipt IS NULL OR length(CAST(receipt AS BLOB)) <= 4096 THEN receipt ELSE '' END
+         FROM letter_file_claims WHERE request=?1",
+        params![request.request_id.to_string(), campaign_materials::DOCX_LIMIT as u32],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                 r.get::<_, String>(3)?, r.get::<_, Vec<u8>>(4)?, r.get::<_, Option<String>>(5)?,
+                 r.get::<_, Option<String>>(6)?)),
+    ).optional().map_err(|_| Error::StoreUnavailable)?;
+    let Some((original, revision, record, digest, bytes, executor, receipt)) = raw else {
+        return Ok(None);
+    };
+    let frozen: Frozen = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
+    let saved = &frozen.request;
+    saved.validate().map_err(|_| Error::StoreUnavailable)?;
+    if saved.request_id != request.request_id
+        || saved.anchor.original.operation_id.to_string() != original
+        || saved.revision_id.to_string() != revision
+        || frozen.materials != materials
+        || frozen.documents.is_some_and(|owner| owner.0 != materials.0)
+        || !valid_id(frozen.token)
+        || frozen.byte_length != bytes.len()
+        || frozen.filename != filename(&Kind::Letter)
+        || format!("{:x}", Sha256::digest(&bytes)) != frozen.content_digest
+        || evidence_digest(&frozen).map_err(|_| Error::StoreUnavailable)? != digest
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    if saved != request {
+        return Err(Error::RequestConflict);
+    }
+    let retained = lookup_in(db, &saved.anchor.original)?.ok_or(Error::StoreUnavailable)?;
+    let revision = read_revision(db, &saved.anchor.original, Some(saved.revision_id))?
+        .ok_or(Error::StoreUnavailable)?;
+    if retained.draft.request.kind != Kind::Letter
+        || !saved.anchor.matches(&retained.draft)
+        || evidence_digest(&revision).map_err(|_| Error::StoreUnavailable)?
+            != frozen.revision_digest
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let executor: Option<Execution> = executor
+        .map(|raw| serde_json::from_str(&raw).map_err(|_| Error::StoreUnavailable))
+        .transpose()?;
+    let receipt: Option<StoredDocument> = receipt
+        .map(|raw| serde_json::from_str(&raw).map_err(|_| Error::StoreUnavailable))
+        .transpose()?;
+    if executor.as_ref().is_some_and(|execution| {
+        !valid_id(execution.actor)
+            || execution.documents.0 != materials.0
+            || frozen
+                .documents
+                .is_some_and(|before| before != execution.documents)
+    }) || receipt.as_ref().is_some_and(|file| {
+        executor.as_ref().is_none_or(|execution| !execution.entered)
+            || !Uuid::parse_str(&file.file_version_id).is_ok_and(valid_id)
+            || file.content_digest != frozen.content_digest
+            || file.filename != frozen.filename
+            || file.byte_length as usize != frozen.byte_length
+            || file.format != "docx"
+            || file.interpretation != "document"
+            || file.parent_version_id.is_some()
+    }) {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(Some(Claim {
+        frozen,
+        bytes,
+        executor,
+        receipt,
+    }))
+}
+
+impl Claim {
+    fn with_binding<T>(&self, action: impl FnOnce(GeneratedFileBinding<'_>) -> T) -> T {
+        let f = &self.frozen;
+        action(GeneratedFileBinding {
+            operation: &f.request.request_id.to_string(),
+            review_digest: &f.request.review_digest,
+            token: &f.token.to_string(),
+            content_digest: &f.content_digest,
+            filename: &f.filename,
+            bytes: &self.bytes,
+        })
+    }
+
+    fn custody(&self, root: &Path) -> Result<GeneratedFileCustody, Error> {
+        let docs = DocumentStore::new(root);
+        let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
+        if self
+            .executor
+            .as_ref()
+            .is_some_and(|executor| Some(executor.documents) != before)
+            || self.frozen.documents.is_some() && self.frozen.documents != before
+            || before.is_some_and(|owner| owner.0 != self.frozen.materials.0)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        let result = if before.is_none() {
+            GeneratedFileCustody::Pending
+        } else {
+            self.with_binding(|binding| docs.read_generated_file(binding))
+                .map_err(|_| Error::StoreUnavailable)?
+        };
+        if docs.identity().map_err(|_| Error::StoreUnavailable)? != before {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(result)
+    }
+
+    fn status(&self, root: &Path) -> FileStatus {
+        match self.custody(root) {
+            Ok(GeneratedFileCustody::Verified(file))
+                if self.executor.as_ref().is_some_and(|actor| actor.entered)
+                    && self
+                        .receipt
+                        .as_ref()
+                        .is_none_or(|recorded| recorded == &file) =>
+            {
+                FileStatus::Saved(file)
+            }
+            Ok(GeneratedFileCustody::Pending) if self.receipt.is_none() => {
+                if self.executor.as_ref().is_some_and(|actor| actor.entered) {
+                    FileStatus::Uncertain
+                } else {
+                    FileStatus::Pending
+                }
+            }
+            Ok(GeneratedFileCustody::Unavailable(file, _)) => FileStatus::Unavailable {
+                recorded: self.receipt.clone().or(Some(file)),
+            },
+            _ => FileStatus::Unavailable {
+                recorded: self.receipt.clone(),
+            },
+        }
+    }
+}
+
+/// Acquire an existing physical store only. The SQLite write reservation remains held through
+/// the callback, including Documents import for the winning settlement process.
+fn write<T>(
+    root: &Path,
+    action: impl FnOnce(&Connection, Witness) -> Result<(T, Option<i64>), Error>,
+) -> Result<T, Error> {
+    write_before_commit(
+        root,
+        |db, store| action(db, store.witness().map_err(|_| Error::StoreUnavailable)?),
+        |_, _, _| Ok(()),
+    )
+}
+
+fn write_before_commit<T>(
+    root: &Path,
+    action: impl FnOnce(&Connection, &StoreFile) -> Result<(T, Option<i64>), Error>,
+    validate: impl FnOnce(&Connection, &StoreFile, &T) -> Result<(), Error>,
+) -> Result<T, Error> {
+    let mut bound = career_document_db::open_existing_writer(
+        root,
+        campaign_materials::FILE,
+        StoreKind::Materials,
+    )
+    .map_err(|_| Error::StoreUnavailable)?
+    .ok_or(Error::ReviewUnavailable)?;
+    let tx = bound
+        .db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| Error::StoreUnavailable)?;
+    storage_schema::recognize(&tx)?;
+    let (result, expiry) = action(&tx, &bound.witness)?;
+    career_document_db::check_binding(&bound.witness, root, bound.leaf)
+        .map_err(|_| Error::StoreUnavailable)?;
+    validate(&tx, &bound.witness, &result)?;
+    if let Some(expiry) = expiry {
+        draft_order::commit_with_live_authority(&tx, expiry, crate::campaign::now)?;
+    }
+    tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
+    bound.recheck().map_err(|_| Error::WriteOutcomeUnknown)?;
+    Ok(result)
+}
+
+pub(crate) fn check(root: &Path, request: &FileRequest) -> Result<Option<FileStatus>, Error> {
+    request.validate()?;
+    Ok(draft_order::read_with_store(root, |db, store| {
+        let materials = store.witness().map_err(|_| Error::StoreUnavailable)?;
+        Ok(read_claim(db, materials, request)?.map(|claim| claim.status(root)))
+    })?
+    .flatten())
+}
+
+#[cfg(test)]
+pub(crate) fn admit(
+    root: &Path,
+    request: &FileRequest,
+    prepare: impl FnOnce(&Draft, &Revision) -> Result<PreparedFile, Error>,
+) -> Result<Admission, Error> {
+    admit_file(root, request, prepare, None)
+}
+
+/// The caller retains the original Review custody and active-view guard until this call returns.
+/// Only a new current claim checks that presentation, before migration and just before commit.
+pub(crate) fn admit_guarded(
+    root: &Path,
+    request: &FileRequest,
+    prepare: impl FnOnce(&Draft, &Revision) -> Result<PreparedFile, Error>,
+    validate: impl Fn(Witness, Option<Witness>) -> Result<(), Error>,
+) -> Result<Admission, Error> {
+    admit_file(root, request, prepare, Some(&validate))
+}
+
+type PresentationCheck<'a> = &'a dyn Fn(Witness, Option<Witness>) -> Result<(), Error>;
+
+fn verify_presentation(
+    db: &Connection,
+    root: &Path,
+    store: &StoreFile,
+    documents: Option<Witness>,
+    validate: PresentationCheck<'_>,
+) -> Result<(), Error> {
+    // Ask the VFS about the connection which owns this transaction. Opening a second ordinary
+    // main-file descriptor here could release the process's POSIX SQLite locks when it closes.
+    let mut moved: std::ffi::c_int = -1;
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            db.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_HAS_MOVED,
+            std::ptr::addr_of_mut!(moved).cast(),
+        )
+    };
+    if rc != rusqlite::ffi::SQLITE_OK {
+        return Err(Error::StoreUnavailable);
+    }
+    if moved != 0 {
+        return Err(Error::StaleEvidence);
+    }
+    // Recheck the store retained by this writer. On Unix this only stats its original names.
+    let owner = store.witness().map_err(|_| Error::StoreUnavailable)?;
+    if DocumentStore::new(root)
+        .identity()
+        .map_err(|_| Error::StoreUnavailable)?
+        != documents
+    {
+        return Err(Error::StaleEvidence);
+    }
+    validate(owner, documents)
+}
+
+fn admit_file(
+    root: &Path,
+    request: &FileRequest,
+    prepare: impl FnOnce(&Draft, &Revision) -> Result<PreparedFile, Error>,
+    presentation: Option<PresentationCheck<'_>>,
+) -> Result<Admission, Error> {
+    if let Some(state) = check(root, request)? {
+        return Ok(Admission::Existing(state));
+    }
+    let original = &request.anchor.original;
+    let (retained, before) = {
+        let bound = campaign_materials::store(root, false)?.ok_or(Error::ReviewUnavailable)?;
+        let retained = lookup_in(&bound.db, original)?.ok_or(Error::ReviewUnavailable)?;
+        bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+        let owner = bound
+            .witness
+            .witness()
+            .map_err(|_| Error::StoreUnavailable)?;
+        (retained, owner)
+    };
+    if retained.draft.request.kind != Kind::Letter || !request.anchor.matches(&retained.draft) {
+        return Err(Error::ReviewUnavailable);
+    }
+    let result = with_current(root, &retained.draft, |expiry| {
+        write_before_commit(root, |db, store| {
+        let owner = store.witness().map_err(|_| Error::StoreUnavailable)?;
+        if owner != before { return Err(Error::StoreUnavailable); }
+        if let Some(existing) = read_claim(db, owner, request)? {
+            return Ok(((Admission::Existing(existing.status(root)), None), None));
+        }
+        if !storage_schema::recognize(db)?.has_letter_drafts()
+            || lookup_in(db, original)?.is_none_or(|stored| stored.draft != retained.draft) {
+            return Err(Error::ReviewUnavailable);
+        }
+        let selected = read_revision(db, original, Some(request.revision_id))?.ok_or(Error::ReviewUnavailable)?;
+        let current = read_revision(db, original, None)?.ok_or(Error::ReviewUnavailable)?;
+        let reviewed = prepare(&retained.draft, &selected)?;
+        if reviewed.review_digest != request.review_digest { return Err(Error::RequestConflict); }
+        if selected != current { return Ok(((Admission::Earlier(current), None), None)); }
+        if reviewed.bytes.is_empty() || reviewed.bytes.len() > campaign_materials::DOCX_LIMIT { return Err(Error::InvalidRequest); }
+        let inspected = crate::career_documents::inspect(filename(&Kind::Letter), reviewed.bytes.clone()).map_err(|_| Error::InvalidRequest)?;
+        let documents = DocumentStore::new(root).identity().map_err(|_| Error::StoreUnavailable)?;
+        if documents.is_some_and(|id| id.0 != owner.0) { return Err(Error::StoreUnavailable); }
+        let frozen = Frozen {
+            request: request.clone(), revision_digest: evidence_digest(&current).map_err(|_| Error::StoreUnavailable)?,
+            materials: owner, documents, token: Uuid::new_v4(), filename: filename(&Kind::Letter).into(),
+            byte_length: reviewed.bytes.len(), content_digest: inspected.metadata().content_digest.clone(),
+        };
+        let request_id = request.request_id.to_string();
+        let occupied: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=?1)
+                 OR EXISTS(SELECT 1 FROM cv_order_saves WHERE request=?1)
+                 OR EXISTS(SELECT 1 FROM letter_draft_saves WHERE request=?1)
+                 OR EXISTS(SELECT 1 FROM letter_draft_revisions WHERE revision=?1)",
+            [&request_id], |r| r.get(0),
+        ).map_err(|_| Error::StoreUnavailable)?;
+        if occupied { return Err(Error::RequestConflict); }
+        draft_order::wording::reject_admitted_key(db, request.request_id)?;
+        #[cfg(test)]
+        draft_order::tests::interrupt_letter_file_claim(root, db, "before-file-upgrade");
+        if let Some(validate) = presentation {
+            verify_presentation(db, root, store, documents, validate)?;
+        }
+        storage_schema::enable_letter_file_claims(db)?;
+        #[cfg(test)]
+        draft_order::tests::interrupt_letter_file_claim(root, db, "after-file-upgrade");
+        db.execute(
+            "INSERT INTO letter_file_claims(request,original,revision,frozen,binding_digest,docx) VALUES(?,?,?,?,?,?)",
+            params![request_id,original.operation_id.to_string(),request.revision_id.to_string(),encode(&frozen)?,
+                evidence_digest(&frozen).map_err(|_| Error::StoreUnavailable)?,reviewed.bytes],
+        ).map_err(|_| Error::StoreUnavailable)?;
+        #[cfg(test)]
+        draft_order::tests::interrupt_letter_file_claim(root, db, "after-file-insert");
+        Ok(((Admission::First, documents), Some(expiry)))
+    }, |db, store, (admission, documents)| {
+        if let Some(validate) = presentation && matches!(admission, Admission::First) {
+            verify_presentation(db, root, store, *documents, validate)?;
+        }
+        Ok(())
+    }).map(|(admission, _)| admission)
+    });
+    match result {
+        Err(original_error) => match check(root, request)? {
+            Some(state) => Ok(Admission::Existing(state)),
+            None => Err(original_error),
+        },
+        ok => ok,
+    }
+}
+
+/// A missing import after a previous executor started is ambiguous. Only an exact committed
+/// Documents record can settle that state; a cold process never starts a second import.
+pub(crate) fn finish(root: &Path, request: &FileRequest) -> Result<FileStatus, Error> {
+    request.validate()?;
+    let actor = Uuid::new_v4();
+    let reserved = write(root, |db, owner| {
+        let claim = read_claim(db, owner, request)?.ok_or(Error::ReviewUnavailable)?;
+        let status = claim.status(root);
+        if matches!(status, FileStatus::Pending) {
+            let docs = DocumentStore::new(root);
+            let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
+            if claim.frozen.documents.is_some() && claim.frozen.documents != before {
+                return Err(Error::StoreUnavailable);
+            }
+            let documents = docs
+                .claim_destination(ClaimDestination {
+                    profile: owner.0,
+                    existing: before,
+                })
+                .map_err(|_| Error::StoreUnavailable)?;
+            let previous = claim.executor.as_ref().map(encode).transpose()?;
+            let execution = Execution {
+                actor,
+                documents,
+                entered: false,
+            };
+            let changed = db.execute("UPDATE letter_file_claims SET executor=?1 WHERE request=?2 AND executor IS ?3 AND receipt IS NULL",
+                params![encode(&execution)?,request.request_id.to_string(),previous]).map_err(|_| Error::StoreUnavailable)?;
+            if changed != 1 {
+                return Err(Error::WriteOutcomeUnknown);
+            }
+            return Ok((None, None));
+        }
+        if let FileStatus::Saved(ref file) = status
+            && claim.receipt.is_none()
+        {
+            record_receipt(db, request, &claim, file)?;
+        }
+        Ok((Some(status), None))
+    })?;
+    if let Some(status) = reserved {
+        return Ok(status);
+    }
+    // A later explicit finisher can replace this reservation until the irreversible boundary.
+    // The superseded actor always re-reads its own token before it can enter the importer.
+    #[cfg(test)]
+    draft_order::tests::pause_at(root, "claimed-letter-reserved");
+    let entered = write(root, |db, owner| {
+        let claim = read_claim(db, owner, request)?.ok_or(Error::WriteOutcomeUnknown)?;
+        let Some(execution) = claim
+            .executor
+            .as_ref()
+            .filter(|execution| execution.actor == actor && !execution.entered)
+        else {
+            return Ok((Some(claim.status(root)), None));
+        };
+        let observed = claim.status(root);
+        if !matches!(observed, FileStatus::Pending) {
+            return Ok((Some(observed), None));
+        }
+        let started = Execution {
+            actor,
+            documents: execution.documents,
+            entered: true,
+        };
+        let changed = db.execute("UPDATE letter_file_claims SET executor=?1 WHERE request=?2 AND executor=?3 AND receipt IS NULL",
+            params![encode(&started)?,request.request_id.to_string(),encode(execution)?]).map_err(|_| Error::WriteOutcomeUnknown)?;
+        if changed != 1 {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        Ok((None, None))
+    })?;
+    if let Some(status) = entered {
+        return Ok(status);
+    }
+    write(root, |db, owner| {
+        let claim = read_claim(db, owner, request)?.ok_or(Error::WriteOutcomeUnknown)?;
+        #[cfg(test)]
+        draft_order::tests::pause_at(root, "claimed-letter-before-import");
+        let Some(execution) = claim
+            .executor
+            .as_ref()
+            .filter(|execution| execution.actor == actor && execution.entered)
+        else {
+            return Ok((claim.status(root), None));
+        };
+        if claim.receipt.is_some() {
+            return Ok((claim.status(root), None));
+        }
+        let file = match claim.custody(root)? {
+            GeneratedFileCustody::Verified(file) => file,
+            GeneratedFileCustody::Unavailable(file, _) => {
+                return Ok((
+                    FileStatus::Unavailable {
+                        recorded: Some(file),
+                    },
+                    None,
+                ));
+            }
+            GeneratedFileCustody::Pending => {
+                let docs = DocumentStore::new(root);
+                let destination = ClaimDestination {
+                    profile: owner.0,
+                    existing: Some(execution.documents),
+                };
+                let imported = claim
+                    .with_binding(|binding| docs.import_claimed_generated(binding, destination))
+                    .map_err(|_| Error::WriteOutcomeUnknown)?;
+                match claim.custody(root)? {
+                    GeneratedFileCustody::Verified(file) if file == imported => file,
+                    _ => return Err(Error::WriteOutcomeUnknown),
+                }
+            }
+        };
+        #[cfg(test)]
+        draft_order::tests::pause_at(root, "claimed-letter-after-import");
+        record_receipt(db, request, &claim, &file)?;
+        Ok((FileStatus::Saved(file), None))
+    })
+}
+
+fn record_receipt(
+    db: &Connection,
+    request: &FileRequest,
+    claim: &Claim,
+    file: &StoredDocument,
+) -> Result<(), Error> {
+    let execution = claim.executor.as_ref().ok_or(Error::StoreUnavailable)?;
+    let changed = db.execute("UPDATE letter_file_claims SET receipt=?1 WHERE request=?2 AND executor=?3 AND receipt IS NULL",
+        params![encode(file)?,request.request_id.to_string(),encode(execution)?]).map_err(|_| Error::WriteOutcomeUnknown)?;
+    if changed != 1 {
+        return Err(Error::WriteOutcomeUnknown);
+    }
+    Ok(())
+}

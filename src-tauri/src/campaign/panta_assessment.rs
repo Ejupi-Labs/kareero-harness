@@ -4,6 +4,11 @@ use crate::vacancy_assessment::matching::{
     Decision, LocalAssessmentBinding, ObservationVersion, evaluate,
 };
 
+mod historical_adoption;
+pub(crate) use historical_adoption::{
+    HistoricalAdoption, HistoricalAdoptionError, read_historical_adoption,
+};
+
 const REVIEW: &str = "panta_local_assessment_review";
 const ASSESSMENT: &str = "panta_local_assessment";
 const ADOPTION_REVIEW: &str = "panta_local_adoption_review";

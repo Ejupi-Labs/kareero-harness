@@ -13,7 +13,7 @@ pub(crate) struct ReviewInput {
     adopt_assessment_only: AdoptionScope,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AdoptionScope {
     goal_id: Uuid,
@@ -63,6 +63,61 @@ struct SavedAdoption {
     review_digest: String,
     vacancy_id: String,
     selection: Selection,
+}
+
+/// Establish that an adoption-shaped request belongs to a verified campaign scope.
+pub(in crate::campaign) fn verify_campaign_adoption(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hash: &str,
+    value: &Value,
+) -> Result<bool> {
+    if value.get("kind") != Some(&json!(ADOPTION_KIND)) {
+        return Ok(false);
+    }
+    let saved: SavedAdoption =
+        serde_json::from_value(value.clone()).map_err(|_| Error::StoreUnavailable)?;
+    let scope: AdoptionScope = serde_json::from_value(value["adoptAssessmentOnly"].clone())
+        .map_err(|_| Error::StoreUnavailable)?;
+    let reviewed = read_adoption_review(tx, saved.review_id)?;
+    let review_hash = digest(&("review_retained_vacancy_adoption", &scope))?;
+    let assessment = read_receipt(tx, scope.campaign_id, scope.assessment_id)?;
+    let evidence = &reviewed.evidence;
+    let eligibility = Eligibility {
+        goal_id: scope.goal_id,
+        assessment_id: scope.assessment_id,
+        vacancy_source_identity: evidence.observation.identity.clone(),
+        observation_revision: evidence.observation.clone(),
+        selected_facts: evidence.selected_facts.clone(),
+        interpretation_id: None,
+    };
+    let approval = Approval {
+        goal_id: scope.goal_id,
+        review_id: saved.review_id,
+        review_digest: saved.review_digest.clone(),
+    };
+    if saved.version != 1
+        || saved.status != "adopted"
+        || saved.adoption_id != id
+        || saved.review_digest != reviewed.review_digest
+        || scope != reviewed.adopt_assessment_only
+        || scope.goal_id != evidence.binding.goal_id
+        || scope.campaign_id != evidence.binding.campaign_id
+        || assessment.assessment_only_review_id != Some(evidence.evaluation_review_id)
+        || assessment.assessment.binding != evidence.binding
+        || assessment.assessment.observation.as_ref() != Some(&evidence.observation)
+        || digest(&assessment.assessment)? != evidence.assessment_digest
+        || saved.selection.goal_id != scope.goal_id.to_string()
+        || saved.selection.vacancy_id != saved.vacancy_id
+        || !valid_digest(&saved.vacancy_id)
+        || !valid_digest(&saved.selection.revision)
+        || value.get("eligibility") != Some(&json!(eligibility))
+        || hash != digest(&("authorize_retained_vacancy_adoption", &approval))?
+        || replay(tx, saved.review_id, &review_hash)?.is_none()
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(true)
 }
 
 struct Certification {
@@ -250,6 +305,23 @@ fn read_adoption_review(tx: &Transaction<'_>, review_id: Uuid) -> Result<Adoptio
         return Err(Error::ReviewUnavailable);
     }
     Ok(saved)
+}
+
+pub(in crate::campaign) fn verify_historical_review(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hash: &str,
+    kind: &str,
+) -> Result<bool> {
+    if kind != REVIEW_KIND {
+        return Ok(false);
+    }
+    let saved = read_adoption_review(tx, id)?;
+    Ok(hash
+        == digest(&(
+            "review_retained_vacancy_adoption",
+            &saved.adopt_assessment_only,
+        ))?)
 }
 
 pub(crate) fn authorize(root: &Path, input: AuthorizeInput, at: i64) -> Result<Value> {

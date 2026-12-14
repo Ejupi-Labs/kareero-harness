@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
+import type { PreviousReportSaves } from './previous-report-saves';
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignShortlist, type CampaignShortlist } from './campaign-shortlist';
+import type { ApplicantReport, PostingReference, PriorApplicationReports } from './prior-application-history';
+import type { Invoke } from './local-goals';
 import { mountApp } from './main';
 import { createVacancyAdapter } from './vacancy-reads';
 import type { Goal, GoalAdapter } from './local-goals';
@@ -84,7 +88,7 @@ function rankedTitles(host: HTMLElement) {
   return [...host.querySelectorAll('ol.shortlist-postings > li > h3')].map(node => node.textContent);
 }
 
-afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
+afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); clearMocks(); });
 
 it('reopens the ranked bakery and operations views with requirements, rationale and gaps', async () => {
   const saved = JSON.stringify(records);
@@ -382,4 +386,1343 @@ it.each([
     app.dispose();
     vi.unstubAllGlobals();
   }
+});
+
+const savedId = (n: number) => `123e4567-e89b-42d3-a456-${String(n).padStart(12, '0')}`;
+
+function priorHistoryFixture(goalId = bakeryId) {
+  const goal = { id: goalId, title: goalId === bakeryId ? 'Bakery work' : 'Operations work', aim: null, createdAt: '2026-03-01T10:00:00.000Z' };
+  const host = document.body.appendChild(document.createElement('main'));
+  const campaignId = savedId(1), originalAttempt = 'Synthetic delivery 14';
+  const base = { ...baker, title: 'Assistant', organization: 'Example bakery', campaignId };
+  const rows = [
+    { ...base, assessmentId: savedId(2), sourceUrl: 'https://jobs.example.test/bakery/alpha' },
+    { ...base, assessmentId: savedId(3), sourceUrl: 'https://jobs.example.test/bakery/beta', disposition: 'historical' as const },
+  ];
+  const reference = (index: number): PostingReference => ({ goalTitle: goal.title, title: base.title,
+    organization: base.organization, sourceUrl: rows[index].sourceUrl });
+  const postingRead = vi.fn(async (index: number) => reference(index));
+  let active: number | undefined, generation = 10, parent = savedId(generation), child: string | undefined;
+  let requestNumber = 100, reportNumber = 200;
+  const offered = new Map<string, string>();
+  const offer = vi.fn(async (current: string, index: number) => {
+    let requestId = offered.get(current);
+    if (!requestId) {
+      requestId = savedId(++requestNumber);
+      offered.set(current, requestId);
+    }
+    return { requestId, posting: reference(index) };
+  });
+  const historyPage = vi.fn(async (_child: string, _after: string | null, _row: number): Promise<unknown> => {
+    throw new Error('Registered source unavailable');
+  });
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'get_today') return { recentGoal: goal };
+    if (command === 'list_goal_campaign_shortlist') return read();
+    const input = args?.input as { entry?: string; after?: string | null; row?: { campaignId: string; assessmentId: string } };
+    if (command === 'open_saved_goal_entry') return { goal, entry: parent };
+    if (command === 'enter_prior_application_history' && input.entry === parent && input.row?.campaignId === campaignId) {
+      const index = rows.findIndex(row => row.assessmentId === input.row?.assessmentId);
+      if (index >= 0) { active = index; child = savedId(++generation); return child; }
+    }
+    if (command === 'read_prior_application_history' && child && input.entry === child && active !== undefined) {
+      return historyPage(child, input.after ?? null, active);
+    }
+    if (command === 'offer_prior_application_report' && child && input.entry === child && active !== undefined) return offer(child, active);
+    if (command === 'read_prior_application_posting' && child && input.entry === child && active !== undefined) return postingRead(active);
+    if (command === 'return_from_prior_application_history' && input.entry === child) {
+      active = undefined; child = undefined; parent = savedId(++generation); return parent;
+    }
+    if (command === 'leave_saved_goal_entry') return;
+    throw new Error('Unavailable');
+  });
+  const stored = rows.map((): ApplicantReport[] => []);
+  const local: PriorApplicationReports = {
+    read: vi.fn(async current => {
+      if (current !== child || active === undefined) throw new Error('Unavailable');
+      return { posting: reference(active), reports: [...stored[active]], attempts: active === 0 ? [{
+        reference: originalAttempt, preview: 'Original preview', receipt: null, outcome: 'Delivery is unconfirmed',
+      }] : [] };
+    }),
+    save: vi.fn(async (current, request) => {
+      if (current !== child || active === undefined || offered.get(current) !== request.requestId) throw new Error('Unavailable');
+      const report: ApplicantReport = { reportId: savedId(++reportNumber), origin: 'applicant_reported', savedAt: '2026-04-04T10:00:00.000Z',
+        reportedChannel: request.reportedChannel, applicationDate: request.applicationDate };
+      stored[active].push(report);
+      return { kind: 'committed_original' as const, requestId: request.requestId, posting: reference(active), report };
+    }),
+    check: vi.fn(async () => ({ kind: 'unconfirmed' as const })),
+  };
+  const read = async (): Promise<CampaignShortlist> => ({
+    goalId, eligible: [{ ...rows[0], priorApplicationReports: [...stored[0]] }],
+    otherDecisions: [{ ...rows[1], priorApplicationReports: [...stored[1]] }],
+  });
+  const adapter: GoalAdapter = {
+    today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+    listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
+    create: async () => { throw new Error('Unexpected goal write'); },
+  };
+  const control = (name: string) => [...host.querySelectorAll('button')].find(b => b.textContent === name)!;
+  const historyAction = (index: number) => host.querySelector<HTMLButtonElement>(`[aria-label^="Application history"][aria-label$="${rows[index].sourceUrl}"]`)!;
+  const previous: PreviousReportSaves = { read: vi.fn(async current => {
+    if (current !== child || active === undefined) throw new Error('Unavailable');
+    return { kind: 'available' as const, posting: reference(active), originals: [], newReport: 'offered' as const };
+  }) };
+  async function mount(withWriter = true, returning: PreviousReportSaves | null = previous) {
+    const app = mountApp(host, { adapter, readCampaignShortlist: read, retainedInvoke: call, entrance: false,
+      priorApplicationReports: withWriter ? local : undefined, previousReportSaves: returning ?? undefined });
+    await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await vi.waitFor(() => expect(historyAction(0)).toBeTruthy());
+    return app;
+  }
+  async function open(index: number) {
+    historyAction(index).click();
+    await vi.waitFor(() => expect(control('Record a prior application')).toBeTruthy());
+  }
+  async function openOfferedForm() {
+    control('Record a prior application').click();
+    await vi.waitFor(() => expect(control('Save application report').hasAttribute('aria-disabled')).toBe(false));
+  }
+  async function mountDefaultTransport() {
+    mockIPC((command, args) => call(command, args as Record<string, unknown>));
+    const app = mountApp(host, { entrance: false });
+    await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await vi.waitFor(() => expect(historyAction(0)).toBeTruthy());
+    return app;
+  }
+  return { mount, mountDefaultTransport, previous, open, openOfferedForm, rows, host, local, reference, control, historyAction,
+    originalAttempt, stored, call, postingRead, historyPage, offer, offered };
+}
+
+it.each([{ goalId: bakeryId, name: 'bakery' }, { goalId: operationsId, name: 'operations' }])(
+  'records known and unknown details for two exact namesakes in the saved $name goal', async ({ goalId }) => {
+  const f = priorHistoryFixture(goalId);
+  const app = await f.mount();
+  expect(f.historyAction(0).getAttribute('aria-label')).toContain(f.reference(0).goalTitle);
+  expect(f.historyAction(0).nextElementSibling?.textContent).toBe('Prepare application');
+  for (const index of [0, 1]) {
+    const row = f.historyAction(index).closest('li')!;
+    expect(row.textContent).toContain(f.rows[index].sourceUrl);
+    expect(row.textContent).not.toContain('Reported by you');
+    if (index === 1) expect(row.textContent).not.toContain('Prepare application');
+    await f.open(index);
+    if (index === 0) expect(f.host.textContent).toContain('Delivery is unconfirmed');
+    await f.openOfferedForm();
+    const select = f.host.querySelector('select')!;
+    expect(document.activeElement).toBe(select);
+    if (index === 0) {
+      select.value = 'email';
+      f.host.querySelector<HTMLInputElement>('input[type=date]')!.value = '2024-02-29';
+    }
+    const save = f.control('Save application report'); save.focus(); save.click(); save.click();
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Application report saved'));
+    const summary = f.host.querySelector('[tabindex="-1"]:focus')!.nextElementSibling!;
+    expect(summary.textContent).toContain(index === 0 ? 'Reported channelEmailApplication date2024-02-29' : 'Reported channelUnknownApplication dateUnknown');
+    expect(summary.textContent).toContain('Report saved2026-04-04');
+    if (index === 0) expect(f.host.textContent).toContain(f.originalAttempt + 'Original previewDelivery is unconfirmed');
+    f.control('Back to Campaign shortlist').click();
+    await vi.waitFor(() => expect(f.historyAction(index)).toBeTruthy());
+    const returned = f.historyAction(index).closest('li')!;
+    expect(returned.textContent).toContain('Reported by you');
+    expect(document.activeElement?.textContent).toBe('Campaign shortlist');
+  }
+  expect(f.stored.map(items => items.length)).toEqual([1, 1]);
+  expect(f.local.save).toHaveBeenCalledTimes(2);
+  expect(f.offer).toHaveBeenCalledTimes(4);
+  expect(f.offer.mock.calls[0]).toEqual(f.offer.mock.calls[1]);
+  expect(f.offer.mock.calls[2]).toEqual(f.offer.mock.calls[3]);
+  const saves = vi.mocked(f.local.save).mock.calls;
+  expect(saves[0][0]).not.toBe(saves[1][0]);
+  expect(saves[0][1].requestId).not.toBe(saves[1][1].requestId);
+  for (const [child, request] of saves) expect(request.requestId).toBe(f.offered.get(child));
+  expect(f.call.mock.calls.filter(([name]) => name === 'return_from_prior_application_history')).toHaveLength(2);
+  app.dispose();
+});
+
+it('retains the selected words and later navigation focus when a report save reply arrives', async () => {
+  const f = priorHistoryFixture();
+  const app = await f.mount();
+  await f.open(0);
+  const realSave = f.local.save;
+  let release!: () => void;
+  f.local.save = async (child, request) => {
+    const result = await realSave(child, request);
+    await new Promise<void>(resolve => { release = resolve; });
+    return result;
+  };
+  await f.openOfferedForm();
+  f.control('Save application report').focus(); f.control('Save application report').click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const other = f.control('Settings');
+  other.focus();
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(f.host.querySelector('h1')!);
+  selection.removeAllRanges(); selection.addRange(range);
+  release();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Application report saved'));
+  expect(document.activeElement).toBe(other);
+  expect(selection.getRangeAt(0)).toBe(range);
+  expect(selection.toString()).toBe('Application history');
+  selection.removeAllRanges();
+  app.dispose();
+});
+
+it('checks only the original uncertain report and ignores its late result after leaving', async () => {
+  const f = priorHistoryFixture();
+  const save = vi.fn<PriorApplicationReports['save']>(async () => { throw new Error('Reply unavailable'); });
+  const check = vi.fn<PriorApplicationReports['check']>();
+  let resolve!: (value: Awaited<ReturnType<PriorApplicationReports['check']>>) => void;
+  check.mockImplementation(() => new Promise(done => { resolve = done; }));
+  f.local.save = save;
+  f.local.check = check;
+  const app = await f.mount();
+  await f.open(1);
+  await f.openOfferedForm();
+  f.host.querySelector('select')!.value = 'other';
+  const date = f.host.querySelector<HTMLInputElement>('input[type=date]')!;
+  date.value = '2026-02-28';
+  const submit = f.control('Save application report'); submit.focus(); submit.click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Couldn’t confirm this save.'));
+  expect(date.value).toBe('2026-02-28');
+  submit.click();
+  f.control('Check this report').click();
+  await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+  expect(check.mock.calls[0]).toEqual(save.mock.calls[0]);
+  expect(save).toHaveBeenCalledTimes(1);
+  f.control('Today').click();
+  resolve({ kind: 'unconfirmed' });
+  await loadView();
+  expect(f.host.querySelector('[data-route="today"]')).toBeTruthy();
+  expect(f.host.textContent).not.toContain('Check this report');
+  app.dispose();
+});
+
+it('holds ordinary reporting when its native supplier is missing or the child resolves the other namesake', async () => {
+  for (const differentPosting of [false, true]) {
+    const f = priorHistoryFixture();
+    if (differentPosting) f.local.read = vi.fn(async () => ({ posting: f.reference(1), reports: [], attempts: [] }));
+    const app = await f.mount(differentPosting);
+    f.historyAction(0).click();
+    await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
+    expect(f.control('Record a prior application')).toBeUndefined();
+    expect(f.local.save).not.toHaveBeenCalled();
+    expect(f.offer).not.toHaveBeenCalled();
+    app.dispose(); f.host.remove();
+  }
+});
+
+it('recovers the exact saved report on deliberate Check after its original acknowledgement times out', async () => {
+  const f = priorHistoryFixture();
+  const originalSave = f.local.save;
+  let committed!: Awaited<ReturnType<PriorApplicationReports['save']>>;
+  let acknowledge!: () => void;
+  f.local.save = vi.fn(async (child, request) => {
+    committed = await originalSave(child, request);
+    await new Promise<void>(resolve => { acknowledge = resolve; });
+    return committed;
+  });
+  f.local.check = vi.fn(async () => committed);
+  const app = await f.mount();
+  await f.open(0);
+  await f.openOfferedForm();
+  f.host.querySelector('select')!.value = 'email';
+  vi.useFakeTimers();
+  try {
+    const save = f.control('Save application report'); save.focus(); save.click();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(f.host.textContent).toContain('Couldn’t confirm this save.');
+    expect(f.stored[0]).toHaveLength(1);
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.host.textContent).not.toContain('Application report saved');
+    const check = f.control('Check this report');
+    check.focus(); check.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.activeElement?.textContent).toBe('Application report saved');
+    expect(f.host.textContent).not.toContain('No reported applications for this posting');
+    expect(f.host.textContent).toContain('Delivery is unconfirmed');
+    expect(f.local.check).toHaveBeenCalledWith(...vi.mocked(f.local.save).mock.calls[0]);
+    expect(f.local.save).toHaveBeenCalledTimes(1);
+    expect(f.stored.map(items => items.length)).toEqual([1, 0]);
+  } finally { vi.useRealTimers(); app.dispose(); }
+});
+
+it('keeps a document-wide selection intact through completion and discloses the saved result once after release', async () => {
+  const f = priorHistoryFixture();
+  let resolve!: () => void;
+  const save = f.local.save;
+  f.local.save = async (child, request) => {
+    const reply = await save(child, request);
+    await new Promise<void>(done => { resolve = done; });
+    return reply;
+  };
+  const app = await f.mount();
+  await f.open(0);
+  await f.openOfferedForm();
+  f.control('Save application report').focus(); f.control('Save application report').click();
+  await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(document.body);
+  selection.removeAllRanges(); selection.addRange(range);
+  const words = selection.toString();
+  resolve();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(f.host.querySelector('form')?.getAttribute('aria-busy')).toBe('true');
+  expect(selection.getRangeAt(0)).toBe(range);
+  expect(selection.toString()).toBe(words);
+  expect(f.host.textContent).not.toContain('Application report saved');
+  f.control('Save application report').click();
+  expect(save).toHaveBeenCalledTimes(1);
+  selection.removeAllRanges();
+  document.dispatchEvent(new Event('selectionchange'));
+  document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect([...f.host.querySelectorAll('h2')].filter(el => el.textContent === 'Application report saved')).toHaveLength(1));
+  expect(document.activeElement).toBe(f.control('Save application report'));
+  app.dispose();
+});
+
+it('waits to display a late History read while the applicant selects the entire view', async () => {
+  const f = priorHistoryFixture();
+  let resolve!: () => void;
+  const read = f.local.read;
+  f.local.read = vi.fn(read).mockImplementationOnce(async child => {
+    const reply = await read(child);
+    await new Promise<void>(done => { resolve = done; });
+    return reply;
+  });
+  const app = await f.mount();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
+  f.control('Settings').focus();
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(document.body);
+  selection.removeAllRanges(); selection.addRange(range);
+  const words = selection.toString();
+  resolve();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(f.host.querySelector('.campaign-shortlist')?.getAttribute('aria-busy')).toBe('true');
+  expect(f.host.querySelector('[role=status]')?.textContent).toBe('Opening application history…');
+  expect(selection.getRangeAt(0)).toBe(range);
+  expect(selection.toString()).toBe(words);
+  expect(f.host.textContent).not.toContain(f.originalAttempt);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(f.host.textContent).toContain(f.originalAttempt));
+  expect(f.postingRead).toHaveBeenCalledTimes(2);
+  expect(f.host.querySelector('.campaign-shortlist')?.hasAttribute('aria-busy')).toBe(false);
+  expect(document.activeElement).toBe(f.control('Settings'));
+  app.dispose();
+});
+
+it.each([
+  { kind: 'unavailable', message: 'Check unavailable. The original save is unconfirmed.' },
+  { kind: 'unconfirmed', message: 'Check complete. The original report is still unconfirmed.' },
+  { kind: 'proved_absent', message: 'Check returned no report. A retry is unavailable.' },
+] as const)('announces the original Check result for $kind without admitting a replacement Save', async ({ kind, message }) => {
+  const f = priorHistoryFixture();
+  f.local.save = vi.fn(async () => { throw new Error('Reply unavailable'); });
+  let release!: () => void;
+  f.local.check = vi.fn(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { kind };
+  });
+  const app = await f.mount();
+  await f.open(0);
+  await f.openOfferedForm();
+  const date = f.host.querySelector<HTMLInputElement>('input[type=date]')!;
+  date.value = '2024-02-29';
+  const save = f.control('Save application report'); save.click();
+  const status = f.host.querySelector<HTMLElement>('.campaign-shortlist [role=status]')!;
+  await vi.waitFor(() => expect(status.textContent).toContain('Couldn’t confirm this save.'));
+  const check = f.control('Check this report');
+  check.focus(); check.click();
+  await vi.waitFor(() => expect(f.local.check).toHaveBeenCalledTimes(1));
+  expect(status.textContent).toBe('Check requested.');
+  release();
+  await vi.waitFor(() => expect(status.textContent).toBe(message));
+  expect(check.closest('form')?.hasAttribute('aria-busy')).toBe(false);
+  expect(document.activeElement).toBe(check);
+  expect(date.value).toBe('2024-02-29');
+  expect(save.getAttribute('aria-disabled')).toBe('true');
+  save.click();
+  expect(f.local.save).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(f.local.check).mock.calls).toEqual(vi.mocked(f.local.save).mock.calls);
+  expect(f.stored[0]).toHaveLength(0);
+  app.dispose();
+});
+
+it('preserves selected Check wording and later focus until its held outcome can be announced', async () => {
+  const f = priorHistoryFixture();
+  f.local.save = vi.fn(async () => { throw new Error('Reply unavailable'); });
+  let release!: () => void;
+  f.local.check = vi.fn(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { kind: 'unconfirmed' as const };
+  });
+  const app = await f.mount();
+  await f.open(1);
+  await f.openOfferedForm();
+  f.control('Save application report').click();
+  const status = f.host.querySelector<HTMLElement>('.campaign-shortlist [role=status]')!;
+  await vi.waitFor(() => expect(status.textContent).toContain('Couldn’t confirm this save.'));
+  const check = f.control('Check this report'); check.focus(); check.click();
+  await vi.waitFor(() => expect(f.local.check).toHaveBeenCalledTimes(1));
+  const later = f.control('Settings');
+  later.focus();
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(status);
+  selection.removeAllRanges(); selection.addRange(range);
+  release();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(selection.getRangeAt(0)).toBe(range);
+  expect(selection.toString()).toBe('Check requested.');
+  expect(check.closest('form')?.getAttribute('aria-busy')).toBe('true');
+  expect(f.postingRead).toHaveBeenCalledTimes(1);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(status.textContent).toBe('Check complete. The original report is still unconfirmed.'));
+  expect(f.postingRead).toHaveBeenCalledTimes(2);
+  expect(check.closest('form')?.hasAttribute('aria-busy')).toBe(false);
+  expect(document.activeElement).toBe(later);
+  expect(f.local.save).toHaveBeenCalledTimes(1);
+  app.dispose();
+});
+
+it.each(['withdrawn', 'different namesake'] as const)('withholds deferred History when the registered original returns %s on release', async outcome => {
+  const f = priorHistoryFixture();
+  let resolve!: () => void;
+  const read = f.local.read;
+  f.local.read = vi.fn(read).mockImplementationOnce(async child => {
+    const reply = await read(child);
+    await new Promise<void>(done => { resolve = done; });
+    return reply;
+  });
+  const app = await f.mount();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(document.body);
+  selection.removeAllRanges(); selection.addRange(range);
+  const words = selection.toString();
+  resolve();
+  await new Promise(done => setTimeout(done, 0));
+  expect(f.host.querySelector('.campaign-shortlist')?.getAttribute('aria-busy')).toBe('true');
+  expect(selection.toString()).toBe(words);
+  expect(f.postingRead).toHaveBeenCalledTimes(1);
+  if (outcome === 'withdrawn') f.postingRead.mockRejectedValueOnce(new Error('Unavailable'));
+  else f.postingRead.mockResolvedValueOnce(f.reference(1));
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
+  const reads = f.call.mock.calls.filter(([name]) => name === 'read_prior_application_posting');
+  expect(reads).toHaveLength(2); expect(reads[1]).toEqual(reads[0]);
+  expect(f.host.textContent).not.toContain(f.originalAttempt);
+  expect(f.control('Record a prior application')).toBeUndefined();
+  expect(f.host.querySelector('.campaign-shortlist')?.hasAttribute('aria-busy')).toBe(false);
+  app.dispose();
+});
+
+it('rechecks the original child again when a new selection overlaps a pending release read', async () => {
+  const f = priorHistoryFixture();
+  let giveHistory!: () => void;
+  const read = f.local.read;
+  f.local.read = vi.fn(read).mockImplementationOnce(async child => {
+    const reply = await read(child);
+    await new Promise<void>(resolve => { giveHistory = resolve; });
+    return reply;
+  });
+  const app = await f.mount();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(giveHistory).toBeTypeOf('function'));
+  const selection = document.getSelection()!;
+  const selectPage = () => {
+    const range = document.createRange();
+    range.selectNodeContents(document.body);
+    selection.removeAllRanges(); selection.addRange(range);
+    return range;
+  };
+  const releaseSelection = () => {
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  };
+  selectPage();
+  giveHistory(); await new Promise(resolve => setTimeout(resolve, 0));
+  let authorize!: () => void;
+  f.postingRead.mockImplementationOnce(async index => {
+    await new Promise<void>(resolve => { authorize = resolve; });
+    return f.reference(index);
+  });
+  releaseSelection();
+  await vi.waitFor(() => expect(authorize).toBeTypeOf('function'));
+  const secondRange = selectPage(), words = selection.toString();
+  authorize(); await new Promise(resolve => setTimeout(resolve, 0));
+  expect(selection.getRangeAt(0)).toBe(secondRange);
+  expect(selection.toString()).toBe(words);
+  expect(f.host.textContent).not.toContain(f.originalAttempt);
+  expect(f.host.querySelector('.campaign-shortlist')?.getAttribute('aria-busy')).toBe('true');
+  f.postingRead.mockRejectedValueOnce(new Error('Applicant is no longer current'));
+  releaseSelection();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
+  const calls = f.call.mock.calls.filter(([name]) => name === 'read_prior_application_posting');
+  expect(calls).toHaveLength(3);
+  expect(calls[1]).toEqual(calls[0]); expect(calls[2]).toEqual(calls[0]);
+  expect(f.control('Record a prior application')).toBeUndefined();
+  expect(f.stored[0]).toHaveLength(0);
+  app.dispose();
+});
+
+it('keeps entered details and selection while waiting for the original offer to become usable', async () => {
+  const f = priorHistoryFixture();
+  const issue = f.offer.getMockImplementation()!;
+  let release!: () => void;
+  f.offer.mockImplementationOnce(async (child, row) => {
+    const offer = await issue(child, row);
+    await new Promise<void>(resolve => { release = resolve; });
+    return offer;
+  });
+  const app = await f.mount();
+  await f.open(0);
+  expect(f.offer).not.toHaveBeenCalled();
+  f.control('Record a prior application').click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const save = f.control('Save application report');
+  const date = f.host.querySelector<HTMLInputElement>('input[type=date]')!;
+  date.value = '2024-02-29';
+  const channel = f.host.querySelector('select')!;
+  channel.value = 'email';
+  save.click();
+  expect(f.local.save).not.toHaveBeenCalled();
+  const status = f.host.querySelector<HTMLElement>('.campaign-shortlist [role=status]')!;
+  const later = f.control('Settings');
+  later.focus();
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(status);
+  selection.removeAllRanges(); selection.addRange(range);
+  const words = selection.toString();
+  release(); await new Promise(done => setTimeout(done, 0));
+  expect(selection.getRangeAt(0)).toBe(range);
+  expect(selection.toString()).toBe(words);
+  expect(save.getAttribute('aria-disabled')).toBe('true');
+  expect(f.stored[0]).toHaveLength(0);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(save.hasAttribute('aria-disabled')).toBe(false));
+  expect(document.activeElement).toBe(later);
+  expect(date.value).toBe('2024-02-29'); expect(channel.value).toBe('email');
+  expect(f.offer).toHaveBeenCalledTimes(1); expect(f.local.save).not.toHaveBeenCalled();
+  save.click(); save.click();
+  await vi.waitFor(() => expect(f.stored[0]).toHaveLength(1));
+  expect(f.offer).toHaveBeenCalledTimes(2); expect(f.local.save).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(f.local.save).mock.calls[0][1]).toEqual({
+    requestId: f.offered.get(f.offer.mock.calls[0][0]), reportedChannel: 'email', applicationDate: '2024-02-29',
+  });
+  app.dispose();
+});
+
+it.each(['refused', 'invalid request', 'other posting'] as const)('holds Save when the native form offer is %s', async reason => {
+  const f = priorHistoryFixture();
+  if (reason === 'refused') f.offer.mockRejectedValueOnce(new Error('Unavailable'));
+  else f.offer.mockResolvedValueOnce({ requestId: reason === 'invalid request' ? 'missing' : savedId(80),
+    posting: f.reference(reason === 'other posting' ? 1 : 0) });
+  const app = await f.mount();
+  await f.open(0);
+  f.control('Record a prior application').click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Save unavailable.'));
+  const save = f.control('Save application report');
+  expect(save.getAttribute('aria-disabled')).toBe('true');
+  expect(f.host.querySelector('select')!.disabled).toBe(false);
+  save.click();
+  expect(f.offer).toHaveBeenCalledTimes(1);
+  expect(f.local.save).not.toHaveBeenCalled(); expect(f.local.check).not.toHaveBeenCalled();
+  expect(f.control('Check this report').hidden).toBe(true);
+  app.dispose();
+});
+
+it.each(['withdrawn', 'replaced request', 'different posting'] as const)('withholds the first local write when its original offer is %s', async changed => {
+  const f = priorHistoryFixture();
+  const app = await f.mount();
+  await f.open(1); await f.openOfferedForm();
+  const offered = f.offered.get(f.offer.mock.calls[0][0])!;
+  if (changed === 'withdrawn') f.offer.mockRejectedValueOnce(new Error('No current applicant'));
+  else f.offer.mockResolvedValueOnce({ requestId: changed === 'replaced request' ? savedId(99) : offered,
+    posting: f.reference(changed === 'different posting' ? 0 : 1) });
+  const save = f.control('Save application report');
+  const date = f.host.querySelector<HTMLInputElement>('input[type=date]')!;
+  date.value = '2024-02-29';
+  save.focus(); save.click(); save.click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Save unavailable.'));
+  expect(f.offer).toHaveBeenCalledTimes(2);
+  expect(f.offer.mock.calls[1]).toEqual(f.offer.mock.calls[0]);
+  expect(date.value).toBe('2024-02-29'); expect(date.readOnly).toBe(false);
+  expect(document.activeElement).toBe(save);
+  expect(f.control('Check this report').hidden).toBe(true);
+  save.click();
+  expect(f.local.save).not.toHaveBeenCalled();
+  expect(f.local.check).not.toHaveBeenCalled();
+  expect(f.stored.map(items => items.length)).toEqual([0, 0]);
+  app.dispose();
+});
+
+it('recovers the same child offer after its first reply is lost without writing or creating another request', async () => {
+  const f = priorHistoryFixture();
+  const issue = f.offer.getMockImplementation()!;
+  let lateReply!: () => void;
+  f.offer.mockImplementationOnce(async (child, row) => {
+    const original = await issue(child, row);
+    await new Promise<void>(resolve => { lateReply = resolve; });
+    return original;
+  });
+  const app = await f.mount();
+  await f.open(1);
+  vi.useFakeTimers();
+  try {
+    f.control('Record a prior application').click();
+    await vi.advanceTimersByTimeAsync(0);
+    const save = f.control('Save application report');
+    save.click();
+    expect(f.offer).toHaveBeenCalledTimes(1); expect(f.local.save).not.toHaveBeenCalled();
+    const [child] = f.offer.mock.calls[0];
+    const requestId = f.offered.get(child);
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(f.offer).toHaveBeenCalledTimes(2);
+    expect(f.offer.mock.calls[1]).toEqual(f.offer.mock.calls[0]);
+    expect(f.offered.size).toBe(1); expect(f.offered.get(child)).toBe(requestId);
+    expect(save.hasAttribute('aria-disabled')).toBe(false);
+    lateReply(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.local.save).not.toHaveBeenCalled(); expect(f.local.check).not.toHaveBeenCalled();
+    save.click(); save.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.local.save).toHaveBeenCalledTimes(1); expect(f.offer).toHaveBeenCalledTimes(3);
+    expect(f.local.save).toHaveBeenCalledWith(child, { requestId, reportedChannel: 'unknown', applicationDate: null });
+    expect(f.stored.map(items => items.length)).toEqual([0, 1]);
+  } finally { vi.useRealTimers(); app.dispose(); }
+});
+
+it('ignores a late offer for a departed child after opening the other same-title posting', async () => {
+  const f = priorHistoryFixture();
+  const issue = f.offer.getMockImplementation()!;
+  let late!: () => void;
+  f.offer.mockImplementationOnce(async (child, row) => {
+    const reply = await issue(child, row);
+    await new Promise<void>(resolve => { late = resolve; });
+    return reply;
+  });
+  const app = await f.mount();
+  await f.open(0);
+  f.control('Record a prior application').click();
+  await vi.waitFor(() => expect(late).toBeTypeOf('function'));
+  f.control('Back to Campaign shortlist').click();
+  await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+  await f.open(1); await f.openOfferedForm();
+  late(); await new Promise(done => setTimeout(done, 0));
+  expect(f.host.textContent).not.toContain(f.rows[0].sourceUrl);
+  const save = f.control('Save application report');
+  expect(save.hasAttribute('aria-disabled')).toBe(false);
+  save.click();
+  await vi.waitFor(() => expect(f.stored[1]).toHaveLength(1));
+  expect(f.offer).toHaveBeenCalledTimes(3);
+  const [[departed], [current], [confirmed]] = f.offer.mock.calls;
+  expect(current).toBe(confirmed); expect(current).not.toBe(departed);
+  expect(f.local.save).toHaveBeenCalledWith(current, {
+    requestId: f.offered.get(current), reportedChannel: 'unknown', applicationDate: null,
+  });
+  expect(f.stored[0]).toHaveLength(0);
+  app.dispose();
+});
+
+it('keeps already readable History available while its report writer or original Check is missing', async () => {
+  for (const method of ['save', 'check'] as const) {
+    const f = priorHistoryFixture();
+    Object.assign(f.local, { [method]: undefined });
+    const app = await f.mount();
+    f.historyAction(0).click();
+    await vi.waitFor(() => expect(f.host.textContent).toContain('Recording a prior application is unavailable.'));
+    expect(f.host.textContent).toContain(f.originalAttempt);
+    expect(f.control('Record a prior application')).toBeUndefined();
+    expect(f.control('Save application report')).toBeUndefined();
+    expect(f.offer).not.toHaveBeenCalled();
+    app.dispose(); f.host.remove();
+  }
+});
+
+it.each([
+  { row: 0, release: 'before' },
+  { row: 1, release: 'after' },
+])('announces Save while rechecking the original offer and keeps later reading focus when selection ends $release the reply', async ({ row, release }) => {
+  const f = priorHistoryFixture();
+  const app = await f.mount();
+  await f.open(row); await f.openOfferedForm();
+  const originalOffer = f.offer.getMockImplementation()!;
+  let continueOffer!: () => void;
+  f.offer.mockImplementationOnce(async (child, index) => {
+    await new Promise<void>(resolve => { continueOffer = resolve; });
+    return originalOffer(child, index);
+  });
+  const save = f.control('Save application report');
+  const channel = f.host.querySelector('select')!;
+  const date = f.host.querySelector<HTMLInputElement>('input[type=date]')!;
+  const status = f.host.querySelector<HTMLElement>('.campaign-shortlist [role=status]')!;
+  channel.value = 'email'; date.value = '2024-02-29';
+  save.focus(); save.click(); save.click();
+  await vi.waitFor(() => expect(continueOffer).toBeTypeOf('function'));
+  expect(status.textContent).toBe('Save requested. Awaiting confirmation.');
+  expect(save.getAttribute('aria-disabled')).toBe('true');
+  expect(save.form?.getAttribute('aria-busy')).toBe('true');
+  expect(channel.disabled).toBe(true); expect(date.readOnly).toBe(true);
+  expect(document.activeElement).toBe(save);
+  expect(f.local.save).not.toHaveBeenCalled();
+
+  const later = f.control('Settings');
+  later.focus();
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(status);
+  selection.removeAllRanges(); selection.addRange(range);
+  const words = selection.toString();
+  function releaseSelection() {
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+  if (release === 'before') releaseSelection();
+  continueOffer();
+  await vi.waitFor(() => expect(f.stored[row]).toHaveLength(1));
+  if (release === 'after') {
+    expect(selection.getRangeAt(0)).toBe(range);
+    expect(selection.toString()).toBe(words);
+    expect(status.textContent).toBe(words);
+    expect(f.host.textContent).not.toContain('Application report saved');
+    releaseSelection();
+  }
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Application report saved'));
+  expect(status.textContent).toBe('');
+  expect(save.form?.hasAttribute('aria-busy')).toBe(false);
+  expect(document.activeElement).toBe(later);
+  expect(channel.value).toBe('email'); expect(date.value).toBe('2024-02-29');
+  expect(f.offer).toHaveBeenCalledTimes(2);
+  expect(f.offer.mock.calls[1]).toEqual(f.offer.mock.calls[0]);
+  expect(f.local.save).toHaveBeenCalledTimes(1); expect(f.local.check).not.toHaveBeenCalled();
+  expect(f.stored[1 - row]).toHaveLength(0);
+  app.dispose();
+});
+
+const reportContinuation = '0123456789abcdef'.repeat(4);
+const nativeReport = (n: number) => ({
+  reportId: savedId(200 + n), origin: 'applicant_reported', reportedChannel: 'email', applicationDate: null,
+  revision: 1, savedAt: '2026-03-01T12:00:00Z', changedAt: '2026-03-01T12:00:00Z', withdrawn: false,
+});
+const attempt = { reference: 'Original delivery', preview: 'Original preview', outcome: 'Submitted', receipt: 'Receipt A' };
+
+it('pages registered read-only History from both namesakes and returns to the named Campaign heading', async () => {
+  const f = priorHistoryFixture();
+  f.historyPage.mockImplementation(async (_child, after, row) => {
+    if (row === 1) return { posting: f.reference(1), reports: [], attempts: [], continuation: null };
+    expect(after === null || after === reportContinuation).toBe(true);
+    return { posting: f.reference(0), reports: after
+      ? [{ ...nativeReport(20), withdrawn: true, revision: 2, changedAt: '2026-03-02T12:00:00Z' }]
+      : Array.from({ length: 20 }, (_, i) => nativeReport(i)),
+      attempts: [{ ...attempt, receipt: after ? 'Receipt B' : 'Receipt A' }], continuation: after ? null : reportContinuation };
+  });
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Recording a prior application is unavailable.'));
+  expect(f.host.textContent).toContain(f.reference(0).sourceUrl);
+  const more = f.control('Load more reported applications');
+  expect(more.hidden).toBe(false); expect(more.type).toBe('button');
+  expect(f.host.querySelectorAll('.campaign-shortlist dl')).toHaveLength(20);
+  expect(f.host.textContent).toContain('Receipt A');
+  more.focus(); more.click(); more.click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('All reported applications shown.'));
+  const labels = [...f.host.querySelectorAll('.campaign-shortlist h2')];
+  expect(labels.filter(label => label.textContent === 'Reported by you')).toHaveLength(21);
+  expect(labels.filter(label => label.textContent === 'Kareero application')).toHaveLength(1);
+  expect(document.activeElement).toBe(labels.filter(label => label.textContent === 'Reported by you')[20]);
+  expect(f.host.textContent).toContain('Report withdrawn'); expect(f.host.textContent).toContain('2026-03-02T12:00:00Z');
+  expect(f.host.textContent).toContain('Receipt B'); expect(f.host.textContent).not.toContain('Receipt A');
+  expect(more.hidden).toBe(true); expect(f.control('Record a prior application')).toBeUndefined();
+  f.control('Back to Campaign shortlist').click();
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Campaign shortlist'));
+  await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+  f.historyAction(1).click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('No reported applications for this posting.'));
+  expect(f.host.textContent).toContain(f.reference(1).sourceUrl);
+  expect(f.host.textContent).not.toContain('Kareero application'); expect(f.host.textContent).not.toContain('Reported by you');
+  const [[first], [again], [second]] = f.historyPage.mock.calls;
+  expect(first).toBe(again); expect(second).not.toBe(first);
+  expect(f.call.mock.calls.filter(([name]) => name === 'read_prior_application_history')).toEqual([
+    ['read_prior_application_history', { input: { entry: first, after: null } }],
+    ['read_prior_application_history', { input: { entry: first, after: reportContinuation } }],
+    ['read_prior_application_history', { input: { entry: second, after: null } }],
+  ]);
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled(); expect(f.local.check).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each(['new rows', 'sources retired', 'wrong namesake'] as const)(
+  're-reads the same registered continuation at selection release when the owners return %s', async state => {
+  const f = priorHistoryFixture();
+  const first = { posting: f.reference(0), reports: Array.from({ length: 20 }, (_, i) => nativeReport(i)),
+    attempts: [attempt], continuation: reportContinuation };
+  const page = (preview: string) => ({ posting: f.reference(0), reports: [nativeReport(21)], attempts: [{ ...attempt, preview }], continuation: null });
+  let release!: () => void;
+  f.historyPage.mockResolvedValueOnce(first).mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return page('Abandoned preview');
+  }).mockImplementationOnce(async () => {
+    if (state === 'sources retired') throw new Error('Original attempt or report source retired');
+    return { ...page('Current preview'), posting: f.reference(state === 'wrong namesake' ? 1 : 0) };
+  });
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.control('Load more reported applications')).toBeTruthy());
+  const more = f.control('Load more reported applications'); more.focus(); more.click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const later = f.control('Settings'); later.focus();
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(f.host.querySelector('.campaign-shortlist')!);
+  selection.removeAllRanges(); selection.addRange(range);
+  const words = selection.toString();
+  release(); await new Promise(resolve => setTimeout(resolve, 0));
+  expect(f.historyPage).toHaveBeenCalledTimes(2);
+  expect(selection.getRangeAt(0)).toBe(range); expect(selection.toString()).toBe(words);
+  expect(f.host.textContent).not.toContain('Abandoned preview');
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(f.host.textContent).toContain(state === 'new rows' ? 'Current preview' : 'More reported applications are unavailable.'));
+  expect(f.historyPage).toHaveBeenCalledTimes(3);
+  expect(f.historyPage.mock.calls[2]).toEqual(f.historyPage.mock.calls[1]);
+  expect(f.host.textContent).not.toContain('Abandoned preview');
+  expect(f.host.querySelectorAll('.campaign-shortlist dl')).toHaveLength(state === 'new rows' ? 21 : 20);
+  expect(document.activeElement).toBe(later);
+  app.dispose();
+});
+
+it('ignores a pending registered read after return and re-entry on the other same-name posting', async () => {
+  const f = priorHistoryFixture();
+  let resolve!: (value: unknown) => void;
+  f.historyPage.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click(); await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
+  f.control('Back to Campaign shortlist').click();
+  await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy()); f.historyAction(1).click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
+  resolve({ posting: f.reference(0), reports: [nativeReport(0)], continuation: null, attempts: [attempt] });
+  await new Promise(done => setTimeout(done, 0));
+  expect(f.host.textContent).not.toContain(f.reference(0).sourceUrl);
+  expect(f.host.textContent).not.toContain('No reported applications'); expect(f.host.textContent).not.toContain('Reported by you');
+  expect(f.host.textContent).not.toContain(attempt.preview); expect(f.control('Record a prior application')).toBeUndefined();
+  expect(f.offer).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each(['repeated cursor', 'overlapping report', 'unordered page'] as const)(
+  'holds the entire continuation with a %s and lets the applicant reread its original boundary', async reason => {
+  const f = priorHistoryFixture();
+  const first = { posting: f.reference(1), reports: Array.from({ length: 20 }, (_, i) => nativeReport(i)),
+    attempts: [], continuation: reportContinuation };
+  const invalidRows = reason === 'overlapping report' ? [nativeReport(19)] : [nativeReport(22), nativeReport(21)];
+  f.historyPage.mockResolvedValueOnce(first).mockResolvedValueOnce({
+    ...first, reports: reason === 'repeated cursor' ? Array.from({ length: 20 }, (_, i) => nativeReport(i + 20)) : invalidRows,
+    continuation: reason === 'repeated cursor' ? reportContinuation : null, attempts: [attempt],
+  }).mockResolvedValueOnce({ ...first, reports: [nativeReport(20)], continuation: null });
+  const app = await f.mountDefaultTransport();
+  f.historyAction(1).click(); await vi.waitFor(() => expect(f.control('Load more reported applications')).toBeTruthy());
+  const more = f.control('Load more reported applications');
+  more.focus(); more.click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('More reported applications are unavailable.'));
+  expect(f.host.querySelectorAll('.campaign-shortlist dl')).toHaveLength(20);
+  expect(f.host.textContent).not.toContain(attempt.preview); expect(document.activeElement).toBe(more);
+  more.click(); await vi.waitFor(() => expect(f.host.textContent).toContain('All reported applications shown.'));
+  expect(f.host.querySelectorAll('.campaign-shortlist dl')).toHaveLength(21);
+  expect(f.historyPage.mock.calls[2]).toEqual(f.historyPage.mock.calls[1]);
+  expect(f.offer).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it('holds the default History before reading any page when the selected child is refused', async () => {
+  const f = priorHistoryFixture();
+  const invoke = f.call.getMockImplementation()!;
+  f.call.mockImplementation(async (command, args) => {
+    if (command === 'enter_prior_application_history') throw new Error('No current applicant');
+    return invoke(command, args);
+  });
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
+  expect(f.historyPage).not.toHaveBeenCalled(); expect(f.offer).not.toHaveBeenCalled();
+  expect(f.host.textContent).not.toContain('No reported applications');
+  expect(f.control('Record a prior application')).toBeUndefined();
+  app.dispose();
+});
+
+type LocatedSaves = Extract<Awaited<ReturnType<PreviousReportSaves['read']>>, { kind: 'available' }>;
+type LocatedSave = LocatedSaves['originals'][number];
+const firstSave = { requestId: savedId(501), saveNumber: 7, reportedChannel: 'email' as const, applicationDate: '2024-02-29' };
+const pendingSave: LocatedSave = { ...firstSave, state: 'unconfirmed', receipt: null };
+const frozenReport: ApplicantReport = { reportId: savedId(601), origin: 'applicant_reported', reportedChannel: 'email',
+  applicationDate: '2024-02-29', savedAt: '2026-03-02T10:00:00Z', changedAt: '2026-03-02T10:00:00Z', revision: 1, withdrawn: false };
+
+function returningFixture() {
+  const f = priorHistoryFixture();
+  const readScope = f.previous.read;
+  let originals: LocatedSave[] = [pendingSave];
+  let newReport: LocatedSaves['newReport'];
+  const read = vi.fn<PreviousReportSaves['read']>(async child => {
+    const scope = await readScope(child);
+    if (scope.kind !== 'available') return scope;
+    return { kind: 'available', posting: scope.posting, originals, newReport };
+  });
+  const check = vi.fn<NonNullable<PreviousReportSaves['check']>>(async () => ({kind:'unconfirmed'}));
+  const retry = vi.fn<NonNullable<PreviousReportSaves['retry']>>(async () => ({kind:'unconfirmed'}));
+  const source: PreviousReportSaves = { read, check, retry };
+  const receipt = { kind: 'committed_original' as const, requestId: firstSave.requestId, posting: f.reference(0), report: frozenReport };
+  const committed: LocatedSave = { ...firstSave, state: 'committed_original', receipt };
+  const fenced: LocatedSave = { ...firstSave, state: 'proved_absent_fenced', receipt: null, retryOffer: savedId(801) };
+  function locate(rows: LocatedSave[], allowNew?: 'offered') { originals = rows; newReport = allowNew; }
+  async function enter(port: PreviousReportSaves | null = source) {
+    const app = await f.mount(true, port);
+    f.historyAction(0).click();
+    await vi.waitFor(() => expect(f.host.querySelector('[aria-label="Previous report save"]')).toBeTruthy());
+    return app;
+  }
+  return { ...f, source, read, check, retry, receipt, committed, fenced, locate, enter };
+}
+
+it.each(['later same fields', 'empty', 'missing locator'] as const)(
+  'keeps returning History readable and withholds replacement Save when the selected original has %s', async fixture => {
+  const f = returningFixture();
+  if (fixture === 'later same fields') f.stored[0].push({ ...frozenReport, reportId: savedId(602), savedAt: '2026-04-04T10:00:00Z' });
+  const app = await f.enter(fixture === 'missing locator' ? null : f.source);
+  const panel = f.host.querySelector<HTMLElement>('[aria-label="Previous report save"]')!;
+  expect(document.getElementById(panel.getAttribute('aria-describedby')!)?.textContent).toContain(f.reference(0).sourceUrl);
+  await vi.waitFor(() => expect(panel.textContent).toContain(fixture === 'missing locator'
+    ? 'The original report could not be verified.' : 'Couldn’t confirm this save. Check this report.'));
+  expect(f.host.textContent).toContain(f.originalAttempt);
+  expect(f.host.textContent).toContain(fixture === 'later same fields' ? '2026-04-04T10:00:00Z' : 'No reported applications for this posting.');
+  expect(!!f.control('Check this report')).toBe(fixture !== 'missing locator');
+  if (fixture !== 'missing locator') { expect(panel.textContent).toContain('Email'); expect(panel.textContent).toContain('2024-02-29'); }
+  expect(f.control('Record a prior application')).toBeUndefined(); expect(f.host.querySelector('form')).toBeNull();
+  expect(f.host.querySelector('input, select')).toBeNull(); expect(f.control('Retry saving this report')).toBeUndefined();
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled(); expect(f.check).not.toHaveBeenCalled();
+  expect(f.retry).not.toHaveBeenCalled();
+  f.control('Back to Campaign shortlist').click();
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Campaign shortlist'));
+  app.dispose();
+});
+
+it('keeps independently addressable previous saves separate and links the first receipt only to its own History row', async () => {
+  const f = returningFixture();
+  const unknown: LocatedSave = {requestId:savedId(502),saveNumber:8,state:'unconfirmed',receipt:null,reportedChannel:'unknown',applicationDate:null};
+  const missingFields: LocatedSave = {requestId:savedId(503),saveNumber:9,state:'unconfirmed',receipt:null};
+  f.locate([pendingSave,unknown,missingFields], 'offered');
+  f.stored[0].push(frozenReport, { ...frozenReport, reportId: savedId(602), savedAt:'2026-04-04T10:00:00Z' });
+  f.check.mockImplementation(async (_child, requestId) => {
+    expect(requestId).toBe(firstSave.requestId);
+    f.locate([f.committed,unknown,missingFields]);
+    return f.receipt;
+  });
+  const app = await f.enter();
+  const action = f.host.querySelector<HTMLButtonElement>('[aria-label="Check this report · Save 7"]')!;
+  expect(action).toBeTruthy();
+  const groups = f.host.querySelectorAll<HTMLElement>('[aria-label="Previous report save"] > section');
+  expect(groups).toHaveLength(3);
+  expect(groups[1].querySelector('dl')?.textContent).toBe('Original reported channelUnknownOriginal application dateUnknown');
+  expect(groups[2].querySelector('dl')?.textContent).toBe('Original report detailsUnavailable');
+  expect(f.control('Record a prior application')).toBeUndefined();
+  action.focus(); action.click(); action.click();
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Application report saved'));
+  const child = f.read.mock.calls[0][0];
+  expect(f.check.mock.calls).toEqual([[child, firstSave.requestId]]);
+  expect(groups[0].textContent).toContain(frozenReport.savedAt);
+  expect(groups[0].textContent).not.toContain('2026-04-04T10:00:00Z');
+  groups[0].querySelector('a')!.click();
+  expect(document.activeElement?.id).toBe('application-history-report-'+frozenReport.reportId);
+  expect(f.host.querySelector('[aria-label="Check this report · Save 8"]')).toBeTruthy();
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled(); expect(f.retry).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each(['present', 'withdrawn'] as const)(
+  'holds the single original Check while selection spans its notice and rejoins custody on later release when %s', async ownership => {
+  const f = returningFixture();
+  let resolve!: () => void;
+  f.check.mockImplementation(async () => {
+    await new Promise<void>(done => { resolve = done; });
+    f.locate([f.committed]); return f.receipt;
+  });
+  const app = await f.enter();
+  const check = f.control('Check this report'); check.focus();
+  const panel = f.host.querySelector<HTMLElement>('[aria-label="Previous report save"]')!;
+  const selection = document.getSelection()!;
+  function selectAll() {
+    const range = document.createRange(); range.selectNodeContents(f.host);
+    selection.removeAllRanges(); selection.addRange(range);
+    return range;
+  }
+  const release = () => {selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));};
+  const initial = selectAll(), firstWords = selection.toString();
+  check.click(); check.click(); await new Promise(done => setTimeout(done, 0));
+  expect(f.check).not.toHaveBeenCalled(); expect(selection.getRangeAt(0)).toBe(initial); expect(selection.toString()).toBe(firstWords);
+  release(); await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
+  expect(panel.querySelector('[role = status]')?.textContent).toBe('Check requested.');
+  const later = f.control('Settings'); later.focus();
+  const retained = selectAll(), words = selection.toString();
+  resolve(); await new Promise(done => setTimeout(done, 0));
+  expect(selection.getRangeAt(0)).toBe(retained); expect(selection.toString()).toBe(words);
+  expect(panel.textContent).not.toContain('Application report saved');
+  if (ownership === 'withdrawn') f.read.mockResolvedValueOnce({kind:'unavailable'});
+  release();
+  await vi.waitFor(() => expect(panel.textContent).toContain(ownership === 'present' ? 'Application report saved' : 'The original report could not be verified.'));
+  if (ownership === 'withdrawn') {expect(panel.textContent).not.toContain('2024-02-29');expect(f.control('Check this report')).toBeUndefined();}
+  expect(document.activeElement).toBe(later); expect(f.check).toHaveBeenCalledTimes(1);
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled(); expect(f.retry).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each(['current', 'replaced', 'absence only'] as const)('retries only the exact frozen intent and fence on a deliberate activation when %s', async disposition => {
+  const f = returningFixture();
+  f.locate([disposition === 'absence only'?pendingSave:f.fenced]);
+  f.retry.mockImplementation(async () => {f.locate([f.committed]);return f.receipt;});
+  f.check.mockResolvedValue({kind:'proved_absent'});
+  const app = await f.enter();
+  if (disposition === 'absence only') {
+    f.control('Check this report').click();
+    await vi.waitFor(() => expect(f.host.textContent).toContain('Check returned no report. A retry is unavailable.'));
+    expect(f.control('Retry saving this report')).toBeUndefined();
+  } else {
+    const retry = f.control('Retry saving this report');
+    expect(f.host.textContent).toContain('The original report was not saved');
+    if (disposition === 'replaced') f.locate([pendingSave]);
+    retry.focus(); retry.click(); retry.click();
+    await vi.waitFor(() => expect(f.host.textContent).toContain(disposition === 'current' ? 'Application report saved' : 'Retry unavailable.'));
+  }
+  if (disposition === 'current') {
+    expect(f.retry.mock.calls).toEqual([[f.read.mock.calls[0][0],
+      {requestId:firstSave.requestId,reportedChannel:'email',applicationDate:'2024-02-29'},f.fenced.retryOffer]]);
+    expect(document.activeElement?.textContent).toBe('Application report saved');
+  } else expect(f.retry).not.toHaveBeenCalled();
+  expect(f.offer).not.toHaveBeenCalled();
+  expect(f.local.save).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it('requires the current native new-report disposition again before showing an editable form', async () => {
+  const f = returningFixture();
+  f.locate([], 'offered');
+  const app = await f.enter();
+  const record = f.control('Record a prior application');
+  f.locate([pendingSave]);
+  record.focus();
+  record.click();
+  await vi.waitFor(() => expect(f.control('Check this report')).toBeTruthy());
+  expect(f.host.querySelector('form')).toBeNull();
+  expect(f.control('Record a prior application')).toBeUndefined();
+  expect(f.control('Save application report')).toBeUndefined();
+  expect(f.offer).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it('ignores a departed original Check after visiting the namesake and returning to a fresh child', async () => {
+  const f = returningFixture();
+  let resolve!: () => void;
+  f.check.mockImplementation(async () => {
+    await new Promise<void>(done => { resolve = done; });
+    return f.receipt;
+  });
+  const app = await f.enter();
+  f.control('Check this report').click();
+  await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
+  f.locate([]);
+  for (const index of [1, 0]) {
+    f.control('Back to Campaign shortlist').click();
+    await vi.waitFor(() => expect(f.historyAction(index)).toBeTruthy());
+    f.historyAction(index).click();
+    await vi.waitFor(() => expect(f.host.textContent).toContain('The original report could not be verified.'));
+  }
+  resolve();
+  await new Promise(done => setTimeout(done, 0));
+  expect(f.host.textContent).not.toContain('Application report saved');
+  expect(f.host.textContent).not.toContain('2024-02-29');
+  expect(f.control('Check this report')).toBeUndefined();
+  expect(f.offer).not.toHaveBeenCalled();
+  expect(f.check).toHaveBeenCalledTimes(1);
+  app.dispose();
+});
+
+it.each(['committed', 'changed cue', 'changed intent', 'withdrawn', 'duplicate', 'receipt mismatch'] as const)(
+  'checks the exact earlier Save through one fresh registered read when the original is %s', async outcome => {
+  const f = returningFixture();
+  const later = { ...frozenReport, reportId: savedId(602), savedAt: '2026-04-04T10:00:00Z', changedAt: '2026-04-04T10:00:00Z' };
+  const page = { posting: f.reference(0), reports: [later], attempts: [attempt], continuation: null };
+  f.historyPage.mockResolvedValue(page);
+  const oldInvoke = f.call.getMockImplementation()!;
+  const locator = vi.fn(async (_child: string): Promise<unknown> => [pendingSave]);
+  f.call.mockImplementation(async (command, args) => {
+    if (command === 'read_previous_application_report_saves') return locator((args?.input as {entry:string}).entry);
+    return oldInvoke(command, args);
+  });
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.control('Check this report')).toBeTruthy());
+  expect(locator).toHaveBeenCalledTimes(1);
+  expect(f.host.textContent).toContain(later.savedAt);
+  expect(f.control('Record a prior application')).toBeUndefined();
+  if (outcome === 'withdrawn') locator.mockRejectedValueOnce(new Error('Registered report source unavailable'));
+  else if (outcome === 'duplicate') locator.mockResolvedValueOnce([f.committed, f.committed]);
+  else if (outcome === 'changed cue') locator.mockResolvedValueOnce([{...f.committed, saveNumber:12}]);
+  else if (outcome === 'changed intent') locator.mockResolvedValueOnce([{...pendingSave, reportedChannel:'other'}]);
+  else if (outcome === 'receipt mismatch') locator.mockResolvedValueOnce([{...f.committed, receipt:{...f.receipt,requestId:savedId(599)}}]);
+  else locator.mockResolvedValueOnce([f.committed]);
+  const check = f.control('Check this report');
+  check.focus(); check.click(); check.click();
+  const expected = outcome === 'committed' ? 'Application report saved' : 'The original report could not be verified.';
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe(expected));
+  const panel = f.host.querySelector<HTMLElement>('[aria-label="Previous report save"]')!;
+  expect(panel.textContent?.includes(frozenReport.savedAt)).toBe(outcome === 'committed');
+  expect(panel.textContent).not.toContain(later.savedAt);
+  expect(panel.querySelector('a')).toBeNull();
+  expect(f.host.textContent).toContain(later.savedAt);
+  expect(f.host.textContent).toContain(attempt.preview);
+  expect(locator).toHaveBeenCalledTimes(2);
+  expect(locator.mock.calls[0]).toEqual(locator.mock.calls[1]);
+  expect(f.call.mock.calls.filter(([name]) => name === 'read_previous_application_report_saves')).toEqual(
+    [0,1].map(() => ['read_previous_application_report_saves',{input:{entry:locator.mock.calls[0][0]}}]));
+  expect(f.historyPage).toHaveBeenCalledTimes(1);
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled(); expect(f.retry).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each(['committed', 'proved absent'] as const)('re-reads the exact registered original at selection release before disclosing a delayed %s result', async provisional => {
+  const f = returningFixture();
+  f.historyPage.mockResolvedValue({ posting: f.reference(0), reports: [], attempts: [], continuation: null });
+  const oldInvoke = f.call.getMockImplementation()!;
+  const locator = vi.fn<() => Promise<unknown>>(async () => [pendingSave]);
+  f.call.mockImplementation(async (command, args) => command === 'read_previous_application_report_saves'
+    ? locator() : oldInvoke(command, args));
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.control('Check this report')).toBeTruthy());
+  let giveReply!: () => void;
+  locator.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { giveReply = resolve; });
+    return [provisional === 'committed' ? f.committed : { ...firstSave, state: 'proved_absent', receipt: null }];
+  }).mockRejectedValueOnce(new Error('Current report pair withdrawn'));
+  const check = f.control('Check this report');
+  check.focus(); check.click();
+  await vi.waitFor(() => expect(giveReply).toBeTypeOf('function'));
+  const later = f.control('Settings');
+  later.focus();
+  const panel = f.host.querySelector<HTMLElement>('[aria-label="Previous report save"]')!;
+  const range = document.createRange();
+  range.selectNodeContents(panel);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges(); selection.addRange(range);
+  const words = selection.toString();
+  giveReply(); await new Promise(resolve => setTimeout(resolve, 0));
+  expect(locator).toHaveBeenCalledTimes(2);
+  expect(selection.getRangeAt(0)).toBe(range);
+  expect(selection.toString()).toBe(words);
+  expect(panel.textContent).not.toContain('Application report saved');
+  expect(panel.textContent).not.toContain('The original report was not saved');
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(panel.textContent).toContain('The original report could not be verified.'));
+  expect(locator).toHaveBeenCalledTimes(3);
+  const requests = f.call.mock.calls.filter(([name]) => name === 'read_previous_application_report_saves');
+  expect(requests[1]).toEqual(requests[0]);
+  expect(requests[2]).toEqual(requests[0]);
+  expect(document.activeElement).toBe(later);
+  expect(panel.textContent).not.toContain(frozenReport.savedAt);
+  expect(f.host.textContent).toContain('No reported applications for this posting.');
+  expect(f.offer).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it('names each committed History link with its native save number and focuses its own report', async () => {
+  const f = returningFixture();
+  const otherReport = { ...frozenReport, reportId: savedId(602) };
+  const laterSave = { ...firstSave, requestId: savedId(502), saveNumber: 8, state: 'committed_original' as const,
+    receipt: { ...f.receipt, requestId: savedId(502), report: otherReport } };
+  f.stored[0].push(frozenReport, otherReport);
+  f.locate([f.committed, laterSave]);
+  const app = await f.enter();
+  const links = [...f.host.querySelectorAll<HTMLAnchorElement>('[aria-label="Previous report save"] a')];
+  expect(links.map(link => link.textContent)).toEqual(['View report from Save 7 in History', 'View report from Save 8 in History']);
+  for (const [index, report] of [frozenReport, otherReport].entries()) {
+    const link = links[index];
+    expect(link.getAttribute('aria-label')).toBeNull();
+    expect(link.getAttribute('aria-labelledby')).toBeNull();
+    expect(link.hash).toBe('#application-history-report-' + report.reportId);
+    link.focus(); link.click();
+    expect(document.activeElement).toBe(document.getElementById(link.hash.slice(1)));
+  }
+  expect(f.read).toHaveBeenCalledTimes(1);
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each(['Record', 'History link', 'Settings and selected receipt'] as const)(
+  'announces a withdrawn new report action while preserving %s focus or its owned heading', async focusChoice => {
+    const f = returningFixture();
+    f.stored[0].push(frozenReport);
+    f.locate([f.committed], 'offered');
+    const app = await f.enter();
+    const record = f.control('Record a prior application');
+    const link = f.host.querySelector<HTMLAnchorElement>('[aria-label="Previous report save"] a')!;
+    const settings = f.control('Settings');
+    const title = f.host.querySelector('.campaign-shortlist h1');
+    const read = f.read.getMockImplementation()!;
+    let settle!: () => void;
+    f.read.mockImplementationOnce(async child => {
+      await new Promise<void>(resolve => { settle = resolve; });
+      return read(child);
+    });
+    record.focus(); record.click(); record.click();
+    await vi.waitFor(() => expect(settle).toBeTypeOf('function'));
+    const selection = document.getSelection()!;
+    const text = link.firstChild!;
+    if (focusChoice === 'History link') link.focus();
+    if (focusChoice === 'Settings and selected receipt') {
+      settings.focus();
+      selection.setBaseAndExtent(text, text.textContent!.length, text, 0);
+    }
+    const selected = selection.rangeCount ? selection.getRangeAt(0) : null;
+    f.locate([f.committed]);
+    settle();
+    if (focusChoice === 'Settings and selected receipt') {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(selection.getRangeAt(0)).toBe(selected);
+      expect(selection.toString()).toBe(link.textContent);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset])
+        .toEqual([text, text.textContent!.length, text, 0]);
+      expect(document.activeElement).toBe(settings);
+      expect(record.isConnected).toBe(true);
+      expect(f.read).toHaveBeenCalledTimes(2);
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    }
+    await vi.waitFor(() => expect(record.isConnected).toBe(false));
+    const holds = [...f.host.querySelectorAll('[role="status"]')].filter(node =>
+      node.textContent === 'Recording a prior application is unavailable.');
+    expect(holds).toHaveLength(1);
+    expect(document.activeElement).toBe(focusChoice === 'Record' ? title : focusChoice === 'History link' ? link : settings);
+    expect(link.isConnected).toBe(true);
+    expect(f.host.querySelector('form')).toBeNull();
+    record.click();
+    expect(f.read.mock.calls).toEqual(Array.from({ length: focusChoice === 'Settings and selected receipt' ? 3 : 2 },
+      () => [f.read.mock.calls[0][0]]));
+    expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled();
+    expect(f.check).not.toHaveBeenCalled(); expect(f.retry).not.toHaveBeenCalled();
+    app.dispose();
+  });
+
+it.each([
+  ['proved absent', { state: 'proved_absent', receipt: null }],
+  ['unknown disposition', { state: 'unrecognized', receipt: null }],
+  ['missing frozen fields', { state: 'proved_absent', receipt: null, reportedChannel: undefined }],
+  ['contradictory receipt', { state: 'proved_absent', receipt: {} }],
+  ['unsupplied retry permission', { state: 'proved_absent', receipt: null, retryOffer: savedId(811) }],
+] as const)('reads returning History with a later equal-valued receipt when the original has %s', async (disposition, observation) => {
+  const f = returningFixture();
+  const laterReport = { ...frozenReport, reportId: savedId(602) };
+  const later = { ...firstSave, requestId: savedId(502), saveNumber: 8, state: 'committed_original',
+    receipt: { ...f.receipt, requestId: savedId(502), report: laterReport } };
+  const page = { posting: f.reference(0), reports: [laterReport], attempts: [attempt], continuation: null };
+  f.historyPage.mockResolvedValue(page);
+  const oldInvoke = f.call.getMockImplementation()!;
+  const locator = vi.fn(async (_child: string) => [{ ...firstSave, ...observation }, later]);
+  f.call.mockImplementation(async (command, args) => command === 'read_previous_application_report_saves'
+    ? locator((args?.input as { entry: string }).entry) : oldInvoke(command, args));
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  const absent = disposition === 'proved absent';
+  const expected = absent ? 'The original report was not saved' : 'The original report could not be verified.';
+  await vi.waitFor(() => expect(f.host.textContent).toContain(expected));
+  const panel = f.host.querySelector<HTMLElement>('[aria-label="Previous report save"]')!;
+  expect(document.activeElement?.textContent).toBe('Application history');
+  expect(locator).toHaveBeenCalledTimes(1);
+  const groups = panel.querySelectorAll(':scope > section');
+  expect(groups).toHaveLength(absent ? 2 : 0);
+  if (absent) {
+    expect(groups[0].querySelector('h3')?.textContent).toBe('Save 7');
+    expect(groups[0].querySelector('dl')?.textContent).toBe('Original reported channelEmailOriginal application date2024-02-29');
+    expect(groups[0].querySelector('a')).toBeNull();
+    expect(groups[0].querySelector('[role="status"]')?.textContent).toBe('A retry is unavailable.');
+    const check = groups[0].querySelector('button')!;
+    expect(check.getAttribute('aria-label')).toBe('Check this report · Save 7');
+    check.focus(); check.click(); check.click();
+    await vi.waitFor(() => expect(document.activeElement).toBe(groups[0].querySelector('h4')));
+    expect(document.activeElement?.textContent).toBe(expected);
+    expect(locator.mock.calls).toEqual([[locator.mock.calls[0][0]], [locator.mock.calls[0][0]]]);
+    const link = groups[1].querySelector('a')!;
+    expect(link.textContent).toBe('View report from Save 8 in History');
+    link.focus(); link.click();
+    expect(document.activeElement?.id).toBe('application-history-report-' + laterReport.reportId);
+  }
+  expect(f.host.querySelector('#application-history-report-' + laterReport.reportId)).toBeTruthy();
+  expect(f.host.textContent).toContain(attempt.preview);
+  expect(f.control('Record a prior application')).toBeUndefined();
+  expect(f.control('Save application report')).toBeUndefined();
+  expect(f.control('Retry saving this report')).toBeUndefined();
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled(); expect(f.retry).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each([
+  ['missing locator', 'first receipt'], ['missing locator', 'Settings'], ['missing locator', 'selected receipt'],
+  ['only later receipt', 'first receipt'], ['only later receipt', 'later receipt'], ['reordered receipts', 'later receipt'],
+] as const)('keeps focus attributable when Record is withdrawn with %s and focus on %s', async (refresh, focusChoice) => {
+  const f = returningFixture();
+  const laterReport = { ...frozenReport, reportId: savedId(602) };
+  const later = { ...firstSave, requestId: savedId(502), saveNumber: 8, state: 'committed_original' as const,
+    receipt: { ...f.receipt, requestId: savedId(502), report: laterReport } };
+  f.stored[0].push(frozenReport, laterReport);
+  f.locate([f.committed, later], 'offered');
+  const app = await f.enter();
+  const record = f.control('Record a prior application'), settings = f.control('Settings');
+  const panel = f.host.querySelector<HTMLElement>('[aria-label="Previous report save"]')!;
+  const [first, second] = panel.querySelectorAll<HTMLAnchorElement>('a');
+  const heading = f.host.querySelector('.campaign-shortlist h1');
+  let settle!: () => void;
+  const read = f.read.getMockImplementation()!;
+  f.read.mockImplementationOnce(async child => {
+    await new Promise<void>(resolve => { settle = resolve; });
+    return refresh === 'missing locator' ? { kind: 'unavailable' } : read(child);
+  });
+  record.focus(); record.click();
+  await vi.waitFor(() => expect(settle).toBeTypeOf('function'));
+  const laterFocus = focusChoice === 'Settings' ? settings : focusChoice === 'later receipt' ? second : first;
+  laterFocus.focus();
+  const selection = document.getSelection()!;
+  const receiptText = first.firstChild!;
+  if (focusChoice === 'selected receipt') selection.setBaseAndExtent(receiptText, first.textContent!.length, receiptText, 0);
+  const range = selection.rangeCount ? selection.getRangeAt(0) : null;
+  if (refresh === 'missing locator') f.read.mockResolvedValue({ kind: 'unavailable' });
+  else f.locate(refresh === 'only later receipt' ? [later] : [later, f.committed]);
+  settle();
+  if (focusChoice === 'selected receipt') {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(first);
+    expect(selection.getRangeAt(0)).toBe(range);
+    expect(selection.toString()).toBe(first.textContent);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset])
+      .toEqual([receiptText, first.textContent!.length, receiptText, 0]);
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  }
+  await vi.waitFor(() => expect(record.isConnected).toBe(false));
+  expect(document.activeElement).toBe(laterFocus.isConnected ? laterFocus : heading);
+  expect([...f.host.querySelectorAll('[role="status"]')].map(node => node.textContent)).toContain('Recording a prior application is unavailable.');
+  if (refresh === 'missing locator') {
+    expect(panel.textContent).toContain('The original report could not be verified.');
+    expect(panel.querySelector('a')).toBeNull();
+  } else {
+    expect(second.isConnected).toBe(true);
+    second.click();
+    expect(document.activeElement?.id).toBe('application-history-report-' + laterReport.reportId);
+  }
+  expect(f.host.querySelectorAll('[id^="application-history-report-"]')).toHaveLength(2);
+  expect(f.read).toHaveBeenCalledTimes(focusChoice === 'selected receipt' ? 3 : 2);
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.local.save).not.toHaveBeenCalled();
+  expect(f.retry).not.toHaveBeenCalled(); expect(f.check).not.toHaveBeenCalled();
+  app.dispose();
 });

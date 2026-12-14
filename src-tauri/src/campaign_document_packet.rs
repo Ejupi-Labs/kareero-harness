@@ -27,6 +27,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod original_history;
+
 const FILE: &str = "campaign-document-packets.sqlite3";
 const APP: i64 = 0x4b434450;
 const SCHEMA: &str = "CREATE TABLE packet_selections(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,review_digest TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('reviewed','saved')),record TEXT NOT NULL) STRICT";
@@ -323,6 +326,64 @@ pub(crate) fn with_verified_draft_source<T>(
     publication: Option<&ObservationVersion>,
     action: impl FnOnce(&Eligibility, EvidenceSource, &[ProfileFact], i64) -> Result<T, Error>,
 ) -> Result<T, Error> {
+    with_guarded_source(
+        root,
+        scope,
+        assessment_id,
+        selection,
+        publication,
+        false,
+        |snapshot| {
+            action(
+                snapshot.eligibility,
+                snapshot.source,
+                snapshot.facts,
+                snapshot.expires_at,
+            )
+        },
+    )
+}
+
+pub(crate) struct DraftSourceSnapshot<'a> {
+    pub eligibility: &'a Eligibility,
+    pub observation: &'a OfficialObservation,
+    pub source: EvidenceSource,
+    pub facts: &'a [ProfileFact],
+    pub expires_at: i64,
+}
+
+/// Disclose only from the same held observation that establishes typed
+/// eligibility. A missing facts store is eligible only for a zero-fact request
+/// and still passes the underlying assessment's certification with that slice.
+pub(crate) fn with_disclosure_source<T>(
+    root: &Path,
+    scope: Scope,
+    assessment_id: Uuid,
+    selection: &Selection,
+    publication: &ObservationVersion,
+    allow_absent_facts: bool,
+    action: impl FnOnce(DraftSourceSnapshot<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    with_guarded_source(
+        root,
+        scope,
+        assessment_id,
+        selection,
+        Some(publication),
+        allow_absent_facts,
+        action,
+    )
+}
+
+fn with_guarded_source<T>(
+    root: &Path,
+    scope: Scope,
+    assessment_id: Uuid,
+    selection: &Selection,
+    publication: Option<&ObservationVersion>,
+    allow_absent_facts: bool,
+    action: impl FnOnce(DraftSourceSnapshot<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
     campaign::with_draft_evidence(root, scope, assessment_id, |evidence| {
         GoalStore::new(root).with_draft_goal(
             &selection.goal_id,
@@ -400,10 +461,18 @@ pub(crate) fn with_verified_draft_source<T>(
                                 root,
                                 "held-adopted-read",
                             );
-                            action(&eligibility, choice.source, facts, evidence.expires_at)
+                            action(DraftSourceSnapshot {
+                                eligibility: &eligibility,
+                                observation: &evidence.observation,
+                                source: choice.source,
+                                facts,
+                                expires_at: evidence.expires_at,
+                            })
                         };
                         let store = ProfileFactStore::new(root);
-                        if publication.is_some() {
+                        if allow_absent_facts {
+                            store.with_disclosure_facts(use_facts, |_| Error::StoreUnavailable)
+                        } else if publication.is_some() {
                             store.with_existing_facts(use_facts, |_| Error::StoreUnavailable)
                         } else {
                             store.with_stable_facts(use_facts, |_| Error::StoreUnavailable)
@@ -535,13 +604,23 @@ fn lookup(db: &rusqlite::Connection, operation: &Operation) -> Result<Option<Rec
     let Some((goal, saved_digest, state, record)) = row else {
         return Ok(None);
     };
+    decode_packet(operation, &goal, &saved_digest, &state, record.as_deref()).map(Some)
+}
+
+fn decode_packet(
+    operation: &Operation,
+    goal: &str,
+    saved_digest: &str,
+    state: &str,
+    record: Option<&str>,
+) -> Result<Receipt, Error> {
     if saved_digest != operation.review_digest {
         return Err(Error::RequestConflict);
     }
-    let binding: Binding = serde_json::from_str(&record.ok_or(Error::StoreUnavailable)?)
+    let binding: Binding = serde_json::from_str(record.ok_or(Error::StoreUnavailable)?)
         .map_err(|_| Error::StoreUnavailable)?;
     let _ = binding.scope()?;
-    let state = match state.as_str() {
+    let state = match state {
         "reviewed" => State::Reviewed,
         "saved" => State::Saved,
         _ => return Err(Error::StoreUnavailable),
@@ -549,11 +628,11 @@ fn lookup(db: &rusqlite::Connection, operation: &Operation) -> Result<Option<Rec
     if binding.selection.goal_id != goal || digest(&binding)? != operation.review_digest {
         return Err(Error::StoreUnavailable);
     }
-    Ok(Some(Receipt {
+    Ok(Receipt {
         operation: operation.clone(),
         state,
         binding,
-    }))
+    })
 }
 
 pub(crate) fn check(root: &Path, operation: &Operation) -> Result<Option<Receipt>, Error> {
@@ -952,6 +1031,40 @@ fn verified_claim(
 }
 
 #[cfg(test)]
+pub(crate) fn retain_equal_byte_member_for_approval_fixture(
+    root: &Path,
+    original: &Receipt,
+    replacement: Member,
+) -> Receipt {
+    let mut binding = original.binding.clone();
+    let member = binding
+        .members
+        .iter_mut()
+        .find(|member| member.role == replacement.role)
+        .unwrap();
+    assert_eq!(member.filename, replacement.filename);
+    assert_eq!(member.content_digest, replacement.content_digest);
+    assert_ne!(member.file_version_id, replacement.file_version_id);
+    *member = replacement;
+    let operation = Operation {
+        packet_version_id: Uuid::new_v4(),
+        review_digest: digest(&binding).unwrap(),
+    };
+    let database = store(root, true).unwrap().unwrap();
+    database.db.execute(
+        "INSERT INTO packet_selections(operation,goal,review_digest,state,record) VALUES(?,?,?,'saved',?)",
+        params![operation.packet_version_id.to_string(), binding.selection.goal_id,
+            operation.review_digest, serde_json::to_string(&binding).unwrap()],
+    ).unwrap();
+    database.recheck().unwrap();
+    Receipt {
+        operation,
+        state: State::Saved,
+        binding,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1020,3 +1133,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "campaign_document_packet/original_history/tests.rs"]
+mod original_history_tests;

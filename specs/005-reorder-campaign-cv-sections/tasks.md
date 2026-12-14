@@ -34,6 +34,7 @@ All implementation and candidate-verification tasks are pending. Paths are relat
 ## Phase 6 — Candidate verification and review
 
 - [ ] T013 Run the focused and applicable workspace checks and the installed scenarios in `specs/005-reorder-campaign-cv-sections/quickstart.md`. Record exact source, tree, installed package, platform and evidence. Obtain the required independent candidate reviews, including Product Design's installed keyboard verdict and Architecture's compatibility and recovery verdict. [SC-001–SC-004]
+- [ ] T013a Run [the shared key tests](../revise-sourced-cv-paragraph/quickstart.md#hold-and-release-enter) on an order-only draft as well as an authored draft. Verify an eligible immediate predecessor, explicit Confirm, identical request recovery, stale-parent readback and separate file Save. Preserve the exact pending or terminal outcome. [FR-002–FR-005]
 
 ## Dependencies & Execution Order
 

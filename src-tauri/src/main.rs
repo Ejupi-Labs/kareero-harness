@@ -49,6 +49,10 @@ fn ensure_webkit_sandbox() {
 
 #[cfg(not(test))]
 fn main() {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = kareero_lib::mail_calibration::run_if_requested() {
+        std::process::exit(i32::from(code));
+    }
     #[cfg(windows)]
     {
         let mut arguments = std::env::args_os().skip(1);
@@ -69,7 +73,34 @@ fn main() {
         }
     }
     #[cfg(target_os = "linux")]
-    ensure_webkit_sandbox();
+    {
+        if let Some(code) = kareero_lib::linux_package_diagnostic(
+            std::env::args_os().skip(1),
+            Some(kareero_lib::local_letter_counter_link_available),
+        ) {
+            std::process::exit(i32::from(code));
+        }
+        let mut arguments = std::env::args_os().skip(1);
+        if arguments
+            .next()
+            .is_some_and(|argument| argument == "--check-local-letter-counter")
+        {
+            if arguments.next().is_some() {
+                std::process::exit(2);
+            }
+            println!(
+                "{}",
+                if kareero_lib::local_letter_counter_link_available() {
+                    "linked"
+                } else {
+                    "unavailable"
+                }
+            );
+            return;
+        }
+        ensure_webkit_sandbox();
+        kareero_lib::mail_request_observer::start();
+    }
     kareero_lib::run();
 }
 

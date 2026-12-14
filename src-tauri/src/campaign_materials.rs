@@ -20,7 +20,21 @@ use std::{
 };
 use uuid::Uuid;
 
+mod catalogue;
+pub(crate) use catalogue::CataloguePage;
+mod cv_wording;
 pub(crate) mod draft_order;
+pub(crate) mod historical_inspection;
+pub(crate) mod letter_draft;
+// The dedicated Cover letter entry will expose this after native verification.
+#[allow(dead_code)]
+pub(crate) mod local_letter_disclosure;
+#[cfg(test)]
+mod plain_cv_comparison_tests;
+mod storage_schema;
+// The standalone letter entry will expose this after the scoped lookup is verified.
+#[allow(dead_code)]
+pub(crate) mod standalone_letter;
 
 const FILE: &str = "campaign-reviewed-materials.sqlite3";
 const APP: i64 = 0x4b434d54;
@@ -30,6 +44,13 @@ const DOCX_LIMIT: usize = 512 * 1024;
 
 fn valid_id(id: Uuid) -> bool {
     id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
+}
+
+// A versioned extension is optional on earlier records. A present field must decode.
+fn present_field<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 fn required_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
@@ -120,6 +141,18 @@ pub(crate) struct Draft {
     pub source: crate::vacancy_assessment::EvidenceSource,
     pub facts: Vec<ProfileFact>,
     pub paragraphs: Vec<DraftParagraph>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "cv_wording::decode_authored"
+    )]
+    authored_wording: Option<cv_wording::AuthoredWording>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_field"
+    )]
+    section_membership: Option<draft_order::section_membership::SectionMembership>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -137,6 +170,8 @@ pub(crate) struct Review {
     pub content_digest: String,
     pub state: State,
     pub document: Option<StoredDocument>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_file_custody: Option<standalone_letter::LetterFileCustody>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -145,12 +180,14 @@ pub(crate) enum State {
     Reviewed,
     SavePending,
     Saved,
+    FileUnavailable,
+    FileUnconfirmed,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ReviewPage {
-    pub reviews: Vec<Review>,
+pub(crate) struct ReviewPage<T = Review> {
+    pub reviews: Vec<T>,
     pub next_before: Option<Uuid>,
 }
 
@@ -233,6 +270,7 @@ pub(crate) fn narrative_page(
 
 #[derive(Default)]
 pub(crate) struct Reviews {
+    pub(crate) letter_files: letter_draft::file::presentation::Presentations,
     presented: Mutex<VecDeque<(PathBuf, Operation)>>,
     draft_presented: Mutex<VecDeque<(PathBuf, draft_order::ExportInput)>>,
 }
@@ -323,10 +361,6 @@ fn materialize_from_source(
     }
     let mut seen = HashSet::new();
     let mut facts = Vec::new();
-    let mut paragraphs = vec![DraftParagraph {
-        text: source.listing_title.clone(),
-        provenance: Provenance::Opportunity,
-    }];
     if let Some(narrative) = &request.narrative {
         if !text(&narrative.excerpt, 2400) {
             return Err(Error::ReviewUnavailable);
@@ -344,19 +378,6 @@ fn materialize_from_source(
         if !normalized.contains(&narrative.excerpt) {
             return Err(changed);
         }
-        for line in narrative
-            .excerpt
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-        {
-            paragraphs.push(DraftParagraph {
-                text: line.to_owned(),
-                provenance: Provenance::Narrative {
-                    file_version_id: narrative.file_version_id.clone(),
-                    content_digest: narrative.content_digest.clone(),
-                },
-            });
-        }
     }
     for choice in &request.facts {
         if !seen.insert(&choice.id) || !text(&choice.wording, 2000) {
@@ -370,31 +391,74 @@ fn materialize_from_source(
         if choice.wording != fact.contribution {
             return Err(changed);
         }
-        for line in choice
-            .wording
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-        {
-            paragraphs.push(DraftParagraph {
-                text: line.to_owned(),
-                provenance: Provenance::Fact {
-                    id: fact.id.clone(),
-                    revision: fact.revision.clone(),
-                },
-            });
-        }
         facts.push(fact);
     }
-    if paragraphs.len() > 64 {
-        return Err(Error::ReviewUnavailable);
-    }
+    let paragraphs = deterministic_paragraphs(request, &source, &facts)?;
     Ok(Draft {
         request: request.clone(),
         eligibility: serde_json::to_value(eligibility).map_err(|_| Error::StoreUnavailable)?,
         source,
         facts,
         paragraphs,
+        authored_wording: None,
+        section_membership: None,
     })
+}
+
+fn emitted_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|line| !line.trim().is_empty())
+}
+
+fn deterministic_paragraphs(
+    request: &Request,
+    source: &crate::vacancy_assessment::EvidenceSource,
+    facts: &[ProfileFact],
+) -> Result<Vec<DraftParagraph>, Error> {
+    if !text(&source.listing_title, 2000) || request.facts.len() != facts.len() {
+        return Err(Error::ReviewUnavailable);
+    }
+    let mut paragraphs = vec![DraftParagraph {
+        text: source.listing_title.clone(),
+        provenance: Provenance::Opportunity,
+    }];
+    if let Some(narrative) = &request.narrative {
+        if !text(&narrative.excerpt, 2400) {
+            return Err(Error::ReviewUnavailable);
+        }
+        let provenance = Provenance::Narrative {
+            file_version_id: narrative.file_version_id.clone(),
+            content_digest: narrative.content_digest.clone(),
+        };
+        paragraphs.extend(
+            emitted_lines(&narrative.excerpt).map(|line| DraftParagraph {
+                text: line.to_owned(),
+                provenance: provenance.clone(),
+            }),
+        );
+    }
+    for (choice, fact) in request.facts.iter().zip(facts) {
+        if choice.id != fact.id
+            || choice.revision != fact.revision
+            || choice.wording != fact.contribution
+            || !text(&choice.wording, 2000)
+        {
+            return Err(Error::ReviewUnavailable);
+        }
+        let provenance = Provenance::Fact {
+            id: fact.id.clone(),
+            revision: fact.revision.clone(),
+        };
+        paragraphs.extend(
+            emitted_lines(&fact.contribution).map(|line| DraftParagraph {
+                text: line.to_owned(),
+                provenance: provenance.clone(),
+            }),
+        );
+    }
+    if paragraphs.len() > 64 {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(paragraphs)
 }
 
 fn with_fresh_material<T>(
@@ -473,6 +537,14 @@ fn guard_material_commit(
     Ok(())
 }
 
+fn stored_review_record(draft: &Draft) -> Result<String, Error> {
+    let record = serde_json::to_string(draft).map_err(|_| Error::StoreUnavailable)?;
+    if record.len() > RECORD_LIMIT {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(record)
+}
+
 fn docx(draft: &Draft) -> Result<Vec<u8>, Error> {
     let paragraphs: Vec<_> = draft
         .paragraphs
@@ -515,8 +587,8 @@ fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
             .map_err(|_| Error::StoreUnavailable)?;
         tx.pragma_update(None, "user_version", 1)
             .map_err(|_| Error::StoreUnavailable)?;
-    } else if app != APP || !draft_order::matches_schema(&tx, version, count)? {
-        return Err(Error::StoreUnavailable);
+    } else {
+        storage_schema::recognize_with_header(&tx, (app, version, count))?;
     }
     career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
         .map_err(|_| Error::StoreUnavailable)?;
@@ -534,6 +606,7 @@ fn schema_version(db: &rusqlite::Connection) -> Result<(i64, i64, i64), Error> {
     .map_err(|_| Error::StoreUnavailable)
 }
 
+#[derive(Eq, PartialEq)]
 struct Stored {
     draft: Draft,
     token: String,
@@ -547,6 +620,11 @@ fn saved_document(
     operation: &Operation,
     stored: &Stored,
 ) -> Result<Option<StoredDocument>, Error> {
+    if (stored.draft.authored_wording.is_some() || stored.draft.section_membership.is_some())
+        && !stored.save_attempted
+    {
+        return Ok(None);
+    }
     let document = DocumentStore::new(root)
         .check_import(
             &operation.operation_id.to_string(),
@@ -610,6 +688,8 @@ pub(crate) fn verify_for_packet(
         ) | (Kind::Cv, crate::campaign_document_packet::Role::Cv)
     );
     if !role_matches
+        || stored.draft.authored_wording.is_some()
+        || stored.draft.section_membership.is_some()
         || request.scope()? != scope
         || request.assessment_id != eligibility.assessment_id
         || request.selection != *selection
@@ -639,6 +719,7 @@ fn review_state(operation: Operation, stored: Stored, document: Option<StoredDoc
             State::Reviewed
         },
         document,
+        letter_file_custody: None,
     }
 }
 
@@ -660,10 +741,15 @@ fn history_view(root: &Path, operation: Operation, stored: Stored) -> Review {
 
 fn lookup(root: &Path, operation: &Operation) -> Result<Option<Stored>, Error> {
     validate_operation(operation)?;
-    let Some(bound) = store(root, false)? else {
+    let Some(mut bound) = store(root, false)? else {
         return Ok(None);
     };
-    let result = lookup_in(&bound.db, operation)?;
+    let tx = bound
+        .db
+        .transaction()
+        .map_err(|_| Error::StoreUnavailable)?;
+    let result = lookup_in(&tx, operation)?;
+    tx.commit().map_err(|_| Error::StoreUnavailable)?;
     bound.recheck().map_err(|_| Error::StoreUnavailable)?;
     Ok(result)
 }
@@ -682,9 +768,38 @@ fn validate_operation(operation: &Operation) -> Result<(), Error> {
 }
 
 fn lookup_in(db: &rusqlite::Connection, operation: &Operation) -> Result<Option<Stored>, Error> {
+    let Some(stored) = lookup_review_row(db, operation)? else {
+        return Ok(None);
+    };
+    if let Some(membership) = &stored.draft.section_membership {
+        membership.verify(db, operation, &stored)?;
+    } else {
+        verify_ordinary(db, operation, &stored)?;
+    }
+    Ok(Some(stored))
+}
+
+fn verify_ordinary(
+    db: &rusqlite::Connection,
+    operation: &Operation,
+    stored: &Stored,
+) -> Result<(), Error> {
+    if let Some(wording) = &stored.draft.authored_wording {
+        draft_order::verify_authored_material(db, operation, stored, wording)
+    } else {
+        draft_order::check_unauthored_material(db, operation)
+    }
+}
+
+fn lookup_review_row(
+    db: &rusqlite::Connection,
+    operation: &Operation,
+) -> Result<Option<Stored>, Error> {
     validate_operation(operation)?;
-    let row: Option<(String,String,String,Vec<u8>,String,i64)> = db.query_row("SELECT goal,token,record,docx,content_digest,save_attempted FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(goal AS BLOB))=36 AND length(CAST(token AS BLOB))=36 AND length(CAST(content_digest AS BLOB))=64 AND length(CAST(draft_digest AS BLOB))=64 AND length(CAST(record AS BLOB))<=? AND length(docx)<=?", params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32,DOCX_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_| Error::StoreUnavailable)?;
-    let Some((goal, token, record, bytes, expected_digest, save_attempted)) = row else {
+    type MaterialRow = (String, String, String, Vec<u8>, String, i64, String);
+    let row: Option<MaterialRow> = db.query_row("SELECT goal,token,record,docx,content_digest,save_attempted,draft_digest FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(goal AS BLOB))=36 AND length(CAST(token AS BLOB))=36 AND length(CAST(content_digest AS BLOB))=64 AND length(CAST(draft_digest AS BLOB))=64 AND length(CAST(record AS BLOB))<=? AND length(docx)<=?", params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32,DOCX_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_| Error::StoreUnavailable)?;
+    let Some((goal, token, record, bytes, expected_digest, save_attempted, draft_digest)) = row
+    else {
         return Ok(None);
     };
     let draft: Draft = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
@@ -693,6 +808,7 @@ fn lookup_in(db: &rusqlite::Connection, operation: &Operation) -> Result<Option<
             .request
             .operation_id
             .is_some_and(|id| id != operation.operation_id)
+        || evidence_digest(&draft).map_err(|_| Error::StoreUnavailable)? != draft_digest
         || evidence_digest(&(&draft, &expected_digest)).map_err(|_| Error::StoreUnavailable)?
             != operation.review_digest
         || Uuid::parse_str(&token).map_or(true, |v| !valid_id(v))
@@ -790,10 +906,7 @@ impl Reviews {
             }
         }
         let result = with_fresh_material(root, &request, false, |draft, expires_at| {
-            let record = serde_json::to_string(&draft).map_err(|_| Error::StoreUnavailable)?;
-            if record.len() > RECORD_LIMIT {
-                return Err(Error::ReviewUnavailable);
-            }
+            let record = stored_review_record(&draft)?;
             let draft_digest = evidence_digest(&draft).map_err(|_| Error::StoreUnavailable)?;
             let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
             let tx = bound
@@ -842,6 +955,8 @@ impl Reviews {
                     review_digest: evidence_digest(&(&draft, &content_digest))
                         .map_err(|_| Error::StoreUnavailable)?,
                 };
+                draft_order::wording::reject_admitted_key(&tx, operation.operation_id)?;
+                letter_draft::file_claims::require_unused_request(&tx, operation.operation_id)?;
                 require_current_authorization(expires_at)?;
                 let inserted = tx.execute(
                             "INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(operation) DO NOTHING",
@@ -925,58 +1040,7 @@ impl Reviews {
                 next_before: None,
             });
         }
-        if !valid_id(goal) || before.is_some_and(|id| !valid_id(id)) {
-            return Err(Error::ReviewUnavailable);
-        }
-        let Some(bound) = store(root, false)? else {
-            return if before.is_none() {
-                Ok(ReviewPage {
-                    reviews: Vec::new(),
-                    next_before: None,
-                })
-            } else {
-                Err(Error::ReviewUnavailable)
-            };
-        };
-        if let Some(cursor) = before {
-            let found: bool = bound
-                .db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=? AND goal=?)",
-                    params![cursor.to_string(), goal.to_string()],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::StoreUnavailable)?;
-            if !found {
-                return Err(Error::ReviewUnavailable);
-            }
-        }
-        let rows: Vec<(String,String)>=bound.db.prepare("SELECT operation,review_digest FROM material_reviews WHERE goal=? AND (? IS NULL OR operation<?) ORDER BY operation DESC LIMIT 21")
-            .and_then(|mut q| q.query_map(params![goal.to_string(),before.map(|v|v.to_string()),before.map(|v|v.to_string())],|r| Ok((r.get(0)?,r.get(1)?)))?.collect())
-            .map_err(|_| Error::StoreUnavailable)?;
-        bound.recheck().map_err(|_| Error::StoreUnavailable)?;
-        drop(bound);
-        let mut reviews = Vec::new();
-        for (id, digest) in rows.iter().take(20) {
-            let operation = Operation {
-                operation_id: Uuid::parse_str(id).map_err(|_| Error::StoreUnavailable)?,
-                review_digest: digest.clone(),
-            };
-            let stored = lookup(root, &operation)?.ok_or(Error::StoreUnavailable)?;
-            if stored.draft.request.selection.goal_id != goal.to_string() {
-                return Err(Error::StoreUnavailable);
-            }
-            reviews.push(history_view(root, operation, stored));
-        }
-        let next_before = if rows.len() > 20 {
-            Some(Uuid::parse_str(&rows[19].0).map_err(|_| Error::StoreUnavailable)?)
-        } else {
-            None
-        };
-        Ok(ReviewPage {
-            reviews,
-            next_before,
-        })
+        self.catalogue(root, goal, before)?.complete()
     }
     /// Read-only recovery; absence is not proof that no save is in flight.
     pub(crate) fn check(
@@ -1000,6 +1064,7 @@ impl Reviews {
         clock: impl FnOnce() -> i64,
     ) -> Result<StoredDocument, Error> {
         let stored = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+        draft_order::guard_generic_file_save(root, operation)?;
         if let Some(saved) = saved_document(root, operation, &stored)? {
             return Ok(saved);
         }
@@ -1077,6 +1142,8 @@ mod tests {
         let revision = Uuid::new_v4().to_string();
         let source_id = Uuid::new_v4().to_string();
         Draft {
+            authored_wording: None,
+            section_membership: None,
             request: Request {
                 operation_id: None,
                 campaign_id: Some(Uuid::new_v4()),

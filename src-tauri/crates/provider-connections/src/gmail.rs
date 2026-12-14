@@ -13,13 +13,15 @@ use zeroize::Zeroizing;
 use crate::{
     Failure, Result,
     config::{ConnectionStatus, ProviderStore},
+    gmail_handoff::{HandoffAuthority, HandoffRefusal, MailHandoff},
+    gmail_handoff_transport::{ReadyTransport, ReleaseError},
     vault::{SecretRef, Vault},
 };
 
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const SEND_URL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
-const MAX_REPLY: usize = 64 * 1024;
+pub(super) const MAX_REPLY: usize = 64 * 1024;
 const MAX_MAIL: usize = 10 * 1024 * 1024;
 
 pub(crate) struct Endpoints<'a> {
@@ -34,7 +36,7 @@ const GOOGLE: Endpoints<'static> = Endpoints {
 };
 
 /// Native-only connection. No secret material is serialized into the renderer.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GmailAccount {
     pub id: Uuid,
@@ -107,6 +109,15 @@ pub enum DeliveryOutcome {
     Sent { provider_ref: String },
     NotSent,
     Uncertain,
+}
+
+/// A coarse observation at an application-layer request boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestObservation {
+    TokenHandoff,
+    IdentityHandoff,
+    SendHandoff,
+    FinalExpiryRefused,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -338,22 +349,24 @@ fn mime(account: &GmailAccount, message: &ClaimedEmail) -> Result<Zeroizing<Vec<
     Ok(Zeroizing::new(raw.as_bytes().to_vec()))
 }
 
+#[cfg(feature = "campaign-network-fixture")]
 pub(crate) async fn access_token<V: Vault>(
     account: &GmailAccount,
     vault: &V,
     client: &Client,
     endpoints: &Endpoints<'_>,
 ) -> Result<Zeroizing<String>> {
-    checked_access_token(account, vault, client, endpoints, None, None).await
+    checked_access_token(account, vault, client, endpoints, None, None, &|_| {}).await
 }
 
-async fn checked_access_token<V: Vault>(
+async fn refresh_access_token<V: Vault>(
     account: &GmailAccount,
     vault: &V,
     client: &Client,
     endpoints: &Endpoints<'_>,
     deadline: Option<Instant>,
     check: Option<&(dyn Fn() -> Result<()> + Sync)>,
+    observe: &(dyn Fn(RequestObservation) + Sync),
 ) -> Result<Zeroizing<String>> {
     account.validate()?;
     let refresh = vault.get(&account.refresh_token)?;
@@ -381,10 +394,10 @@ async fn checked_access_token<V: Vault>(
     if deadline.is_some_and(|end| Instant::now() >= end) {
         return Err(Failure::Timeout);
     }
+    let token_request = client.post(endpoints.token).form(&form);
+    observe(RequestObservation::TokenHandoff);
     let token = bounded(
-        client
-            .post(endpoints.token)
-            .form(&form)
+        token_request
             .send()
             .await
             .map_err(|_| Failure::Unavailable)?,
@@ -394,20 +407,50 @@ async fn checked_access_token<V: Vault>(
         .as_str()
         .filter(|v| valid_header(v, 8192))
         .ok_or(Failure::Unavailable)?;
-    let access = Zeroizing::new(access.to_owned());
-    let mut authorization = header::HeaderValue::from_str(&format!("Bearer {}", &*access))
+    Ok(Zeroizing::new(access.to_owned()))
+}
+
+fn authorize_header(access: &str) -> Result<header::HeaderValue> {
+    let mut authorization = header::HeaderValue::from_str(&format!("Bearer {access}"))
         .map_err(|_| Failure::Unavailable)?;
     authorization.set_sensitive(true);
+    Ok(authorization)
+}
+
+fn verify_sender_identity(account: &GmailAccount, identity: &Value) -> Result<()> {
+    if identity["sub"].as_str() != Some(account.google_subject.as_str())
+        || identity["email"].as_str() != Some(account.label.as_str())
+        || identity["email_verified"].as_bool() != Some(true)
+    {
+        return Err(Failure::Disconnected);
+    }
+    Ok(())
+}
+
+async fn checked_access_token<V: Vault>(
+    account: &GmailAccount,
+    vault: &V,
+    client: &Client,
+    endpoints: &Endpoints<'_>,
+    deadline: Option<Instant>,
+    check: Option<&(dyn Fn() -> Result<()> + Sync)>,
+    observe: &(dyn Fn(RequestObservation) + Sync),
+) -> Result<Zeroizing<String>> {
+    let access =
+        refresh_access_token(account, vault, client, endpoints, deadline, check, observe).await?;
+    let authorization = authorize_header(&access)?;
     if let Some(check) = check {
         check()?;
     }
     if deadline.is_some_and(|end| Instant::now() >= end) {
         return Err(Failure::Timeout);
     }
+    let identity_request = client
+        .get(endpoints.userinfo)
+        .header(header::AUTHORIZATION, authorization);
+    observe(RequestObservation::IdentityHandoff);
     let identity = bounded(
-        client
-            .get(endpoints.userinfo)
-            .header(header::AUTHORIZATION, authorization)
+        identity_request
             .send()
             .await
             .map_err(|_| Failure::Unavailable)?,
@@ -419,12 +462,7 @@ async fn checked_access_token<V: Vault>(
     if deadline.is_some_and(|end| Instant::now() >= end) {
         return Err(Failure::Timeout);
     }
-    if identity["sub"].as_str() != Some(account.google_subject.as_str())
-        || identity["email"].as_str() != Some(account.label.as_str())
-        || identity["email_verified"].as_bool() != Some(true)
-    {
-        return Err(Failure::Disconnected);
-    }
+    verify_sender_identity(account, &identity)?;
     Ok(access)
 }
 
@@ -435,14 +473,31 @@ pub(crate) async fn correspondence_token<V: Vault>(
     deadline: Instant,
     check: &(dyn Fn() -> Result<()> + Sync),
 ) -> Result<Zeroizing<String>> {
-    checked_access_token(account, vault, client, &GOOGLE, Some(deadline), Some(check)).await
+    checked_access_token(
+        account,
+        vault,
+        client,
+        &GOOGLE,
+        Some(deadline),
+        Some(check),
+        &|_| {},
+    )
+    .await
 }
 
 /// Verify the selected account before the session owner takes a durable claim.
 /// The returned identity and credentials stay inside the native connector.
 pub async fn verify_account<V: Vault>(account: &GmailAccount, vault: &V) -> Result<()> {
+    verify_account_observed(account, vault, &|_| {}).await
+}
+
+pub async fn verify_account_observed<V: Vault>(
+    account: &GmailAccount,
+    vault: &V,
+    observe: &(dyn Fn(RequestObservation) + Sync),
+) -> Result<()> {
     let client = client()?;
-    access_token(account, vault, &client, &GOOGLE)
+    checked_access_token(account, vault, &client, &GOOGLE, None, None, observe)
         .await
         .map(|_| ())
 }
@@ -454,14 +509,245 @@ pub async fn send_claimed<V: Vault>(
     message: &ClaimedEmail,
     vault: &V,
 ) -> DeliveryOutcome {
-    send_with(account, message, vault, &GOOGLE).await
+    send_claimed_observed(account, message, vault, &|_| {}).await
 }
 
+/// Rechecks the original SQLite-owned handles while their guards are held.
+pub type MailCustodyWitness<'a> = dyn Fn() -> std::result::Result<(), HandoffRefusal> + 'a;
+
+/// A synchronous fence over the original claimed attempt and its exact
+/// account generation. The callback uses the witness during the first write.
+pub trait ClaimedMailAuthority: Sync {
+    fn with_current<T>(
+        &self,
+        use_authority: impl FnOnce(&MailCustodyWitness<'_>) -> T,
+    ) -> std::result::Result<T, HandoffRefusal>;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum GuardedDeliveryOutcome {
+    Delivery(DeliveryOutcome),
+    HandoffRefused(HandoffRefusal),
+    ExpiredBeforeHandoff(crate::gmail_handoff::BeforeHandoffExpiry),
+    ClassificationTimedOut,
+    OuterTimedOut,
+}
+
+#[derive(Default)]
+pub(crate) struct GuardedMailObservations {
+    pub(crate) identity_accepted_at: Option<SystemTime>,
+    pub(crate) message_accepted_at: Option<SystemTime>,
+}
+
+fn refused_handoff(
+    reason: HandoffRefusal,
+    gate: &MailHandoff,
+    authority: &impl ClaimedMailAuthority,
+) -> GuardedDeliveryOutcome {
+    if reason != HandoffRefusal::Expired {
+        return GuardedDeliveryOutcome::HandoffRefused(reason);
+    }
+    let evidence = authority
+        .with_current(|verify| {
+            verify()?;
+            gate.observe_before_handoff_expiry()
+        })
+        .and_then(|result| result);
+    match evidence {
+        Ok(expiry) => GuardedDeliveryOutcome::ExpiredBeforeHandoff(expiry),
+        Err(reason) => GuardedDeliveryOutcome::HandoffRefused(reason),
+    }
+}
+
+pub async fn send_claimed_with_handoff<V: Vault>(
+    account: &GmailAccount,
+    message: &ClaimedEmail,
+    vault: &V,
+    gate: MailHandoff,
+    authority: &impl ClaimedMailAuthority,
+) -> GuardedDeliveryOutcome {
+    send_with_handoff_at(
+        account,
+        message,
+        vault,
+        &GOOGLE,
+        gate,
+        authority,
+        &mut GuardedMailObservations::default(),
+    )
+    .await
+}
+
+pub(crate) async fn send_with_handoff_at<V: Vault>(
+    account: &GmailAccount,
+    message: &ClaimedEmail,
+    vault: &V,
+    endpoints: &Endpoints<'_>,
+    gate: MailHandoff,
+    authority: &impl ClaimedMailAuthority,
+    observations: &mut GuardedMailObservations,
+) -> GuardedDeliveryOutcome {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        send_guarded(
+            account,
+            message,
+            vault,
+            endpoints,
+            gate,
+            authority,
+            observations,
+        ),
+    )
+    .await
+    .unwrap_or(GuardedDeliveryOutcome::OuterTimedOut)
+}
+
+async fn send_guarded<V: Vault>(
+    account: &GmailAccount,
+    message: &ClaimedEmail,
+    vault: &V,
+    endpoints: &Endpoints<'_>,
+    mut gate: MailHandoff,
+    authority: &impl ClaimedMailAuthority,
+    observations: &mut GuardedMailObservations,
+) -> GuardedDeliveryOutcome {
+    use GuardedDeliveryOutcome::*;
+    if let Err(reason) = gate.assert_claim(message.attempt_id, message.expires_at) {
+        return HandoffRefused(reason);
+    }
+    if let Err(reason) = authority
+        .with_current(|verify| verify().and_then(|()| gate.check_before_connect()))
+        .and_then(|result| result)
+    {
+        return refused_handoff(reason, &gate, authority);
+    }
+    let (Ok(raw), Ok(client)) = (mime(account, message), client()) else {
+        return Delivery(DeliveryOutcome::NotSent);
+    };
+    let Ok(token) =
+        refresh_access_token(account, vault, &client, endpoints, None, None, &|_| {}).await
+    else {
+        return Delivery(DeliveryOutcome::NotSent);
+    };
+    let Ok(authorization) = authorize_header(&token) else {
+        return Delivery(DeliveryOutcome::NotSent);
+    };
+
+    let identity_transport = match ReadyTransport::connect(
+        reqwest::Method::GET,
+        endpoints.userinfo,
+        authorization.clone(),
+        Vec::new(),
+    )
+    .await
+    {
+        Ok(connected) => connected,
+        Err(_) => return HandoffRefused(HandoffRefusal::TransportUnavailable),
+    };
+    let identity = match (identity_transport.stage(), gate.for_release()) {
+        (Ok(staged), Ok(cutoff)) => match staged.release(cutoff, authority).await {
+            Ok(active) => active,
+            Err(ReleaseError::PossiblyReleased) => return ClassificationTimedOut,
+            Err(ReleaseError::Refused(HandoffRefusal::Expired)) => {
+                return HandoffRefused(HandoffRefusal::IdentityWindowNotEntered);
+            }
+            Err(ReleaseError::Refused(reason)) => return HandoffRefused(reason),
+        },
+        (_, Err(reason)) => return HandoffRefused(reason),
+        (Err(_), _) => return HandoffRefused(HandoffRefusal::TransportUnavailable),
+    };
+    observations.identity_accepted_at = Some(identity.accepted_at.wall_time());
+    let classification = match gate.begin_identity_at(identity.accepted_at) {
+        Ok(Some(entered)) => entered,
+        _ => return ClassificationTimedOut,
+    };
+    let identity =
+        match tokio::time::timeout_at(classification.deadline().into(), identity.finish()).await {
+            Ok(Ok(reply)) if classification.can_classify(message.attempt_id, Instant::now()) => {
+                reply
+            }
+            Ok(Ok(_)) | Err(_) => return ClassificationTimedOut,
+            Ok(Err(_)) => return Delivery(DeliveryOutcome::NotSent),
+        };
+    if verify_sender_identity(account, &identity).is_err() {
+        return Delivery(DeliveryOutcome::NotSent);
+    }
+    if let Err(reason) = authority
+        .with_current(|verify| verify().and_then(|()| gate.check_before_connect()))
+        .and_then(|result| result)
+    {
+        return refused_handoff(reason, &gate, authority);
+    }
+    let Ok(body) = serde_json::to_vec(&serde_json::json!({"raw": URL_SAFE_NO_PAD.encode(&*raw)}))
+    else {
+        return Delivery(DeliveryOutcome::NotSent);
+    };
+    let transport =
+        match ReadyTransport::connect(reqwest::Method::POST, endpoints.send, authorization, body)
+            .await
+        {
+            Ok(connected) => connected,
+            Err(_) => return HandoffRefused(HandoffRefusal::TransportUnavailable),
+        };
+    let active = match (transport.stage(), gate.for_release()) {
+        (Ok(staged), Ok(cutoff)) => match staged.release(cutoff, authority).await {
+            Ok(active) => active,
+            Err(ReleaseError::PossiblyReleased) => return Delivery(DeliveryOutcome::Uncertain),
+            Err(ReleaseError::Refused(reason)) => return refused_handoff(reason, &gate, authority),
+        },
+        (_, Err(reason)) => return HandoffRefused(reason),
+        (Err(_), _) => return HandoffRefused(HandoffRefusal::TransportUnavailable),
+    };
+    observations.message_accepted_at = Some(active.accepted_at.wall_time());
+    if gate
+        .accept_at(
+            message.attempt_id,
+            HandoffAuthority::Current,
+            active.accepted_at,
+            || (),
+        )
+        .is_err()
+    {
+        return Delivery(DeliveryOutcome::Uncertain);
+    }
+    let response = active.finish();
+    let Ok(reply) = response.await else {
+        return Delivery(DeliveryOutcome::Uncertain);
+    };
+    match reply["id"].as_str().filter(|v| valid_header(v, 256)) {
+        Some(value) => Delivery(DeliveryOutcome::Sent {
+            provider_ref: value.to_owned(),
+        }),
+        None => Delivery(DeliveryOutcome::Uncertain),
+    }
+}
+
+pub async fn send_claimed_observed<V: Vault>(
+    account: &GmailAccount,
+    message: &ClaimedEmail,
+    vault: &V,
+    observe: &(dyn Fn(RequestObservation) + Sync),
+) -> DeliveryOutcome {
+    send_with_observer(account, message, vault, &GOOGLE, observe).await
+}
+
+#[cfg(any(test, feature = "campaign-network-fixture"))]
 pub(crate) async fn send_with<V: Vault>(
     account: &GmailAccount,
     message: &ClaimedEmail,
     vault: &V,
     endpoints: &Endpoints<'_>,
+) -> DeliveryOutcome {
+    send_with_observer(account, message, vault, endpoints, &|_| {}).await
+}
+
+async fn send_with_observer<V: Vault>(
+    account: &GmailAccount,
+    message: &ClaimedEmail,
+    vault: &V,
+    endpoints: &Endpoints<'_>,
+    observe: &(dyn Fn(RequestObservation) + Sync),
 ) -> DeliveryOutcome {
     let Ok(raw) = mime(account, message) else {
         return DeliveryOutcome::NotSent;
@@ -469,7 +755,9 @@ pub(crate) async fn send_with<V: Vault>(
     let Ok(client) = client() else {
         return DeliveryOutcome::NotSent;
     };
-    let Ok(token) = access_token(account, vault, &client, endpoints).await else {
+    let Ok(token) =
+        checked_access_token(account, vault, &client, endpoints, None, None, observe).await
+    else {
         return DeliveryOutcome::NotSent;
     };
     let Ok(mut authorization) = header::HeaderValue::from_str(&format!("Bearer {}", &*token))
@@ -485,8 +773,10 @@ pub(crate) async fn send_with<V: Vault>(
         .expires_at
         .is_some_and(|deadline| SystemTime::now() >= deadline)
     {
+        observe(RequestObservation::FinalExpiryRefused);
         return DeliveryOutcome::NotSent;
     }
+    observe(RequestObservation::SendHandoff);
     let Ok(response) = request.send().await else {
         return DeliveryOutcome::Uncertain;
     };
@@ -506,6 +796,9 @@ pub(crate) async fn send_with<V: Vault>(
 pub fn reconcile_without_mail_read() -> DeliveryOutcome {
     DeliveryOutcome::Uncertain
 }
+
+#[cfg(target_os = "linux")]
+pub mod local_calibration;
 
 #[cfg(test)]
 mod tests {
@@ -588,6 +881,23 @@ mod tests {
         identity_mismatch: bool,
         drop_send: bool,
         stop_after_identity: bool,
+        token_unusable: bool,
+    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+        server_with_identity_hold(
+            identity_mismatch,
+            drop_send,
+            stop_after_identity,
+            token_unusable,
+            None,
+        )
+    }
+
+    fn server_with_identity_hold(
+        identity_mismatch: bool,
+        drop_send: bool,
+        stop_after_identity: bool,
+        token_unusable: bool,
+        identity_reply_after: Option<Instant>,
     ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -645,6 +955,7 @@ mod tests {
                     .to_string();
                 observed.lock().unwrap().push(path.clone());
                 let body = match path.as_str() {
+                    "/token" if token_unusable => r#"{}"#,
                     "/token" => r#"{"access_token":"synthetic-access"}"#,
                     "/userinfo" if identity_mismatch => {
                         r#"{"sub":"different","email":"owner@example.org","email_verified":true}"#
@@ -691,8 +1002,14 @@ mod tests {
                     }
                     _ => panic!("unexpected path"),
                 };
+                if path == "/userinfo"
+                    && let Some(reply_after) = identity_reply_after
+                {
+                    thread::sleep(reply_after.saturating_duration_since(Instant::now()));
+                }
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
                 if path == "/send"
+                    || (path == "/token" && token_unusable)
                     || (path == "/userinfo" && (identity_mismatch || stop_after_identity))
                 {
                     break;
@@ -718,7 +1035,7 @@ mod tests {
     #[tokio::test]
     async fn claimed_send_uses_same_identity_once_and_loss_is_uncertain() {
         for lost in [false, true] {
-            let (base, observed, handle) = server(false, lost, false);
+            let (base, observed, handle) = server(false, lost, false, false);
             let token = format!("{base}/token");
             let userinfo = format!("{base}/userinfo");
             let send = format!("{base}/send");
@@ -742,7 +1059,11 @@ mod tests {
                     bytes: b"synthetic Word bytes".to_vec(),
                 },
             ];
-            let outcome = send_with(&account, &message, &FakeVault, &endpoints).await;
+            let handoffs = Mutex::new(Vec::new());
+            let outcome = send_with_observer(&account, &message, &FakeVault, &endpoints, &|kind| {
+                handoffs.lock().unwrap().push(kind)
+            })
+            .await;
             handle.join().unwrap();
             assert_eq!(
                 outcome,
@@ -755,12 +1076,122 @@ mod tests {
                 }
             );
             assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo", "/send"]);
+            assert_eq!(
+                *handoffs.lock().unwrap(),
+                [
+                    RequestObservation::TokenHandoff,
+                    RequestObservation::IdentityHandoff,
+                    RequestObservation::SendHandoff
+                ]
+            );
+        }
+    }
+
+    struct CurrentClaim;
+
+    impl ClaimedMailAuthority for CurrentClaim {
+        fn with_current<T>(
+            &self,
+            use_authority: impl FnOnce(&MailCustodyWitness<'_>) -> T,
+        ) -> std::result::Result<T, HandoffRefusal> {
+            Ok(use_authority(&|| Ok(())))
+        }
+    }
+
+    #[tokio::test]
+    async fn identity_actually_sent_before_expiry_can_be_classified_after_it_without_send() {
+        let cutoff = SystemTime::now() + Duration::from_millis(850);
+        let reply_after = Instant::now() + Duration::from_millis(930);
+        let (base, observed, handle) =
+            server_with_identity_hold(false, false, true, false, Some(reply_after));
+        let endpoints = Endpoints {
+            token: &format!("{base}/token"),
+            userinfo: &format!("{base}/userinfo"),
+            send: &format!("{base}/send"),
+        };
+        let (account, mut message) = account_and_message();
+        message.expires_at = Some(cutoff);
+        let gate = MailHandoff::new(
+            message.attempt_id,
+            Some(cutoff),
+            crate::gmail_handoff::HandoffClock::sample(),
+        );
+        let outcome = send_guarded(
+            &account,
+            &message,
+            &FakeVault,
+            &endpoints,
+            gate,
+            &CurrentClaim,
+            &mut GuardedMailObservations::default(),
+        )
+        .await;
+        handle.join().unwrap();
+        let GuardedDeliveryOutcome::ExpiredBeforeHandoff(proof) = outcome else {
+            panic!("expected a joined expiry proof, got {outcome:?}");
+        };
+        assert_eq!(proof.attempt(), message.attempt_id);
+        assert_eq!(proof.cutoff(), cutoff);
+        assert!(proof.sampled_at() >= cutoff);
+        assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo"]);
+    }
+
+    #[tokio::test]
+    async fn guarded_gmail_accepts_once_on_the_ready_connection_and_preserves_a_lost_reply() {
+        for drop_send in [false, true] {
+            let (base, observed, handle) = server(false, drop_send, false, false);
+            let endpoints = Endpoints {
+                token: &format!("{base}/token"),
+                userinfo: &format!("{base}/userinfo"),
+                send: &format!("{base}/send"),
+            };
+            let (account, mut message) = account_and_message();
+            message.attachments = vec![
+                Attachment {
+                    filename: "reviewed.pdf".into(),
+                    content_type: "application/pdf".into(),
+                    bytes: b"%PDF-1.7\nSynthetic CV".to_vec(),
+                },
+                Attachment {
+                    filename: "reviewed.docx".into(),
+                    content_type:
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            .into(),
+                    bytes: b"synthetic Word bytes".to_vec(),
+                },
+            ];
+            message.expires_at = Some(SystemTime::now() + Duration::from_secs(10));
+            let gate = MailHandoff::new(
+                message.attempt_id,
+                message.expires_at,
+                crate::gmail_handoff::HandoffClock::sample(),
+            );
+            let outcome = send_guarded(
+                &account,
+                &message,
+                &FakeVault,
+                &endpoints,
+                gate,
+                &CurrentClaim,
+                &mut GuardedMailObservations::default(),
+            )
+            .await;
+            handle.join().unwrap();
+            let expected = if drop_send {
+                DeliveryOutcome::Uncertain
+            } else {
+                DeliveryOutcome::Sent {
+                    provider_ref: "synthetic-provider-id".into(),
+                }
+            };
+            assert_eq!(outcome, GuardedDeliveryOutcome::Delivery(expected));
+            assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo", "/send"]);
         }
     }
 
     #[tokio::test]
     async fn different_google_account_never_reaches_send() {
-        let (base, observed, handle) = server(true, false, false);
+        let (base, observed, handle) = server(true, false, false, false);
         let token = format!("{base}/token");
         let userinfo = format!("{base}/userinfo");
         let send = format!("{base}/send");
@@ -781,7 +1212,7 @@ mod tests {
 
     #[tokio::test]
     async fn expired_mandate_is_not_dispatched_after_identity_check() {
-        let (base, observed, handle) = server(false, false, true);
+        let (base, observed, handle) = server(false, false, true, false);
         let token = format!("{base}/token");
         let userinfo = format!("{base}/userinfo");
         let send = format!("{base}/send");
@@ -792,11 +1223,57 @@ mod tests {
         };
         let (account, mut message) = account_and_message();
         message.expires_at = Some(SystemTime::now() - Duration::from_secs(1));
-        assert_eq!(
-            send_with(&account, &message, &FakeVault, &endpoints).await,
-            DeliveryOutcome::NotSent
-        );
+        let handoffs = Mutex::new(Vec::new());
+        let outcome = send_with_observer(&account, &message, &FakeVault, &endpoints, &|kind| {
+            handoffs.lock().unwrap().push(kind)
+        })
+        .await;
+        assert_eq!(outcome, DeliveryOutcome::NotSent);
         handle.join().unwrap();
         assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo"]);
+        assert_eq!(
+            *handoffs.lock().unwrap(),
+            [
+                RequestObservation::TokenHandoff,
+                RequestObservation::IdentityHandoff,
+                RequestObservation::FinalExpiryRefused,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn validation_and_unusable_token_stop_before_distinct_request_boundaries() {
+        let (base, observed, handle) = server(false, false, false, true);
+        let token = format!("{base}/token");
+        let userinfo = format!("{base}/userinfo");
+        let send = format!("{base}/send");
+        let endpoints = Endpoints {
+            token: &token,
+            userinfo: &userinfo,
+            send: &send,
+        };
+        let (account, _) = account_and_message();
+        let mut invalid = account.clone();
+        invalid.client_id.clear();
+        let client = client().unwrap();
+        let handoffs = Mutex::new(Vec::new());
+        let observe = |kind| handoffs.lock().unwrap().push(kind);
+        let preflight = checked_access_token(
+            &invalid, &FakeVault, &client, &endpoints, None, None, &observe,
+        )
+        .await;
+        assert!(preflight.is_err());
+        assert!(handoffs.lock().unwrap().is_empty());
+        let reply = checked_access_token(
+            &account, &FakeVault, &client, &endpoints, None, None, &observe,
+        )
+        .await;
+        assert!(reply.is_err());
+        handle.join().unwrap();
+        assert_eq!(*observed.lock().unwrap(), ["/token"]);
+        assert_eq!(
+            *handoffs.lock().unwrap(),
+            [RequestObservation::TokenHandoff]
+        );
     }
 }

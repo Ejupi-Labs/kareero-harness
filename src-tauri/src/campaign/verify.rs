@@ -1,6 +1,7 @@
 use super::*;
 pub mod application_channel;
 pub(super) mod official_api;
+pub(super) mod public_openings;
 use crate::vacancy_assessment::{
     matching::AssessmentBinding, official_observation::OfficialObservation,
 };
@@ -237,13 +238,46 @@ pub(super) fn producer_key(operation: Uuid, position: usize) -> String {
     format!("{PRODUCER_KEY}:{operation}:{position}")
 }
 
+pub(super) fn prove_historical_producer(
+    tx: &Transaction<'_>,
+    key: &str,
+    hash: &str,
+    raw: &str,
+) -> Result<bool> {
+    let mut parts = key.split(':');
+    if parts.next() != Some(PRODUCER_KEY) {
+        return Ok(false);
+    }
+    let operation = parts.next().and_then(|part| Uuid::parse_str(part).ok());
+    let position = parts.next().and_then(|part| part.parse::<usize>().ok());
+    let (Some(operation), Some(position)) = (operation, position) else {
+        return Err(Error::StoreUnavailable);
+    };
+    if key != producer_key(operation, position) {
+        return Err(Error::StoreUnavailable);
+    }
+    let producer: PublicationProducer = stored(raw)?;
+    let path = format!("$.postings[{position}]");
+    let (campaign, posting): (String, String) = tx
+        .query_row(
+            "SELECT campaign,json_extract(evidence,?2) FROM attempts WHERE id=?1",
+            params![operation.to_string(), path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(database_error)?;
+    let campaign = Uuid::parse_str(&campaign).map_err(|_| Error::StoreUnavailable)?;
+    let posting: Receipt = stored(&posting)?;
+    Ok(producer.admission_digest == hash
+        && producer.matches_receipt(campaign, operation, &posting, producer.route)?)
+}
+
 fn stored_producer(value: &Value, digest: Option<&str>) -> Option<PublicationProducer> {
     let record: PublicationProducer = serde_json::from_value(value.clone()).ok()?;
     (digest == Some(record.admission_digest.as_str())).then_some(record)
 }
 
 fn selected_producer(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     evidence: &Value,
     binding: &AssessmentBinding,
 ) -> Result<Option<PublicationProducer>> {
@@ -529,6 +563,81 @@ fn posting_evidence(
     Ok((observed_revision, current_revision, stored(&raw)?))
 }
 
+pub(super) fn historical_attempt(
+    tx: &Transaction<'_>,
+    campaign: Uuid,
+    operation: Uuid,
+    revision: i64,
+) -> Result<Option<Evidence>> {
+    let raw: Option<Option<String>> = tx
+        .query_row(
+            "SELECT CASE WHEN length(CAST(evidence AS BLOB))<=4194304 THEN evidence END
+         FROM attempts WHERE id=?1 AND campaign=?2 AND revision=?3 AND status='completed'",
+            params![operation.to_string(), campaign.to_string(), revision],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?;
+    raw.flatten().map(|value| stored(&value)).transpose()
+}
+
+/// Positive native Greenhouse evidence for historical quote readback, without a current
+/// publication, plan, or eligibility check. Other producers need their own exact proof.
+pub(super) fn historical_greenhouse_observation(
+    tx: &Transaction<'_>,
+    binding: &AssessmentBinding,
+) -> Result<Option<OfficialObservation>> {
+    let Some(evidence) = historical_attempt(
+        tx,
+        binding.campaign_id,
+        binding.operation_id,
+        binding.revision,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut matching = evidence
+        .postings
+        .iter()
+        .filter(|row| row.id == binding.verification_id);
+    let Some(receipt) = matching.next() else {
+        return Ok(None);
+    };
+    if matching.next().is_some() {
+        return Err(Error::StoreUnavailable);
+    }
+    if receipt.state != State::Verified
+        || receipt.official_api.is_some()
+        || receipt.generic_posting.is_some()
+        || evidence.prior_response_rejection().is_some()
+        || !evidence
+            .leads
+            .iter()
+            .any(|lead| lead.source_url == receipt.source_url)
+    {
+        return Ok(None);
+    }
+    let raw = serde_json::to_value(&evidence).map_err(|_| Error::StoreUnavailable)?;
+    let Some(producer) = selected_producer(tx, &raw, binding)? else {
+        return Ok(None);
+    };
+    let (Some(posting), Some(observation)) = (&receipt.posting, &receipt.observation) else {
+        return Ok(None);
+    };
+    if !producer.matches_receipt(
+        binding.campaign_id,
+        binding.operation_id,
+        receipt,
+        ProducerRoute::Greenhouse,
+    )? || !greenhouse_target_matches(posting, &receipt.source_url)
+        || !observation.validate()
+        || !posting.agrees_with(observation, receipt, "greenhouse")
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(Some(observation.clone()))
+}
+
 pub(super) fn retained_for_companion(
     tx: &Transaction<'_>,
     input: &SavedPosting,
@@ -538,10 +647,17 @@ pub(super) fn retained_for_companion(
     if observed_revision != current_revision {
         return Err(Error::StaleRevision);
     }
+    Ok((
+        current_revision,
+        companion_source(&evidence, input.verification_id)?,
+    ))
+}
+
+pub(super) fn companion_source(evidence: &Evidence, id: Uuid) -> Result<String> {
     let receipt = evidence
         .postings
         .iter()
-        .find(|receipt| receipt.id == input.verification_id)
+        .find(|receipt| receipt.id == id)
         .ok_or(Error::ReviewUnavailable)?;
     if receipt.state != State::RequiresCompanion
         || evidence.prior_response_rejection().is_some()
@@ -552,48 +668,92 @@ pub(super) fn retained_for_companion(
     {
         return Err(Error::ReviewUnavailable);
     }
-    Ok((current_revision, receipt.source_url.clone()))
+    Ok(receipt.source_url.clone())
 }
 
 pub(super) fn load_for_matching(
     tx: &Transaction<'_>,
     binding: &AssessmentBinding,
 ) -> Result<Option<OfficialObservation>> {
-    load_matching_observation(tx, binding, Error::ReviewUnavailable)
+    load_matching_observation(tx, binding, ObservationUse::Matching, || {
+        super::retained_browser::matching_observation(tx, binding)
+    })
 }
 
 pub(super) fn load_for_draft(
     tx: &Transaction<'_>,
     binding: &AssessmentBinding,
 ) -> Result<Option<OfficialObservation>> {
-    load_matching_observation(tx, binding, Error::StaleRevision)
+    load_matching_observation(tx, binding, ObservationUse::Draft, || {
+        super::retained_browser::matching_observation(tx, binding)
+    })
+}
+
+/// A saved official source can still identify an application after its next preparation action expires.
+pub(super) fn official_for_prior_application(
+    db: &Connection,
+    binding: &AssessmentBinding,
+) -> Result<OfficialObservation> {
+    load_matching_observation(db, binding, ObservationUse::PriorApplication, || Ok(None))?
+        .filter(OfficialObservation::has_adoptable_identity)
+        .ok_or(Error::ReviewUnavailable)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservationUse {
+    Matching,
+    Draft,
+    PriorApplication,
 }
 
 fn load_matching_observation(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     binding: &AssessmentBinding,
-    superseded_error: Error,
+    purpose: ObservationUse,
+    retained_browser: impl FnOnce() -> Result<Option<OfficialObservation>>,
 ) -> Result<Option<OfficialObservation>> {
-    let evidence: Option<String> = tx.query_row(
-        "SELECT attempts.evidence FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
-         WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
-           AND json_extract(campaigns.plan,'$.goalId')=?4",
-        params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, binding.goal_id.to_string()],
-        |row| row.get(0),
-    ).optional().map_err(database_error)?;
-    let raw = evidence.ok_or(Error::ReviewUnavailable)?;
-    let (evidence, selected_producer, strict_evidence) =
-        if superseded_error == Error::ReviewUnavailable {
-            (stored::<Evidence>(&raw)?, None, None)
-        } else {
-            let evidence = stored(&raw)?;
-            let producer = selected_producer(tx, &evidence, binding)?;
-            (
-                publication_evidence(evidence.clone(), &binding.verification_id.to_string())?,
-                producer,
-                Some(evidence),
-            )
-        };
+    let raw = if purpose == ObservationUse::PriorApplication {
+        // The private read-only snapshot permits ordinary field reads. Decode the held
+        // plan's goal in Rust, without enabling SQLite JSON functions in that snapshot.
+        const MAX_ATTEMPT_BYTES: i64 = 8 * 1024 * 1024;
+        const MAX_PLAN_BYTES: i64 = 16 * 1024;
+        let original: Option<(String, String)> = tx.query_row(
+            "SELECT attempts.evidence, campaigns.plan FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
+             WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
+               AND length(CAST(attempts.evidence AS BLOB)) <= ?4 AND length(CAST(campaigns.plan AS BLOB)) <= ?5",
+            params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, MAX_ATTEMPT_BYTES, MAX_PLAN_BYTES],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(database_error)?;
+        let (raw, plan) = original.ok_or(Error::ReviewUnavailable)?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CampaignGoal {
+            goal_id: Uuid,
+        }
+        if stored::<CampaignGoal>(&plan)?.goal_id != binding.goal_id {
+            return Err(Error::ReviewUnavailable);
+        }
+        raw
+    } else {
+        tx.query_row(
+            "SELECT attempts.evidence FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
+             WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
+               AND json_extract(campaigns.plan,'$.goalId')=?4",
+            params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, binding.goal_id.to_string()],
+            |row| row.get::<_, String>(0),
+        ).optional().map_err(database_error)?.ok_or(Error::ReviewUnavailable)?
+    };
+    let (evidence, selected_producer, strict_evidence) = if purpose == ObservationUse::Matching {
+        (stored::<Evidence>(&raw)?, None, None)
+    } else {
+        let evidence = stored(&raw)?;
+        let producer = selected_producer(tx, &evidence, binding)?;
+        (
+            publication_evidence(evidence.clone(), &binding.verification_id.to_string())?,
+            producer,
+            Some(evidence),
+        )
+    };
     let mut receipts = evidence
         .postings
         .iter()
@@ -603,7 +763,7 @@ fn load_matching_observation(
         return Err(Error::StoreUnavailable);
     }
     let Some(receipt) = receipt.filter(|receipt| receipt.state == State::Verified) else {
-        return super::retained_browser::matching_observation(tx, binding);
+        return retained_browser();
     };
     if evidence.prior_response_rejection().is_some()
         || !evidence
@@ -685,7 +845,7 @@ fn load_matching_observation(
         posting.response_sha256,
         authority,
     ];
-    if superseded_error == Error::ReviewUnavailable {
+    if purpose == ObservationUse::Matching {
         let superseded: bool = tx
             .query_row(
                 &format!("SELECT EXISTS(SELECT 1 {COMPETING})"),
@@ -713,6 +873,28 @@ fn load_matching_observation(
             if !producer.matches_receipt(binding.campaign_id, binding.operation_id, receipt, route)?)
     {
         return Err(Error::StoreUnavailable);
+    }
+    if purpose == ObservationUse::PriorApplication {
+        // Historical identity uses this specific admitted official publication, irrespective
+        // of a later refresh. Legacy attempts retain their original route in their evidence.
+        if selected_producer.is_none() {
+            let full = strict_evidence.as_ref().ok_or(Error::StoreUnavailable)?;
+            let id = receipt.id.to_string();
+            let original = full["postings"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+                .ok_or(Error::StoreUnavailable)?;
+            let attempt = super::retained_browser::Reference {
+                goal_id: binding.goal_id,
+                campaign_id: binding.campaign_id,
+                operation_id: binding.operation_id,
+                verification_id: Uuid::nil(),
+            };
+            if legacy_producer(full, original, Some(attempt), binding.revision)? != Some(route) {
+                return Err(Error::StoreUnavailable);
+            }
+        }
+        return Ok(Some(observation.clone()));
     }
     // Resolve the retained producer before examining status or publication
     // output. A damaged receipt may no longer advertise that it completed.

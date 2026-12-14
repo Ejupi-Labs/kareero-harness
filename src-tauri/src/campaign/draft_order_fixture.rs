@@ -31,11 +31,20 @@ async fn local(root: &Path, command: Command, input: Value) -> Value {
 }
 
 pub(crate) async fn assessment_only(root: &Path, goal: Uuid, posting_id: &str) -> Adoption {
-    campaign_adoption(root, goal, posting_id, false).await
+    assessment_only_for_title(root, goal, posting_id, WAREHOUSE_TITLE).await
+}
+
+pub(crate) async fn assessment_only_for_title(
+    root: &Path,
+    goal: Uuid,
+    posting_id: &str,
+    title: &str,
+) -> Adoption {
+    campaign_adoption(root, goal, posting_id, false, title).await
 }
 
 pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) -> Adoption {
-    campaign_adoption(root, goal, posting_id, true).await
+    campaign_adoption(root, goal, posting_id, true, WAREHOUSE_TITLE).await
 }
 
 pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: bool) {
@@ -212,12 +221,14 @@ pub(crate) fn retain_newer_observation_with_integer_id(root: &Path, campaign: Uu
 }
 
 const GREENHOUSE_HOST: &str = "boards.greenhouse.io";
+const WAREHOUSE_TITLE: &str = "Synthetic warehouse role";
 
 struct CampaignDiscovery {
     campaign_id: Uuid,
     operation: Value,
     at: i64,
     url: String,
+    title: String,
 }
 
 async fn discover_campaign(
@@ -226,11 +237,11 @@ async fn discover_campaign(
     posting_id: &str,
     current: bool,
     other_posting: Option<&str>,
+    title: &str,
 ) -> CampaignDiscovery {
     let at = now();
     let campaign_id = Uuid::new_v4();
     let host = GREENHOUSE_HOST;
-    let title = "Synthetic warehouse role";
     let url = format!("https://{host}/synthetic/jobs/{posting_id}");
     let planned = review(
         root,
@@ -312,6 +323,7 @@ async fn discover_campaign(
         operation: attempt["operationId"].clone(),
         at,
         url,
+        title: title.into(),
     }
 }
 
@@ -327,7 +339,7 @@ where
 }
 
 pub(crate) async fn leave_campaign_verification_pending(root: &Path, goal: Uuid, posting_id: &str) {
-    let discovery = discover_campaign(root, goal, posting_id, true, None).await;
+    let discovery = discover_campaign(root, goal, posting_id, true, None, WAREHOUSE_TITLE).await;
     let input = serde_json::from_value(json!({
         "version":1,"campaignId":discovery.campaign_id,"operationId":discovery.operation,
         "sourceUrl":discovery.url,"allowedHosts":[GREENHOUSE_HOST,"boards-api.greenhouse.io"]
@@ -357,7 +369,6 @@ async fn verify_campaign_posting(
 ) -> Value {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
     let host = GREENHOUSE_HOST;
-    let title = "Synthetic warehouse role";
     let verified = verify::execute(
         root,
         serde_json::from_value(json!({
@@ -375,7 +386,7 @@ async fn verify_campaign_posting(
                     ),
                     tenant: "synthetic".into(),
                     posting_id: posting_id.into(),
-                    title: title.into(),
+                    title: discovery.title.clone(),
                     company_name: None,
                     location: None,
                     content: if current {
@@ -403,7 +414,7 @@ pub(crate) async fn retain_campaign_competitor_pair(
     copy_foreign_producer: bool,
     edit: impl FnOnce(&mut Value, &Value),
 ) {
-    let discovery = discover_campaign(root, goal, "42", true, Some("43")).await;
+    let discovery = discover_campaign(root, goal, "42", true, Some("43"), WAREHOUSE_TITLE).await;
     let same =
         verify_campaign_posting(root, &discovery, "42", &discovery.url, true, observed_at).await;
     let foreign_url = format!("https://{GREENHOUSE_HOST}/synthetic/jobs/43");
@@ -447,8 +458,14 @@ pub(crate) async fn retain_campaign_competitor_pair(
     tx.commit().unwrap();
 }
 
-async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: bool) -> Adoption {
-    let discovery = discover_campaign(root, goal, posting_id, current, None).await;
+async fn campaign_adoption(
+    root: &Path,
+    goal: Uuid,
+    posting_id: &str,
+    current: bool,
+    title: &str,
+) -> Adoption {
+    let discovery = discover_campaign(root, goal, posting_id, current, None, title).await;
     let verified = verify_campaign_posting(
         root,
         &discovery,
@@ -464,7 +481,6 @@ async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: b
         at,
         ..
     } = discovery;
-    let title = "Synthetic warehouse role";
     if current {
         let assessment = Uuid::new_v4();
         let evaluated = local(

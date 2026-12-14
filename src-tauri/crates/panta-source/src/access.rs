@@ -36,6 +36,7 @@ pub enum AccessError {
     /// Unix milliseconds. i64::MAX denotes a provider hold without a representable expiry.
     WaitUntil(i64),
     BriefBudgetExhausted,
+    CollectionCapacity,
     AlreadyAttempted,
     RetryNotEligible,
 }
@@ -99,6 +100,9 @@ impl ReadOperation {
             url: brief.first_page_url(),
             query: Query::First(brief),
         }
+    }
+    pub(crate) fn reviewed_identity(&self) -> (Uuid, &Url) {
+        (self.brief, &self.url)
     }
     fn kind(&self) -> OperationKind {
         match self.query {
@@ -371,3 +375,7 @@ impl PantaAccess {
         .map_err(|_| AccessError::UnsettledAttempt)?
     }
 }
+
+#[cfg(test)]
+#[path = "collection_request_tests.rs"]
+mod collection_request_tests;

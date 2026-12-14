@@ -1,5 +1,7 @@
 use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
+#[cfg(target_os = "linux")]
+mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]
 mod network_mail_journey;
 mod saved_manual_listings;
@@ -13,6 +15,7 @@ use crate::{
     vacancy_store::VacancyStore,
 };
 pub(crate) use network_mail_journey::submit_mail as network_mail_attempt;
+pub(crate) use network_mail_journey::{saved_mail_applications, submit_observed_mail};
 use serde_json::value::to_raw_value;
 use std::{
     collections::VecDeque,
@@ -26,7 +29,10 @@ const SECOND: &str = "8be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";
 struct Fixture(tempfile::TempDir);
 impl Fixture {
     fn new() -> Self {
-        let fixture = Self(tempfile::tempdir().unwrap());
+        Self::with_root(tempfile::tempdir().unwrap())
+    }
+    fn with_root(root: tempfile::TempDir) -> Self {
+        let fixture = Self(root);
         for id in [FIRST, SECOND] {
             GoalStore::new(fixture.root())
                 .create_goal(CreateGoalInput {
@@ -101,6 +107,22 @@ impl Fixture {
         }
     }
     fn review(&self, goal: &str, posting: &str) -> Application {
+        self.review_with(
+            goal,
+            posting,
+            &FakeMail::default(),
+            "synthetic-account",
+            "original-generation",
+        )
+    }
+    fn review_with(
+        &self,
+        goal: &str,
+        posting: &str,
+        mail: &impl Mail,
+        account_id: &str,
+        account_generation: &str,
+    ) -> Application {
         let vacancy = self.vacancy(goal, posting);
         let session = self.update(
             goal,
@@ -127,18 +149,25 @@ impl Fixture {
                 packet_operation_id: operation.operation_id,
             },
         );
-        let mut session = self.update(
-            goal,
-            UpdateAction::ReviewApplication {
-                account_id: "synthetic-account".into(),
-                account_generation: "original-generation".into(),
-                recipient: "hiring@example.invalid".into(),
-                subject: "Research application".into(),
-                body: "Please find my materials attached.".into(),
-                campaign_packet: None,
-                panta_packet: None,
+        let mut session = update(
+            self.root(),
+            mail,
+            UpdateInput {
+                goal_id: goal.into(),
+                request_id: new_id(),
+                expected_revision: self.session(goal).revision,
+                action: UpdateAction::ReviewApplication {
+                    account_id: account_id.into(),
+                    account_generation: account_generation.into(),
+                    recipient: "hiring@example.invalid".into(),
+                    subject: "Research application".into(),
+                    body: "Please find my materials attached.".into(),
+                    campaign_packet: None,
+                    panta_packet: None,
+                },
             },
-        );
+        )
+        .unwrap();
         session.applications.pop().unwrap()
     }
     fn approve(&self, goal: &str, app: Application) -> SendInput {
@@ -1134,13 +1163,10 @@ fn independent_native_owners_cannot_hold_the_same_goal_turn_lease() {
     let store = Store::new(f.root());
     assert!(store.turn_lease(FIRST, false).unwrap().is_none());
     let lease = store.turn_lease(FIRST, true).unwrap().unwrap();
-    assert_eq!(
-        Store::new(f.root())
-            .turn_lease(FIRST, true)
-            .unwrap_err()
-            .code,
-        "turn_in_progress"
-    );
+    assert!(matches!(
+        Store::new(f.root()).turn_lease(FIRST, true),
+        Err(error) if error.code == "turn_in_progress"
+    ));
     assert!(
         Store::new(f.root())
             .turn_lease(SECOND, true)
@@ -1670,6 +1696,88 @@ pub(crate) fn approve_synthetic_campaign_packet(
     });
     assert!(mail.sent.lock().unwrap().is_empty());
     read_synthetic_campaign_consent(root, goal)
+}
+
+pub(crate) fn assert_synthetic_approval_holds_equal_byte_authored_file(
+    root: &Path,
+    goal: &str,
+    campaign_id: uuid::Uuid,
+    assessment_id: uuid::Uuid,
+    earlier: crate::campaign_document_packet::Operation,
+    substituted: crate::campaign_document_packet::Operation,
+) {
+    let original =
+        approve_synthetic_campaign_packet(root, goal, campaign_id, assessment_id, earlier.clone());
+    let store = Store::new(root);
+    let mail = CampaignMailFixture {
+        sent: Mutex::default(),
+        lost: false,
+    };
+    let apply = |action| {
+        update(
+            root,
+            &mail,
+            UpdateInput {
+                goal_id: goal.into(),
+                request_id: new_id(),
+                expected_revision: store.read(goal).unwrap().revision,
+                action,
+            },
+        )
+    };
+    let reviewed = apply(UpdateAction::ReviewApplication {
+        account_id: "synthetic-account".into(),
+        account_generation: "original-generation".into(),
+        recipient: "hiring@example.invalid".into(),
+        subject: "Application for the synthetic vacancy".into(),
+        body: "Please find both reviewed documents.".into(),
+        campaign_packet: Some(Box::new(CampaignMailPacket {
+            campaign_id,
+            assessment_id,
+            operation: earlier,
+        })),
+        panta_packet: None,
+    })
+    .unwrap();
+    let pending = reviewed.applications.last().unwrap().id.clone();
+
+    // The test starts the real approval from an otherwise valid retained review.
+    // The only changed material is an equal-byte CV with another Generated origin.
+    let (_, review_digest) = store
+        .checkpoint(goal, |_, session| {
+            let app = session.application(&pending)?;
+            app.review.campaign_mail.as_mut().unwrap().packet =
+                MailPacketBinding::Campaign(CampaignMailPacket {
+                    campaign_id,
+                    assessment_id,
+                    operation: substituted.clone(),
+                });
+            app.review.packet_operation_id = substituted.packet_version_id.to_string();
+            app.review_digest = store::sha_hex(&serde_json::to_vec(&app.review).unwrap());
+            Ok(app.review_digest.clone())
+        })
+        .unwrap();
+    let before = std::fs::read(root.join("goal-agent.sqlite3")).unwrap();
+    let result = apply(UpdateAction::ApproveApplication {
+        application_id: pending,
+        review_digest,
+    });
+    let Err(error) = result else {
+        panic!("authored origin must hold a fresh approval");
+    };
+    assert_eq!(error.code, "stale_packet");
+    assert_eq!(
+        std::fs::read(root.join("goal-agent.sqlite3")).unwrap(),
+        before
+    );
+    let session = store.read(goal).unwrap();
+    assert_eq!(
+        serde_json::to_value(&session.applications[0]).unwrap(),
+        original
+    );
+    assert_eq!(session.applications[1].status, DeliveryStatus::Review);
+    assert!(session.applications[1].mandate_id.is_none());
+    assert!(mail.sent.lock().unwrap().is_empty());
 }
 
 pub(crate) fn read_synthetic_campaign_consent(root: &Path, goal: &str) -> serde_json::Value {

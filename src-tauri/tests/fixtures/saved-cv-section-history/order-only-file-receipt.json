@@ -1,0 +1,55 @@
+{
+  "binding": {
+    "scope": {
+      "context": {
+        "campaignId": "093404ea-8672-418f-a000-b92bd1d710d0",
+        "assessmentId": "6d2e56d2-8339-4727-a92d-90e89eed9df1",
+        "selection": {
+          "goalId": "50a3f7b2-0a43-40c3-800a-cfba6e864880",
+          "vacancyId": "51f6ea292650b9f3e4cf6234b450076600f94101c1c063d0126988f05726beb0",
+          "postingIndex": 0,
+          "revision": "1ef3f21a7c34a1226b2fceef79d93f3d7cee3fd8abbd2747bb357514f90c34e5"
+        }
+      },
+      "publication": {
+        "identity": {
+          "authority": "greenhouse",
+          "tenant": "synthetic",
+          "postingId": "42"
+        },
+        "verificationId": "03f54030-1f6e-4575-a498-5662fced7fa1",
+        "sourceUrl": "https://boards.greenhouse.io/synthetic/jobs/42",
+        "apiUrl": "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42",
+        "observedAt": 1797050433,
+        "responseSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "contentSha256": "350fd7df1b7479e2e354f8d101d60dd3056ccf133cd4dbab2d094522cbbd8323",
+        "textSha256": "cf24b0f053be19f0138bb17115bb87264846817b7df3fba5f0cdfffc6a365966",
+        "title": "Synthetic warehouse role",
+        "organization": null,
+        "location": null
+      }
+    },
+    "draftId": "813db758-ef81-4adc-a9a1-28dee082e4b9"
+  },
+  "revision": {
+    "operationId": "fa41e82f-2c59-4210-8d6b-5d6377f61e31",
+    "reviewDigest": "64471fd346eb5835aef94d09189c766af464b49169285e501ef99c3add0f2e28"
+  },
+  "document": {
+    "fileVersionId": "94674a12-f316-46fb-b473-14e99fcc2a20",
+    "filename": "CV variant.docx",
+    "format": "docx",
+    "interpretation": "document",
+    "contentDigest": "de8141d1c224d228811ffd9d505c634419dbf6827e5d601e8b8ad6a6f021a624",
+    "byteLength": 3406,
+    "duplicateOf": "0a868cb4-0616-418a-857f-db36a7125feb",
+    "parentVersionId": null
+  },
+  "origin": {
+    "kind": "generated",
+    "review": {
+      "operationId": "fa41e82f-2c59-4210-8d6b-5d6377f61e31",
+      "reviewDigest": "64471fd346eb5835aef94d09189c766af464b49169285e501ef99c3add0f2e28"
+    }
+  }
+}

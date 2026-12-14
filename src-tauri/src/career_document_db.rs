@@ -15,11 +15,23 @@ static DOCUMENT_LOCK: Mutex<()> = Mutex::new(());
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 static PACKET_LOCK: Mutex<()> = Mutex::new(());
 static MATERIALS_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+static INSPECTION_CUSTODY_LOCK: Mutex<()> = Mutex::new(());
+
+// History already holds an original read. Never queue behind a packet user
+// that might itself need History, or change ordinary packet acquisition.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn try_packet_read() -> Result<MutexGuard<'static, ()>, VacancyError> {
+    PACKET_LOCK.try_lock().map_err(|_| VacancyError::store())
+}
+
 pub(crate) enum StoreKind {
     Documents,
     History,
     Packet,
     Materials,
+    #[cfg(test)]
+    InspectionCustody,
 }
 pub(crate) struct BoundDatabase {
     pub db: Connection,
@@ -109,13 +121,76 @@ pub(crate) fn open(
     create: bool,
     kind: StoreKind,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
-    let guard = match kind {
-        StoreKind::Documents => DOCUMENT_LOCK.lock(),
-        StoreKind::History => HISTORY_LOCK.lock(),
-        StoreKind::Packet => PACKET_LOCK.lock(),
-        StoreKind::Materials => MATERIALS_LOCK.lock(),
+    open_access(root, leaf, kind, create, create)
+}
+
+/// An existing claim or draft cannot create an empty store while its owner is being resolved.
+pub(crate) fn open_existing_writer(
+    root: &Path,
+    leaf: &'static str,
+    kind: StoreKind,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    open_access(root, leaf, kind, true, false)
+}
+
+fn open_access(
+    root: &Path,
+    leaf: &'static str,
+    kind: StoreKind,
+    writable: bool,
+    create: bool,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    let guard = store_lock(kind).lock().map_err(|_| VacancyError::store())?;
+    open_guarded(root, leaf, writable, create, guard)
+}
+
+fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
+    match kind {
+        StoreKind::Documents => &DOCUMENT_LOCK,
+        StoreKind::History => &HISTORY_LOCK,
+        StoreKind::Packet => &PACKET_LOCK,
+        StoreKind::Materials => &MATERIALS_LOCK,
+        #[cfg(test)]
+        StoreKind::InspectionCustody => &INSPECTION_CUSTODY_LOCK,
     }
-    .map_err(|_| VacancyError::store())?;
+}
+
+/// Only first legacy inspection briefly needs both stores in order.
+/// Bound the in-process wait as well as SQLite's separate busy timeout.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn open_for_reservation(
+    root: &Path,
+    leaf: &'static str,
+    kind: StoreKind,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    use std::{
+        sync::TryLockError,
+        time::{Duration, Instant},
+    };
+
+    if !matches!(kind, StoreKind::Materials | StoreKind::InspectionCustody) {
+        return Err(VacancyError::store());
+    }
+    let lock = store_lock(kind);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match lock.try_lock() {
+            Ok(guard) => return open_guarded(root, leaf, true, false, guard),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return Err(VacancyError::store()),
+        }
+    }
+}
+
+fn open_guarded(
+    root: &Path,
+    leaf: &'static str,
+    writable: bool,
+    create: bool,
+    guard: MutexGuard<'static, ()>,
+) -> Result<Option<BoundDatabase>, VacancyError> {
     if !directory_exists(root).map_err(|_| VacancyError::store())? {
         return if create {
             Err(VacancyError::store())
@@ -154,7 +229,7 @@ pub(crate) fn open(
     witness
         .rollback_header(create)
         .map_err(|_| VacancyError::store())?;
-    let flags = if create {
+    let flags = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -166,11 +241,18 @@ pub(crate) fn open(
         .map_err(|_| VacancyError::store())?;
     witness.recheck().map_err(|_| VacancyError::store())?;
     db.busy_timeout(std::time::Duration::from_millis(500))?;
+    #[cfg(all(test, target_os = "linux"))]
+    if leaf == "campaign-reviewed-materials.sqlite3" && writable {
+        crate::campaign_materials::draft_order::tests::pause_at(
+            root,
+            "before-original-journal-mode",
+        );
+    }
     let journal: String = db.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
     if !journal.eq_ignore_ascii_case("delete") {
         return Err(VacancyError::store());
     }
-    if create {
+    if writable {
         db.pragma_update(None, "synchronous", "EXTRA")?;
     } else {
         db.pragma_update(None, "query_only", "ON")?;
@@ -185,16 +267,268 @@ pub(crate) fn open(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{process::Command, time::Duration};
+
+    const CHILD_PATH: &str = "KAREERO_DOCUMENT_LOCK_TEST_PATH";
+    const CHILD_EXPECT: &str = "KAREERO_DOCUMENT_LOCK_TEST_EXPECT";
+
+    /// Each case owns one fresh process. Keep that case's threads and real
+    /// SQLite writers together while unrelated roots use their own mutexes.
+    #[cfg(target_os = "linux")]
+    pub(crate) mod reservation_probe {
+        use std::{
+            cell::Cell,
+            process::{Command, Output},
+        };
+
+        const CHILD: &str = "KAREERO_TEST_CV_RESERVATION";
+        thread_local! { static OBSERVE: Cell<bool> = const { Cell::new(false) }; }
+
+        pub(crate) fn record(step: &str) {
+            println!("Reservation probe: {step}");
+        }
+
+        // A refusal before a deliberately corrupted value or held writer
+        // is not evidence that the corresponding guard was exercised.
+        pub(crate) fn observing<T>(request: impl FnOnce() -> T) -> T {
+            assert!(!OBSERVE.replace(true));
+            let result = request();
+            OBSERVE.set(false);
+            result
+        }
+
+        pub(crate) fn observed(step: &str) {
+            if OBSERVE.get() {
+                record(step);
+            }
+        }
+
+        fn run(selector: &str) -> Output {
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    selector,
+                    "--test-threads=1",
+                    "--show-output",
+                    "--format",
+                    "pretty",
+                    "--color",
+                    "never",
+                ])
+                .env_remove("RUST_TEST_NOCAPTURE")
+                .env(CHILD, selector)
+                .output()
+                .unwrap()
+        }
+
+        fn verified(success: bool, stdout: &str, case: &str, steps: &[&str]) -> bool {
+            let passed = format!("test {case} ... ok");
+            let complete = format!("Reservation complete: {case}");
+            let mut evidence = stdout.lines().filter(|line| {
+                line.starts_with("running ")
+                    || (line.starts_with("test ") && !line.starts_with("test result:"))
+                    || line.starts_with("Independent writer ")
+                    || line.starts_with("Reservation probe:")
+                    || line.starts_with("Reservation complete:")
+            });
+            if !success
+                || evidence.next() != Some("running 1 test")
+                || evidence.next() != Some(passed.as_str())
+            {
+                return false;
+            }
+            for &step in steps {
+                let Some(line) = evidence.next() else {
+                    return false;
+                };
+                if matches!(step, "blocked" | "released") {
+                    let Some((pid, result)) = line
+                        .strip_prefix("Independent writer ")
+                        .and_then(|s| s.split_once(" observed "))
+                    else {
+                        return false;
+                    };
+                    if !pid.parse::<u32>().is_ok_and(|id| id > 0) || result != step {
+                        return false;
+                    }
+                } else if line.strip_prefix("Reservation probe: ") != Some(step) {
+                    return false;
+                }
+            }
+            evidence.next() == Some(complete.as_str()) && evidence.next().is_none()
+        }
+
+        pub(crate) fn isolated(case: &str, steps: &[&str], exercise: fn()) {
+            if let Some(child) = std::env::var_os(CHILD) {
+                assert_eq!(child, case);
+                exercise();
+                println!("Reservation complete: {case}");
+                return;
+            }
+            let output = run(case);
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                verified(output.status.success(), &stdout, case, steps),
+                "Reservation probe for {case} failed: {stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        #[test]
+        fn verifies_one_completed_reservation_test() {
+            let case = "career_document_db::tests::original_admission_has_bounded_existing_only_access_to_both_store_locks";
+            let empty = run(&format!("{case}_missing"));
+            assert!(empty.status.success());
+            let empty = String::from_utf8(empty.stdout).unwrap();
+            assert!(empty.lines().any(|line| line == "running 0 tests"));
+            assert!(!verified(true, &empty, case, &[]));
+
+            let complete = format!("Reservation complete: {case}");
+            let result = format!(
+                "running 1 test\ntest {case} ... ok\nIndependent writer 1 observed blocked\n\
+                 Independent writer 2 observed blocked\nIndependent writer 3 observed released\n{complete}\n"
+            );
+            let writers = ["blocked", "blocked", "released"];
+            assert!(verified(true, &result, case, &writers));
+            assert!(!verified(false, &result, case, &writers));
+            for invalid in [
+                result.replace(case, &format!("{case}_other")),
+                result.replace("running 1 test", "running 11 tests"),
+                result.replace("released", "blocked"),
+                result.replace("Independent writer 1 observed ", "Reservation probe: "),
+                result.replace("Independent writer 3 ", "Independent writer 0 "),
+                result.replace(&complete, ""),
+                result.replace(&complete, &format!("{complete} incomplete")),
+                result.replace(&complete, &format!("Reservation probe: {complete}")),
+                format!("{result}{complete}\n"),
+            ] {
+                assert!(!verified(true, &invalid, case, &writers));
+            }
+
+            // Even a passing child and exact completion cannot substitute
+            // an earlier check for the specific intended refusal.
+            let steps = ["token", "borrowed snapshot", "refused"];
+            let reports = format!(
+                "running 1 test\ntest {case} ... ok\nReservation probe: token\n\
+                 Reservation probe: borrowed snapshot\nReservation probe: refused\n{complete}\n"
+            );
+            assert!(verified(true, &reports, case, &steps));
+            for invalid in [
+                reports.replace("Reservation probe: borrowed snapshot\n", ""),
+                reports.replace("borrowed snapshot", "identity refused"),
+                reports.replace("borrowed snapshot", "refused"),
+                reports.replace(&complete, &format!("{complete}_other")),
+            ] {
+                assert!(!verified(true, &invalid, case, &steps));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn original_admission_has_bounded_existing_only_access_to_both_store_locks() {
+        reservation_probe::isolated(
+            concat!(
+                "career_document_db::tests::",
+                "original_admission_has_bounded_existing_only_access_to_both_store_locks"
+            ),
+            &[
+                "materials.sqlite3",
+                "absent",
+                "first refusal",
+                "unchanged after reopen",
+                "custody.sqlite3",
+                "absent",
+                "first refusal",
+                "unchanged after reopen",
+            ],
+            check_both_store_locks,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_both_store_locks() {
+        use reservation_probe::record;
+        for leaf in ["materials.sqlite3", "custody.sqlite3"] {
+            record(leaf);
+            let dir = tempfile::tempdir().unwrap();
+            let requested = || {
+                if leaf == "materials.sqlite3" {
+                    StoreKind::Materials
+                } else {
+                    StoreKind::InspectionCustody
+                }
+            };
+            assert!(
+                open_for_reservation(dir.path(), leaf, requested())
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(!dir.path().join(leaf).exists());
+            record("absent");
+            let bound = open(dir.path(), leaf, true, requested()).unwrap().unwrap();
+            bound
+                .db
+                .execute_batch("CREATE TABLE fixture(value INTEGER)")
+                .unwrap();
+            let original = std::fs::read(dir.path().join(leaf)).unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            let refused = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let result = open_for_reservation(dir.path(), leaf, requested());
+                    send.send(result.is_err()).unwrap();
+                });
+                let outcome = receive.recv_timeout(Duration::from_secs(4));
+                drop(bound);
+                outcome
+            });
+            assert_eq!(refused, Ok(true));
+            record("first refusal");
+            let reopened = open_for_reservation(dir.path(), leaf, requested())
+                .unwrap()
+                .unwrap();
+            reopened.recheck().unwrap();
+            drop(reopened);
+            assert_eq!(std::fs::read(dir.path().join(leaf)).unwrap(), original);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            record("unchanged after reopen");
+        }
+    }
+
+    /// The child attempts an immediate transaction and rolls it back if it can acquire the writer.
+    pub(crate) fn assert_writer_reservation(path: &Path, reserved: bool) {
+        let expected = if reserved { "blocked" } else { "released" };
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "career_document_db::tests::custody_checks_preserve_sqlite_write_lock_across_processes",
+                "--nocapture",
+            ])
+            .env(CHILD_PATH, path)
+            .env(CHILD_EXPECT, expected)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child test failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("1 passed"), "child test did not run");
+        let observation = stdout
+            .lines()
+            .find_map(|line| line.split_once("Independent writer "))
+            .unwrap();
+        println!("Independent writer {}", observation.1);
+    }
 
     // The child is a separate process: POSIX record locks belong to processes,
     // so two SQLite connections in this test process cannot demonstrate this.
     #[test]
     fn custody_checks_preserve_sqlite_write_lock_across_processes() {
-        const CHILD_PATH: &str = "KAREERO_DOCUMENT_LOCK_TEST_PATH";
-        const CHILD_EXPECT: &str = "KAREERO_DOCUMENT_LOCK_TEST_EXPECT";
         if let Some(path) = std::env::var_os(CHILD_PATH) {
             let db = Connection::open_with_flags(
                 path,
@@ -203,37 +537,21 @@ mod tests {
             .unwrap();
             db.busy_timeout(Duration::ZERO).unwrap();
             let result = db.execute_batch("BEGIN IMMEDIATE; ROLLBACK;");
-            match std::env::var(CHILD_EXPECT).unwrap().as_str() {
+            let expected = std::env::var(CHILD_EXPECT).unwrap();
+            match expected.as_str() {
                 "blocked" => assert!(
                     matches!(result, Err(rusqlite::Error::SqliteFailure(ref e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy)
                 ),
                 "released" => result.unwrap(),
                 _ => panic!("invalid child expectation"),
             }
+            println!(
+                "Independent writer {} observed {expected}",
+                std::process::id()
+            );
             return;
         }
 
-        let run_child = |path: &Path, expect: &str| {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "career_document_db::tests::custody_checks_preserve_sqlite_write_lock_across_processes",
-                    "--nocapture",
-                ])
-                .env(CHILD_PATH, path)
-                .env(CHILD_EXPECT, expect)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "child test failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "child test did not run"
-            );
-        };
         for (leaf, kind) in [
             ("career-documents.sqlite3", StoreKind::Documents),
             ("history-mapping-drafts.sqlite3", StoreKind::History),
@@ -256,10 +574,10 @@ mod tests {
                     .recheck()
                     .unwrap();
             }
-            run_child(&dir.path().join(leaf), "blocked");
+            assert_writer_reservation(&dir.path().join(leaf), true);
             bound.db.execute_batch("ROLLBACK").unwrap();
             bound.recheck().unwrap();
-            run_child(&dir.path().join(leaf), "released");
+            assert_writer_reservation(&dir.path().join(leaf), false);
         }
     }
 

@@ -21,6 +21,10 @@ struct Entry {
     title: Option<String>,
     location: Option<String>,
     source_host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    organization: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_url: Option<String>,
     disposition: Disposition,
     rank: u8,
     findings: Vec<CriterionFinding>,
@@ -98,6 +102,10 @@ fn project(
         .as_ref()
         .and_then(|source| reqwest::Url::parse(&source.source_url).ok())
         .and_then(|url| url.host_str().map(str::to_owned));
+    let public = crate::campaign::prior_application_history::original_version(tx, &saved).ok();
+    let organization = public.and_then(|source| source.organization.clone());
+    let source_url = public.map(|source| source.source_url.clone());
+    let original_title = public.map(|source| source.title.clone());
     let mut holds = saved
         .holds
         .into_iter()
@@ -111,9 +119,11 @@ fn project(
     Ok(Entry {
         campaign_id: saved.binding.campaign_id,
         assessment_id: saved.assessment_id,
-        title,
+        title: title.or(original_title),
         location,
         source_host,
+        organization,
+        source_url,
         disposition,
         rank: saved.rank,
         findings: saved.findings,
@@ -162,14 +172,8 @@ fn list_with_retained_panta(
     let mut seen = BTreeSet::new();
     for row in rows {
         let (id, receipt) = row.map_err(database_error)?;
-        let receipt: Receipt = stored(&receipt)?;
+        let receipt = shortlist_receipt(&id, &receipt, goal_id)?;
         let saved = receipt.assessment;
-        if receipt.version != 1
-            || saved.binding.goal_id != goal_id
-            || saved.assessment_id.to_string() != id
-        {
-            return Err(Error::StoreUnavailable);
-        }
         if let Some(observation) = &saved.observation {
             let identity = &observation.identity;
             if !seen.insert((

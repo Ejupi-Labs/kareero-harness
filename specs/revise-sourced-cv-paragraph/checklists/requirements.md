@@ -6,3 +6,7 @@
 - [x] Actual file content and separate controlled and ordinary installed evidence are required.
 - [ ] Architecture, Product Design and independent QA have approved the exact written revision.
 - [ ] Shared editor integration and implementation release have been recorded.
+- [ ] Can a held key survive modifier and lock changes without starting another decision or editing the proposal, even when the platform reports a fresh press? Does a deliberate press still work after release?
+- [ ] Does a held Enter stop at the next decision on both routes, including after a failed or delayed reply, while preserving a genuine new press, the exact proposal, compatible moves and later reading?
+- [ ] Can the person scroll, move the caret, form or copy a selection and still release the opening key without changing the proposal, while retaining independent typing and later reading?
+- [ ] Does each paragraph action show the full outline on Tab and Shift+Tab, with clear, selectable wording and source at both widths and text sizes in both themes?

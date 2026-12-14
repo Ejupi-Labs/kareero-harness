@@ -1,16 +1,32 @@
+import { createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
-type View = 'list' | 'editor' | 'review';
-type Options = { adapter?: ProfileAdapter; makeId?: () => string; deadlineMs?: number; onBack: () => void; announce?: (message: string) => void };
+type View = 'list' | 'editor' | 'review' | 'applicant-setup';
+type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: 'cv-wording'; announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
 const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
+const applicantReviewUnavailable = 'This workspace’s applicant could not be verified.';
 
 export function createCareerProfile(options: Options) {
   const adapter = options.adapter ?? createProfileAdapter();
+  const reviewApplicant = options.reviewApplicant ?? createApplicantReview();
+  let applicantReview: AbortController | null = null;
+  let setupPhase: 'choice' | 'reviewing' | 'held' = 'choice';
+  let applicantDisplayName = '';
+  let applicantNameError = '';
+  let applicantPresentation: ApplicantReviewPresentation | null = null;
+  const withdrawApplicantReview = () => {
+    applicantReview?.abort();
+    applicantReview = null;
+    setupPhase = 'choice';
+    applicantDisplayName = '';
+    applicantNameError = '';
+    applicantPresentation = null;
+  };
   const makeId = options.makeId ?? newGoalId;
   const deadlineMs = options.deadlineMs ?? 10_000;
   let container: HTMLElement | null = null;
@@ -22,8 +38,15 @@ export function createCareerProfile(options: Options) {
   let loading = false, unavailable = false, editLoading = false, disposed = false;
   let epoch = 0, listSeq = 0, checkSeq = 0, focusVersion = 0, restoring = false;
   let message = '', error: { field: string; message: string } | null = null;
-  const announce = (text: string) => { if (!disposed) options.announce?.(text); };
+  const announce = (text: string) => { if (!disposed && view !== 'applicant-setup') options.announce?.(text); };
 
+  function changeView(next: View) {
+    if (view === 'applicant-setup' && next !== view) withdrawApplicantReview();
+    view = next;
+  }
+  function renderFacts(focus?: string) {
+    if (view !== 'applicant-setup') render(focus);
+  }
   function render(focus?: string) {
     if (!container || disposed) return;
     const el = container;
@@ -36,7 +59,33 @@ export function createCareerProfile(options: Options) {
       const verifiedRow = verified ? `<div class="profile-list"><p class="supporting">This fact was confirmed in this session. Other facts have not been refreshed.</p>${factMarkup(verified)}</div>` : '';
       const state = loading ? `<p class="supporting">Refreshing confirmed facts…</p>${verifiedRow}` : unavailable ? `<div class="feedback"><p>Career profile could not be refreshed. Your saved work has not been changed.</p>${button('Try again','retry-list',true)}</div>${verifiedRow}` : facts.length ? `<div class="profile-list">${facts.map(factMarkup).join('')}</div>` : '<p class="supporting">No confirmed facts yet. Add something you have done and where it came from.</p>';
       const pending = draft ? `<div class="feedback"><p id="profile-draft-hint">Your unconfirmed draft is kept while this app is open.${attempt ? ' Its save needs attention.' : ''} Resume it to finish or discard it before editing a saved fact.</p>${button(attempt ? 'Resume and check draft' : 'Resume draft','resume',true)}</div>` : '';
-      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">Keep what you have done alongside its source. You can start before choosing a goal.</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${!draft ? button('Add a fact','add') : ''}${button('Back to Today','back',true)}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">Keep what you have done alongside its source. You can start before choosing a goal.</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${!draft ? button('Add a fact','add') : ''}${button('Set up writing for this workspace','applicant-setup',true)}${button(options.returnTo === 'cv-wording' ? 'Back to CV wording' : 'Back to Today','back',true)}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+    } else if (view === 'applicant-setup') {
+      const reviewing = setupPhase === 'reviewing';
+      const status = reviewing ? 'Checking this workspace…' : setupPhase === 'held' ? applicantReviewUnavailable : '';
+      const leave = button('Back to Career profile', 'leave-applicant-setup', true);
+      const review = applicantPresentation ? `
+        <div class="detail-body">
+          <h2 tabindex="-1" data-focus="applicant-proposal-heading" aria-describedby="applicant-proposal-name applicant-proposal-workspace">Proposed applicant</h2>
+          <p class="profile-text" id="applicant-proposal-name"><strong>Display name</strong> <bdi dir="auto">${escape(applicantPresentation.displayName)}</bdi></p>
+          <p class="profile-text" id="applicant-proposal-workspace"><strong>New workspace code</strong> <bdi dir="ltr">${escape(applicantPresentation.workspaceCode)}</bdi></p>
+        </div>
+        <p>Confirmation is currently unavailable.</p>
+        <div class="actions form-actions">${leave}</div>` : `
+        <p class="intro" id="new-applicant-cue">A separate applicant would have their own writing preferences in this workspace.</p>
+        <form id="applicant-review-form" novalidate>
+          <div class="field">
+            <label for="applicant-display-name">Display name</label>
+            <input id="applicant-display-name" name="displayName" data-focus="applicant-display-name" value="${escape(applicantDisplayName)}" dir="auto" autocomplete="off" required${reviewing ? ' readonly' : ''}${applicantNameError ? ' aria-invalid="true" aria-describedby="applicant-name-error"' : ''}>
+            ${applicantNameError ? `<p class="field-error" id="applicant-name-error">${applicantNameError}</p>` : ''}
+          </div>
+          <p role="status" tabindex="-1" data-focus="applicant-setup-status">${status}</p>
+          <div class="actions form-actions">
+            <button type="submit" class="button button-primary" data-profile-action="review-separate-applicant" data-focus="review-separate-applicant" aria-describedby="new-applicant-cue"${reviewing ? ' aria-disabled="true"' : ''}>Review a separate new applicant</button>
+            ${leave}
+          </div>
+        </form>`;
+      body = `<section class="editor profile" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">Set up writing for this workspace</h1>${review}</section>`;
     } else if (view === 'editor' && draft) {
       const fieldError = (key: string) => error?.field === key ? `<p class="field-error" id="profile-${key}-error">${escape(error.message)}</p>` : '';
       body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution">What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters. You can use multiple lines.</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
@@ -61,10 +110,10 @@ export function createCareerProfile(options: Options) {
   }
   function focusOwned(key: string | undefined, version: number) { return !!container && focusVersion === version && (container.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus === key; }
   async function loadList() {
-    const seq = ++listSeq; loading = true; unavailable = false; render();
+    const seq = ++listSeq; loading = true; unavailable = false; renderFacts();
     let result: Awaited<ReturnType<ProfileAdapter['list']>>; try { result = await adapter.list(); } catch { result = { ok:false }; }
     if (disposed || seq !== listSeq) return;
-    loading = false; unavailable = !result.ok; if (result.ok) facts = result.value; render();
+    loading = false; unavailable = !result.ok; if (result.ok) facts = result.value; renderFacts();
     if (!result.ok && container && view === 'list') announce((message ? message + ' ' : '') + 'Career profile could not be refreshed. Your saved work has not been changed.');
   }
   async function edit(id: string) {
@@ -77,7 +126,7 @@ export function createCareerProfile(options: Options) {
     const owns = focusOwned(active,version);
     if (!result.ok || !result.value || result.value.id !== id) { message = 'Could not open this fact. Try again. Saved work is unchanged.'; render(owns ? 'edit:'+id : undefined); announce(message); return; }
     const f = result.value; draft = { kind:f.kind, contribution:f.contribution, source:f.source, origin:'manual', factId:f.id, expectedRevision:f.revision };
-    error = null; view = 'editor'; render(owns ? 'contribution' : undefined);
+    error = null; changeView('editor'); render(owns ? 'contribution' : undefined);
   }
   function settle(done: Extract<ConfirmationResult,{outcome:'committed'}>) {
     if (!attempt) return;
@@ -86,16 +135,17 @@ export function createCareerProfile(options: Options) {
     const ownsFocus = !!container && container.contains(container.ownerDocument.activeElement);
     verified = done.currentFact;
     facts = [done.currentFact, ...facts.filter(f => f.id !== done.currentFact.id)];
-    draft = null; attempt = null; view = 'list'; message = later ? 'Your confirmation was saved. A newer confirmed revision is shown as current.' : 'Confirmed by you and saved on this device.';
-    render(ownsFocus ? 'profile-heading' : undefined); announce(message); void loadList();
+    draft = null; attempt = null; message = later ? 'Your confirmation was saved. A newer confirmed revision is shown as current.' : 'Confirmed by you and saved on this device.';
+    if (view === 'applicant-setup') { void loadList(); return; }
+    changeView('list'); render(ownsFocus ? 'profile-heading' : undefined); announce(message); void loadList();
   }
   async function dispatch(retry = false) {
     const a=attempt; if (!a || a.inflight || (!a.eligible && a.message) || (retry && (!a.eligible || a.retriesUsed>=1))) return;
     if (retry) a.retriesUsed++;
     a.eligible=false; a.inflight++; a.waiting=true; a.checking=false; a.message='';
     const active=(container?.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus; const version=focusVersion;
-    render(); announce('Saving on this device.');
-    a.timer=setTimeout(() => { if (disposed || attempt!==a || !a.waiting) return; a.waiting=false; a.message='We can’t yet confirm whether this save finished. Check the same request before trying again.'; render(focusOwned(active,version) ? 'confirmation-action' : undefined); announce(a.message); },deadlineMs);
+    renderFacts(); announce('Saving on this device.');
+    a.timer=setTimeout(() => { if (disposed || attempt!==a || !a.waiting) return; a.waiting=false; a.message='We can’t yet confirm whether this save finished. Check the same request before trying again.'; renderFacts(focusOwned(active,version) ? 'confirmation-action' : undefined); announce(a.message); },deadlineMs);
     let result: ConfirmationResult; try { result=await adapter.confirm(a.input); } catch { result={outcome:'failure',code:'save_outcome_unknown',settled:false}; }
     if (disposed || attempt!==a) return;
     if (a.timer) clearTimeout(a.timer); a.inflight--; a.waiting=false;
@@ -105,13 +155,13 @@ export function createCareerProfile(options: Options) {
     a.repairField = result.code==='validation' && result.settled && a.allSettled ? result.field ?? 'request' : null;
     a.eligible=false;
     a.message = a.repairField ? 'The save was rejected without writing. Edit your draft and review it again.' : result.code==='request_conflict' ? 'This request conflicts with saved work. Check the current fact before starting another edit.' : result.code==='save_not_written' && result.settled ? 'The save did not write. Check the same request before retrying.' : 'We can’t confirm the save yet. Your request and draft are retained. Check before retrying.';
-    render(focusOwned(active,version) ? (a.repairField ? 'repair' : 'confirmation-action') : undefined); announce(a.message);
+    renderFacts(focusOwned(active,version) ? (a.repairField ? 'repair' : 'confirmation-action') : undefined); announce(a.message);
   }
   async function check() {
     const a=attempt; if (!a || a.checking) return;
     const eligibleBefore = a.inflight===0 && a.allSettled && a.retryAllowed && a.retriesUsed===0;
     const active=(container?.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus; const version=focusVersion;
-    const seq=++checkSeq; a.checking=true; a.message='Checking the save…'; render();
+    const seq=++checkSeq; a.checking=true; a.message='Checking the save…'; renderFacts();
     let result: Awaited<ReturnType<ProfileAdapter['check']>>; try { result=await adapter.check(a.input); } catch { result={outcome:'unavailable'}; }
     if (disposed || attempt!==a || seq!==checkSeq) return;
     a.checking=false;
@@ -121,44 +171,109 @@ export function createCareerProfile(options: Options) {
     else if (result.outcome==='conflict') { a.eligible=false; a.message='This request conflicts with saved work. Your draft is retained.'; }
     else if (result.outcome==='no_receipt' && result.baseMatches && a.retriesUsed>0 && a.inflight===0 && a.allSettled) { a.eligible=false; a.message='This request has already been retried. Your draft is retained for review.'; }
     else { a.eligible=false; a.message='The save is still unresolved or the check is unavailable. Your draft and original request are retained.'; }
-    render(focusOwned(active,version) ? 'confirmation-action' : undefined); announce(a.message);
+    renderFacts(focusOwned(active,version) ? 'confirmation-action' : undefined); announce(a.message);
   }
   function onInput(event: Event) {
+    const target = event.target;
+    if (view === 'applicant-setup' && target instanceof HTMLInputElement && target.id === 'applicant-display-name') {
+      if (setupPhase !== 'reviewing') applicantDisplayName = target.value;
+      return;
+    }
     if (!draft || view!=='editor' || attempt) return;
-    const target=event.target;
     if (target instanceof HTMLTextAreaElement && target.id==='profile-contribution') draft.contribution=target.value;
     if (target instanceof HTMLInputElement && target.id==='profile-source') draft.source=target.value;
     if (target instanceof HTMLSelectElement && target.id==='profile-kind' && (target.value==='project' || target.value==='employment')) draft.kind=target.value;
   }
   function onSubmit(event: Event) {
+    if (event.target instanceof HTMLFormElement && event.target.id === 'applicant-review-form') {
+      event.preventDefault();
+      void reviewSeparateApplicant();
+      return;
+    }
     if (!(event.target instanceof HTMLFormElement) || event.target.id!=='profile-form' || !draft) return;
     event.preventDefault(); const checked=validateFact(draft.kind,draft.contribution,draft.source);
     if (!checked.ok) { error={field:checked.field,message:checked.message}; render(checked.field); announce(checked.message); return; }
-    error=null; message=''; view='review'; render('review-heading');
+    error=null; message=''; changeView('review'); render('review-heading');
+  }
+  async function reviewSeparateApplicant() {
+    if (view !== 'applicant-setup' || setupPhase === 'reviewing' || applicantPresentation) return;
+    const displayName = applicantDisplayName;
+    if (!hasRecognizableApplicantName(displayName)) {
+      applicantNameError = 'Enter a name you recognize.';
+    } else if ([...displayName.trim()].length > 100 || new TextEncoder().encode(displayName).length > 400) {
+      applicantNameError = 'Use a display name of 100 characters or fewer.';
+    } else {
+      applicantNameError = '';
+    }
+    if (applicantNameError) { render('applicant-display-name'); return; }
+    applicantReview?.abort();
+    const controller = new AbortController(); applicantReview = controller;
+    setupPhase = 'reviewing'; render();
+    const form = container?.querySelector('#applicant-review-form');
+    const name = form?.querySelector<HTMLInputElement>('#applicant-display-name');
+    const submit = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+    const status = form?.querySelector<HTMLElement>('[role="status"]');
+    const activeAtStart = container?.ownerDocument.activeElement;
+    const focusAtStart = focusVersion;
+    const selectionAtStart = [name?.selectionStart, name?.selectionEnd, name?.selectionDirection] as const;
+    function finish(presentation: ApplicantReviewPresentation | null) {
+      if (controller.signal.aborted || view !== 'applicant-setup' || applicantReview !== controller) return;
+      const active = container?.ownerDocument.activeElement;
+      applicantPresentation = presentation;
+      setupPhase = presentation ? 'choice' : 'held';
+      if (presentation) {
+        render(active === submit || active === name ? 'applicant-proposal-heading' : undefined);
+        return;
+      }
+      if (!name || !submit || !status || !container?.contains(status)) {
+        render();
+        return;
+      }
+      const nameSelectionUnchanged = name.selectionStart === selectionAtStart[0]
+        && name.selectionEnd === selectionAtStart[1] && name.selectionDirection === selectionAtStart[2];
+      const ownsFocus = focusVersion === focusAtStart && active === activeAtStart
+        && (active === submit || (active === name && nameSelectionUnchanged));
+      // The input and live status already belong to this request. Keep them
+      // mounted so the response cannot erase a later text selection.
+      name.readOnly = false;
+      submit.removeAttribute('aria-disabled');
+      status.textContent = applicantReviewUnavailable;
+      if (ownsFocus) status.focus();
+    }
+    const timeout = setTimeout(() => { finish(null); controller.abort(); }, deadlineMs);
+    try { finish(await reviewApplicant(displayName, controller.signal)); }
+    catch { finish(null); }
+    finally { clearTimeout(timeout); }
   }
   function onClick(event: Event) {
     const target=event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-profile-action]') : null;
     if (!target || !container?.contains(target)) return;
     const action=target.dataset.profileAction!;
+    if (action === 'applicant-setup' && view === 'list') {
+      ++epoch; editLoading = false; changeView('applicant-setup'); render('applicant-setup-heading'); return;
+    }
+    if (action === 'leave-applicant-setup' && view === 'applicant-setup') {
+      changeView('list'); render('applicant-setup'); return;
+    }
     if (action==='back') { options.onBack(); return; }
     if (action==='retry-list') { void loadList(); return; }
-    if (action==='add' && !draft) { ++epoch; editLoading=false; draft={kind:'project',contribution:'',source:'',origin:'manual',factId:null,expectedRevision:null}; message=''; view='editor'; render('contribution'); return; }
+    if (action==='add' && !draft) { ++epoch; editLoading=false; draft={kind:'project',contribution:'',source:'',origin:'manual',factId:null,expectedRevision:null}; message=''; changeView('editor'); render('contribution'); return; }
     if (action.startsWith('edit:')) { void edit(action.slice(5)); return; }
-    if (action==='resume' && draft) { view=attempt ? 'review' : 'editor'; render(attempt ? 'review-heading' : 'contribution'); return; }
-    if (action==='back-list') { view='list'; ++epoch; editLoading=false; render('resume'); void loadList(); return; }
-    if (action==='edit-draft' && draft && !attempt) { view='editor'; render('contribution'); return; }
-    if (action==='discard-edit' && draft && !attempt) { const previous=draft.factId; draft=null; view='list'; message='Draft discarded. No changes were saved.'; render(previous ? 'edit:'+previous : 'add'); announce(message); return; }
-    if (action==='decline' && draft && !attempt) { const previous=draft.factId; draft=null; view='list'; message='No changes were saved.'; render(previous ? 'edit:'+previous : 'add'); announce(message); return; }
+    if (action==='resume' && draft) { changeView(attempt ? 'review' : 'editor'); render(attempt ? 'review-heading' : 'contribution'); return; }
+    if (action==='back-list') { changeView('list'); ++epoch; editLoading=false; render('resume'); void loadList(); return; }
+    if (action==='edit-draft' && draft && !attempt) { changeView('editor'); render('contribution'); return; }
+    if (action==='discard-edit' && draft && !attempt) { const previous=draft.factId; draft=null; changeView('list'); message='Draft discarded. No changes were saved.'; render(previous ? 'edit:'+previous : 'add'); announce(message); return; }
+    if (action==='decline' && draft && !attempt) { const previous=draft.factId; draft=null; changeView('list'); message='No changes were saved.'; render(previous ? 'edit:'+previous : 'add'); announce(message); return; }
     if (action==='repair' && attempt?.repairField && attempt.inflight===0 && attempt.allSettled) {
-      const field=attempt.repairField; attempt=null; view='editor'; message='Review and correct the draft before confirming again.';
+      const field=attempt.repairField; attempt=null; changeView('editor'); message='Review and correct the draft before confirming again.';
       error=field==='contribution' || field==='source' ? {field,message:'Check this field and try again.'} : null;
       render(field==='kind' || field==='contribution' || field==='source' ? field : 'contribution'); return;
     }
     if (action==='discard' && attempt && !attempt.waiting) { attempt.discardPrompt=true; render('keep-draft'); return; }
     if (action==='keep-draft' && attempt) { attempt.discardPrompt=false; render('discard'); return; }
-    if (action==='confirm-discard' && attempt && !attempt.waiting) { if (attempt.timer) clearTimeout(attempt.timer); draft=null; attempt=null; view='list'; message='Draft discarded. A prior save may still appear in confirmed facts.'; render('add'); void loadList(); return; }
+    if (action==='confirm-discard' && attempt && !attempt.waiting) { if (attempt.timer) clearTimeout(attempt.timer); draft=null; attempt=null; changeView('list'); message='Draft discarded. A prior save may still appear in confirmed facts.'; render('add'); void loadList(); return; }
     if (action==='confirm' && draft && !attempt) {
-      const checked=validateFact(draft.kind,draft.contribution,draft.source); if (!checked.ok) { view='editor'; error={field:checked.field,message:checked.message}; render(checked.field); announce(checked.message); return; }
+      const checked=validateFact(draft.kind,draft.contribution,draft.source); if (!checked.ok) { changeView('editor'); error={field:checked.field,message:checked.message}; render(checked.field); announce(checked.message); return; }
       let requestId: string; try { requestId=makeId(); } catch { message='Could not prepare a secure request. Your draft is still here.'; render(); announce(message); return; }
       attempt={input:{requestId,factId:draft.factId,expectedRevision:draft.expectedRevision,kind:checked.kind,contribution:checked.contribution,source:checked.source},inflight:0,allSettled:true,retryAllowed:true,retriesUsed:0,eligible:false,checking:false,waiting:false,discardPrompt:false,repairField:null,message:''}; void dispatch(); return;
     }
@@ -167,10 +282,11 @@ export function createCareerProfile(options: Options) {
   }
   function focusIn() { if (!restoring) focusVersion++; }
   return {
+    readFact: adapter.get,
     mount(el: HTMLElement) { container=el; el.addEventListener('input',onInput); el.addEventListener('change',onInput); el.addEventListener('submit',onSubmit); el.addEventListener('click',onClick); el.ownerDocument.addEventListener('focusin',focusIn,true); render('profile-heading'); void loadList(); },
-    unmount() { if (!container) return; const el=container; el.removeEventListener('input',onInput); el.removeEventListener('change',onInput); el.removeEventListener('submit',onSubmit); el.removeEventListener('click',onClick); el.ownerDocument.removeEventListener('focusin',focusIn,true); container=null; editLoading=false; ++epoch; },
+    unmount() { if (view === 'applicant-setup') changeView('list'); if (!container) return; const el=container; el.removeEventListener('input',onInput); el.removeEventListener('change',onInput); el.removeEventListener('submit',onSubmit); el.removeEventListener('click',onClick); el.ownerDocument.removeEventListener('focusin',focusIn,true); container=null; editLoading=false; ++epoch; },
     dispose() { this.unmount(); disposed=true; ++listSeq; ++checkSeq; if (attempt?.timer) clearTimeout(attempt.timer); },
     // Synthetic proposal injection is available to tests only; no production control invokes it.
-    injectSuggestion(value: { kind: FactKind; contribution: string; source: string }, selected?: Fact) { if (draft || attempt || !validateFact(value.kind,value.contribution,value.source).ok) return false; draft={...value,origin:'suggestion',factId:selected?.id ?? null,expectedRevision:selected?.revision ?? null}; view='review'; render('review-heading'); return true; },
+    injectSuggestion(value: { kind: FactKind; contribution: string; source: string }, selected?: Fact) { if (draft || attempt || !validateFact(value.kind,value.contribution,value.source).ok) return false; draft={...value,origin:'suggestion',factId:selected?.id ?? null,expectedRevision:selected?.revision ?? null}; changeView('review'); render('review-heading'); return true; },
   };
 }

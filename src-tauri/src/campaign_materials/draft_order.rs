@@ -1,7 +1,7 @@
 //! Native lineage for explicitly selected campaign CV reviews.
 use super::{
-    Draft, Error, Kind, Operation, Review, SCHEMA, Selection, Stored, career_document_db,
-    evidence_digest, history_view, lookup_in, schema_version, store, valid_id, validate_operation,
+    Draft, Error, Kind, Operation, Review, Selection, Stored, career_document_db, evidence_digest,
+    history_view, lookup_in, storage_schema, store, valid_id, validate_operation,
 };
 use crate::vacancy_assessment::matching::ObservationVersion;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -10,68 +10,31 @@ use std::path::Path;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-const DRAFTS: &str = "CREATE TABLE cv_drafts(id TEXT PRIMARY KEY NOT NULL,context_key TEXT NOT NULL,scope_key TEXT NOT NULL UNIQUE,scope TEXT NOT NULL,root TEXT NOT NULL,head TEXT NOT NULL) STRICT";
-const DRAFT_CONTEXT: &str = "CREATE INDEX cv_drafts_by_context ON cv_drafts(context_key)";
-const REVISIONS: &str = "CREATE TABLE cv_draft_revisions(operation TEXT PRIMARY KEY NOT NULL,draft TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>0),record TEXT NOT NULL,UNIQUE(draft,ordinal)) STRICT";
-const SAVES: &str = "CREATE TABLE cv_order_saves(admission INTEGER PRIMARY KEY,request TEXT NOT NULL UNIQUE,draft TEXT NOT NULL,payload_digest TEXT NOT NULL,record TEXT NOT NULL,outcome TEXT NOT NULL) STRICT";
-const SAVE_PAGE: &str = "CREATE INDEX cv_order_saves_by_draft ON cv_order_saves(draft,admission)";
-const FILE_CLAIMS: &str = "CREATE TABLE cv_draft_file_claims(operation TEXT PRIMARY KEY NOT NULL,draft TEXT NOT NULL,review_digest TEXT NOT NULL) STRICT";
-const SCHEMA_ADDITIONS: [(&str, &str); 6] = [
-    ("cv_drafts", DRAFTS),
-    ("cv_drafts_by_context", DRAFT_CONTEXT),
-    ("cv_draft_revisions", REVISIONS),
-    ("cv_order_saves", SAVES),
-    ("cv_order_saves_by_draft", SAVE_PAGE),
-    ("cv_draft_file_claims", FILE_CLAIMS),
-];
+mod historical_file;
+pub(crate) mod saved_binding;
+pub(super) mod section_membership;
+#[cfg(test)]
+pub(crate) use historical_file::HistoricalFileError;
+pub(crate) use historical_file::{HistoricalSavedCv, SavedCvEntry, read_historical_saved_cv};
+use section_membership::{MembershipChange, MembershipSource};
+
+#[path = "cv_wording_requests.rs"]
+pub(crate) mod wording;
+
 const PAGE_SIZE: usize = 12;
 const ORDER_LIMIT: usize = 32;
 const METADATA_LIMIT: u32 = 64 * 1024;
 
-pub(super) fn matches_schema(db: &Connection, version: i64, count: i64) -> Result<bool, Error> {
-    let additions = match (version, count) {
-        (1, 1) => &[][..],
-        (2, count) if count == 1 + SCHEMA_ADDITIONS.len() as i64 => &SCHEMA_ADDITIONS[..],
-        _ => return Ok(false),
-    };
-    for (name, expected) in [("material_reviews", SCHEMA)]
-        .into_iter()
-        .chain(additions.iter().copied())
-    {
-        let actual: Option<String> = db
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE name=?",
-                [name],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::StoreUnavailable)?;
-        if actual.as_deref() != Some(expected) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn upgrade(db: &Connection) -> Result<(), Error> {
-    let (app, version, count) = schema_version(db)?;
-    if app != super::APP || !matches_schema(db, version, count)? {
-        return Err(Error::StoreUnavailable);
-    }
-    if version == 1 {
-        for (_, schema) in SCHEMA_ADDITIONS {
-            db.execute(schema, [])
-                .map_err(|_| Error::StoreUnavailable)?;
-        }
-        db.pragma_update(None, "user_version", 2)
-            .map_err(|_| Error::StoreUnavailable)?;
-    }
-    Ok(())
-}
-
-fn read<T>(
+pub(super) fn read<T>(
     root: &Path,
     action: impl FnOnce(&Connection) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    read_with_store(root, |db, _| action(db))
+}
+
+pub(super) fn read_with_store<T>(
+    root: &Path,
+    action: impl FnOnce(&Connection, &crate::store_file::StoreFile) -> Result<T, Error>,
 ) -> Result<Option<T>, Error> {
     let Some(mut bound) = store(root, false)? else {
         return Ok(None);
@@ -80,12 +43,8 @@ fn read<T>(
         .db
         .transaction()
         .map_err(|_| Error::StoreUnavailable)?;
-    let (app, version, count) = schema_version(&tx)?;
-    if app != super::APP || !matches_schema(&tx, version, count)? {
-        return Err(Error::StoreUnavailable);
-    }
-    let result = if version == 2 {
-        Some(action(&tx)?)
+    let result = if storage_schema::recognize(&tx)?.has_cv_drafts() {
+        Some(action(&tx, &bound.witness)?)
     } else {
         None
     };
@@ -94,12 +53,45 @@ fn read<T>(
     Ok(result)
 }
 
-fn write<T>(root: &Path, action: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
-    write_with_commit(root, |db| Ok((action(db)?, None)), crate::campaign::now)
+/// A draft action that can leave the original catalogue takes lifecycle ownership
+/// before entering any of its source guards. Existing-draft writes cannot upgrade it.
+pub(super) enum MaterialsWrite {
+    ExistingDraft,
+    FirstDraft(crate::store_file::ProfileLifecycle),
 }
 
-fn write_with_commit<T>(
+impl MaterialsWrite {
+    pub(super) fn for_first_draft(root: &Path) -> Result<Self, Error> {
+        if read(root, |_| Ok(()))?.is_some() {
+            return Ok(Self::ExistingDraft);
+        }
+        crate::store_file::ProfileLifecycle::for_materials(root)
+            .map(Self::FirstDraft)
+            .map_err(|_| Error::StoreUnavailable)
+    }
+
+    fn verify_upgrade(&self, witness: &crate::store_file::StoreFile) -> Result<(), Error> {
+        let Self::FirstDraft(order) = self else {
+            return Err(Error::ReviewUnavailable);
+        };
+        let (root, _) = witness.witness().map_err(|_| Error::StoreUnavailable)?;
+        order.recheck(root).map_err(|_| Error::StoreUnavailable)
+    }
+}
+
+fn write<T>(root: &Path, action: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
+    let order = MaterialsWrite::for_first_draft(root)?;
+    write_with_commit(
+        root,
+        &order,
+        |db| Ok((action(db)?, None)),
+        crate::campaign::now,
+    )
+}
+
+pub(super) fn write_with_commit<T>(
     root: &Path,
+    order: &MaterialsWrite,
     action: impl FnOnce(&Connection) -> Result<(T, Option<i64>), Error>,
     clock: impl FnOnce() -> i64,
 ) -> Result<T, Error> {
@@ -108,13 +100,19 @@ fn write_with_commit<T>(
         .db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| Error::StoreUnavailable)?;
-    upgrade(&tx)?;
+    let upgrading = storage_schema::ensure_cv_drafts(&tx, || order.verify_upgrade(&bound.witness))?;
     let (result, expires_at) = action(&tx)?;
     career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
         .map_err(|_| Error::StoreUnavailable)?;
+    if upgrading {
+        order.verify_upgrade(&bound.witness)?;
+    }
     if let Some(expires_at) = expires_at {
         #[cfg(test)]
-        tests::pause_at(root, "bound-order-commit");
+        {
+            tests::inspect_next_commit(root, &tx, expires_at);
+            tests::pause_at(root, "bound-order-commit");
+        }
         commit_with_live_authority(&tx, expires_at, clock)?;
     }
     tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
@@ -231,6 +229,13 @@ pub(crate) struct FactReference {
     revision: String,
 }
 
+impl FactReference {
+    fn is_valid(&self) -> bool {
+        Uuid::parse_str(&self.id).is_ok_and(valid_id)
+            && Uuid::parse_str(&self.revision).is_ok_and(valid_id)
+    }
+}
+
 fn order_for(draft: &Draft) -> Vec<FactReference> {
     draft
         .request
@@ -252,6 +257,14 @@ pub(crate) struct Revision {
     author: String,
     saved_at: String,
     order: Vec<FactReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authored_wording_digest: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_field"
+    )]
+    section_membership_digest: Option<String>,
 }
 
 impl Revision {
@@ -275,6 +288,8 @@ impl Revision {
                 .format(&Rfc3339)
                 .map_err(|_| Error::StoreUnavailable)?,
             order,
+            authored_wording_digest: None,
+            section_membership_digest: None,
         })
     }
 }
@@ -316,6 +331,14 @@ fn revision_in(db: &Connection, id: Uuid) -> Result<Option<(Uuid, Revision)>, Er
             || revision.author != "Local editor"
             || OffsetDateTime::parse(&revision.saved_at, &Rfc3339).is_err()
             || (revision.parent.is_none() != (ordinal == 1))
+            || revision
+                .section_membership_digest
+                .as_ref()
+                .is_some_and(|digest| ordinal <= 1 || !digest_text(digest))
+            || revision
+                .authored_wording_digest
+                .as_ref()
+                .is_some_and(|digest| ordinal <= 1 || !digest_text(digest))
         {
             return Err(Error::StoreUnavailable);
         }
@@ -340,6 +363,55 @@ fn verified_material(
         return Err(Error::StoreUnavailable);
     }
     Ok(material)
+}
+
+pub(super) fn check_unauthored_material(
+    db: &Connection,
+    operation: &Operation,
+) -> Result<(), Error> {
+    if storage_schema::recognize(db)?.has_cv_drafts()
+        && let Some((_, revision)) = revision_in(db, operation.operation_id)?
+        && (revision.operation != *operation
+            || revision.authored_wording_digest.is_some()
+            || revision.section_membership_digest.is_some()
+            || section_membership::parent_has_membership(db, &revision)?)
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(())
+}
+
+pub(super) fn verify_authored_material(
+    db: &Connection,
+    operation: &Operation,
+    stored: &Stored,
+    wording: &super::cv_wording::AuthoredWording,
+) -> Result<(), Error> {
+    let (draft_id, root_operation) = wording.binding();
+    let draft = RetainedDraft::by_id(db, draft_id)?.ok_or(Error::StoreUnavailable)?;
+    let revision = draft.exact_revision(db, operation)?;
+    if revision.ordinal <= 1
+        || revision.section_membership_digest.is_some()
+        || section_membership::parent_has_membership(db, &revision)?
+        || revision.authored_wording_digest.as_ref() != Some(&key(wording)?)
+        || order_for(&stored.draft) != revision.order
+        || DraftScope::from_material(&stored.draft)? != draft.scope
+        || draft.root != root_operation.operation_id
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let root_revision = draft.exact_revision(db, root_operation)?;
+    let root = super::lookup_review_row(db, root_operation)?.ok_or(Error::StoreUnavailable)?;
+    if root_revision.authored_wording_digest.is_some()
+        || DraftScope::from_material(&root.draft)? != draft.scope
+        || order_for(&root.draft) != root_revision.order
+        || wording.rebuild(&root.draft, &stored.draft)? != stored.draft
+        || super::docx(&stored.draft)? != stored.bytes
+        || has_exact_file_claim(db, draft_id, operation)? != stored.save_attempted
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(())
 }
 
 fn key(value: &impl Serialize) -> Result<String, Error> {
@@ -522,6 +594,18 @@ pub(crate) struct DraftBinding {
 pub(crate) enum OrderIntent {
     Reorder,
     Restore { revision: Operation },
+    OmitSection { target: FactReference },
+    RestoreSection { target: FactReference },
+}
+
+impl OrderIntent {
+    fn membership_change(&self) -> Option<MembershipChange<'_>> {
+        match self {
+            Self::OmitSection { target } => Some(MembershipChange::Omit(target)),
+            Self::RestoreSection { target } => Some(MembershipChange::Restore(target)),
+            Self::Reorder | Self::Restore { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -535,6 +619,10 @@ pub(crate) struct StageInput {
 }
 
 impl StageInput {
+    fn uses_membership(&self, parent: &Revision) -> bool {
+        self.intent.membership_change().is_some() || parent.section_membership_digest.is_some()
+    }
+
     fn validate(&self) -> Result<(), Error> {
         self.binding.scope.validate()?;
         validate_operation(&self.parent)?;
@@ -551,10 +639,11 @@ impl StageInput {
                 .collect::<std::collections::HashSet<_>>()
                 .len()
                 != self.order.len()
-            || self.order.iter().any(|fact| {
-                !Uuid::parse_str(&fact.id).is_ok_and(valid_id)
-                    || !Uuid::parse_str(&fact.revision).is_ok_and(valid_id)
-            })
+            || self.order.iter().any(|fact| !fact.is_valid())
+            || self
+                .intent
+                .membership_change()
+                .is_some_and(|change| !change.target().is_valid())
         {
             return Err(Error::InvalidRequest);
         }
@@ -583,6 +672,9 @@ pub(crate) enum SaveOutcome {
 pub(crate) enum Refusal {
     InvalidOrder,
     InvalidRestore,
+    InvalidOmission,
+    InvalidSectionRestore,
+    InsufficientContent,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -647,7 +739,14 @@ fn order_save_in(
                 && revision.order == request.order
                 && draft.exact_revision(db, &revision.operation)? == *revision =>
         {
-            verified_material(db, &draft.scope, revision)?;
+            let material = verified_material(db, &draft.scope, revision)?;
+            if request.uses_membership(&parent) {
+                let source = MembershipSource::read(db, draft, &parent)?;
+                let expected = source.project_request(&request, revision.operation.operation_id)?;
+                if material.draft != expected {
+                    return Err(Error::StoreUnavailable);
+                }
+            }
         }
         _ => return Err(Error::StoreUnavailable),
     }
@@ -664,6 +763,10 @@ fn order_refusal(
     input: &StageInput,
     parent: &Revision,
 ) -> Result<Option<Refusal>, Error> {
+    if let Some(change) = input.intent.membership_change() {
+        let material = verified_material(db, &draft.scope, parent)?;
+        return Ok(change.refusal(&material.draft, &input.order));
+    }
     if !permutation(&input.order, &parent.order) {
         return Ok(Some(Refusal::InvalidOrder));
     }
@@ -692,8 +795,13 @@ fn prepare_order_in(
             Err(Error::RequestConflict)
         };
     }
+    wording::reject_admitted_key(db, input.request_id)?;
+    super::letter_draft::file_claims::require_unused_request(db, input.request_id)?;
     let parent = draft.exact_revision(db, &input.parent)?;
     verified_material(db, &draft.scope, &parent)?;
+    if input.uses_membership(&parent) && draft.head(db)? != parent {
+        return Err(Error::StaleParent);
+    }
     let outcome = order_refusal(db, draft, &input, &parent)?
         .map_or(SaveOutcome::Pending, |reason| SaveOutcome::Refused {
             reason,
@@ -894,6 +1002,9 @@ fn verified_draft<T>(
     ) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let context = &scope.context;
+    if retained.section_membership.is_some() {
+        return Err(Error::ReviewUnavailable);
+    }
     let kind = retained.request.scope()?;
     crate::campaign_document_packet::with_draft_source(
         root,
@@ -910,6 +1021,11 @@ fn verified_draft<T>(
                 Error::StaleRevision,
                 || Ok(source),
             )?;
+            let current = if let Some(wording) = &retained.authored_wording {
+                wording.apply(current).map_err(|_| Error::StaleRevision)?
+            } else {
+                current
+            };
             if current != *retained {
                 return Err(Error::StaleRevision);
             }
@@ -975,9 +1091,11 @@ fn take_over_at_commit(
     {
         return Ok(snapshot.view(root));
     }
+    let order = MaterialsWrite::for_first_draft(root)?;
     let snapshot = verified_draft(root, &scope, &retained.draft, |_, _, _, expires_at| {
         write_with_commit(
             root,
+            &order,
             |db| {
                 if let Some(draft) = RetainedDraft::for_scope(db, &scope)? {
                     return Ok((recover(draft, db)?, None));
@@ -1031,17 +1149,48 @@ pub(crate) fn history(root: &Path, input: HistoryInput) -> Result<OrderSavePage,
 
 pub(crate) fn stage(root: &Path, input: StageInput) -> Result<OrderSave, Error> {
     input.validate()?;
-    if let Some(existing) = read(root, |db| {
-        let draft = RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
-        order_save_in(db, &draft, input.request_id)
-    })?
-    .ok_or(Error::ReviewUnavailable)?
-    {
-        return if existing.request == input {
-            Ok(existing)
-        } else {
-            Err(Error::RequestConflict)
-        };
+    let admission = || {
+        read(root, |db| {
+            let draft = RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
+            if let Some(existing) = order_save_in(db, &draft, input.request_id)? {
+                if existing.request != input {
+                    return Err(Error::RequestConflict);
+                }
+                return Ok((Some(existing), false));
+            }
+            let parent = draft.exact_revision(db, &input.parent)?;
+            Ok((None, input.uses_membership(&parent)))
+        })?
+        .ok_or(Error::ReviewUnavailable)
+    };
+    let (existing, uses_membership) = admission()?;
+    if let Some(existing) = existing {
+        return Ok(existing);
+    }
+    if uses_membership {
+        let result =
+            section_membership::with_current_membership(root, &input, |source, expires_at| {
+                source.check_saveable(&input)?;
+                write_with_commit(
+                    root,
+                    &MaterialsWrite::ExistingDraft,
+                    |db| {
+                        let draft =
+                            RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
+                        Ok((
+                            prepare_order_in(db, &draft, input.clone())?,
+                            Some(expires_at),
+                        ))
+                    },
+                    crate::campaign::now,
+                )
+            });
+        if result.is_err()
+            && let (Some(existing), _) = admission()?
+        {
+            return Ok(existing);
+        }
+        return result;
     }
     write(root, |db| {
         let draft = RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
@@ -1156,7 +1305,11 @@ pub(crate) fn check(root: &Path, input: CheckInput) -> Result<OrderCheck, Error>
     let initial = fetch_check(root, &input, |db, draft, save| {
         let parent = if input.history.is_none() && save.outcome == SaveOutcome::Pending {
             let revision = draft.exact_revision(db, &save.request.parent)?;
-            Some(verified_material(db, &draft.scope, &revision)?.draft)
+            Some(if save.request.uses_membership(&revision) {
+                MembershipSource::read(db, draft, &revision)?.original
+            } else {
+                verified_material(db, &draft.scope, &revision)?.draft
+            })
         } else {
             None
         };
@@ -1183,7 +1336,13 @@ pub(crate) fn check(root: &Path, input: CheckInput) -> Result<OrderCheck, Error>
                 let head = draft.head(db)?;
                 let material = verified_material(db, &draft.scope, &head)?;
                 if !same_contents(&retained, &material.draft) {
-                    return Err(Error::StoreUnavailable);
+                    if material.draft.section_membership.is_none() {
+                        return Err(Error::StoreUnavailable);
+                    }
+                    // A membership save legitimately changed the visible set. Bind the
+                    // pending request's parent to the same immutable root as this verified head.
+                    let parent = draft.exact_revision(db, &save.request.parent)?;
+                    MembershipSource::read(db, draft, &parent)?;
                 }
                 Some(Advisory {
                     head: Some(head),
@@ -1195,7 +1354,7 @@ pub(crate) fn check(root: &Path, input: CheckInput) -> Result<OrderCheck, Error>
             Ok((save, advisory))
         })
     };
-    let result = match verified_draft(
+    let current_advisory = verified_draft(
         root,
         &input.binding.scope,
         &retained,
@@ -1203,7 +1362,8 @@ pub(crate) fn check(root: &Path, input: CheckInput) -> Result<OrderCheck, Error>
             require_current_authority(expires_at, crate::campaign::now())?;
             finish(SourceEligibility::Current)
         },
-    ) {
+    );
+    let result = match current_advisory {
         Ok(result) => Ok(result),
         Err(Error::StaleEvidence) => finish(SourceEligibility::StaleEvidence),
         Err(_) => finish(SourceEligibility::Unavailable),
@@ -1261,12 +1421,13 @@ impl PreparedRevision {
             operation_id: draft.request.operation_id.ok_or(Error::StoreUnavailable)?,
             review_digest: key(&(&draft, &metadata.content_digest))?,
         };
-        let record = serde_json::to_string(&draft).map_err(|_| Error::StoreUnavailable)?;
-        if record.len() > super::RECORD_LIMIT {
-            return Err(Error::ReviewUnavailable);
-        }
+        let record = super::stored_review_record(&draft)?;
+        let mut revision = Revision::new(operation, Some(parent), order_for(&draft))?;
+        revision.authored_wording_digest = draft.authored_wording.as_ref().map(key).transpose()?;
+        revision.section_membership_digest =
+            draft.section_membership.as_ref().map(key).transpose()?;
         Ok(Self {
-            revision: Revision::new(operation, Some(parent), order_for(&draft))?,
+            revision,
             record,
             draft_digest: key(&draft)?,
             token: metadata.token.clone(),
@@ -1277,6 +1438,10 @@ impl PreparedRevision {
 
     fn append(self, db: &Connection, draft: &RetainedDraft) -> Result<Revision, Error> {
         let id = self.revision.operation.operation_id.to_string();
+        super::letter_draft::file_claims::require_unused_request(
+            db,
+            self.revision.operation.operation_id,
+        )?;
         db.execute(
             "INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,0)",
             params![
@@ -1337,78 +1502,102 @@ fn save_at_commit(
     let Some((parent, retained)) = parent else {
         return Ok(admitted);
     };
-    let result = verified_draft(
-        root,
-        &input.binding.scope,
-        &retained,
-        |current, eligibility, facts, expires_at| {
-            let prepared = if matches!(admitted.request.intent, OrderIntent::Reorder)
-                && parent.order == admitted.request.order
-            {
-                None
-            } else {
-                let mut request = current.request;
-                let original = std::mem::take(&mut request.facts);
-                request.facts = admitted
-                    .request
-                    .order
-                    .iter()
-                    .map(|reference| {
-                        original
-                            .iter()
-                            .find(|fact| {
-                                fact.id == reference.id && fact.revision == reference.revision
-                            })
-                            .cloned()
-                            .ok_or(Error::StoreUnavailable)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                request.operation_id = Some(Uuid::new_v4());
-                let updated = super::materialize_from_source(
-                    root,
-                    &request,
-                    eligibility,
-                    facts,
-                    Error::StaleRevision,
-                    || Ok(current.source),
-                )?;
-                Some(PreparedRevision::new(updated, &parent)?)
-            };
-            write_with_commit(
-                root,
-                |db| {
-                    let draft =
-                        RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
-                    let mut save = bound_save(db, &draft, &input)?;
-                    if save.outcome != SaveOutcome::Pending {
-                        return Ok((save, None));
-                    }
-                    let head = draft.head(db)?;
-                    if save.request != admitted.request || head.operation != save.request.parent {
-                        return Err(Error::StaleParent);
-                    }
-                    if head != parent {
-                        return Err(Error::StoreUnavailable);
-                    }
-                    verified_material(db, &draft.scope, &head)?;
-                    save.outcome = match prepared {
-                        None => SaveOutcome::Unchanged { revision: head },
-                        Some(revision) => SaveOutcome::Committed {
-                            revision: revision.append(db, &draft)?,
-                        },
+    let settle_revision = |prepared: Option<PreparedRevision>, expires_at| {
+        write_with_commit(
+            root,
+            &MaterialsWrite::ExistingDraft,
+            |db| {
+                let draft = RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
+                let mut save = bound_save(db, &draft, &input)?;
+                if save.outcome != SaveOutcome::Pending {
+                    return Ok((save, None));
+                }
+                let head = draft.head(db)?;
+                if save.request != admitted.request || head.operation != save.request.parent {
+                    return Err(Error::StaleParent);
+                }
+                if head != parent {
+                    return Err(Error::StoreUnavailable);
+                }
+                verified_material(db, &draft.scope, &head)?;
+                save.outcome = match prepared {
+                    None => SaveOutcome::Unchanged { revision: head },
+                    Some(revision) => SaveOutcome::Committed {
+                        revision: revision.append(db, &draft)?,
+                    },
+                };
+                let updated = db.execute("UPDATE cv_order_saves SET outcome=? WHERE request=? AND draft=? AND payload_digest=?", params![
+            encode(&save.outcome)?, input.request_id.to_string(), draft.id.to_string(), input.payload_digest,
+        ]).map_err(|_| Error::StoreUnavailable)?;
+                if updated != 1 {
+                    return Err(Error::StoreUnavailable);
+                }
+                Ok((save, Some(expires_at)))
+            },
+            clock,
+        )
+    };
+    let result = if admitted.request.uses_membership(&parent) {
+        section_membership::with_current_membership(
+            root,
+            &admitted.request,
+            |source, expires_at| {
+                if matches!(admitted.request.intent, OrderIntent::Reorder)
+                    && parent.order == admitted.request.order
+                {
+                    return settle_revision(None, expires_at);
+                }
+                let projected = source.project_request(&admitted.request, Uuid::new_v4())?;
+                settle_revision(Some(PreparedRevision::new(projected, &parent)?), expires_at)
+            },
+        )
+    } else {
+        verified_draft(
+            root,
+            &input.binding.scope,
+            &retained,
+            |current, eligibility, facts, expires_at| {
+                let prepared = if matches!(admitted.request.intent, OrderIntent::Reorder)
+                    && parent.order == admitted.request.order
+                {
+                    None
+                } else {
+                    let mut request = current.request;
+                    let original = std::mem::take(&mut request.facts);
+                    request.facts = admitted
+                        .request
+                        .order
+                        .iter()
+                        .map(|reference| {
+                            original
+                                .iter()
+                                .find(|fact| {
+                                    fact.id == reference.id && fact.revision == reference.revision
+                                })
+                                .cloned()
+                                .ok_or(Error::StoreUnavailable)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    request.operation_id = Some(Uuid::new_v4());
+                    let updated = super::materialize_from_source(
+                        root,
+                        &request,
+                        eligibility,
+                        facts,
+                        Error::StaleRevision,
+                        || Ok(current.source),
+                    )?;
+                    let updated = if let Some(wording) = current.authored_wording {
+                        wording.apply(updated).map_err(|_| Error::StaleEvidence)?
+                    } else {
+                        updated
                     };
-                    let updated = db.execute("UPDATE cv_order_saves SET outcome=? WHERE request=? AND draft=? AND payload_digest=?", params![
-                encode(&save.outcome)?, input.request_id.to_string(), draft.id.to_string(), input.payload_digest,
-            ]).map_err(|_| Error::StoreUnavailable)?;
-                    if updated != 1 {
-                        return Err(Error::StoreUnavailable);
-                    }
-                    Ok((save, Some(expires_at)))
-                },
-                clock,
-            )
-        },
-    );
+                    Some(PreparedRevision::new(updated, &parent)?)
+                };
+                settle_revision(prepared, expires_at)
+            },
+        )
+    };
     if result.is_err()
         && let Ok((save, _)) = load(false)
         && save.outcome != SaveOutcome::Pending
@@ -1443,8 +1632,8 @@ pub(crate) struct ExportReview {
     review: Review,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExportReceipt {
     binding: DraftBinding,
     revision: Operation,
@@ -1461,8 +1650,8 @@ pub(crate) struct ExportCheck {
     origin: Option<FileOrigin>,
 }
 
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum FileOrigin {
     Generated { review: Operation },
 }
@@ -1471,8 +1660,7 @@ pub(super) fn require_legacy_file_claim(
     db: &Connection,
     operation: &Operation,
 ) -> Result<(), Error> {
-    let (_, version, _) = schema_version(db)?;
-    if version == 2
+    if storage_schema::recognize(db)?.has_cv_drafts()
         && let Some((_, revision)) = revision_in(db, operation.operation_id)?
     {
         return Err(if revision.operation == *operation {
@@ -1481,6 +1669,11 @@ pub(super) fn require_legacy_file_claim(
             Error::StoreUnavailable
         });
     }
+    Ok(())
+}
+
+pub(super) fn guard_generic_file_save(root: &Path, operation: &Operation) -> Result<(), Error> {
+    read(root, |db| require_legacy_file_claim(db, operation))?;
     Ok(())
 }
 
@@ -1499,37 +1692,63 @@ fn current_export(db: &Connection, input: &ExportInput) -> Result<Stored, Error>
     Ok(stored)
 }
 
-fn claimed_export(db: &Connection, input: &ExportInput) -> Result<Option<Stored>, Error> {
-    let (_, stored) = export_material(db, input)?;
+fn has_exact_file_claim(db: &Connection, draft: Uuid, revision: &Operation) -> Result<bool, Error> {
     let claim: Option<(Option<String>, Option<String>)> = db
         .query_row(
             "SELECT CASE WHEN length(draft)=36 THEN draft END,
                 CASE WHEN length(review_digest)=64 THEN review_digest END
          FROM cv_draft_file_claims WHERE operation=?",
-            [input.revision.operation_id.to_string()],
+            [revision.operation_id.to_string()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|_| Error::StoreUnavailable)?;
     match claim {
-        None => Ok(None),
+        None => Ok(false),
         Some((Some(draft_id), Some(digest)))
-            if draft_id == input.draft_id.to_string()
-                && digest == input.revision.review_digest
-                && stored.save_attempted =>
+            if draft_id == draft.to_string() && digest == revision.review_digest =>
         {
-            Ok(Some(stored))
+            Ok(true)
         }
         Some(_) => Err(Error::StoreUnavailable),
     }
 }
 
-fn file_receipt(root: &Path, input: &ExportInput) -> Result<Option<super::StoredDocument>, Error> {
+enum FileClaim {
+    Unclaimed,
+    Pending,
+    Saved(super::StoredDocument),
+}
+
+fn claimed_export(db: &Connection, input: &ExportInput) -> Result<Option<Stored>, Error> {
+    let (_, stored) = export_material(db, input)?;
+    if !has_exact_file_claim(db, input.draft_id, &input.revision)? {
+        return Ok(None);
+    }
+    if !stored.save_attempted {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(Some(stored))
+}
+
+fn file_claim(root: &Path, input: &ExportInput) -> Result<FileClaim, Error> {
     let stored = read(root, |db| claimed_export(db, input))?.flatten();
-    stored
-        .map(|stored| super::saved_document(root, &input.revision, &stored))
-        .transpose()
-        .map(Option::flatten)
+    let Some(stored) = stored else {
+        return Ok(FileClaim::Unclaimed);
+    };
+    Ok(
+        match super::saved_document(root, &input.revision, &stored)? {
+            Some(document) => FileClaim::Saved(document),
+            None => FileClaim::Pending,
+        },
+    )
+}
+
+fn file_receipt(root: &Path, input: &ExportInput) -> Result<Option<super::StoredDocument>, Error> {
+    Ok(match file_claim(root, input)? {
+        FileClaim::Saved(document) => Some(document),
+        FileClaim::Unclaimed | FileClaim::Pending => None,
+    })
 }
 
 fn validate_export(input: &ExportInput) -> Result<(), Error> {
@@ -1539,16 +1758,47 @@ fn validate_export(input: &ExportInput) -> Result<(), Error> {
     validate_operation(&input.revision)
 }
 
+// A membership review freezes the visible output, but all original sources must
+// still be current. Release Materials before taking the live source guards.
+fn with_export_source<T>(
+    root: &Path,
+    input: &ExportInput,
+    action: impl FnOnce(&Draft, i64) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let (selected, original) = read(root, |db| {
+        let draft = RetainedDraft::exact(db, &input.scope, input.draft_id)?;
+        let revision = draft.exact_revision(db, &input.revision)?;
+        if draft.head(db)? != revision {
+            return Err(Error::StaleParent);
+        }
+        if revision.section_membership_digest.is_some() {
+            let source = MembershipSource::read(db, &draft, &revision)?;
+            Ok((source.parent, Some(source.original)))
+        } else {
+            Ok((verified_material(db, &draft.scope, &revision)?.draft, None))
+        }
+    })?
+    .ok_or(Error::ReviewUnavailable)?;
+    let authority = original.as_ref().unwrap_or(&selected);
+    verified_draft(root, &input.scope, authority, |_, _, _, expires_at| {
+        require_current_authority(expires_at, crate::campaign::now())?;
+        action(&selected, expires_at)
+    })
+}
+
 pub(crate) fn present_file(
     reviews: &super::Reviews,
     root: &Path,
     input: ExportInput,
 ) -> Result<ExportReview, Error> {
     validate_export(&input)?;
-    let stored = read(root, |db| current_export(db, &input))?.ok_or(Error::ReviewUnavailable)?;
-    let current = verified_draft(root, &input.scope, &stored.draft, |_, _, _, expires_at| {
-        require_current_authority(expires_at, crate::campaign::now())?;
-        read(root, |db| current_export(db, &input))?.ok_or(Error::ReviewUnavailable)
+    let current = with_export_source(root, &input, |selected, _| {
+        let current =
+            read(root, |db| current_export(db, &input))?.ok_or(Error::ReviewUnavailable)?;
+        if &current.draft != selected {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(current)
     })?;
     let review = super::project(root, input.revision.clone(), current)?;
     if matches!(review.state, super::State::Reviewed) {
@@ -1599,15 +1849,19 @@ fn save_file_at_commit(
     clock: impl FnOnce() -> i64,
 ) -> Result<ExportReceipt, Error> {
     validate_export(&input)?;
-    if let Some(document) = file_receipt(root, &input)? {
-        return Ok(ExportReceipt {
-            origin: FileOrigin::Generated {
-                review: input.revision.clone(),
-            },
-            binding: input.binding(),
-            revision: input.revision,
-            document,
-        });
+    match file_claim(root, &input)? {
+        FileClaim::Unclaimed => {}
+        FileClaim::Pending => return Err(Error::WriteOutcomeUnknown),
+        FileClaim::Saved(document) => {
+            return Ok(ExportReceipt {
+                origin: FileOrigin::Generated {
+                    review: input.revision.clone(),
+                },
+                binding: input.binding(),
+                revision: input.revision,
+                document,
+            });
+        }
     }
     if !reviews
         .draft_presented
@@ -1618,57 +1872,56 @@ fn save_file_at_commit(
     {
         return Err(Error::ReviewUnavailable);
     }
-    let retained = read(root, |db| current_export(db, &input))?.ok_or(Error::ReviewUnavailable)?;
-    let result = verified_draft(
-        root,
-        &input.scope,
-        &retained.draft,
-        |_, _, _, expires_at| {
-            // The adopted source and facts stay held through import. The Materials
-            // guard is released after committing the exact scoped file marker.
-            #[cfg(test)]
-            tests::pause_at(root, "before-draft-file-marker");
-            let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
-            let tx = marker
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::StoreUnavailable)?;
-            let frozen = current_export(&tx, &input)?;
-            if frozen.save_attempted || frozen.draft != retained.draft {
-                return Err(Error::ReviewUnavailable);
-            }
-            let changed = tx.execute(
+    // A concurrent claim can win even if the head has already advanced.
+    let result = with_export_source(root, &input, |selected, expires_at| {
+        // The adopted source and facts stay held through import. The Materials
+        // guard is released after committing the exact scoped file marker.
+        #[cfg(test)]
+        tests::pause_at(root, "before-draft-file-marker");
+        let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+        let tx = marker
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::StoreUnavailable)?;
+        let frozen = current_export(&tx, &input)?;
+        if frozen.save_attempted || &frozen.draft != selected {
+            return Err(Error::ReviewUnavailable);
+        }
+        let changed = tx.execute(
             "UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0",
             params![input.revision.operation_id.to_string(), input.revision.review_digest],
         ).map_err(|_| Error::StoreUnavailable)?;
-            if changed != 1 {
-                return Err(Error::ReviewUnavailable);
-            }
-            tx.execute(
-                "INSERT INTO cv_draft_file_claims VALUES(?,?,?)",
-                params![
-                    input.revision.operation_id.to_string(),
-                    input.draft_id.to_string(),
-                    input.revision.review_digest,
-                ],
-            )
+        if changed != 1 {
+            return Err(Error::ReviewUnavailable);
+        }
+        tx.execute(
+            "INSERT INTO cv_draft_file_claims VALUES(?,?,?)",
+            params![
+                input.revision.operation_id.to_string(),
+                input.draft_id.to_string(),
+                input.revision.review_digest,
+            ],
+        )
+        .map_err(|_| Error::StoreUnavailable)?;
+        career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
             .map_err(|_| Error::StoreUnavailable)?;
-            career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
-                .map_err(|_| Error::StoreUnavailable)?;
-            commit_with_live_authority(&tx, expires_at, clock)?;
-            tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
-            // A later writer may have its own journal. That does not undo this marker.
-            career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
-                .map_err(|_| Error::WriteOutcomeUnknown)?;
-            drop(marker);
-            #[cfg(test)]
-            tests::pause_at(root, "after-draft-file-marker");
-            super::import_frozen(root, &input.revision, frozen)
-        },
-    );
+        commit_with_live_authority(&tx, expires_at, clock)?;
+        tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
+        // A later writer may have its own journal. That does not undo this marker.
+        career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
+            .map_err(|_| Error::WriteOutcomeUnknown)?;
+        drop(marker);
+        #[cfg(test)]
+        tests::pause_at(root, "after-draft-file-marker");
+        super::import_frozen(root, &input.revision, frozen)
+    });
     let document = match result {
         Ok(document) => document,
-        Err(error) => file_receipt(root, &input).ok().flatten().ok_or(error)?,
+        Err(error) => match file_claim(root, &input) {
+            Ok(FileClaim::Saved(document)) => document,
+            Ok(FileClaim::Pending) => return Err(Error::WriteOutcomeUnknown),
+            _ => return Err(error),
+        },
     };
     Ok(ExportReceipt {
         origin: FileOrigin::Generated {

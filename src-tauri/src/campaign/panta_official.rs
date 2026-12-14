@@ -144,6 +144,19 @@ pub(super) fn load(
     load_from_intake(tx, &occurrence, verification_id)
 }
 
+pub(super) fn verify_historical_request(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    kind: &str,
+    raw: &str,
+) -> Result<bool> {
+    if kind != KIND {
+        return Ok(false);
+    }
+    let saved: Receipt = stored(raw)?;
+    load(tx, saved.goal_id, saved.operation_id, id).map(|_| true)
+}
+
 fn read_binding(
     occurrence: &panta_intake::Occurrence,
     verification_id: Uuid,

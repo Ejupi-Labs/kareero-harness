@@ -13,7 +13,7 @@ use crate::goals::{
     normalize_input, validate_id,
 };
 
-const SCHEMA: &str = "CREATE TABLE goals (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, aim TEXT, created_at TEXT NOT NULL)";
+pub(crate) const SCHEMA: &str = "CREATE TABLE goals (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, aim TEXT, created_at TEXT NOT NULL)";
 const TIMESTAMP: &[BorrowedFormatItem<'_>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
@@ -425,7 +425,7 @@ pub(crate) fn insert_new_goal(db: &Connection, input: &CreateGoalInput) -> Resul
     })
 }
 
-fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
+pub(crate) fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
     Ok(Goal {
         id: row.get(0)?,
         title: row.get(1)?,

@@ -1,22 +1,12 @@
 import { rowPacketNavigation, samePublication, sameSelection, type PacketPublication, type PantaPacketRow, type RowPacketMount } from './campaign-packet-row';
 import type { PacketSelection } from './campaign-document-packet';
+import { appendPriorApplicationSummaries, type ApplicantReport, type SelectedHistoryPosting } from './prior-application-history';
 import { invoke } from '@tauri-apps/api/core';
-import type { Finding } from './local-assessments';
+import { assessmentEvidence, type Citation, type Requirement } from './assessment-evidence';
 import { isGoalId } from './local-goals';
 import { savedSourceReads } from './saved-opportunities';
 import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
 import './vacancy-search.css';
-
-type Citation =
-  | { kind: 'source_text' | 'source_field'; quote: string; verificationId: string; textSha256: string }
-  | { kind: 'profile'; quote: string; fact: { id: string; revision: string } };
-
-type Requirement = {
-  key: string;
-  mode: 'required' | 'preferred';
-  finding: Finding;
-  citations: Citation[];
-};
 
 type Disposition = 'eligible' | 'adoption_review' | 'needs_review' | 'skipped' | 'historical';
 type ShortlistEntry = {
@@ -25,6 +15,9 @@ type ShortlistEntry = {
   title: string | null;
   location: string | null;
   sourceHost: string | null;
+  organization?: string | null;
+  sourceUrl?: string;
+  priorApplicationReports?: ApplicantReport[];
   disposition: Disposition;
   rank: number;
   findings: Requirement[];
@@ -57,18 +50,13 @@ const dispositionLabel: Record<Disposition, string> = {
   historical: 'Historical',
 };
 
-const findingLabel: Record<Finding['outcome'], string> = {
-  match: 'Match',
-  gap: 'Gap',
-  unknown: 'Unknown',
-};
-
 export function mountCampaignShortlist(
   host: HTMLElement,
   goalId: string,
   read: ReadCampaignShortlist = readLocalShortlist,
   openPacket?: RowPacketMount,
   includeRetainedPanta = false,
+  history?: { goalTitle: string; open(posting: SelectedHistoryPosting): void },
 ) {
   const document = host.ownerDocument;
   const region = host.ownerDocument.createElement('section');
@@ -95,42 +83,11 @@ export function mountCampaignShortlist(
   const content = element('div');
   const heading = element('h2', 'Campaign shortlist');
   heading.tabIndex = -1;
+  heading.dataset.focus = 'campaign-shortlist-heading';
   region.append(heading, status, content);
   host.replaceChildren(region);
 
-  function evidence(citation: Citation) {
-    const area = element('div', undefined, 'shortlist-citation');
-    const profile = citation.kind === 'profile';
-    const label = element('p', profile ? 'Confirmed profile fact' : 'Posting evidence', 'supporting');
-    const quote = element('blockquote', citation.quote);
-    const reference = element('details', undefined, 'vacancy-evidence');
-    reference.append(
-      element('summary', 'Evidence reference'),
-      element('p', profile ? 'Fact revision ' + citation.fact.revision : 'Observation ' + citation.verificationId),
-    );
-    if (!profile) reference.append(element('p', 'Text digest ' + citation.textSha256));
-    area.append(label, quote, reference);
-    return area;
-  }
-
-  function requirementRow(requirement: Requirement, heading: 'h4' | 'h5') {
-    const { finding, mode, citations } = requirement;
-    const row = element('li');
-    const terms = element('dl', undefined, 'vacancy-facts');
-    terms.append(
-      element('dt', 'Requirement'), element('dd', finding.expected),
-      element('dt', 'Observed'), element('dd', finding.observed ?? 'Unknown'),
-    );
-    row.append(
-      element(heading, finding.criterion),
-      element('p', (mode === 'required' ? 'Required' : 'Preferred') + ' · ' + findingLabel[finding.outcome], 'supporting'),
-      terms,
-      element('p', finding.reason),
-      ...citations.map(evidence),
-    );
-    if (finding.followUp) row.append(element('p', finding.followUp));
-    return row;
-  }
+  const { evidence, requirementRow } = assessmentEvidence(document);
 
   function posting(entry: ShortlistEntry, heading: 'h3' | 'h4') {
     const row = element('li', undefined, 'vacancy-item');
@@ -157,6 +114,18 @@ export function mountCampaignShortlist(
       );
     }
     row.append(details);
+    if (history && entry.title && entry.sourceUrl && isGoalId(entry.campaignId) && isGoalId(entry.assessmentId)) {
+      const reference = { goalTitle: history.goalTitle, title: entry.title, organization: entry.organization ?? null, sourceUrl: entry.sourceUrl };
+      const publicContext = [reference.goalTitle, reference.organization ?? 'Employer unknown', reference.sourceUrl].join(' · ');
+      row.append(element('p', publicContext, 'supporting'));
+      appendPriorApplicationSummaries(row, entry.priorApplicationReports, detailHeading);
+      const action = element('button', 'Application history', 'button button-secondary');
+      action.type = 'button';
+      action.setAttribute('aria-label', ['Application history', reference.title, publicContext].join(' · '));
+      const posting = { campaignId: entry.campaignId, assessmentId: entry.assessmentId, reference };
+      action.addEventListener('click', () => { if (live && region.contains(action)) history.open(posting); });
+      row.append(action);
+    }
     if (entry.campaignId && (entry.disposition === 'eligible' || entry.disposition === 'adoption_review')) {
       const open = navigation.button({ goalId, campaignId: entry.campaignId, assessmentId: entry.assessmentId },
         entry.disposition === 'eligible' ? 'Prepare application' : 'Review adoption');

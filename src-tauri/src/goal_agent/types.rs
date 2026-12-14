@@ -326,6 +326,17 @@ pub(crate) struct DeliveryReceipt {
     pub settled_at: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MailExpiryClosure {
+    pub(super) attempt_id: String,
+    pub(super) cutoff: String,
+    pub(super) observed_at: String,
+    pub(super) wall_elapsed_ns: u64,
+    pub(super) monotonic_lower_ns: u64,
+    pub(super) monotonic_upper_ns: u64,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Followup {
@@ -347,6 +358,8 @@ pub(crate) struct Application {
     pub(super) attempt_id: Option<String>,
     pub(super) approved_until: Option<String>,
     pub(super) batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) expiry_before_handoff: Option<MailExpiryClosure>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]

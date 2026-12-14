@@ -1,0 +1,236 @@
+//! Keep observed movement sticky throughout one native proposal, including a
+//! move back to the original name between two commands. Failure to observe
+//! continuity with the live kernel queue makes this proposal unusable.
+use super::*;
+#[cfg(test)]
+use std::cell::RefCell;
+use std::sync::Mutex;
+
+struct EventQueue(File);
+
+impl EventQueue {
+    fn open() -> Result<Self, Unconfirmed> {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return Err(Unconfirmed);
+        }
+        Ok(Self(unsafe { File::from_raw_fd(fd) }))
+    }
+    fn watch(&self, original: &File, mask: u32) -> Result<i32, Unconfirmed> {
+        let path = CString::new(descriptor_path(original)).map_err(|_| Unconfirmed)?;
+        let watch = unsafe {
+            libc::inotify_add_watch(self.0.as_raw_fd(), path.as_ptr(), mask | libc::IN_MASK_ADD)
+        };
+        if watch < 0 {
+            Err(Unconfirmed)
+        } else {
+            Ok(watch)
+        }
+    }
+    fn drain(
+        &mut self,
+        mut inspect: impl FnMut(u32, &[u8]) -> Result<(), Unconfirmed>,
+    ) -> Result<(), Unconfirmed> {
+        let mut buffer = [0u8; 8192];
+        loop {
+            let count = match self.0.read(&mut buffer) {
+                Ok(0) => return Err(Unconfirmed),
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(Unconfirmed),
+            };
+            let mut events = &buffer[..count];
+            while !events.is_empty() {
+                let size = std::mem::size_of::<libc::inotify_event>();
+                let header = events.get(..size).ok_or(Unconfirmed)?;
+                let event = unsafe {
+                    std::ptr::read_unaligned(header.as_ptr().cast::<libc::inotify_event>())
+                };
+                let length = size.checked_add(event.len as usize).ok_or(Unconfirmed)?;
+                let padded = events.get(size..length).ok_or(Unconfirmed)?;
+                let name = padded.split(|byte| *byte == 0).next().unwrap_or_default();
+                if event.mask & (libc::IN_Q_OVERFLOW | libc::IN_IGNORED | libc::IN_UNMOUNT) != 0 {
+                    return Err(Unconfirmed);
+                }
+                inspect(event.mask, name)?;
+                events = &events[length..];
+            }
+        }
+    }
+}
+
+pub(super) struct OriginalContinuity(Mutex<Option<EventQueue>>);
+impl OriginalContinuity {
+    pub(super) fn new() -> Result<Self, Unconfirmed> {
+        Ok(Self(Mutex::new(Some(EventQueue::open()?))))
+    }
+    pub(super) fn observe(&self, original: &File, immutable: bool) -> Result<(), Unconfirmed> {
+        let events = if immutable {
+            libc::IN_MODIFY | libc::IN_CLOSE_WRITE
+        } else {
+            0
+        };
+        self.observe_changes(original, events)
+    }
+    pub(super) fn observe_changes(&self, original: &File, events: u32) -> Result<(), Unconfirmed> {
+        let mut state = self.0.lock().map_err(|_| Unconfirmed)?;
+        let queue = state.as_ref().ok_or(Unconfirmed)?;
+        let mask = libc::IN_MOVE_SELF | libc::IN_DELETE_SELF | libc::IN_ATTRIB | events;
+        if queue.watch(original, mask).is_err() {
+            *state = None;
+            return Err(Unconfirmed);
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn remove_original_watch(&self, original: &File) -> Result<(), Unconfirmed> {
+        let state = self.0.lock().map_err(|_| Unconfirmed)?;
+        let queue = state.as_ref().ok_or(Unconfirmed)?;
+        let watch = queue.watch(original, libc::IN_ATTRIB)?;
+        if unsafe { libc::inotify_rm_watch(queue.0.as_raw_fd(), watch) } == 0 {
+            Ok(())
+        } else {
+            Err(Unconfirmed)
+        }
+    }
+    pub(super) fn current(&self) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        let Some(queue) = state.as_mut() else {
+            return false;
+        };
+        // A directory also reports metadata events about its *children*.
+        // Changes to watched originals themselves have an empty entry name.
+        if queue
+            .drain(|_, name| {
+                if name.is_empty() {
+                    Err(Unconfirmed)
+                } else {
+                    Ok(())
+                }
+            })
+            .is_err()
+        {
+            *state = None;
+            return false;
+        }
+        true
+    }
+}
+
+/// Observe unexpected content writes separately from the permanent original
+/// route and object watches. Only the pinned pager may open a write interval.
+#[cfg(test)]
+pub(crate) struct PreparedRegistryContent(RefCell<PreparedRegistryContentState>);
+
+#[cfg(test)]
+enum PreparedRegistryContentState {
+    Watching(OriginalContinuity),
+    PagerWriting,
+    Disputed,
+}
+
+#[cfg(test)]
+impl PreparedRegistryContent {
+    pub(crate) fn new() -> Result<Self, Unconfirmed> {
+        Ok(Self(RefCell::new(PreparedRegistryContentState::Watching(
+            OriginalContinuity::new()?,
+        ))))
+    }
+
+    pub(crate) fn watch(&self, leaf: &File) -> Result<(), Unconfirmed> {
+        match &*self.0.borrow() {
+            PreparedRegistryContentState::Watching(queue) => {
+                queue.observe_changes(leaf, libc::IN_MODIFY)
+            }
+            _ => Err(Unconfirmed),
+        }
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        match &*self.0.borrow() {
+            PreparedRegistryContentState::Watching(queue) => queue.current(),
+            PreparedRegistryContentState::PagerWriting => true,
+            PreparedRegistryContentState::Disputed => false,
+        }
+    }
+
+    pub(super) fn begin_pager_write(&self) -> bool {
+        let prior = self.0.replace(PreparedRegistryContentState::Disputed);
+        if matches!(prior, PreparedRegistryContentState::Watching(queue) if queue.current()) {
+            self.0.replace(PreparedRegistryContentState::PagerWriting);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn finish_pager_write(&self, main: &File, journal: &File) -> bool {
+        let mut state = self.0.borrow_mut();
+        match &*state {
+            PreparedRegistryContentState::Watching(queue) => return queue.current(),
+            PreparedRegistryContentState::Disputed => return false,
+            PreparedRegistryContentState::PagerWriting => {}
+        }
+        *state = PreparedRegistryContentState::Disputed;
+        let Ok(next) = OriginalContinuity::new() else {
+            return false;
+        };
+        if [main, journal]
+            .into_iter()
+            .any(|leaf| next.observe_changes(leaf, libc::IN_MODIFY).is_err())
+        {
+            return false;
+        }
+        *state = PreparedRegistryContentState::Watching(next);
+        true
+    }
+}
+
+// mkdirat does not return the new directory's descriptor. Require the exact
+// creation and no intervening name transition while joining that descriptor.
+pub(in super::super) struct ExpectedDirectoryCreation {
+    queue: EventQueue,
+    name: CString,
+    created: bool,
+    disputed: bool,
+}
+impl ExpectedDirectoryCreation {
+    pub(in super::super) fn observe(parent: &File, name: &CStr) -> Result<Self, Unconfirmed> {
+        let queue = EventQueue::open()?;
+        queue.watch(
+            parent,
+            libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO,
+        )?;
+        Ok(Self {
+            queue,
+            name: name.to_owned(),
+            created: false,
+            disputed: false,
+        })
+    }
+    pub(in super::super) fn confirm(&mut self) -> Result<(), Unconfirmed> {
+        if self.disputed {
+            return Err(Unconfirmed);
+        }
+        let mut created = self.created;
+        let observed = self.queue.drain(|mask, name| {
+            if self.name.to_bytes() == name {
+                if created || mask != (libc::IN_CREATE | libc::IN_ISDIR) {
+                    return Err(Unconfirmed);
+                }
+                created = true;
+            }
+            Ok(())
+        });
+        self.disputed = observed.is_err() || !created;
+        self.created = created;
+        if self.disputed {
+            Err(Unconfirmed)
+        } else {
+            Ok(())
+        }
+    }
+}

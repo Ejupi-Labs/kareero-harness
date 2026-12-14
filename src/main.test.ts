@@ -1192,6 +1192,15 @@ describe('Saved-goal search routing', () => {
 });
 
 describe('Career profile entry', () => {
+  it('names the standalone Career profile return to Today and restores its home control', async () => {
+    mount(mocks().adapter); await flush();
+    byAction('open-profile').click(); await flush();
+    const back = root.querySelector<HTMLButtonElement>('[data-profile-action="back"]')!;
+    expect(back.textContent).toBe('Back to Today');
+    back.click(); await flush();
+    expect(root.querySelector('h1')?.textContent).toBe('Today');
+    expect(document.activeElement).toBe(byAction('open-profile'));
+  });
   it('restarts an interrupted edit lookup after returning to Career profile and ignores the obsolete result', async () => {
     const m=mocks(); const id2='123e4567-e89b-42d3-a456-426614174001';
     const first:Fact={id,revision:id,kind:'project',contribution:'First fact',source:'First source',confirmedAt:'2026-11-29T13:40:00.123Z'};

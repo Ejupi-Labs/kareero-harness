@@ -15,10 +15,207 @@ const deferred = <T>() => {
   return { complete, response };
 };
 
+function earlierReview(offset: number) {
+  const item = draftFixture(draftContext, draftIdentity, offset + 1).review;
+  item.operation.operationId = fixtureId(241 - offset);
+  item.draft.request.operationId = item.operation.operationId;
+  return item;
+}
+
+function savedChoice(row: MaterialReview, version: number, duplicateOf: string | null = null): MaterialReview {
+  return { ...row, state: 'saved', document: { fileVersionId: fixtureId(version),
+    filename: row.draft.request.kind === 'letter' ? 'Cover letter.docx' : 'CV variant.docx',
+    format: 'docx', interpretation: 'document', byteLength: 3015, contentDigest: row.contentDigest,
+    duplicateOf, parentVersionId: null } };
+}
+
+it.each(['Campaign', 'retained Panta'])('distinguishes exported versions and draft states in %s History before opening a review', async entry => {
+  const context = entry === 'Campaign' ? draftContext : { assessmentId: draftContext.assessmentId,
+    selection: draftContext.selection, pantaContextId: fixtureId(938) };
+  const goalId = context.selection.goalId;
+  const host = document.body.appendChild(document.createElement('main'));
+  function review(id: number, kind: 'letter' | 'cv' = 'cv') {
+    const row = draftFixture(context).review;
+    row.operation.operationId = row.draft.request.operationId = fixtureId(id);
+    row.draft.request.kind = kind;
+    return row;
+  }
+  const first = savedChoice(review(779), 701), second = savedChoice(review(780), 702, fixtureId(701));
+  const draft = review(781), pending = { ...review(782), state: 'save_pending' } satisfies MaterialReview;
+  const letter = savedChoice(review(783, 'letter'), 703);
+  const previews = [letter, pending, draft, second, first];
+  const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    if (command !== 'list_campaign_materials') throw Error('unexpected command ' + command);
+    const input = args?.input as { operationId?: string };
+    return { reviews: input.operationId ? previews.filter(row => row.operation.operationId === input.operationId) : previews, nextBefore: null };
+  });
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+  try {
+    await flush();
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')];
+    expect(buttons.length).toBe(5);
+    const [cover, saving, reviewed, newFile, oldFile] = buttons;
+    for (const [index, control] of buttons.entries()) {
+      expect(control.parentElement?.querySelectorAll('button').length).toBe(1);
+      const { operation } = previews[index];
+      const visible = control.textContent ?? '';
+      const name = control.getAttribute('aria-label') ?? visible;
+      for (const text of [visible, name]) {
+        expect.soft(text).toContain('Warehouse role');
+        expect.soft(text).toContain('greenhouse / sample / 42');
+        expect.soft(text).toContain('Review ID ' + operation.operationId);
+      }
+      expect(control.querySelectorAll('[role="status"], [aria-live]').length).toBe(0);
+      expect(control.dataset.reviewBinding?.split(':')[0]).toBe(operation.operationId);
+      control.focus();
+    }
+    for (const [control, file] of [[cover, letter], [newFile, second], [oldFile, first]] as const) {
+      const text = control.textContent ?? '';
+      const name = control.getAttribute('aria-label') ?? text;
+      for (const reading of [text, name]) {
+        expect.soft(reading).toContain('File recorded');
+        expect.soft(reading).toContain(file.document!.filename);
+        expect.soft(reading).toMatch(new RegExp(`File version ${file.document!.fileVersionId}.*Review ID`, 's'));
+        expect.soft(reading.match(/File recorded/g)?.length).toBe(1);
+      }
+    }
+    expect.soft(reviewed.textContent).toContain('Review only');
+    expect.soft(saving.textContent).toContain('Save pending');
+    expect.soft(reviewed.textContent).not.toContain('File version');
+    expect(call.mock.calls).toEqual([['list_campaign_materials', { input: { goalId, before: null } }]]);
+    expect.soft(newFile.textContent).not.toContain(first.document!.fileVersionId);
+    newFile.focus(); newFile.click(); await flush();
+    expect(call.mock.calls.at(-1)).toEqual(['list_campaign_materials', { input: { goalId, before: null, operationId: second.operation.operationId } }]);
+    expect(call.mock.calls.length).toBe(2);
+    expect(host.querySelector('h2')?.nextElementSibling?.textContent).toContain(second.document!.fileVersionId);
+    expect(host.querySelector('h2')?.nextElementSibling?.textContent).not.toContain(first.document!.fileVersionId);
+  } finally { mounted.dispose(); }
+});
+
+it.each(['CV', 'cover letter'])('retains the original %s choice through a refusal and a matching recovery', async kind => {
+  const host = document.body.appendChild(document.createElement('main'));
+  const goalId = draftContext.selection.goalId;
+  const draft = earlierReview(0);
+  if (kind === 'cover letter') draft.draft.request.kind = 'letter';
+  const saved = savedChoice(draft, 701);
+  const competing = { ...draftFixture(draftContext, { authority: 'greenhouse', tenant: 'different', postingId: '51' }).review,
+    operation: draft.operation };
+  const id = saved.operation.operationId;
+  let catalogue = saved;
+  let answer: MaterialReview | null = saved;
+  const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    if (command !== 'list_campaign_materials') throw Error('unexpected command ' + command);
+    const input = args?.input as { operationId?: string; originalLetter?: MaterialReview['operation'] };
+    if (input.operationId || input.originalLetter) return { reviews: answer ? [answer] : [], nextBefore: null };
+    return { reviews: [catalogue], nextBefore: null };
+  });
+  const control = () => host.querySelector<HTMLButtonElement>('.document-history > ul button')!;
+  const refresh = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Refresh history')!.click();
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+  try {
+    await flush();
+    const original = control();
+    if (kind === 'CV') catalogue = competing;
+    else {
+      answer = { ...saved, state: 'file_unconfirmed', document: null, letterFileCustody: { status: 'unconfirmed' } };
+      original.click(); await flush();
+      expect.soft(control().textContent).toContain('The original saved file could not be confirmed.');
+    }
+    original.focus(); refresh(); await flush();
+    expect.soft(document.activeElement === original).toBe(true);
+    expect.soft(control().textContent).toContain('Last confirmed file');
+    expect.soft(control().textContent).toContain(saved.document!.fileVersionId);
+    expect.soft(control().textContent).toContain('greenhouse / sample / 42');
+    expect.soft(control().textContent).not.toContain('greenhouse / different');
+    expect.soft(control().textContent).not.toContain('File recorded');
+    answer = kind === 'CV' ? saved : { ...saved, letterFileCustody: { status: 'verified' } };
+    const requestCount = call.mock.calls.length;
+    control().click(); await flush();
+    expect(call.mock.calls.length).toBe(requestCount + 1);
+    const input = call.mock.calls.at(-1)?.[1]?.input;
+    expect(input).toEqual(kind === 'CV' ? { goalId, before: null, operationId: id } : { goalId, before: null, originalLetter: saved.operation });
+    expect.soft(control().textContent).toContain('File recorded');
+    expect.soft(control().textContent).toContain(saved.document!.fileVersionId);
+    expect.soft(control().textContent).not.toContain('Last confirmed file');
+  } finally { mounted.dispose(); }
+});
+
+it.each(['file version', 'review digest', 'content digest', 'source', 'matching review only'] as const)(
+  'reconciles an exact cover letter check with a later catalogue showing %s', async change => {
+    const host = document.body.appendChild(document.createElement('main'));
+    const goalId = draftContext.selection.goalId;
+    const draft = earlierReview(0);
+    draft.draft.request.kind = 'letter';
+    const saved = savedChoice(draft, 701);
+    const exact: MaterialReview = { ...saved, letterFileCustody: { status: 'verified' } };
+    const conflicting = structuredClone(saved);
+    if (change === 'file version') conflicting.document!.fileVersionId = fixtureId(702);
+    if (change === 'review digest') conflicting.operation.reviewDigest = 'f'.repeat(64);
+    if (change === 'content digest') conflicting.document!.contentDigest = conflicting.contentDigest = 'f'.repeat(64);
+    if (change === 'source') {
+      conflicting.draft.source.officialSource.tenant = 'different';
+      conflicting.draft.eligibility.vacancySourceIdentity.tenant = 'different';
+    }
+    let catalogue = saved;
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== 'list_campaign_materials') throw Error('unexpected command ' + command);
+      const input = args?.input as { originalLetter?: MaterialReview['operation'] };
+      return { reviews: [input.originalLetter ? exact : catalogue], nextBefore: null };
+    });
+    const control = () => host.querySelector<HTMLButtonElement>('.document-history > ul button')!;
+    const refresh = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Refresh history')!.click();
+    const statuses = () => [...host.querySelectorAll('[role="status"]')].map(status => status.textContent).join(' ');
+    const detail = () => host.querySelector('h2')?.nextElementSibling?.textContent;
+    const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+    try {
+      await flush();
+      const row = control(), item = row.parentElement;
+      row.click(); await flush();
+      const originalLabel = row.getAttribute('aria-label');
+      expect(statuses()).toContain('The recorded cover letter is confirmed.');
+      expect(detail()).toContain('Saved original file');
+      catalogue = change === 'matching review only' ? draft : conflicting;
+      row.focus(); refresh(); await flush();
+      expect.soft(document.activeElement === row && control() === row && row.parentElement === item).toBe(true);
+      if (change === 'matching review only') {
+        expect.soft(row.getAttribute('aria-label')).toBe(originalLabel);
+        expect.soft(statuses()).toContain('The recorded cover letter is confirmed.');
+        expect.soft(detail()).toContain('Saved original file');
+      } else {
+        function expectHeld() {
+          expect.soft(row.getAttribute('aria-label')).toContain('Last confirmed file');
+          expect.soft(row.getAttribute('aria-label')).toContain(fixtureId(701));
+          expect.soft(row.getAttribute('aria-label')).toContain('greenhouse / sample / 42');
+          expect.soft(row.getAttribute('aria-label')).not.toMatch(/File recorded|different|000000000702/);
+          expect.soft(statuses()).not.toContain('The recorded cover letter is confirmed.');
+          expect.soft(detail()).toContain('Last confirmed file');
+        }
+        expectHeld();
+        if (change !== 'file version') {
+          row.click(); await flush();
+          expectHeld();
+          catalogue = saved; refresh(); await flush();
+          expectHeld();
+        }
+        row.click(); await flush();
+        expect.soft(row.getAttribute('aria-label')).toBe(originalLabel);
+        expect.soft(detail()).toContain('Saved original file');
+        catalogue = saved;
+        refresh(); await flush();
+        expect.soft(row.getAttribute('aria-label')).toBe(originalLabel);
+      }
+      const readPage = ['list_campaign_materials', { input: { goalId, before: null } }];
+      const readExact = ['list_campaign_materials', { input: { goalId, before: null, originalLetter: saved.operation } }];
+      expect(call.mock.calls).toEqual(change === 'matching review only' ? [readPage, readExact, readPage]
+        : change === 'file version' ? [readPage, readExact, readPage, readExact, readPage]
+          : [readPage, readExact, readPage, readExact, readPage, readExact, readPage]);
+    } finally { mounted.dispose(); }
+  });
+
 function openCatalog() {
   const root = document.body.appendChild(document.createElement('main')), view = draftFixture();
-  const first = Array.from({ length: 20 }, (_, i) => draftFixture(draftContext, draftIdentity, i + 1).review);
-  const older = draftFixture(draftContext, draftIdentity, 25).review;
+  const first = Array.from({ length: 20 }, (_, i) => earlierReview(i));
+  const older = earlierReview(25);
   const cursor = first.at(-1)!.operation.operationId;
   const page = deferred<Page>(), detail = deferred<Page>();
   const save: OrderSave = { request: { binding: view.binding, requestId: fixtureId(380), parent: view.root,
@@ -50,6 +247,197 @@ function openCatalog() {
   return { root, view, save, older, button, click, open, finishDetail, finishPage, native, mounted,
     setObservation: (value: typeof observation) => { observation = value; } };
 }
+
+it('gives each mounted History a separate visible label for its own editable Review ID', async () => {
+  const histories = [openCatalog(), openCatalog()];
+  await flush();
+  const inputs = histories.map(({ root }) => root.querySelector('input')!);
+  for (const [index, { root, native }] of histories.entries()) {
+    const field = inputs[index];
+    const label = root.querySelector('label')!;
+    expect(label.textContent?.trim()).toBe('Review ID');
+    expect(label.contains(field)).toBe(false);
+    expect(label.htmlFor).toBeTruthy();
+    expect(label.htmlFor).toBe(field.id);
+    expect(label.control).toBe(field);
+    expect(Array.from(field.labels!)).toEqual([label]);
+    expect(field.disabled || field.readOnly).toBe(false);
+    const clicked = vi.fn();
+    field.addEventListener('click', clicked);
+    label.click();
+    expect(clicked).toHaveBeenCalledOnce();
+    expect(native).toHaveBeenCalledOnce();
+  }
+  expect(inputs[0].id).not.toBe(inputs[1].id);
+});
+
+it.each(['field', 'button'] as const)('keeps an invalid %s submission beside the input while an older read finishes', async entry => {
+  const history = openCatalog(), other = openCatalog();
+  await flush();
+  const field = history.root.querySelector('input')!;
+  const find = history.button('Find review');
+  const submit = () => {
+    if (entry === 'button') history.click(find);
+    else { field.focus(); field.form!.requestSubmit(); }
+  };
+  const id = history.view.review.operation.operationId;
+  field.value = '  ' + id + ' ';
+  submit();
+  field.value = 'incorrect review';
+  field.dispatchEvent(new Event('input'));
+  submit();
+  history.finishDetail(); await flush();
+  expect(history.native.mock.calls).toEqual([
+    ['list_campaign_materials', { input: { goalId: draftContext.selection.goalId, before: null } }],
+    ['list_campaign_materials', { input: { goalId: draftContext.selection.goalId, before: null, operationId: id } }],
+  ]);
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe('incorrect review');
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  const message = document.getElementById(field.getAttribute('aria-describedby')!)!;
+  expect(message.textContent).toBe('Enter a valid review ID.');
+  expect(message.getAttribute('aria-live')).toBe('polite');
+  expect(message.getAttribute('aria-atomic')).toBe('true');
+  expect(field.form!.contains(message)).toBe(true);
+  expect(other.root.textContent).not.toContain(message.textContent);
+  expect(history.button('Recover CV save')).toBeUndefined();
+  field.value = id;
+  field.dispatchEvent(new Event('input'));
+  expect(field.getAttribute('aria-invalid')).not.toBe('true');
+  expect(history.root.textContent).not.toContain('Enter a valid review ID.');
+  expect(history.native).toHaveBeenCalledTimes(2);
+  submit(); await flush();
+  expect(history.native).toHaveBeenCalledTimes(3);
+  expect(history.button('Recover CV save')).toBeDefined();
+  expect(document.activeElement?.textContent).toBe('Warehouse role');
+});
+
+it.each(['label', 'first row', 'oversized row', 'title and version'] as const)(
+  'reveals the %s on a new keyboard arrival', async arrival => {
+    const history = openCatalog();
+    await flush();
+    const field = history.root.querySelector('input')!;
+    const row = history.root.querySelector<HTMLButtonElement>('li > button')!;
+    const bounds = (element: HTMLElement, top: number, height: number) =>
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, top, 300, height));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const bottom = window.innerHeight;
+    try {
+      if (arrival === 'label') {
+        bounds(history.root.querySelector('label')!, -15, 24);
+        bounds(field, 24, 50);
+        field.focus();
+      } else if (arrival === 'title and version') {
+        history.open(); history.finishDetail(); await flush();
+        const title = history.root.querySelector('h2')!;
+        field.focus();
+        bounds(title, bottom - 65, 30);
+        bounds(title.nextElementSibling as HTMLElement, bottom - 18, 54);
+        title.focus();
+      } else {
+        bounds(row, bottom - 80, arrival === 'first row' ? 78 : bottom + 120);
+        row.focus();
+      }
+      await flush();
+      const top = arrival === 'label' ? -25 : arrival === 'first row' ? 8 :
+        arrival === 'oversized row' ? bottom - 90 : 46;
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top, behavior: 'instant' });
+    } finally { scroll.mockRestore(); }
+  });
+
+it.each(['blur', 'scroll', 'new focus', 'wheel', 'copy', 'key press', 'window return', 'dispose'] as const)(
+  'leaves a later %s in control of a delayed ordinary review', async action => {
+    const history = openCatalog(); await flush();
+    const field = history.root.querySelector('input')!;
+    history.open();
+    const active = vi.spyOn(document, 'hasFocus');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const start = document.documentElement.scrollTop;
+    try {
+      if (action === 'blur') active.mockReturnValue(false);
+      if (action === 'scroll') document.documentElement.scrollTop = start + 35;
+      if (action === 'new focus') field.focus();
+      if (action === 'wheel') document.dispatchEvent(new WheelEvent('wheel', { deltaY: 28 }));
+      if (action === 'copy') document.dispatchEvent(new Event('copy'));
+      if (action === 'key press') field.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+      if (action === 'window return') {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('focus'));
+      }
+      if (action === 'dispose') history.mounted.dispose();
+      const later = document.activeElement;
+      history.finishDetail(); await flush();
+      expect(document.activeElement).toBe(later);
+      expect(document.documentElement.scrollTop).toBe(start + (action === 'scroll' ? 35 : 0));
+      expect(scroll).not.toHaveBeenCalled();
+    } finally {
+      active.mockRestore(); scroll.mockRestore();
+      document.documentElement.scrollTop = start;
+    }
+  });
+
+for (const source of ['field', 'button', 'row'] as const) {
+  it.each(['untouched', 'queued events', 'focus return', 'scroll return', 'released selection'] as const)(
+    'uses the current reading position for a ' + source + ' lookup after %s', async interaction => {
+      const history = openCatalog(); await flush();
+      const field = history.root.querySelector('input')!;
+      const button = history.button('Find review');
+      const scroll = document.documentElement, start = scroll.scrollTop;
+      const selection = document.getSelection()!;
+      try {
+        field.value = history.view.review.operation.operationId;
+        if (source === 'row') history.open();
+        else if (source === 'button') history.click(button);
+        else { field.focus(); field.form!.requestSubmit(); }
+        const trigger = document.activeElement as HTMLElement;
+        if (interaction === 'focus return') {
+          history.button('Back to goal').focus();
+          trigger.focus();
+        }
+        if (interaction === 'scroll return') {
+          scroll.scrollTop += 35;
+          document.dispatchEvent(new Event('scroll'));
+          scroll.scrollTop = start;
+        }
+        if (interaction === 'released selection') {
+          const title = history.root.querySelector('h1')!.firstChild!;
+          selection.setBaseAndExtent(title, 8, title, 2);
+          document.dispatchEvent(new Event('selectionchange'));
+          selection.removeAllRanges();
+        }
+        if (interaction !== 'untouched') {
+          document.dispatchEvent(new Event('selectionchange'));
+          document.dispatchEvent(new Event('scroll'));
+        }
+        history.finishDetail(); await flush();
+        const expected = interaction === 'untouched' || interaction === 'queued events'
+          ? history.root.querySelector('h2') : trigger;
+        expect(document.activeElement).toBe(expected);
+        expect(history.button('Recover CV save')).toBeDefined();
+        expect(history.native).toHaveBeenCalledTimes(2);
+        expect(scroll.scrollTop).toBe(start);
+      } finally {
+        selection.removeAllRanges();
+        scroll.scrollTop = start;
+        history.mounted.dispose();
+      }
+    });
+}
+
+it.each(['disposed', 'replaced'] as const)('rejects later History actions when the surface is %s', async mode => {
+  const history = openCatalog(); await flush();
+  const field = history.root.querySelector('input')!;
+  const row = history.root.querySelector<HTMLButtonElement>('[data-review-binding]')!;
+  const more = history.button('More reviews'), refresh = history.button('Refresh history');
+  if (mode === 'disposed') history.mounted.dispose();
+  else history.root.replaceChildren();
+  field.value = history.view.review.operation.operationId;
+  field.form!.requestSubmit();
+  row.click(); more.click(); refresh.click();
+  await flush();
+  expect(history.native).toHaveBeenCalledOnce();
+  history.mounted.dispose();
+});
 
 it.each([true, false])('opens the exact review and completes the catalog page with page first = %s', async pageFirst => {
   const history = openCatalog(); await flush();
@@ -224,7 +612,7 @@ it('does not present a delayed History row after a different typed binding repla
 it.each(['active re-entry', 'blur before reply', 'reply queued before blur'] as const)(
   'replaces a typed History row with %s and retains only active detail ownership', async sequence => {
   const root = document.body.appendChild(document.createElement('main')), view = draftFixture();
-  const other = draftFixture(draftContext, draftIdentity, 2).review;
+  const other = earlierReview(1);
   const response = deferred<Page>();
   const save: OrderSave = { request: { binding: view.binding, requestId: fixtureId(380), parent: view.root,
     order: view.head.order, intent: { kind: 'reorder' } }, payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' } };
@@ -298,7 +686,7 @@ it.each(['Review ID field', 'Find review button'] as const)('holds a %s lookup w
 it.each(['retained Check first', 'earlier Open first'] as const)(
   'keeps the later deliberate retained-save Check when a different History Open settles: %s', async order => {
     const root = document.body.appendChild(document.createElement('main')), view = draftFixture();
-    const other = draftFixture(draftContext, draftIdentity, 2).review;
+    const other = earlierReview(1);
     const differentReview = deferred<Page>();
     const pendingCheck = deferred<OrderCheck>();
     const save: OrderSave = { request: { binding: view.binding, requestId: fixtureId(380), parent: view.root,
@@ -354,7 +742,7 @@ it.each((['Recover CV save', 'More CV saves'] as const).flatMap(action => [
     ({ action, lookup: 'catalog row' as const, recoveryFirst: false, intent })),
 ]))('$action and $lookup respect $intent with recovery first = $recoveryFirst', async ({ action, lookup, recoveryFirst, intent }) => {
   const view = draftFixture();
-  const other = draftFixture(draftContext, draftIdentity, 2).review;
+  const other = earlierReview(1);
   other.draft.source.listingTitle = 'Other reviewed role';
   other.draft.paragraphs[0].text = other.draft.source.listingTitle;
   const root = document.body.appendChild(document.createElement('main'));
@@ -428,7 +816,7 @@ it.each((['row', 'Review ID', 'Find review'] as const).flatMap(lookup =>
   (['pointer down', 'completed selection', 'cancelled selection'] as const).map(gesture => ({ lookup, gesture })),
 ))('keeps the History pane through $lookup while the later gesture is $gesture', async ({ lookup, gesture }) => {
   const view = draftFixture();
-  const other = draftFixture(draftContext, draftIdentity, 2).review;
+  const other = earlierReview(1);
   other.draft.source.listingTitle = 'Other reviewed role';
   other.draft.paragraphs[0].text = other.draft.source.listingTitle;
   const root = document.body.appendChild(document.createElement('main'));

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-announce-cv-order-outcome"
+description = "Present a fixed CV order result on the active local main window."
+commands.allow = ["announce_cv_order_outcome"]

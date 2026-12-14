@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
+import { createNativeCampaignReviewedMaterial, createNativeCvDraftService } from './native-campaign-reviewed-material';
 import type { MaterialRequest } from './campaign-reviewed-material';
+import { draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
+import { occurrence, wordingKey, type WordingRequest, type WordingReview } from './campaign-cv-wording';
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
 const context = { campaignId: id(1), assessmentId: id(2), selection: { goalId: id(3), vacancyId: id(4), postingIndex: null, revision: 'a'.repeat(64) } };
@@ -14,7 +16,38 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 afterEach(() => document.body.replaceChildren());
 
 describe('native reviewed campaign material adapter', () => {
-  it('uses the exact local commands and saves only after text review', async () => {
+  it('uses the single scoped wording command for review, admission, exact Check and deliberate settlement', async () => {
+    const view = draftFixture(), target = { factId: fixtureId(220), factRevision: fixtureId(230), emittedOrdinal: 2 };
+    const fact = occurrence(view, target)!;
+    const request: WordingRequest = { binding: view.binding, requestId: fixtureId(294), parent: view.head.operation,
+      target, proposed: 'Recorded the spring count.' };
+    const review: WordingReview = { reviewDigest: 'a'.repeat(64), wording: {
+      request, root: view.root, actor: 'Local editor', candidate: { operationId: request.requestId, reviewDigest: 'b'.repeat(64) },
+      contentDigest: 'c'.repeat(64), source: { fact: fact.fact, originalText: fact.original.text,
+        originalSourceLine: fact.original.sourceLine, effectiveText: fact.effective },
+    } };
+    const call = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+      const input = args?.input as { action: string };
+      if (input.action === 'latest' || input.action === 'check') return null;
+      return review;
+    });
+    const adapter = createNativeCvDraftService(call).wording!;
+    const key = wordingKey(review);
+    expect(await adapter.review(request)).toEqual({ ok: true, value: review });
+    expect(await adapter.latest(view.binding)).toEqual({ ok: true, value: null });
+    expect(await adapter.check(key)).toEqual({ ok: true, value: null });
+    await adapter.stage(review);
+    await adapter.commit(key);
+    expect(call.mock.calls).toEqual([
+      ['campaign_cv_wording', { input: { action: 'review', request } }],
+      ['campaign_cv_wording', { input: { action: 'latest', binding: view.binding } }],
+      ['campaign_cv_wording', { input: { action: 'check', request: key } }],
+      ['campaign_cv_wording', { input: { action: 'stage', request: { request, reviewDigest: review.reviewDigest, accuracyConfirmed: true } } }],
+      ['campaign_cv_wording', { input: { action: 'commit', request: key } }],
+    ]);
+  });
+
+  it.each(['confirmed Save', 'explicit Check after uncertain Save'] as const)('uses the intentional generic Materials path for %s', async path => {
     const root = document.createElement('main'); document.body.append(root);
     const call = vi.fn<(name: string, args?: Record<string, unknown>) => Promise<unknown>>(async (name, args) => {
       if (name === 'list_profile_facts') return { facts: [fact] };
@@ -22,7 +55,11 @@ describe('native reviewed campaign material adapter', () => {
       if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
       if (name === 'read_campaign_cv_draft') return null;
       if (name === 'review_campaign_material') { const input = args!.input as MaterialRequest; return { operation, contentDigest: doc.contentDigest, state: 'reviewed', document: null, draft: { request: input, facts: [fact], paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, { text: fact.contribution, provenance: { kind: 'fact', id: fact.id, revision: fact.revision } }], eligibility: { goalId: context.selection.goalId, assessmentId: context.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: context.selection.goalId, vacancyId: context.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } }; }
-      if (name === 'save_campaign_material') return { operation, document: doc };
+      if (name === 'save_campaign_material') {
+        if (path === 'explicit Check after uncertain Save') throw Error('reply unavailable');
+        return { operation, document: doc };
+      }
+      if (name === 'check_campaign_material') return { outcome: 'saved', operation, document: doc };
       throw new Error('unexpected command');
     });
     const view = createNativeCampaignReviewedMaterial({ context, onBack: vi.fn(), call, makeId: () => operation.operationId }); view.mount(root); await flush();
@@ -31,8 +68,17 @@ describe('native reviewed campaign material adapter', () => {
     const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!; lang.value = 'en'; lang.dispatchEvent(new Event('input')); root.querySelector<HTMLInputElement>(`[data-material-focus="fact-${fact.id}"]`)!.click(); root.querySelector<HTMLButtonElement>('[data-material-focus="review"]')!.click(); await flush();
     expect(call).toHaveBeenCalledWith('review_campaign_material', { input: { ...context, operationId: operation.operationId, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null } });
     expect(call.mock.calls.some(([name]) => name === 'save_campaign_material')).toBe(false);
+    const before = call.mock.calls.length;
     root.querySelector<HTMLButtonElement>('[data-material-focus="save"]')!.click(); await flush();
-    expect(call).toHaveBeenCalledWith('save_campaign_material', { input: { operation } }); expect(root.textContent).toContain(doc.fileVersionId);
+    const save = ['save_campaign_material', { input: { operation } }];
+    expect(call.mock.calls.slice(before)).toEqual([save]);
+    if (path === 'explicit Check after uncertain Save') {
+      expect(root.textContent).toContain('The save is not confirmed.');
+      expect(root.querySelector('[data-material-focus="check-retained-letter-save"]')).toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-material-focus="check"]')!.click(); await flush();
+      expect(call.mock.calls.slice(before)).toEqual([save, ['check_campaign_material', { input: { operation } }]]);
+    }
+    expect(root.textContent).toContain(doc.fileVersionId);
     expect(call.mock.calls.some(([name]) => /model|send|submit/i.test(name))).toBe(false); view.dispose();
   });
 });

@@ -1,0 +1,618 @@
+//! One deliberate first Save consumes a native operation. Rejoining an already
+//! known request uses a read-only journal and cannot acquire write authority.
+use super::*;
+use crate::campaign::prior_application_history::PostingReference;
+use std::sync::Mutex;
+// Reader commands issue a form ID and recover existing receipts. Only the
+// native storage tests currently supply the owner of the writing namespace.
+#[cfg(test)]
+use std::collections::HashMap;
+
+#[path = "retry.rs"]
+mod retry;
+#[cfg(test)]
+pub(crate) use retry::settle_unconfirmed_report;
+pub(super) use retry::unspent_report_fence;
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReportRequest {
+    pub(super) request_id: Uuid,
+    pub(super) reported_channel: ReportedChannel,
+    pub(super) application_date: Option<String>,
+}
+
+#[cfg(test)]
+impl ReportRequest {
+    fn intent(&self, selection: &ReportSelection) -> Result<Vec<u8>, PrivateStoreUnavailable> {
+        if self.request_id.is_nil() {
+            return Err(PrivateStoreUnavailable);
+        }
+        validate_application_date(self.application_date.as_deref())?;
+        selection.frozen_intent(
+            self.request_id,
+            "recorded",
+            None,
+            Some((&self.reported_channel, self.application_date.as_deref())),
+        )
+    }
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum ReportResult {
+    CommittedOriginal {
+        request_id: Uuid,
+        posting: PostingReference,
+        report: ReportSummary,
+    },
+    #[cfg(test)]
+    Unconfirmed,
+    #[cfg(test)]
+    ProvedAbsent,
+    #[cfg(test)]
+    Unavailable,
+}
+
+struct PendingReport {
+    id: Uuid,
+    scope: HistoryEntryScope,
+    #[cfg(test)]
+    claimed: Option<(ReportRequest, [u8; 32])>,
+}
+
+/// Lives on the original native History child and disappears with that child.
+#[derive(Default)]
+pub(crate) struct OriginalReportForm {
+    first_save: Mutex<Option<PendingReport>>,
+    #[cfg(test)]
+    retries: Mutex<HashMap<Uuid, retry::RetryConsent>>,
+}
+
+#[cfg(test)]
+pub(crate) enum ReportAdmission {
+    First(Box<NewReportSave>),
+    ReadOriginal,
+}
+
+impl OriginalReportForm {
+    /// Opening a form borrows one opaque correlation ID. This method has no store handles.
+    pub(crate) fn offer(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+    ) -> Result<Uuid, PrivateStoreUnavailable> {
+        let scope = HistoryEntryScope::current(held, posting)?;
+        let mut state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
+        if let Some(offer) = state.as_ref() {
+            if offer.scope != scope {
+                return Err(PrivateStoreUnavailable);
+            }
+            return Ok(offer.id);
+        }
+        let id = Uuid::new_v4();
+        *state = Some(PendingReport {
+            id,
+            scope,
+            #[cfg(test)]
+            claimed: None,
+        });
+        Ok(id)
+    }
+
+    /// The deliberate Save reacquires current selection and original store custody.
+    /// A duplicate only qualifies for passive readback with the same frozen fields.
+    #[cfg(test)]
+    pub(crate) fn claim(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+        custody: &impl ReportWritingNamespace,
+        pair: &PreparedPair<'_>,
+        request: &ReportRequest,
+    ) -> Result<ReportAdmission, PrivateStoreUnavailable> {
+        check_owner(held, custody)?;
+        let scope = HistoryEntryScope::current(held, posting)?;
+        request.intent(&scope.selection)?;
+        let store = physical_scope(pair, custody)?;
+        let mut state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
+        let offer = state
+            .as_mut()
+            .filter(|offer| offer.id == request.request_id && offer.scope == scope)
+            .ok_or(PrivateStoreUnavailable)?;
+        if let Some((original, original_store)) = &offer.claimed {
+            return if original == request && *original_store == store {
+                Ok(ReportAdmission::ReadOriginal)
+            } else {
+                Err(PrivateStoreUnavailable)
+            };
+        }
+        let admitted = NewReportSave {
+            request: request.clone(),
+            scope,
+            store,
+            invocation: Uuid::new_v4(),
+        };
+        offer.claimed = Some((request.clone(), store));
+        Ok(ReportAdmission::First(Box::new(admitted)))
+    }
+}
+
+/// The entry owner lends the current applicant, original goal and selected posting
+/// guard through SQLite completion. Its cut check must use already held, non-reentrant
+/// evidence. It may not reopen a registry, re-enter SQLite, or resolve another entry.
+#[cfg(test)]
+pub(crate) struct ReportSettlementLease<'a> {
+    original: &'a HeldSavedGoal<'a>,
+    posting: &'a OwnedPosting,
+    current: &'a dyn Fn(PreparedPairUse) -> bool,
+}
+
+#[cfg(test)]
+impl<'a> ReportSettlementLease<'a> {
+    pub(crate) fn hold(
+        held: &'a HeldSavedGoal<'a>,
+        posting: &'a OwnedPosting,
+        current: &'a dyn Fn(PreparedPairUse) -> bool,
+    ) -> Result<Self, PrivateStoreUnavailable> {
+        if !current(PreparedPairUse::OriginalObjects) {
+            return Err(PrivateStoreUnavailable);
+        }
+        held.check_current().map_err(|_| PrivateStoreUnavailable)?;
+        Ok(Self {
+            original: held,
+            posting,
+            current,
+        })
+    }
+}
+
+#[cfg(test)]
+struct ReportCommitCustody<'a, C> {
+    store: &'a C,
+    settlement: &'a ReportSettlementLease<'a>,
+}
+#[cfg(test)]
+impl<C: ReportWritingNamespace> PreparedPairCustody for ReportCommitCustody<'_, C> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        self.store.originals_current(at)
+            && self.store.selection() == self.settlement.original.applicant
+            && (self.settlement.current)(at)
+    }
+}
+
+/// A request supplied to a passive exact read cannot construct a first Save.
+#[cfg(test)]
+pub(crate) struct NewReportSave {
+    request: ReportRequest,
+    scope: HistoryEntryScope,
+    store: [u8; 32],
+    invocation: Uuid,
+}
+
+/// The second transaction can only be reached by the original deliberate Save
+/// after its admission transaction has durably completed.
+#[cfg(test)]
+pub(crate) struct RetainedReportSave {
+    admitted: NewReportSave,
+    is_retry: bool,
+}
+
+#[cfg(test)]
+pub(crate) enum AdmissionFailure {
+    Unavailable,
+    Unconfirmed,
+}
+
+#[cfg(test)]
+impl NewReportSave {
+    fn matches(
+        &self,
+        custody: &impl ReportWritingNamespace,
+        settlement: &ReportSettlementLease<'_>,
+        pair: &PreparedPair<'_>,
+    ) -> bool {
+        (settlement.current)(PreparedPairUse::OriginalObjects)
+            && check_owner(settlement.original, custody).is_ok()
+            && HistoryEntryScope::current(settlement.original, settlement.posting)
+                .as_ref()
+                .ok()
+                == Some(&self.scope)
+            && physical_scope(pair, custody).ok() == Some(self.store)
+    }
+
+    /// Retain the native invocation before a report or first revision can exist.
+    /// Dropping the returned value leaves an addressable unconfirmed original.
+    pub(crate) fn retain(
+        self,
+        custody: &impl ReportWritingNamespace,
+        settlement: &ReportSettlementLease<'_>,
+        pair: PreparedPair<'_>,
+    ) -> Result<RetainedReportSave, AdmissionFailure> {
+        if !self.matches(custody, settlement, &pair) {
+            return Err(AdmissionFailure::Unavailable);
+        }
+        let pristine = empty_original_files(&pair).map_err(|_| AdmissionFailure::Unavailable)?;
+        let selection = &self.scope.selection;
+        let intent = self
+            .request
+            .intent(selection)
+            .map_err(|_| AdmissionFailure::Unavailable)?;
+        let held = settlement.original;
+        if [
+            held.applicant.enrollment_generation,
+            held.applicant.selection_generation,
+            held.window_instance,
+            held.parent_generation,
+            held.child_generation,
+        ]
+        .iter()
+        .any(Uuid::is_nil)
+        {
+            return Err(AdmissionFailure::Unavailable);
+        }
+        let joined = ReportCommitCustody {
+            store: custody,
+            settlement,
+        };
+        let result = write_prepared_pair(pair, &joined, |rows| {
+            check_owner(held, custody)?;
+            if pristine {
+                schema::initialize(rows, selection.applicant, &self.store)?;
+            } else {
+                schema::validate(rows, selection.applicant, &self.store)?;
+            }
+            schema::enable_admissions(rows)?;
+            let request = self.request.request_id.as_bytes();
+            rows.execute(
+                "INSERT INTO report_operations(request,invocation,action,goal,occurrence,frozen_intent,outcome)
+                 VALUES(?1,?2,'recorded',?3,?4,?5,'unconfirmed')",
+                params![request, self.invocation.as_bytes(), selection.goal.as_bytes(), selection.occurrence, intent],
+            )?;
+            rows.execute(
+                "INSERT INTO report_admissions(request,enrollment,selection,window,parent,child,channel,application_date,goal,occurrence)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![request, held.applicant.enrollment_generation.as_bytes(),
+                    held.applicant.selection_generation.as_bytes(), held.window_instance.as_bytes(),
+                    held.parent_generation.as_bytes(), held.child_generation.as_bytes(),
+                    self.request.reported_channel.stored(), self.request.application_date,
+                    selection.goal.as_bytes(), selection.occurrence],
+            )?;
+            check_owner(held, custody)
+        });
+        if !matches!(result, PreparedPairResult::CommittedCandidate(())) {
+            return Err(AdmissionFailure::Unconfirmed);
+        }
+        Ok(RetainedReportSave {
+            admitted: self,
+            is_retry: false,
+        })
+    }
+
+    /// One deliberate Save normally runs the admission and report transactions
+    /// under the same current selection and original physical pair.
+    pub(crate) fn record(
+        self,
+        custody: &impl ReportWritingNamespace,
+        settlement: &ReportSettlementLease<'_>,
+        write_pair: PreparedPair<'_>,
+        read_pair: PreparedPair<'_>,
+    ) -> ReportResult {
+        if !self.matches(custody, settlement, &read_pair) {
+            return ReportResult::Unavailable;
+        }
+        let request = self.request.clone();
+        match self.retain(custody, settlement, lend_report_pair(&write_pair)) {
+            Ok(retained) => retained.record(custody, settlement, write_pair, read_pair),
+            Err(AdmissionFailure::Unconfirmed) => {
+                if !(settlement.current)(PreparedPairUse::OriginalObjects) {
+                    return ReportResult::Unavailable;
+                }
+                read_recorded_original(
+                    read_pair,
+                    custody,
+                    settlement.original,
+                    settlement.posting,
+                    &request,
+                )
+            }
+            Err(AdmissionFailure::Unavailable) => ReportResult::Unavailable,
+        }
+    }
+}
+
+// Both transaction calls borrow the very same owner-held descriptors. Neither
+// call needs a new path lookup, a new descriptor, or a separately admitted pair.
+#[cfg(test)]
+fn lend_report_pair<'a>(pair: &PreparedPair<'a>) -> PreparedPair<'a> {
+    PreparedPair {
+        main: private_sqlite::PrivateStore {
+            root_path: pair.main.root_path,
+            root: pair.main.root,
+            directory_name: pair.main.directory_name,
+            directory: pair.main.directory,
+            leaf_name: pair.main.leaf_name,
+            leaf: pair.main.leaf,
+        },
+        journal: pair.journal,
+    }
+}
+
+#[cfg(test)]
+impl RetainedReportSave {
+    pub(crate) fn record(
+        self,
+        custody: &impl ReportWritingNamespace,
+        settlement: &ReportSettlementLease<'_>,
+        write_pair: PreparedPair<'_>,
+        read_pair: PreparedPair<'_>,
+    ) -> ReportResult {
+        let admitted = self.admitted;
+        if !admitted.matches(custody, settlement, &write_pair)
+            || physical_scope(&read_pair, custody).ok() != Some(admitted.store)
+        {
+            return ReportResult::Unavailable;
+        }
+        let held = settlement.original;
+        let selection = &admitted.scope.selection;
+        let Ok(intent) = admitted.request.intent(selection) else {
+            return ReportResult::Unavailable;
+        };
+        let joined = ReportCommitCustody {
+            store: custody,
+            settlement,
+        };
+        let _completion = write_prepared_pair(write_pair, &joined, |rows| {
+            check_owner(held, custody)?;
+            schema::validate(rows, selection.applicant, &admitted.store)?;
+            let report = Uuid::new_v4();
+            let request = admitted.request.request_id.as_bytes();
+            // The original pending invocation, report, first revision and receipt
+            // settle together in this transaction under the same writer order.
+            let generation_is_current = if self.is_retry {
+                rows.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM report_invocation_fences WHERE request=?1
+                     AND retry_invocation=?2 AND enrollment=?3 AND selection=?4 AND window=?5 AND parent=?6 AND child=?7)",
+                    params![request, admitted.invocation.as_bytes(), held.applicant.enrollment_generation.as_bytes(),
+                        held.applicant.selection_generation.as_bytes(), held.window_instance.as_bytes(),
+                        held.parent_generation.as_bytes(), held.child_generation.as_bytes()],
+                    |r| r.get::<_, bool>(0),
+                )?
+            } else {
+                rows.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM report_admissions WHERE request=?1
+                     AND enrollment=?2 AND selection=?3 AND window=?4 AND parent=?5 AND child=?6
+                     AND channel=?7 AND application_date IS ?8 AND goal=?9 AND occurrence=?10)",
+                    params![
+                        request,
+                        held.applicant.enrollment_generation.as_bytes(),
+                        held.applicant.selection_generation.as_bytes(),
+                        held.window_instance.as_bytes(),
+                        held.parent_generation.as_bytes(),
+                        held.child_generation.as_bytes(),
+                        admitted.request.reported_channel.stored(),
+                        admitted.request.application_date,
+                        selection.goal.as_bytes(),
+                        selection.occurrence
+                    ],
+                    |r| r.get::<_, bool>(0),
+                )?
+            };
+            if !generation_is_current {
+                return Err(PrivateStoreUnavailable);
+            }
+            let claimed = rows.execute(
+                "UPDATE report_operations SET outcome='committed_original',report=?1,revision=1
+                 WHERE request=?2 AND invocation=?3 AND outcome='unconfirmed' AND fence IS NULL
+                   AND action='recorded' AND goal=?4 AND occurrence=?5 AND frozen_intent=?6",
+                params![
+                    report.as_bytes(),
+                    request,
+                    admitted.invocation.as_bytes(),
+                    selection.goal.as_bytes(),
+                    selection.occurrence,
+                    intent
+                ],
+            )?;
+            if claimed != 1 {
+                return Err(PrivateStoreUnavailable);
+            }
+            rows.execute(
+                "INSERT INTO applicant_reports(report,original_request,origin,goal,campaign,assessment,occurrence,
+                    official_authority,official_tenant,official_posting) VALUES(?1,?2,'applicant_reported',?3,?4,?5,?6,?7,?8,?9)",
+                params![report.as_bytes(), request, selection.goal.as_bytes(), selection.campaign.as_bytes(),
+                    selection.assessment.as_bytes(), selection.occurrence, selection.authority, selection.tenant, selection.posting_id],
+            )?;
+            rows.execute(
+                "INSERT INTO report_revisions(report,revision,previous_revision,request,change,channel,application_date,recorded_at)
+                 VALUES(?1,1,NULL,?2,'recorded',?3,?4,?5)",
+                params![report.as_bytes(), request, admitted.request.reported_channel.stored(),
+                    admitted.request.application_date, time::OffsetDateTime::now_utc().unix_timestamp()],
+            )?;
+            check_owner(held, custody)
+        });
+        if !(settlement.current)(PreparedPairUse::OriginalObjects) {
+            return ReportResult::Unavailable;
+        }
+        read_recorded_original(
+            read_pair,
+            custody,
+            held,
+            settlement.posting,
+            &admitted.request,
+        )
+    }
+}
+
+/// Read the first revision joined to its exact committed request. A later
+/// same-posting report or correction cannot supply the original result.
+#[cfg(test)]
+pub(crate) fn read_recorded_original(
+    pair: PreparedPair<'_>,
+    custody: &impl ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    request: &ReportRequest,
+) -> ReportResult {
+    check_original_report(
+        pair,
+        custody,
+        held,
+        posting,
+        OriginalReportLookup::Submitted(request),
+    )
+}
+
+/// Recover the receipt for an exact request identified by the native return path.
+/// Its channel and date come from the original first revision under the held selection.
+#[cfg(test)]
+pub(crate) fn recover_recorded_original(
+    pair: PreparedPair<'_>,
+    custody: &impl ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original_request: Uuid,
+) -> ReportResult {
+    check_original_report(
+        pair,
+        custody,
+        held,
+        posting,
+        OriginalReportLookup::Retained(original_request),
+    )
+}
+
+#[cfg(test)]
+enum OriginalReportLookup<'a> {
+    Submitted(&'a ReportRequest),
+    Retained(Uuid),
+}
+
+#[cfg(test)]
+fn check_original_report(
+    pair: PreparedPair<'_>,
+    custody: &impl ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    lookup: OriginalReportLookup<'_>,
+) -> ReportResult {
+    let Ok(selection) = ReportSelection::from_entry(held, posting) else {
+        return ReportResult::Unavailable;
+    };
+    let (request_id, submitted_intent) = match lookup {
+        OriginalReportLookup::Submitted(request) => match request.intent(&selection) {
+            Ok(intent) => (request.request_id, Some(intent)),
+            Err(_) => return ReportResult::Unavailable,
+        },
+        OriginalReportLookup::Retained(id) if !id.is_nil() => (id, None),
+        OriginalReportLookup::Retained(_) => return ReportResult::Unavailable,
+    };
+    let Ok(store) = physical_scope(&pair, custody) else {
+        return ReportResult::Unavailable;
+    };
+    if check_owner(held, custody).is_err() {
+        return ReportResult::Unavailable;
+    }
+    let result = read_prepared_pair(pair, custody, |rows| {
+        schema::validate(rows, selection.applicant, &store)?;
+        let original = rows
+            .query_row(
+                "SELECT outcome, action='recorded' AND goal=?2 AND occurrence=?3,
+                        ?4 IS NULL OR frozen_intent=?4
+                 FROM report_operations WHERE request=?1",
+                params![
+                    request_id.as_bytes(),
+                    selection.goal.as_bytes(),
+                    selection.occurrence,
+                    submitted_intent
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((outcome, selected_operation, submitted_fields_match)) = original else {
+            return Ok(ReportResult::Unconfirmed);
+        };
+        if !selected_operation || !submitted_fields_match {
+            return Ok(ReportResult::Unavailable);
+        }
+        if outcome == "fenced_absent" {
+            let Some(original) =
+                previous_saves::find_owned_original(rows, &selection, held, request_id)?
+            else {
+                return Ok(ReportResult::Unconfirmed);
+            };
+            return Ok(
+                if unspent_report_fence(rows, request_id, original.invocation)?.is_some() {
+                    ReportResult::ProvedAbsent
+                } else {
+                    ReportResult::Unconfirmed
+                },
+            );
+        }
+        if outcome != "committed_original" {
+            return Ok(ReportResult::Unconfirmed);
+        }
+        committed_original_receipt(rows, &selection, held, posting, request_id)
+    });
+    if check_owner(held, custody).is_err() {
+        return ReportResult::Unavailable;
+    }
+    result.unwrap_or(ReportResult::Unconfirmed)
+}
+
+pub(super) fn committed_original_receipt(
+    rows: &PreparedRows<'_>,
+    selection: &ReportSelection,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    request_id: Uuid,
+) -> Result<ReportResult, PrivateStoreUnavailable> {
+    let (bytes,exact,revision)=rows.query_row(
+        "SELECT r.report,r.goal=?2 AND r.campaign=?3 AND r.assessment=?4 AND r.occurrence=?5
+            AND r.official_authority=?6 AND r.official_tenant=?7 AND r.official_posting=?8,
+            v.revision,v.request,v.recorded_at,v.change,v.channel,v.application_date,
+            o.frozen_intent,o.action='recorded' AND o.goal=r.goal AND o.occurrence=r.occurrence
+         FROM applicant_reports r JOIN report_revisions v ON v.report=r.report AND v.revision=1 AND v.request=r.original_request
+         JOIN report_operations o ON o.request=v.request AND o.report=r.report AND o.revision=v.revision
+         WHERE r.original_request=?1",
+        params![request_id.as_bytes(),selection.goal.as_bytes(),selection.campaign.as_bytes(),selection.assessment.as_bytes(),
+            selection.occurrence,selection.authority,selection.tenant,selection.posting_id],
+        |row| Ok((row.get::<_,Vec<u8>>(0)?, row.get::<_,bool>(1)?,StoredRevision::from_row(row,2)?)))?;
+    let report_id = Uuid::from_slice(&bytes).map_err(|_| PrivateStoreUnavailable)?;
+    if !exact || report_id.is_nil() {
+        return Err(PrivateStoreUnavailable);
+    }
+    // Recreate the canonical intent from the held occurrence and the original stored
+    // fields. Both forms of Check require it to match the committed operation's bytes.
+    let channel = revision.validate(selection, report_id)?;
+    Ok(ReportResult::CommittedOriginal {
+        request_id,
+        posting: posting.reference(held.goal),
+        report: ReportSummary {
+            report_id,
+            origin: ReportOrigin::ApplicantReported,
+            revision: 1,
+            saved_at: revision.recorded_at,
+            changed_at: revision.recorded_at,
+            channel,
+            application_date: revision.application_date,
+            withdrawn: false,
+        },
+    })
+}

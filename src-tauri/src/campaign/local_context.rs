@@ -93,6 +93,44 @@ pub(super) fn context(
         return Ok(None);
     };
     let saved: Context = stored(&raw)?;
+    verify_context(tx, &id, &recorded_hash, &saved, context_id, goal)?;
+    Ok(Some(saved))
+}
+
+// The historical reader verifies a specific row even after a later context revision.
+pub(super) fn verify_historical_request(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hash: &str,
+    kind: &str,
+    raw: &str,
+) -> Result<bool> {
+    match kind {
+        REVIEW => read_review(tx, id).map(|_| true),
+        CONTEXT => {
+            let saved: Context = stored(raw)?;
+            verify_context(
+                tx,
+                &id.to_string(),
+                hash,
+                &saved,
+                saved.context_id,
+                saved.goal_id,
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn verify_context(
+    tx: &Transaction<'_>,
+    id: &str,
+    recorded_hash: &str,
+    saved: &Context,
+    context_id: Uuid,
+    goal: Uuid,
+) -> Result<()> {
     if saved.version != 1
         || saved.kind != CONTEXT
         || saved.status != "authorized"
@@ -124,7 +162,7 @@ pub(super) fn context(
     {
         return Err(Error::ReviewUnavailable);
     }
-    Ok(Some(saved))
+    Ok(())
 }
 fn revision(tx: &Transaction<'_>, context_id: Uuid, goal: Uuid, expected: i64) -> Result<()> {
     if expected < 0 {

@@ -72,7 +72,12 @@ fn run_campaign(arguments: &[OsString]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    kareero_lib::mail_request_observer::start();
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    if let Some(code) = kareero_lib::linux_package_diagnostic(arguments.iter().cloned(), None) {
+        return ExitCode::from(code);
+    }
     #[cfg(windows)]
     if let Some(result) = browser_session::handle(&arguments) {
         return result;

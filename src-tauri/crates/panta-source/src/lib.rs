@@ -6,6 +6,18 @@ pub use error_diagnostic::{
 };
 mod access;
 mod budget;
+mod budget_file;
+mod retained_search;
+pub use retained_search::{
+    ChargedSearchStart, CollectionSelection, CurrentRetainedGoal, RetainedSearchHeader,
+    RetainedSearches, RetainedShelfOrigin, ReviewedSearchStart, validate_collection_lengths,
+};
+/// Database definitions for constructing an offline, synthetic past collection in a fixture.
+/// This exposes no writer or admission to a compiled application.
+#[cfg(feature = "fixture-responses")]
+pub fn fixture_budget_schemas() -> [&'static str; 2] {
+    [budget::SCHEMA, retained_search::RETAINED_SCHEMA]
+}
 mod evidence;
 mod request;
 mod response;

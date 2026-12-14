@@ -191,6 +191,41 @@ fn read_review(tx: &Transaction<'_>, review_id: Uuid) -> Result<ReviewReceipt> {
     Ok(saved)
 }
 
+pub(in crate::campaign) fn verify_historical_request(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hash: &str,
+    kind: &str,
+) -> Result<bool> {
+    if kind != REVIEW_KIND {
+        return Ok(false);
+    }
+    let saved = read_review(tx, id)?;
+    Ok(saved.kind == REVIEW_KIND
+        && saved.status == "review"
+        && saved.scope == "assessment_only"
+        && hash == digest(&("review_retained_assessment", &saved.assessment_only))?)
+}
+
+pub(super) fn verify_historical_assessment(
+    tx: &Transaction<'_>,
+    hash: &str,
+    assessment: &Decision,
+    review_id: Uuid,
+) -> Result<bool> {
+    let saved = read_review(tx, review_id)?;
+    let scope = saved.assessment_only;
+    let approval = Approval {
+        goal_id: scope.goal_id,
+        review_id,
+        review_digest: saved.review_digest,
+    };
+    Ok(assessment.binding == scope.binding()
+        && assessment.plan == scope.matching
+        && assessment.observation.as_ref() == Some(&saved.observation)
+        && hash == digest(&("authorize_retained_assessment", &approval))?)
+}
+
 pub(crate) fn authorize(root: &Path, input: AuthorizeInput, at: i64) -> Result<Value> {
     let request = input.assessment_only;
     ids(

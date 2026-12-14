@@ -1,0 +1,1151 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
+import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
+import { fixture } from './campaign-cv-section-recovery.test-fixture';
+import { dragSurface, sectionSequence } from './campaign-cv-section-drag.test-fixture';
+import { activateCv, cvControl, flushRestore, openSectionRestoreRoute, sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
+import { validHistoricalMaterial } from './campaign-reviewed-material';
+import type { CvDraftService, DraftView, OrderSave, Result } from './campaign-cv-draft';
+import { createStatusPublisher } from './workspace-controls';
+
+const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async original => ({
+  ...await original<typeof import('@tauri-apps/api/core')>(), invoke, isTauri,
+}));
+
+const [a, b, c] = draftFixture().head.order.map(ref => ref.id);
+const command = 'announce_cv_order_outcome';
+const only = (input: object) => expect(invoke).toHaveBeenCalledExactlyOnceWith(command, { input });
+const moved = (from: number, position: number, order = 'unsaved', outcome = 'moved') =>
+  ({ outcome, from, position, count: 3, order });
+const ready = <T>(value: T): Result<T> => ({ ok: true, value });
+const unavailable = { ok: false as const, reason: 'unavailable' };
+const web = (host: HTMLElement) => [...host.querySelectorAll('[role=status]')].map(node => node.textContent).filter(Boolean);
+const visible = (host: HTMLElement) => [...host.querySelectorAll('.feedback:not([hidden]):not(.visually-hidden)')]
+  .map(node => node.textContent).join(' ');
+const mount = (initial = draftFixture(), shared = true, observeSave = false) => {
+  const host = document.body.appendChild(document.createElement('main')), announce = vi.fn();
+  const unexpected = vi.fn(async () => unavailable);
+  let current = initial, save: OrderSave;
+  const service: CvDraftService = {
+    read: vi.fn(async () => ready(current)), takeover: unexpected, history: unexpected,
+    stage: vi.fn(async request => {
+      save = { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+      return ready(save);
+    }),
+    save: vi.fn(async () => {
+      current = draftFixture(draftContext, draftIdentity, initial.head.ordinal + 1, save.request.order, initial.head);
+      save = { ...save, outcome: { state: 'committed', revision: current.head } };
+      current.requests.saves = [save];
+      return ready(save);
+    }),
+    check: vi.fn<CvDraftService['check']>(async ({ requestId, binding }) =>
+      ready({ requestId, binding, observation: 'observed', save, advisory: save.outcome.state === 'pending'
+        ? { head: current.head, evidence: 'current' } : null })),
+    presentFile: unexpected, saveFile: unexpected, checkFile: unexpected,
+  };
+  const editor = mountCampaignCvDraft(host, { initial, service, makeId: () => fixtureId(901), onBack: vi.fn(),
+    announce: shared ? announce : undefined,
+    verifyRestoreSources: observeSave ? async () => true : undefined,
+    reviewIsValid: value => validHistoricalMaterial(value, draftContext.selection.goalId), documentIsValid: () => false });
+  const click = (key: string) => activateCv(host, key);
+  return { host, click, service, editor, announce, unexpected, current: () => current, setHead: (view: DraftView) => { current = view; } };
+};
+
+beforeEach(() => {
+  invoke.mockReset().mockResolvedValue('dispatched');
+  isTauri.mockReset().mockReturnValue(true);
+});
+afterEach(() => {
+  vi.restoreAllMocks(); document.getSelection()?.removeAllRanges(); document.body.replaceChildren();
+  document.documentElement.scrollTop = 0; localStorage.clear();
+});
+
+it.each([true, false])('delivers one post-focus keyboard result per action with shared status %s', async shared => {
+  const { host, click, service, announce } = mount(undefined, shared);
+  const owners: (string | undefined)[] = [];
+  invoke.mockImplementation(async () => {
+    owners.push((document.activeElement as HTMLElement).dataset.cvFocus);
+    return 'dispatched';
+  });
+  click('down-' + a);
+  only(moved(1, 2));
+  expect(visible(host)).toContain('Checked stock. moved to position 2 of 3. Unsaved order.');
+  click('down-' + a);
+  click('undo');
+  expect(visible(host)).toContain('position 2 of 3. Unsaved order.');
+  click('undo');
+  await flushRestore();
+  expect(visible(host)).toContain('position 1 of 3. Saved order restored.');
+  expect(owners).toEqual(['down-' + a, 'section-' + a, 'section-' + a, 'section-' + a]);
+  expect(invoke.mock.calls).toEqual([moved(1, 2), moved(2, 3), moved(3, 2, 'unsaved', 'undone'),
+    moved(2, 1, 'saved_order_restored', 'undone')].map(input => [command, { input }]));
+  expect(web(host)).toEqual([]);
+  expect(announce).not.toHaveBeenCalled();
+  expect(service.stage).not.toHaveBeenCalled();
+  expect(service.save).not.toHaveBeenCalled();
+});
+
+it('preserves independent focus and backwards selection on a drop, including a return to the saved order', () => {
+  const { host, click, announce } = mount();
+  click('up-' + b); invoke.mockClear();
+  const drag = dragSurface(host, b);
+  cvControl(host, 'back').focus();
+  const text = drag.rows[0].querySelector('p')!.firstChild!;
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(text, 8, text, 2);
+  const selected = selection.toString();
+  drag.start(); drag.move(250); drag.paint();
+  expect(invoke).not.toHaveBeenCalled();
+  drag.finish(250);
+  only(moved(1, 2, 'saved_order_restored'));
+  expect(visible(host)).toContain('Saved order restored.');
+  expect(document.activeElement).toBe(cvControl(host, 'back'));
+  expect([selection.toString(), selection.anchorOffset, selection.focusOffset]).toEqual([selected, 8, 2]);
+  expect(announce).not.toHaveBeenCalled();
+});
+
+it('gives two identical cancellations separate results and distinguishes an unchanged gap', async () => {
+  const { host, announce } = mount();
+  cvControl(host, 'heading').focus();
+  for (const canceled of [true, true, false]) {
+    const drag = dragSurface(host, c);
+    drag.start(); drag.move(canceled ? 65 : 352);
+    if (canceled) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    drag.finish(352); drag.send('lostpointercapture', 352); drag.paint();
+    await flushRestore();
+    expect(visible(host)).toContain(canceled ? 'Move canceled.' : 'stayed at position 3 of 3.');
+  }
+  expect(invoke.mock.calls).toEqual([{ outcome: 'canceled' }, { outcome: 'canceled' },
+    { outcome: 'unchanged', position: 3, count: 3 }].map(input => [command, { input }]));
+  expect(announce).not.toHaveBeenCalled();
+  expect(web(host)).toEqual([]);
+  expect(sectionSequence(host)).toEqual([a, b, c]);
+});
+
+it.each(['Direct', 'Agent'] as const)('reports the restored section even when swapping its neighbour in %s', async entry => {
+  const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId,
+    selection: draftContext.selection, pantaContextId: fixtureId(938) };
+  const { root, before, target } = sectionRestoreFixture(context);
+  const { host, dispose } = await openSectionRestoreRoute(entry, root, () => before, async () => ({ facts: root.draft.facts }));
+  try {
+    activateCv(host, 'restore-section-' + target.id); await flushRestore();
+    const [left, , right] = sectionSequence(host);
+    expect(sectionSequence(host)[1]).toBe(target.id);
+    invoke.mockClear();
+    for (const [key, position] of [['down-' + left, 1], ['up-' + right, 3]] as const) {
+      activateCv(host, key);
+      only(moved(2, position, 'unsaved_restoration'));
+      expect(visible(host)).toContain('Unsaved restoration');
+      invoke.mockClear(); activateCv(host, 'undo');
+      only(moved(position, 2, 'unsaved_restoration', 'undone'));
+      expect(visible(host)).toContain('Unsaved restoration');
+      invoke.mockClear();
+    }
+  } finally { dispose(); }
+});
+
+it.each(['dispatched', 'retired', 'unsupported', 'invalid', 'reject', 'lost'])(
+  'uses at most one announcement path when native delivery returns %s', async reply => {
+    const { host, click, announce, service } = mount();
+    invoke.mockImplementationOnce(async () => {
+      if (reply === 'reject') throw Error('Delivery was not acknowledged');
+      if (reply === 'lost') return new Promise(() => {});
+      return reply;
+    });
+    click('up-' + b); await flushRestore();
+    only(moved(2, 1));
+    expect(announce).not.toHaveBeenCalled();
+    const visibleResult = 'Printed labels. moved to position 1 of 3. Unsaved order.';
+    expect(visible(host)).toContain(visibleResult);
+    expect(web(host)).toEqual(reply === 'unsupported' ? [visibleResult] : []);
+    expect(document.activeElement).toBe(cvControl(host, 'section-' + b));
+    expect(service.stage).not.toHaveBeenCalled();
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+it.each(['undo', 'another cancellation', 'other view', 'dispose', 'blur', 'later focus', 'hidden', 'new press'])(
+  'retires a late web fallback after %s', async later => {
+    const { host, click, editor, announce } = mount();
+    let finish!: (value: string) => void;
+    invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    click('down-' + b);
+    only(moved(2, 3));
+    if (later === 'undo') click('undo');
+    if (later === 'another cancellation' || later === 'new press') {
+      const drag = dragSurface(host, b);
+      drag.start(); drag.move(62);
+      if (later === 'another cancellation') drag.send('pointercancel', 62);
+    }
+    if (later === 'other view') host.replaceChildren();
+    if (later === 'dispose') editor.dispose();
+    if (later === 'blur') window.dispatchEvent(new Event('blur'));
+    if (later === 'later focus') cvControl(host, 'back').focus();
+    if (later === 'hidden') host.hidden = true;
+    const owner = document.activeElement;
+    finish('unsupported'); await flushRestore();
+    expect(web(host)).toEqual([]);
+    expect(document.activeElement).toBe(owner);
+    expect(announce).not.toHaveBeenCalled();
+    editor.dispose();
+  });
+
+it.each(['replaced', 'hidden', 'inactive'])('rechecks the immediate focused owner before dispatch when %s', change => {
+  const { host, click, announce } = mount();
+  host.addEventListener('focusin', event => {
+    if ((event.target as HTMLElement).dataset.cvFocus !== 'section-' + b) return;
+    if (change === 'replaced') host.replaceChildren();
+    if (change === 'hidden') host.hidden = true;
+    if (change === 'inactive') vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  });
+  click('up-' + b);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(announce).not.toHaveBeenCalled();
+});
+
+it.each(['current', 'later', 'unavailable', 'wrong ordinal', 'refused', 'unconfirmed', 'pending', 'competing'].flatMap(evidence =>
+  [false, true].map(laterReader => ({ evidence, laterReader }))))(
+  'reports only the confirmed order outcome for $evidence evidence with later reader $laterReader', async ({ evidence, laterReader }) => {
+    const initial = draftFixture();
+    initial.requests.saves.push({ request: { binding: initial.binding, requestId: fixtureId(309),
+      order: initial.head.order, parent: initial.head.operation, intent: { kind: 'reorder' } },
+      payloadDigest: 'b'.repeat(64), outcome: { state: 'unchanged', revision: initial.head } });
+    const { click, host, service, current, setHead, announce, unexpected } = mount(initial);
+    const stage = vi.mocked(service.stage), save = vi.mocked(service.save);
+    const original = save.getMockImplementation()!;
+    if (evidence === 'unavailable') vi.mocked(service.read).mockResolvedValueOnce(unavailable);
+    if (evidence === 'later') vi.mocked(service.read).mockImplementationOnce(async () =>
+      ready(draftFixture(draftContext, draftIdentity, 3, [current().head.order[1], current().head.order[0], current().head.order[2]], current().head, current().requests)));
+    if (evidence === 'wrong ordinal') save.mockImplementationOnce(async input => {
+      const res = await original(input);
+      if (res.ok && res.value.outcome.state === 'committed') res.value.outcome.revision.ordinal += 1;
+      return res;
+    });
+    if (evidence === 'refused') save.mockImplementationOnce(async input => {
+      const res = await original(input);
+      return res.ok ? ready({ ...res.value, outcome: { state: 'refused' as const, reason: 'invalid_order' as const } }) : res;
+    });
+    if (evidence === 'unconfirmed') save.mockResolvedValueOnce(unavailable);
+    if (evidence === 'pending') save.mockImplementationOnce(async () => ready({
+      request: stage.mock.calls[0][0], payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' },
+    }));
+    if (evidence === 'competing') save.mockImplementationOnce(async () => {
+      setHead(draftFixture(draftContext, draftIdentity, 2, [...current().head.order].reverse(), current().head));
+      return { ok: false, reason: 'stale_parent' };
+    });
+    click('down-' + a); invoke.mockClear(); announce.mockClear();
+    click('order-save');
+    const laterControl = laterReader ? cvControl(host, evidence === 'unavailable' ? 'up-' + a : 'back') : undefined;
+    laterControl?.focus();
+    expect(invoke).not.toHaveBeenCalled();
+    await flushRestore();
+    const report = (outcome: object) => {
+      if (laterControl) {
+        expect(invoke).not.toHaveBeenCalled();
+        expect(laterControl.isConnected).toBe(true);
+        expect(document.activeElement).toBe(laterControl);
+      } else only(outcome);
+    };
+    if (evidence === 'current' || evidence === 'later' || evidence === 'unavailable') {
+      report({ outcome: evidence === 'later' ? 'revision_superseded' :
+        evidence === 'unavailable' ? 'revision_head_unavailable' : 'revision_saved', revision: 2 });
+      expect(visible(host)).toContain('Saved revision 2.');
+      if (evidence === 'later') expect(visible(host)).toContain('newer revision');
+      if (evidence === 'unavailable' && laterControl) {
+        expect(laterControl.getAttribute('aria-disabled')).toBe('true');
+        const order = sectionSequence(host);
+        laterControl.click();
+        expect(sectionSequence(host)).toEqual(order);
+      }
+    } else {
+      report({ outcome: evidence === 'refused' ? 'save_refused' : evidence === 'competing' ? 'save_superseded'
+        : evidence === 'pending' ? 'save_pending' : 'save_unconfirmed' });
+      expect(visible(host)).not.toContain('Saved revision');
+    }
+    if (!laterReader && ['wrong ordinal', 'unconfirmed', 'pending'].includes(evidence)) {
+      const check = cvControl(host, 'order-check');
+      expect(document.activeElement).toBe(check);
+      expect(check.previousElementSibling?.textContent).toBe(visible(host));
+      expect(check.getAttribute('aria-details')).toBe(check.previousElementSibling?.id);
+    } else if (!laterReader && evidence !== 'competing') {
+      expect(cvControl(host, 'result').nextElementSibling?.textContent).toBe(visible(host));
+    }
+    expect(announce.mock.calls.some(([text]) => text === visible(host))).toBe(false);
+    expect(stage).toHaveBeenCalledTimes(1); expect(save).toHaveBeenCalledTimes(1);
+    expect(service.check).toHaveBeenCalledTimes(evidence === 'competing' ? 1 : 0);
+    expect(unexpected).not.toHaveBeenCalled();
+    invoke.mockClear();
+    click('show-saves'); await flushRestore();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+it('distinguishes an unchanged receipt from a new revision without issuing a second order save', async () => {
+  const view = draftFixture();
+  const pending: OrderSave = { request: { binding: view.binding, requestId: fixtureId(308),
+    order: view.head.order, parent: view.head.operation, intent: { kind: 'reorder' } },
+    payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+  view.requests.saves.push(pending);
+  const { click, service, host } = mount(view);
+  vi.mocked(service.check).mockResolvedValue(ready({ requestId: pending.request.requestId, binding: view.binding,
+    observation: 'observed', advisory: null, save: { ...pending, outcome: { state: 'unchanged', revision: view.head } } }));
+  expect(invoke).not.toHaveBeenCalled();
+  click('order-check'); await flushRestore();
+  only({ outcome: 'save_unchanged' });
+  expect(visible(host)).toContain('Order unchanged.');
+  expect(service.stage).not.toHaveBeenCalled(); expect(service.save).not.toHaveBeenCalled();
+});
+
+it.each(['outside', 'another control'])('retires a synchronous focus redirect to %s before the final dispatch', where => {
+  const { host, click, announce } = mount();
+  const outside = document.body.appendChild(document.createElement('button'));
+  host.addEventListener('focusin', event => {
+    if ((event.target as HTMLElement).dataset.cvFocus === 'section-' + b) {
+      (where === 'outside' ? outside : cvControl(host, 'back')).focus();
+    }
+  });
+  click('up-' + b);
+  expect(document.activeElement).toBe(where === 'outside' ? outside : cvControl(host, 'back'));
+  expect(visible(host)).toContain('Unsaved order.');
+  expect(invoke).not.toHaveBeenCalled();
+  expect(announce).not.toHaveBeenCalled();
+});
+
+it.each(['dispose', 'other view', 'later press', 'blur and return', 'later key'])(
+  'keeps the original order write independent of a retired readback after %s', async later => {
+    const { host, click, editor, service, current } = mount();
+    let finish!: () => void;
+    vi.mocked(service.read).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(ready(current()));
+    }));
+    click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+    if (later === 'dispose') editor.dispose();
+    if (later === 'other view') host.replaceChildren();
+    if (later === 'later press') cvControl(host, 'back').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    if (later === 'blur and return') {
+      window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'));
+    }
+    if (later === 'later key') cvControl(host, 'back').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    finish(); await flushRestore();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(service.stage).toHaveBeenCalledTimes(1); expect(service.save).toHaveBeenCalledTimes(1);
+    expect(service.read).toHaveBeenCalledTimes(1); expect(service.check).not.toHaveBeenCalled();
+  });
+
+it.each(['current', 'previous'])('withholds the head comparison when the %s row contradicts a confirmed receipt', async row => {
+  const { host, click, service, current } = mount();
+  vi.mocked(service.read).mockImplementationOnce(async () => {
+    const different = { ...current().head, savedAt: '2026-12-01T10:01:00.000Z' };
+    return ready(row === 'current' ? { ...current(), head: different }
+      : draftFixture(draftContext, draftIdentity, 3, [...current().head.order].reverse(), different));
+  });
+  click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+  only({ outcome: 'revision_head_unavailable', revision: 2 });
+  expect(visible(host)).toContain('Saved revision 2. The current draft could not be refreshed.');
+  invoke.mockClear(); click('refresh'); await flushRestore();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(service.save).toHaveBeenCalledTimes(1);
+});
+
+it('preserves one pending request through Check and deliberate Continue', async () => {
+  const { click, service, host } = mount();
+  vi.mocked(service.save).mockResolvedValueOnce(unavailable);
+  click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+  only({ outcome: 'save_unconfirmed' });
+  invoke.mockClear(); click('order-check'); await flushRestore();
+  only({ outcome: 'save_pending' });
+  expect(service.stage).toHaveBeenCalledTimes(1); expect(service.save).toHaveBeenCalledTimes(1);
+  invoke.mockClear(); click('continue'); await flushRestore();
+  only({ outcome: 'revision_saved', revision: 2 });
+  expect(visible(host)).toContain('Saved revision 2.');
+  expect(service.stage).toHaveBeenCalledTimes(1); expect(service.save).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(service.save).mock.calls[0]).toEqual(vi.mocked(service.save).mock.calls[1]);
+});
+
+it('offers a new polite web update for each identical unsupported cancellation', async () => {
+  const { host, announce } = mount();
+  cvControl(host, 'back').focus();
+  invoke.mockResolvedValue('unsupported');
+  const results: Node[] = [];
+  for (let count = 0; count < 2; count++) {
+    const drag = dragSurface(host, c);
+    drag.start(); drag.move(65); drag.send('pointercancel', 65); await flushRestore();
+    expect(web(host)).toEqual(['Loaded the van. Move canceled.']);
+    results.push(host.querySelector('[role=status]')!.firstChild!);
+  }
+  expect(results[0]).not.toBe(results[1]);
+  expect(invoke).toHaveBeenCalledTimes(2); expect(announce).not.toHaveBeenCalled();
+});
+
+it.each(['unavailable', 'pending', 'competing', 'committed'].flatMap(result =>
+  ['waiting', 'unsupported', 'isolated', 'before wheel', 'during wheel', 'before copy', 'during copy',
+    'before return trip', 'during return trip', 'before focus', 'during focus'].map(reader => ({ result, reader }))))(
+  'keeps one order decision through stale parent with $result and $reader', async ({ result, reader }) => {
+    const { host, click, service, editor, announce, unexpected, current, setHead } = mount(undefined, true, reader !== 'isolated');
+    const page = document.documentElement;
+    try {
+      let releaseSave!: () => void, releaseCheck!: () => void;
+      const saving = new Promise<void>(resolve => { releaseSave = resolve; });
+      const checking = new Promise<void>(resolve => { releaseCheck = resolve; });
+      const commit = vi.mocked(service.save).getMockImplementation()!;
+      const check = vi.mocked(service.check).getMockImplementation()!;
+      vi.mocked(service.save).mockImplementationOnce(async input => {
+        await saving;
+        if (result === 'committed') await commit(input);
+        if (result === 'competing') setHead(draftFixture(draftContext, draftIdentity, 2,
+          [...current().head.order].reverse(), current().head));
+        return { ok: false, reason: 'stale_parent' };
+      });
+      vi.mocked(service.check).mockImplementationOnce(async input => {
+        await checking;
+        return result === 'unavailable' ? unavailable : check(input);
+      });
+      click('down-' + a); await flushRestore();
+      invoke.mockClear().mockResolvedValue(reader === 'unsupported' ? 'unsupported' : 'dispatched');
+      click('order-save'); await flushRestore();
+      const original = cvControl(host, 'order-save');
+      expect(document.activeElement).toBe(original);
+      expect(original.getAttribute('aria-disabled')).toBe('true');
+      const interrupt = () => {
+        if (reader.endsWith('focus')) cvControl(host, 'back').focus();
+        if (reader.endsWith('wheel')) document.dispatchEvent(new WheelEvent('wheel', { deltaY: 41 }));
+        if (reader.endsWith('copy')) document.dispatchEvent(new Event('copy'));
+        if (reader.endsWith('return trip')) {
+          page.scrollTop += 30; document.dispatchEvent(new Event('scroll'));
+          page.scrollTop -= 30; document.dispatchEvent(new Event('scroll'));
+        }
+      };
+      announce.mockClear();
+      if (reader.startsWith('before')) interrupt();
+      releaseSave(); await flushRestore();
+      const request = vi.mocked(service.stage).mock.calls[0][0];
+      const id = { binding: request.binding, requestId: request.requestId };
+      expect(service.check).toHaveBeenCalledExactlyOnceWith(id);
+      const during = document.activeElement;
+      if (reader.startsWith('during')) interrupt();
+      const position = page.scrollTop;
+      releaseCheck(); await flushRestore();
+      const payload = result === 'committed' ? { outcome: 'revision_saved', revision: 2 }
+        : { outcome: result === 'competing' ? 'save_superseded' : result === 'pending' ? 'save_pending' : 'save_unconfirmed' };
+      if (reader.startsWith('before') || reader.startsWith('during')) {
+        expect(invoke).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(cvControl(host, reader.endsWith('focus') ? 'back' : 'order-save'));
+        expect(page.scrollTop).toBe(position);
+      } else {
+        only(payload);
+        expect(document.activeElement).toBe(cvControl(host,
+          result === 'competing' ? 'comparison' : result === 'committed' ? 'result' : 'order-check'));
+      }
+      expect(web(host)).toEqual(reader === 'unsupported' ? [visible(host)] : []);
+      expect(visible(host).includes('Saved revision 2.')).toBe(result === 'committed');
+      expect(announce).not.toHaveBeenCalled();
+      if (reader !== 'before focus') expect(during).toBe(original);
+      expect(service.check).toHaveBeenCalledTimes(1);
+      if (result !== 'committed') {
+        click('order-check'); await flushRestore();
+        expect(vi.mocked(service.check).mock.calls).toEqual([[id], [id]]);
+      }
+      expect(service.stage).toHaveBeenCalledTimes(1);
+      expect(service.save).toHaveBeenCalledTimes(1);
+      expect(unexpected).not.toHaveBeenCalled();
+    } finally { editor.dispose(); }
+  });
+
+it.each((['Direct', 'Agent'] as const).flatMap(entry =>
+  ['waiting', 'outside', 'back', 'heading', 'move at the upper edge', 'move after scrolling',
+    'held Space on Move', 'press on Move', 'range during settlement', 'returned Save', 'history', 'pending Check',
+    'finished Check forwards', 'finished Check backwards', 'inactive Back', 'hidden Back',
+    'finished Check while inactive', 'finished Check while hidden', 'finished Check temporarily blurred'].map(reader => ({ entry, reader }))))(
+  'settles a delayed order in $entry with $reader at the current position', async ({ entry, reader }) => {
+    const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId,
+      selection: draftContext.selection, pantaContextId: fixtureId(938) };
+    const initial = draftFixture(context);
+    const earlier: OrderSave = { request: { binding: initial.binding, requestId: fixtureId(309),
+      order: [...initial.head.order].reverse(), parent: initial.head.operation, intent: { kind: 'reorder' } },
+      payloadDigest: 'f'.repeat(64), outcome: { state: 'refused', reason: 'invalid_order' } };
+    initial.requests.saves.push(earlier);
+    let head = initial, save!: OrderSave;
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    const transport = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === 'stage_campaign_cv_order_save') {
+        save = { request: args!.input as OrderSave['request'], payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+        return save;
+      }
+      if (name === 'save_campaign_cv_order') {
+        await delayed;
+        if (reader !== 'pending Check') {
+          head = draftFixture(context, draftIdentity, 2, save.request.order, initial.head);
+          save = { ...save, outcome: { state: 'committed', revision: head.head } };
+          head.requests.saves.push(save, earlier);
+        }
+        return save;
+      }
+      if (name === 'check_campaign_cv_order_save') return {
+        requestId: save.request.requestId, binding: initial.binding, observation: 'observed', save,
+        advisory: { head: initial.head, evidence: 'current' },
+      };
+      if (name === 'campaign_cv_wording') return null;
+      throw new Error('Unexpected operation ' + name);
+    });
+    const { host, dispose } = await openSectionRestoreRoute(entry, initial.review, () => head, transport);
+    const page = document.documentElement;
+    const inactive = reader.includes('inactive'), hidden = reader.includes('hidden');
+    const key = reader.toLowerCase().endsWith('back') ? 'back' : reader === 'heading' || reader === 'range during settlement' ? 'section-' + a
+      : reader.includes('Move') || reader.startsWith('move') ? 'up-' + a
+      : reader.includes('Check') ? 'order-check' : reader === 'history' ? 'show-saves' : 'order-save';
+    const focusEvents: EventTarget[] = [];
+    const events = new AbortController();
+    let mutations: MutationObserver | undefined;
+    try {
+      activateCv(host, 'down-' + a); invoke.mockClear();
+      const initialTop = 500;
+      page.scrollTop = initialTop;
+      activateCv(host, 'order-save'); await flushRestore();
+      expect(web(host)).toContain('Saving order…');
+      expect(sectionSequence(host)).toEqual([b, a, c]);
+      const active = reader === 'outside' ? document.body.appendChild(document.createElement('button')) : cvControl(host, key);
+      if (reader === 'returned Save') cvControl(host, 'back').focus();
+      if (reader === 'history') cvControl(host, 'show-saves').click();
+      const current = reader === 'history' ? cvControl(host, key) : active;
+      current.focus();
+      if (reader === 'held Space on Move') current.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+      if (reader === 'press on Move') current.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7, button: 0, isPrimary: true }));
+      if (reader === 'move after scrolling') {
+        page.scrollTop += 35;
+        window.dispatchEvent(new Event('scroll'));
+      }
+      const paragraph = current.parentElement?.querySelector('[data-cv-paragraph]')?.firstChild;
+      const selection = document.getSelection()!;
+      if (reader === 'range during settlement') selection.setBaseAndExtent(paragraph!, 7, paragraph!, 1);
+      vi.stubGlobal('innerHeight', 480);
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.cvFocus !== key) return new DOMRect();
+        const settled = host.textContent?.includes('Saved revision 2.');
+        const start = reader.includes('Check') ? 417 : 18;
+        const shift = settled && (reader.includes('Check') || reader.startsWith('move')) ? (reader.includes('Check') ? 61 : -60) : 0;
+        return new DOMRect(30, initialTop + start + shift - page.scrollTop, 390, 40);
+      });
+      const top = current.getBoundingClientRect().top;
+      const title = current.getAttribute('aria-label') ?? current.textContent;
+      const ancestors: Node[] = [];
+      for (let node: Node | null = current; node && node !== document.body; node = node.parentNode) ancestors.push(node);
+      const removals: Node[] = [];
+      mutations = new MutationObserver(records => records.forEach(record => removals.push(...record.removedNodes)));
+      mutations.observe(document.body, { childList: true, subtree: true });
+      document.addEventListener('focusin', event => { if (event.target) focusEvents.push(event.target); }, { signal: events.signal });
+
+      const browserFocus = inactive ? vi.spyOn(document, 'hasFocus').mockReturnValue(false) : undefined;
+      const visibility = hidden ? vi.spyOn(document, 'hidden', 'get').mockReturnValue(true) : undefined;
+      if (inactive) window.dispatchEvent(new Event('blur'));
+      if (hidden) document.dispatchEvent(new Event('visibilitychange'));
+      release(); await flushRestore();
+      if (browserFocus || visibility) {
+        expect.soft(current.isConnected).toBe(true);
+        expect.soft(document.activeElement).toBe(current);
+        expect(page.scrollTop).toBe(initialTop);
+        browserFocus?.mockRestore(); visibility?.mockRestore();
+        if (inactive) window.dispatchEvent(new Event('focus'));
+        if (hidden) document.dispatchEvent(new Event('visibilitychange'));
+      }
+      if (reader === 'range during settlement') {
+        expect(host.textContent).not.toContain('Saved revision 2.');
+        expect(selection.anchorNode).toBe(paragraph);
+        expect(selection.anchorOffset).toBe(7);
+        expect(selection.focusOffset).toBe(1);
+        selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+        await flushRestore();
+      }
+      if (reader === 'press on Move') {
+        expect(host.textContent).not.toContain('Saved revision 2.');
+        current.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7, button: 0 }));
+        await flushRestore();
+        current.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+      }
+      if (reader === 'held Space on Move') {
+        current.addEventListener('keyup', event => { if (!event.defaultPrevented) current.click(); });
+        current.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+      }
+      expect(visible(host)).toContain(reader === 'pending Check' ? 'This order save is pending.' : 'Saved revision 2.');
+      expect.soft(web(host)).not.toContain('Saving order…');
+      const requests = (name: string) => transport.mock.calls.filter(([operation]) => operation === name).map(([, args]) => args!.input);
+      expect(requests('stage_campaign_cv_order_save')).toEqual([save.request]);
+      expect(requests('save_campaign_cv_order')).toEqual([{ binding: initial.binding, requestId: save.request.requestId, payloadDigest: save.payloadDigest }]);
+      expect(requests('check_campaign_cv_order_save')).toEqual([]);
+      if (reader === 'waiting') {
+        expect(document.activeElement).toBe(cvControl(host, 'result'));
+        only({ outcome: 'revision_saved', revision: 2 });
+        return;
+      }
+      expect(invoke).not.toHaveBeenCalled();
+      expect(web(host.querySelector<HTMLElement>('.campaign-cv-draft')!)).toEqual([]);
+      expect.soft(removals.some(node => ancestors.includes(node))).toBe(false);
+      expect.soft(ancestors.every(node => node.isConnected)).toBe(true);
+      expect.soft(focusEvents).toEqual([]);
+      expect.soft(document.activeElement).toBe(current);
+      expect.soft(current.getAttribute('aria-label') ?? current.textContent).toBe(title);
+      if (reader === 'move at the upper edge' || reader.startsWith('finished Check') && !inactive && !hidden) {
+        expect.soft(current.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+        expect.soft(current.getBoundingClientRect().bottom).toBeLessThanOrEqual(474);
+        expect.soft(current.getBoundingClientRect().top).toBe(top);
+      }
+      if (reader === 'move after scrolling') expect(page.scrollTop).toBe(initialTop + 35);
+      if (key === 'up-' + a) {
+        expect(sectionSequence(host)).toEqual([b, a, c]);
+        expect.soft(current.getAttribute('aria-disabled')).toBeNull();
+        current.click();
+        expect.soft(sectionSequence(host)).toEqual([a, b, c]);
+        activateCv(host, 'undo');
+        expect(sectionSequence(host)).toEqual([b, a, c]);
+      }
+      if (reader === 'pending Check') {
+        current.click(); await flushRestore();
+        expect(requests('check_campaign_cv_order_save')).toEqual([{ binding: initial.binding, requestId: save.request.requestId }]);
+      }
+      if (reader.startsWith('finished Check')) {
+        expect.soft(current.tabIndex).toBe(-1);
+        expect(current.getAttribute('aria-disabled')).toBe('true');
+        current.click(); await flushRestore();
+        expect(requests('check_campaign_cv_order_save')).toEqual([]);
+        if (reader === 'finished Check temporarily blurred') {
+          const foreground = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+          window.dispatchEvent(new Event('blur'));
+          current.blur(); await flushRestore();
+          expect.soft(current.isConnected).toBe(true);
+          foreground.mockRestore();
+          window.dispatchEvent(new Event('focus'));
+          current.focus();
+          expect(document.activeElement).toBe(current);
+        }
+        const next = cvControl(host, reader.endsWith('forwards') ? 'show-saves' : 'order-save');
+        next.focus(); await flushRestore();
+        expect(current.isConnected).toBe(false);
+        expect(document.activeElement).toBe(next);
+      }
+      if (reader === 'history') expect(cvControl(host, 'show-saves').getAttribute('aria-expanded')).toBe('true');
+    } finally {
+      events.abort(); mutations?.disconnect(); dispose(); page.scrollTop = 0; vi.unstubAllGlobals();
+    }
+  });
+
+it.each(['touch', 'scroll', 'scroll out and back'])('keeps later %s quiet without the optional source verifier', async reading => {
+  const { host, click, service, editor, current } = mount();
+  let release!: () => void;
+  vi.mocked(service.read).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(ready(current())); }));
+  try {
+    click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+    const save = cvControl(host, 'order-save');
+    const page = document.documentElement;
+    if (reading === 'touch') save.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    else {
+      page.scrollTop += 20; window.dispatchEvent(new Event('scroll'));
+      if (reading === 'scroll out and back') { page.scrollTop -= 20; window.dispatchEvent(new Event('scroll')); }
+    }
+    release(); await flushRestore();
+    expect(visible(host)).toContain('Saved revision 2.');
+    expect.soft(invoke).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(save);
+  } finally { editor.dispose(); }
+});
+
+it.each([true, false].flatMap(verifier => ['inactive', 'hidden'].map(windowState => ({ verifier, windowState }))))(
+  'keeps Back after a $windowState head read with verifier $verifier', async ({ verifier, windowState }) => {
+    const { host, click, service, editor, current, unexpected } = mount(undefined, true, verifier);
+    let release!: () => void;
+    vi.mocked(service.read).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(ready(current())); }));
+    try {
+      click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+      const back = cvControl(host, 'back'), section = back.parentElement;
+      back.focus();
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      const state = windowState === 'hidden' ? vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+        : vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      if (windowState === 'hidden') document.dispatchEvent(new Event('visibilitychange'));
+      else window.dispatchEvent(new Event('blur'));
+      release(); await flushRestore();
+      expect(visible(host)).toContain('Saved revision 2.');
+      expect.soft(back.isConnected).toBe(true);
+      expect.soft(section?.isConnected).toBe(true);
+      expect.soft(document.activeElement).toBe(back);
+      state.mockRestore();
+      if (windowState === 'hidden') document.dispatchEvent(new Event('visibilitychange'));
+      else window.dispatchEvent(new Event('focus'));
+      expect.soft(document.activeElement).toBe(back);
+      expect(focus).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+      expect(unexpected).not.toHaveBeenCalled();
+      expect(service.stage).toHaveBeenCalledTimes(1); expect(service.save).toHaveBeenCalledTimes(1);
+      expect(service.check).not.toHaveBeenCalled();
+      click('up-' + a);
+      expect(sectionSequence(host)).toEqual([a, b, c]);
+    } finally { editor.dispose(); }
+  });
+
+it.each([true, false].flatMap(verifier => ['waiting', 'later reader', 'head unavailable', 'submission unavailable',
+  'refused', 'stale parent', 'dispose', 'newer identical', 'newer different', 'dispose with newer identical'].map(outcome => ({ verifier, outcome }))))(
+  'retires only the pending order publication on $outcome with verifier $verifier', async ({ verifier, outcome }) => {
+    const { host, click, service, editor, announce } = mount(undefined, true, verifier);
+    const region = document.body.appendChild(document.createElement('div'));
+    region.setAttribute('role', 'status');
+    const publish = createStatusPublisher(region);
+    announce.mockImplementation(publish);
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    const commit = vi.mocked(service.save).getMockImplementation()!;
+    vi.mocked(service.save).mockImplementationOnce(async input => {
+      await delayed;
+      if (outcome === 'stale parent') return { ok: false, reason: 'stale_parent' };
+      if (outcome === 'submission unavailable') return unavailable;
+      const result = await commit(input);
+      return result.ok && outcome === 'refused' ? ready({ ...result.value, outcome: { state: 'refused', reason: 'invalid_order' } }) : result;
+    });
+    if (outcome === 'head unavailable') vi.mocked(service.read).mockResolvedValueOnce(unavailable);
+    try {
+      click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+      expect(region.textContent).toBe('Saving order…');
+      if (outcome !== 'waiting') cvControl(host, 'back').focus();
+      const next = outcome.includes('newer') ? outcome.includes('identical') ? 'Saving order…' : 'Newer workspace status' : '';
+      const newer = next ? publish(next) : undefined;
+      if (outcome.startsWith('dispose')) {
+        editor.dispose();
+        expect.soft(region.textContent).toBe(next);
+      }
+      release(); await flushRestore();
+      expect(region.textContent).toBe(next);
+      if (newer) expect(newer.current()).toBe(true);
+      if (outcome === 'waiting') only({ outcome: 'revision_saved', revision: 2 });
+      else expect(invoke).not.toHaveBeenCalled();
+      expect(service.stage).toHaveBeenCalledTimes(1); expect(service.save).toHaveBeenCalledTimes(1);
+      expect(service.check).toHaveBeenCalledTimes(outcome === 'stale parent' ? 1 : 0);
+    } finally { editor.dispose(); }
+  });
+
+// Removing the grips shifts a previously visible Save. A bare focus can
+// center it after the editor has started watching for later reading.
+it.each([12, 208, 424].flatMap(start =>
+  (['stage', 'save', 'read'] as const).flatMap(boundary =>
+    ['queued', 'unsupported', 'wheel', 'touchstart', 'copy', 'pointerdown', 'keydown', 'blur',
+      'vertical', 'horizontal', 'return trip', 'before event'].map(later => ({ start, boundary, later })))))(
+  'settles Save order from y$start before $boundary with $later', async ({ start, boundary, later }) => {
+    const { host, click, service, editor, announce, unexpected } = mount(undefined, true, true);
+    const page = document.documentElement;
+    try {
+      click('down-' + a); await flushRestore();
+      let release!: () => void;
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      const delay = <Args extends unknown[], Answer>(call: (...args: Args) => Promise<Answer>) =>
+        vi.fn(async (...args: Args) => { await wait; return call(...args); });
+      if (boundary === 'stage') service.stage = delay(service.stage);
+      if (boundary === 'save') service.save = delay(service.save);
+      if (boundary === 'read') service.read = delay(service.read);
+      const top = 3324;
+      page.scrollTop = top;
+      vi.stubGlobal('innerHeight', 480);
+      vi.stubGlobal('scrollY', top);
+      vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+        if (typeof options === 'object' && options.top !== undefined) {
+          page.scrollTop = options.top;
+          vi.stubGlobal('scrollY', page.scrollTop);
+        }
+      });
+      const before = cvControl(host, 'order-save');
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const box = (y: number, height: number) => new DOMRect(48, y - page.scrollTop, 420, height);
+        if (this.dataset.cvFocus === 'order-save') return box(top + start + (this === before ? 0 : 72), 40);
+        if (this.dataset.cvFocus === 'result') return box(145, 94);
+        if (this.classList.contains('feedback')) return box(this.previousElementSibling === cvControl(host, 'result') ? 252 : 702, 48);
+        return new DOMRect();
+      });
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      const scroll = () => document.dispatchEvent(new Event('scroll'));
+      invoke.mockClear().mockResolvedValue(later === 'unsupported' ? 'unsupported' : 'dispatched');
+      click('order-save');
+      const pending = cvControl(host, 'order-save');
+      const established = pending.getBoundingClientRect();
+      expect(pending).not.toBe(before);
+      expect(document.activeElement).toBe(pending);
+      expect(pending.getAttribute('aria-disabled')).toBe('true');
+      const index = focus.mock.contexts.indexOf(pending);
+      if (!focus.mock.calls[index]?.[0]?.preventScroll && established.bottom > 480) page.scrollTop += 304;
+      scroll();
+      await flushRestore();
+      expect(service[boundary]).toHaveBeenCalledTimes(1);
+      expect(invoke).not.toHaveBeenCalled();
+      announce.mockClear();
+      if (later === 'vertical' || later === 'return trip') { page.scrollTop += 10; scroll(); }
+      if (later === 'return trip') { page.scrollTop -= 10; scroll(); }
+      if (later === 'horizontal') { page.scrollLeft += 10; scroll(); }
+      if (later === 'before event') page.scrollTop += 10;
+      if (later === 'blur') window.dispatchEvent(new Event('blur'));
+      if (['wheel', 'touchstart', 'copy', 'pointerdown', 'keydown'].includes(later)) {
+        pending.dispatchEvent(new Event(later, { bubbles: true }));
+      }
+      const position = [page.scrollLeft, page.scrollTop];
+      release(); await flushRestore();
+      expect(visible(host)).toContain('Saved revision 2.');
+      if (later === 'queued' || later === 'unsupported') {
+        only({ outcome: 'revision_saved', revision: 2 });
+        const title = cvControl(host, 'result');
+        expect(document.activeElement).toBe(title);
+        expect(title.nextElementSibling?.textContent).toBe('Saved revision 2.');
+        expect(title.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+        expect(title.nextElementSibling!.getBoundingClientRect().bottom).toBeLessThanOrEqual(474);
+      } else {
+        expect(invoke).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(cvControl(host, 'order-save'));
+        expect([page.scrollLeft, page.scrollTop]).toEqual(position);
+      }
+      expect(web(host)).toEqual(later === 'unsupported' ? ['Saved revision 2.'] : []);
+      expect(announce).not.toHaveBeenCalled();
+      for (const method of [service.stage, service.save, service.read]) expect(method).toHaveBeenCalledTimes(1);
+      expect(service.check).not.toHaveBeenCalled();
+      expect(unexpected).not.toHaveBeenCalled();
+      expect(established.top).toBeGreaterThanOrEqual(6);
+      expect(established.bottom).toBeLessThanOrEqual(474);
+      if (start !== 424) expect(established.top).toBe(start + 72);
+    } finally {
+      editor.dispose(); page.scrollLeft = 0; vi.unstubAllGlobals();
+    }
+  });
+
+it.each((['stage', 'save', 'read'] as const).flatMap(boundary =>
+  ['same owner', 'other action', 'outside', 'leave and return', 'blur only', 'range', 'range before event'].flatMap(next =>
+    ['dispatched', 'unsupported'].map(reply => ({ boundary, next, reply })))))(
+  'tracks the owner across $boundary with $next before $reply', async ({ boundary, next, reply }) => {
+    const { host, click, service, announce } = mount();
+    invoke.mockResolvedValue(reply);
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const delay = <Args extends unknown[], Answer>(call: (...args: Args) => Promise<Answer>) =>
+      vi.fn(async (...args: Args) => { await wait; return call(...args); });
+    if (boundary === 'stage') service.stage = delay(service.stage);
+    if (boundary === 'save') service.save = delay(service.save);
+    if (boundary === 'read') service.read = delay(service.read);
+    click('down-' + a); await flushRestore(); invoke.mockClear();
+    click('order-save'); await flushRestore(); announce.mockClear();
+    expect(service[boundary]).toHaveBeenCalledTimes(1);
+    const origin = document.activeElement as HTMLElement;
+    const outside = document.body.appendChild(document.createElement('button'));
+    if (next === 'other action') cvControl(host, 'back').focus();
+    if (next === 'outside' || next === 'leave and return') outside.focus();
+    if (next === 'same owner' || next === 'leave and return') origin.focus();
+    if (next === 'blur only') origin.blur();
+    if (next.startsWith('range')) {
+      const text = host.querySelector('.campaign-cv-sections p')!.firstChild!;
+      document.getSelection()!.setBaseAndExtent(text, 8, text, 2);
+      if (next === 'range') document.dispatchEvent(new Event('selectionchange'));
+    }
+    const selected = document.getSelection()!.toString();
+    if (next.startsWith('range')) document.documentElement.scrollTop = 320;
+    release(); await flushRestore();
+    if (next.startsWith('range')) {
+      expect(visible(host)).not.toContain('Saved revision 2.');
+      expect(document.activeElement).toBe(origin);
+      expect(document.documentElement.scrollTop).toBe(320);
+      expect(document.getSelection()!.toString()).toBe(selected);
+      expect([document.getSelection()!.anchorOffset, document.getSelection()!.focusOffset]).toEqual([8, 2]);
+      document.getSelection()!.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+      await flushRestore();
+    }
+    expect(visible(host)).toContain('Saved revision 2.');
+    if (next === 'same owner') {
+      only({ outcome: 'revision_saved', revision: 2 });
+      expect(document.activeElement).toBe(cvControl(host, 'result'));
+    } else {
+      expect(invoke).not.toHaveBeenCalled();
+      if (next === 'other action') expect(document.activeElement).toBe(cvControl(host, 'back'));
+      if (next === 'outside') expect(document.activeElement).toBe(outside);
+    }
+    if (next.startsWith('range')) {
+      expect(document.activeElement).toBe(origin);
+      expect(document.documentElement.scrollTop).toBe(320);
+      expect(document.getSelection()!.isCollapsed).toBe(true);
+    }
+    expect(web(host)).toEqual(next === 'same owner' && reply === 'unsupported' ? ['Saved revision 2.'] : []);
+    expect(announce).not.toHaveBeenCalled();
+    for (const method of [service.stage, service.save, service.read]) expect(method).toHaveBeenCalledTimes(1);
+  });
+
+it.each(['same release', 'no click', 'new press', 'other pointer', 'other target', 'second click', 'reading range'])(
+  'distinguishes a compatibility click from a later action after %s', async which => {
+    const { host, editor } = mount();
+    let finish!: (value: string) => void;
+    invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    cvControl(host, 'back').focus();
+    const drag = dragSurface(host, c);
+    drag.start(); drag.move(352); drag.finish(352);
+    const click = () => (which === 'other target' ? host : drag.grip).dispatchEvent(new PointerEvent('click', {
+      bubbles: true, button: 0, pointerId: which === 'other pointer' ? 8 : 7, pointerType: 'mouse', detail: 1, isPrimary: true,
+    }));
+    if (which === 'new press') drag.start();
+    if (which === 'reading range') {
+      const text = host.querySelector('.campaign-cv-sections p')!.firstChild!;
+      document.getSelection()!.setBaseAndExtent(text, 8, text, 2);
+    } else if (which !== 'no click') click();
+    if (which === 'second click') click();
+    finish('unsupported'); await flushRestore();
+    only({ outcome: 'unchanged', position: 3, count: 3 });
+    expect(web(host)).toHaveLength(which === 'same release' || which === 'no click' ? 1 : 0);
+    expect(visible(host)).toContain('stayed at position 3 of 3.');
+    drag.dispose(); editor.dispose();
+  });
+
+it.each((['stage', 'save', 'check'] as const).flatMap(boundary =>
+  (['wording', 'membership', 'prior timestamp', 'prior order'] as const).map(fault => ({ boundary, fault }))))(
+  'checks a plain predecessor against $fault at $boundary', async ({ boundary, fault }) => {
+    const initial = draftFixture();
+    const { host, click, service } = mount(initial);
+    const changed = [initial.head.order[1], initial.head.order[0], initial.head.order[2]];
+    const view = draftFixture(draftContext, draftIdentity, 2, changed, structuredClone(initial.head));
+    const revision = structuredClone(view.head);
+    if (fault === 'wording') revision.authoredWordingDigest = 'c'.repeat(64);
+    if (fault === 'membership') revision.sectionMembershipDigest = 'e'.repeat(64);
+    if (fault === 'prior timestamp') view.previous!.savedAt = '2026-12-01T10:01:00.000Z';
+    if (fault === 'prior order') view.previous!.order = changed;
+    const committed = (): OrderSave => ({ request: vi.mocked(service.stage).mock.calls[0][0],
+      payloadDigest: 'a'.repeat(64), outcome: { state: 'committed', revision } });
+    vi.mocked(service.read).mockResolvedValueOnce(ready(view));
+    if (boundary === 'stage') vi.mocked(service.stage).mockImplementationOnce(async () => ready(committed()));
+    if (boundary === 'save') vi.mocked(service.save).mockImplementationOnce(async () => ready(committed()));
+    if (boundary === 'check') {
+      vi.mocked(service.save).mockResolvedValueOnce(unavailable);
+      vi.mocked(service.check).mockImplementationOnce(async reference =>
+        ready({ ...reference, observation: 'observed', save: committed(), advisory: null }));
+    }
+    click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+    if (boundary === 'check') { invoke.mockClear(); click('order-check'); await flushRestore(); }
+    const earlier = fault.startsWith('prior');
+    only(earlier ? { outcome: 'revision_head_unavailable', revision: 2 } : { outcome: 'save_unconfirmed' });
+    expect(visible(host).includes('Saved revision 2.')).toBe(earlier);
+    expect(service.read).toHaveBeenCalledTimes(earlier ? 1 : 0);
+    expect(service.stage).toHaveBeenCalledTimes(1);
+    expect(service.save).toHaveBeenCalledTimes(boundary === 'stage' ? 0 : 1);
+    expect(service.check).toHaveBeenCalledTimes(boundary === 'check' ? 1 : 0);
+  });
+
+function olderSave(head: number) {
+  const first = draftFixture();
+  const [a, b, c] = first.head.order;
+  const versions = [first];
+  for (const order of [[b, a, c], [b, c, a], [c, b, a], [a, c, b]]) {
+    versions.push(draftFixture(draftContext, draftIdentity, versions.length + 1, order, versions.at(-1)!.head));
+  }
+  const initial = structuredClone(versions[head - 1]);
+  const pending: OrderSave = { request: { binding: first.binding, requestId: fixtureId(309),
+    parent: first.root, order: versions[1].head.order, intent: { kind: 'reorder' } },
+    payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+  initial.requests.saves.push(pending);
+  return { ...mount(initial), first, initial, pending, versions };
+}
+
+it.each([2, 3, 4].flatMap(ordinal => ['exact', 'other id', 'other digest', 'later timestamp',
+  'skipped ordinal', 'added wording', 'added membership'].map(change => ({ ordinal, change }))))(
+  'checks the root successor from a cold draft at revision $ordinal with $change', async ({ ordinal, change }) => {
+    const { click, host, service, versions, pending } = olderSave(ordinal);
+    const revision = structuredClone(versions[1].head);
+    if (change === 'other id') revision.operation.operationId = fixtureId(905);
+    if (change === 'other digest') revision.operation.reviewDigest = '9'.repeat(64);
+    if (change === 'later timestamp') revision.savedAt = '2026-12-01T10:01:00.000Z';
+    if (change === 'skipped ordinal') revision.ordinal = 8;
+    if (change === 'added wording') revision.authoredWordingDigest = 'd'.repeat(64);
+    if (change === 'added membership') revision.sectionMembershipDigest = 'e'.repeat(64);
+    vi.mocked(service.check).mockImplementationOnce(async reference => ready({
+      ...reference, observation: 'observed', advisory: null,
+      save: { ...pending, outcome: { state: 'committed', revision } },
+    }));
+    click('order-check'); await flushRestore();
+    // At head four only the identity of revision two is known through the
+    // preceding revision's parent. Its timestamp was never shown.
+    const accepted = change === 'exact' || (ordinal === 4 && change === 'later timestamp');
+    only(accepted ? { outcome: ordinal === 2 ? 'revision_saved' : 'revision_superseded', revision: 2 }
+      : { outcome: 'save_unconfirmed' });
+    expect(visible(host).includes('Saved revision 2.')).toBe(accepted);
+    expect(service.read).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(service.stage).not.toHaveBeenCalled(); expect(service.save).not.toHaveBeenCalled();
+  });
+
+it.each(['current', 'behind', 'stale parent', 'wrong operation', 'changed timestamp', 'later', 'skipped',
+  'newer reusing root', 'wrong predecessor', 'unavailable'])(
+  'guards Continue and Reapply when an earlier request receives a %s advisory', async kind => {
+    const { click, host, service, versions, pending } = olderSave(3);
+    const head = structuredClone(versions[kind === 'stale parent' ? 0 : kind === 'behind' ? 1 :
+      ['later', 'newer reusing root', 'skipped', 'wrong predecessor'].includes(kind) ? 3 : 2].head);
+    if (kind === 'wrong operation') head.operation.operationId = fixtureId(906);
+    if (kind === 'changed timestamp') head.savedAt = '2026-12-01T10:01:00.000Z';
+    if (kind === 'newer reusing root') head.operation = versions[0].head.operation;
+    if (kind === 'wrong predecessor') head.parent = { ...head.parent!, operationId: fixtureId(908) };
+    if (kind === 'skipped') { head.ordinal += 2; head.parent = { ...head.parent!, operationId: fixtureId(909) }; }
+    vi.mocked(service.check).mockImplementationOnce(async reference => ready({
+      ...reference, observation: 'observed', save: pending, advisory: kind === 'unavailable'
+        ? { evidence: 'unavailable', head: null } : { evidence: 'current', head },
+    }));
+    click('order-check'); await flushRestore();
+    const competing = ['current', 'later', 'skipped'].includes(kind);
+    only({ outcome: competing ? 'save_superseded' : kind === 'unavailable' ? 'save_pending' : 'save_unconfirmed' });
+    expect(cvControl(host, 'continue')).toBeNull();
+    expect(!!cvControl(host, 'reapply')).toBe(competing);
+    expect(service.stage).not.toHaveBeenCalled(); expect(service.save).not.toHaveBeenCalled();
+  });
+
+it('keeps a later observed head through subsequent checks of the same request', async () => {
+  const { click, host, service, versions, pending } = olderSave(1);
+  for (const index of [3, 0, 4]) {
+    vi.mocked(service.check).mockImplementationOnce(async reference => ready({
+      ...reference, observation: 'observed', save: pending,
+      advisory: { evidence: 'current', head: versions[index].head },
+    }));
+    invoke.mockClear(); click('order-check'); await flushRestore();
+    only({ outcome: index ? 'save_superseded' : 'save_unconfirmed' });
+    expect(cvControl(host, 'continue')).toBeNull();
+  }
+  expect(service.save).not.toHaveBeenCalled();
+});
+
+it.each(['same', 'another', 'return'].flatMap(selection => ['prior', 'next', 'changed', 'unknown'].map(head => ({ selection, head }))))(
+  'keeps known heads after choosing $selection pending save before a $head advisory', async ({ selection, head }) => {
+    const initial = draftFixture();
+    const [a, b, c] = initial.head.order;
+    const second = draftFixture(draftContext, draftIdentity, 2, [b, a, c], initial.head);
+    const third = draftFixture(draftContext, draftIdentity, 3, [c, a, b], second.head);
+    const rows: OrderSave[] = [second, third].map((item, index) => ({
+      request: { binding: initial.binding, requestId: fixtureId(310 - index), parent: initial.root,
+        order: item.head.order, intent: { kind: 'reorder' } },
+      payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' },
+    }));
+    initial.requests.saves = rows;
+    const { click, service, host } = mount(initial);
+    const check = vi.mocked(service.check);
+    check.mockImplementationOnce(async reference => ready({
+      ...reference, observation: 'observed', save: rows[0], advisory: { evidence: 'current', head: second.head },
+    }));
+    click('order-check'); await flushRestore();
+    only({ outcome: 'save_superseded' });
+    click('show-saves');
+    if (selection === 'return') click('select-' + rows[1].request.requestId);
+    const selected = rows[selection === 'another' ? 1 : 0];
+    click('select-' + selected.request.requestId);
+    const observed = head === 'prior' ? initial.head : head === 'next' ? third.head
+      : { ...second.head, savedAt: '2026-12-01T10:01:00.000Z' };
+    check.mockImplementationOnce(async reference => ready({
+      ...reference, observation: 'observed', save: selected,
+      advisory: head === 'unknown' ? { evidence: 'unavailable', head: null } : { evidence: 'current', head: observed },
+    }));
+    invoke.mockClear(); click('order-check'); await flushRestore();
+    only({ outcome: head === 'unknown' ? 'save_pending' : head === 'next' ? 'save_superseded' : 'save_unconfirmed' });
+    expect(check.mock.calls[1][0].requestId).toBe(selected.request.requestId);
+    expect(cvControl(host, 'continue')).toBeNull();
+    expect(!!cvControl(host, 'reapply')).toBe(head === 'next');
+    expect(service.stage).not.toHaveBeenCalled(); expect(service.save).not.toHaveBeenCalled();
+  });
+
+it.each(['same winner', 'different winner', 'earlier operation', 'unchanged observer', 'unchanged twice', 'other revision'])(
+  'distinguishes a second committed request from an observation of %s', async mode => {
+    const first = draftFixture();
+    const [a, b, c] = first.head.order;
+    const next = draftFixture(draftContext, draftIdentity, 2, [b, a, c], first.head);
+    const third = draftFixture(draftContext, draftIdentity, 3, [b, c, a], next.head);
+    const fourth = draftFixture(draftContext, draftIdentity, 4, [c, a, b], third.head);
+    const current = draftFixture(draftContext, draftIdentity, 5, [a, c, b], fourth.head);
+    const observed = mode === 'other revision' ? third.head : next.head;
+    const unchanged = mode.startsWith('unchanged');
+    const known: OrderSave = { request: { binding: current.binding, requestId: fixtureId(310),
+      order: observed.order, parent: unchanged ? observed.operation : observed.parent!, intent: { kind: 'reorder' } },
+      payloadDigest: 'd'.repeat(64), outcome: { state: unchanged ? 'unchanged' : 'committed', revision: observed } };
+    const pending: OrderSave = { request: { ...known.request, requestId: fixtureId(309), order: next.head.order,
+      parent: mode === 'unchanged twice' ? next.head.operation : first.root },
+      payloadDigest: 'e'.repeat(64), outcome: { state: 'pending' } };
+    current.requests.saves = [known, pending];
+    const { click, service, host } = mount(current);
+    const revision = structuredClone(next.head);
+    if (mode === 'different winner') revision.operation.operationId = fixtureId(935);
+    const stale = mode === 'earlier operation';
+    vi.mocked(service.check).mockImplementationOnce(async reference => ready({
+      ...reference, observation: 'observed', save: stale ? pending : { ...pending,
+        outcome: { state: mode === 'unchanged twice' ? 'unchanged' : 'committed', revision } },
+      advisory: stale ? { evidence: 'current', head: { ...current.head,
+        ordinal: 6, parent: current.head.operation, operation: next.head.operation } } : null,
+    }));
+    click('show-saves'); click('select-' + pending.request.requestId); click('order-check'); await flushRestore();
+    const accepted = unchanged || mode === 'other revision';
+    only(!accepted ? { outcome: 'save_unconfirmed' } : mode === 'unchanged twice' ? { outcome: 'save_unchanged' }
+      : { outcome: 'revision_superseded', revision: 2 });
+    expect(service.read).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(cvControl(host, 'reapply')).toBeNull();
+    expect(service.stage).not.toHaveBeenCalled(); expect(service.save).not.toHaveBeenCalled();
+  });
+
+const completed = {
+  move: 'moved', undo: 'undone', drop: 'moved', 'same slot': 'unchanged', cancel: 'canceled',
+  save: 'save_unconfirmed', check: 'save_pending',
+};
+const reading = ['stationary', 'queued', 'copy', 'touchstart', 'touchmove', 'horizontal', 'return trip', 'before scroll event'];
+it.each((['Direct', 'Agent'] as const).flatMap(entry =>
+  Object.entries(completed).flatMap(([action, outcome]) =>
+    reading.map(later => ({ entry, action, outcome, later })))))(
+  'checks the current reader after definite unsupported delivery on $entry $action ($later)', async ({ entry, action, outcome, later }) => {
+    const f = fixture(entry);
+    if (action === 'check') f.before.requests.saves = [f.move];
+    const { host, dispose } = await f.open();
+    const page = document.documentElement;
+    const selection = document.getSelection()!;
+    const range = () => [selection.toString(), selection.anchorOffset, selection.focusOffset];
+    const drag = ['drop', 'same slot', 'cancel'].includes(action) ? dragSurface(host, f.inventory.id) : null;
+    try {
+      const down = 'down-' + f.inventory.id;
+      if (action === 'undo' || action === 'save') {
+        activateCv(host, down); await flushRestore();
+      }
+      invoke.mockClear();
+      const trigger = cvControl(host, drag ? 'back' : action === 'move' ? down :
+        action === 'undo' ? 'undo' : action === 'save' ? 'order-save' : 'order-check');
+      trigger.focus();
+      const node = host.querySelector('.campaign-cv-sections p')!.firstChild!;
+      // A retained membership range defers publishing Save or Check. These
+      // two cases reach the later interval after their outcome was requested.
+      if (action !== 'save' && action !== 'check') selection.setBaseAndExtent(node, 8, node, 2);
+      const prior = range();
+      let finish!: (value: string) => void;
+      invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      if (drag) {
+        const y = action === 'same slot' ? 65 : 252;
+        drag.start(); drag.move(y);
+        if (action === 'cancel') drag.send('pointercancel', y);
+        else drag.finish(y);
+      } else {
+        const enter = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' });
+        if (trigger.dispatchEvent(enter)) trigger.click();
+      }
+      await flushRestore();
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke.mock.calls[0]).toEqual([command, { input: expect.objectContaining({ outcome }) }]);
+      expect(range()).toEqual(prior);
+      const focus = document.activeElement!;
+      const order = sectionSequence(host);
+      const text = visible(host);
+      const scroll = () => document.dispatchEvent(new Event('scroll'));
+      if (later === 'queued') {
+        document.dispatchEvent(new Event('selectionchange')); scroll();
+        if (!drag) focus.dispatchEvent(new KeyboardEvent('keydown', {
+          bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', repeat: true,
+        }));
+      }
+      if (later === 'horizontal') { page.scrollLeft += 10; scroll(); }
+      if (later === 'return trip') { page.scrollTop += 10; scroll(); page.scrollTop -= 10; scroll(); }
+      if (later === 'before scroll event') page.scrollTop += 10;
+      if (later === 'copy' || later.startsWith('touch')) focus.dispatchEvent(new Event(later, { bubbles: true }));
+      const position = [page.scrollLeft, page.scrollTop];
+      finish('unsupported'); await flushRestore();
+      expect(document.activeElement).toBe(focus);
+      expect(range()).toEqual(prior);
+      expect([page.scrollLeft, page.scrollTop]).toEqual(position);
+      expect(sectionSequence(host)).toEqual(order);
+      expect(visible(host)).toBe(text);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(f.stages).toHaveLength(Number(action === 'save'));
+      expect(f.writes).toHaveLength(Number(action === 'save'));
+      expect(f.checks).toHaveLength(Number(action === 'check'));
+      expect(host.querySelectorAll('[data-cv-order-status]')).toHaveLength(Number(later === 'stationary' || later === 'queued'));
+    } finally {
+      drag?.dispose(); dispose(); page.scrollLeft = 0;
+    }
+  });

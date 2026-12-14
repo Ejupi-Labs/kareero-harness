@@ -1,0 +1,68 @@
+{
+  "title": "Synthetic warehouse role",
+  "narrative": [
+    "I keep a written record of deliveries and handovers.",
+    "I use that record to help the next shift find unfinished work."
+  ],
+  "sections": [
+    {
+      "label": "A", "source": "Receiving shift log",
+      "paragraphs": [
+        "Checked the shift handover.",
+        "Recorded the count.",
+        "Compared incoming cartons with the receiving note.",
+        "Recorded the count.",
+        "Marked the bay where the next delivery was expected.",
+        "Handed the signed receiving note to the evening shift."
+      ]
+    },
+    {
+      "label": "B", "source": "Dispatch shift log",
+      "paragraphs": [
+        "Checked the shift handover.",
+        "Compared outgoing cartons with the dispatch note.",
+        "Recorded the count.",
+        "Confirmed the carrier and destination for each pallet.",
+        "Recorded the count.",
+        "Filed the dispatch note after the carrier collected the shipment."
+      ]
+    },
+    {
+      "label": "C", "source": "Training shift log",
+      "paragraphs": [
+        "Welcomed colleagues on their first shift.",
+        "Walked the packing route with each new colleague.",
+        "Showed where to find the station checklist.",
+        "Recorded the questions for the next induction."
+      ]
+    },
+    {
+      "label": "D", "source": "Closing shift log",
+      "paragraphs": [
+        "Prepared the warehouse for the next shift.",
+        "Returned unused labels to the marked drawer.",
+        "Checked the returns shelf against its register.",
+        "Reported remaining discrepancies to the shift lead.",
+        "Replenished packing materials at each station.",
+        "Left the closing checklist at the handover point."
+      ]
+    }
+  ],
+  "earlierLetterSection": "C",
+  "initialOrder": ["A", "B", "C", "D"],
+  "campaignColdAgentOrder": ["B", "C", "D", "A"],
+  "retainedPantaColdShortlistOrder": ["D", "A", "B", "C"],
+  "wordingCandidate": {
+    "section": "A", "paragraphIndex": 3,
+    "original": "Recorded the count.", "effective": "Recorded the verified receiving count."
+  },
+  "membershipCandidate": {
+    "label": "E", "source": "Equipment log",
+    "paragraphs": ["Checked the condition of the hand trolley."],
+    "requiredInitialState": "Omitted before the gesture"
+  },
+  "targetWindowLogicalPixels": {
+    "short": {"width": 960, "height": 480},
+    "tall": {"width": 960, "height": 700}
+  }
+}

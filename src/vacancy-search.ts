@@ -1,5 +1,6 @@
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { focusWorkspaceControl } from './workspace-focus';
+import type { RetainedSearchEntry } from './retained-search-entry';
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
@@ -67,7 +68,7 @@ type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacanc
 
 export function mountVacancySearch(
   host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
-  references?: HTMLElement,
+  references?: HTMLElement, entry?: RetainedSearchEntry,
 ) {
   const doc = host.ownerDocument;
   let alive = true;
@@ -640,7 +641,14 @@ export function mountVacancySearch(
   }
   draw(!!agent);
   void refreshShelf();
-  return { dispose() { alive = false; reads.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); } };
+  return {
+    async listRetainedCollections() {
+      if (!alive || !entry) return null;
+      const result = await entry.list();
+      return alive ? result : null;
+    },
+    dispose() { alive = false; reads.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
+  };
 }
 
 function safeLink(value: string) {

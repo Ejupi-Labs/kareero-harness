@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
+import { mountCampaignCvDraft, moveCvSection } from './campaign-cv-draft-editor';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
@@ -61,6 +63,58 @@ function nativeFixture() {
 }
 
 describe('shared campaign CV order editor', () => {
+  it('records one independent snapshot for the complete move and preserves the previous local order', () => {
+    const [a, b, c] = draftFixture().head.order;
+    const initial = [a, b, c];
+    const earlier = moveCvSection(initial, b, [b, a, c])!;
+    const local = moveCvSection(earlier.order, b, [a, c, b])!;
+    expect(local.order).toEqual([a, c, b]);
+    expect(local.undo).toEqual({ id: b.id, order: [b, a, c] });
+    expect(earlier.undo).toEqual({ id: b.id, order: initial });
+    const back = moveCvSection(earlier.order, b, initial)!;
+    expect(back.order).toEqual(initial);
+    expect(back.undo.order).toEqual(earlier.order);
+    earlier.order[0].revision = fixtureId(980);
+    expect(local.undo.order[0]).toEqual(b);
+    expect(back.undo.order[0]).toEqual(b);
+    expect(back.order).toEqual(initial);
+  });
+
+  it('refuses changed revisions, missing or duplicate sources, a sibling swap and the same slot', () => {
+    const [a, b, c] = draftFixture().head.order, order = [a, b, c];
+    const other = { ...a, revision: fixtureId(981) };
+    for (const next of [[b, c, other], [b, c], [b, b, a], [c, b, a], [a, b, c], [b, a, c, a]]) {
+      expect(moveCvSection(order, a, next)).toBeNull();
+    }
+    expect(moveCvSection(order, other, [b, c, a])).toBeNull();
+    expect(moveCvSection([a, a, b], a, [b, a, c])).toBeNull();
+    expect(order).toEqual([a, b, c]);
+  });
+
+  it.each([['down', 220], ['up', 222]] as const)('reserves focus clearance on Move %s, the boundary heading and Undo', (direction, id) => {
+    const css = document.createElement('style');
+    css.textContent = readFileSync(join(import.meta.dirname, 'styles.css'), 'utf8');
+    document.head.append(css);
+    try {
+      const root = panel(), fixture = nativeFixture();
+      fixture.mount(root);
+      const key = `${direction}-${fixtureId(id)}`, heading = `section-${fixtureId(id)}`;
+      const check = (expected: string) => {
+        expect(focus()).toBe(expected);
+        const style = getComputedStyle(document.activeElement!);
+        const margin = style.getPropertyValue('scroll-margin-block');
+        const pixels = parseFloat(margin) * (margin.endsWith('rem') ? 16 : 1);
+        expect(pixels).toBeGreaterThanOrEqual(6);
+      };
+      activate(root, key); check(key);
+      activate(root, key); check(heading);
+      control(root, 'undo').focus(); check('undo');
+      activate(root, 'undo'); check(heading);
+      activate(root, 'undo'); check(heading);
+      expect(fixture.service.stage).not.toHaveBeenCalled();
+    } finally { css.remove(); }
+  });
+
   it('moves complete sections, keeps boundary focus, undoes locally, and restores through a new confirmed save', async () => {
     const root = panel(), fixture = nativeFixture();
     fixture.mount(root);
@@ -68,7 +122,7 @@ describe('shared campaign CV order editor', () => {
     expect(control(root, `up-${first}`).getAttribute('aria-disabled')).toBe('true');
     activate(root, `down-${first}`);
     expect(focus()).toBe(`down-${first}`);
-    expect(fixture.announce).toHaveBeenLastCalledWith('Checked stock. moved to position 2 of 3.');
+    expect(fixture.announce).toHaveBeenLastCalledWith('Checked stock. moved to position 2 of 3. Unsaved order.');
     activate(root, `down-${first}`);
     expect(focus()).toBe(`section-${first}`);
     const groups = Array.from(root.querySelectorAll('.campaign-cv-sections li'));
@@ -271,7 +325,7 @@ describe('shared campaign CV order editor', () => {
     finish(ready({ saves: [older], nextBefore: null }));
     await wait();
     expect(control(root, `select-${older.request.requestId}`)).not.toBeNull();
-    expect(fixture.announce).toHaveBeenLastCalledWith('Checked stock. moved to position 2 of 3.');
+    expect(fixture.announce).toHaveBeenLastCalledWith('Checked stock. moved to position 2 of 3. Unsaved order.');
     expect(focus()).toBe(move);
   });
 
@@ -303,7 +357,7 @@ describe('shared campaign CV order editor', () => {
     expect(fixture.service.save).not.toHaveBeenCalled();
   });
 
-  it.each(['removed Check', 'surviving Back', 'blur before readback', 'blur after readback'])(
+  it.each(['occupied Check', 'surviving Back', 'blur before readback', 'blur after readback'])(
     'settles one Save with the right focus ownership for %s', async target => {
     const root = panel(), fixture = nativeFixture();
     fixture.mount(root);
@@ -339,13 +393,22 @@ describe('shared campaign CV order editor', () => {
     documentFocus?.mockRestore();
     if (target === 'blur after readback') window.dispatchEvent(new Event('blur'));
 
-    expect(control(root, 'order-check')).toBeNull();
-    expect(fixture.announce).toHaveBeenLastCalledWith('Saved revision 2.');
+    expect(root.textContent).toContain('Saved revision 2.');
+    // The user explicitly moved to Check while Save was still pending.
+    expect(fixture.announce).not.toHaveBeenCalledWith('Saved revision 2.');
     expect(save).toHaveBeenCalledTimes(1);
     expect(fixture.service.check).not.toHaveBeenCalled();
     expect(fixture.service.saveFile).not.toHaveBeenCalled();
-    if (inactive) expect(scriptedFocus).toBe(0);
-    else expect(focus()).toBe(target === 'removed Check' ? 'result' : 'back');
+    expect(scriptedFocus).toBe(0);
+    if (target !== 'surviving Back') {
+      expect(document.activeElement).toBe(check);
+      expect(control(root, 'order-check')).toBe(check);
+      expect(check.getAttribute('aria-disabled')).toBe('true');
+      expect(check.tabIndex).toBe(-1);
+      control(root, 'order-save').focus(); await wait();
+      expect(focus()).toBe('order-save');
+    } else expect(focus()).toBe('back');
+    expect(control(root, 'order-check')).toBeNull();
     expect(control(root, 'result').compareDocumentPosition(control(root, 'order-save')))
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
@@ -479,9 +542,9 @@ describe('shared campaign CV order editor', () => {
       try {
         confirm(ready(receipt));
         await wait();
-        const target = input === 'later focus' ? 'back' : 'result';
+        const target = input === 'later focus' ? 'back' : 'file-saved';
         expect(doc.activeElement).toBe(control(root, target));
-        expect(focusResult.mock.calls.at(-1)).toEqual(input === 'no later input' ? [] : [{ preventScroll: true }]);
+        expect(focusResult.mock.calls.at(-1)).toEqual([{ preventScroll: true }]);
         expect(scroll.scrollTop).toBe(input === 'later scroll' ? 95 : startingTop);
         expect(editor.confirmedFileReceipt()).toEqual(receipt);
         expect(root.textContent).toContain('CV file saved on this device.');

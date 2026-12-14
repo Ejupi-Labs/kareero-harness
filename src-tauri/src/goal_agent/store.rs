@@ -1,5 +1,7 @@
 use super::{
+    delivery::ExpiringAccountVerification,
     gmail_mandate::SCHEMA as MANDATE_SCHEMA,
+    history_storage::{LEGACY_DATABASE, LegacyHistoryAdmission},
     material_claim::MaterialClaim,
     types::{AgentError, Request, Result, Session, unavailable, uuid},
 };
@@ -13,7 +15,6 @@ use std::{
     path::Path,
 };
 
-const NAME: &str = "goal-agent.sqlite3";
 const APPLICATION_ID: i64 = 0x4b474153;
 const SESSIONS: &str = "CREATE TABLE sessions (goal_id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0), state TEXT NOT NULL) STRICT";
 const REQUESTS: &str = "CREATE TABLE requests (id TEXT PRIMARY KEY NOT NULL, goal_id TEXT NOT NULL REFERENCES sessions(goal_id), digest BLOB NOT NULL CHECK(length(digest)=32)) STRICT";
@@ -53,6 +54,18 @@ pub(super) struct Store<'a> {
     root: &'a Path,
 }
 
+struct OrdinaryHistoryConnection<'a> {
+    // SQLite must close before dropping the profile's shared recovery admission.
+    connection: Connection,
+    file: store_file::StoreFile,
+    admission: LegacyHistoryAdmission<'a>,
+}
+
+pub(super) struct TurnLease<'a> {
+    _file: File,
+    _history: LegacyHistoryAdmission<'a>,
+}
+
 pub(super) struct Mutation<T> {
     pub session: Session,
     pub effect: Option<T>,
@@ -63,13 +76,11 @@ impl<'a> Store<'a> {
         Self { root }
     }
 
-    pub fn turn_lease(&self, goal: &str, create: bool) -> Result<Option<File>> {
+    pub fn turn_lease(&self, goal: &str, create: bool) -> Result<Option<TurnLease<'a>>> {
         uuid(goal)?;
+        let history = LegacyHistoryAdmission::acquire(self.root)?.ok_or_else(unavailable)?;
         let leaf = format!("goal-agent-turn-{goal}.lock");
         let path = self.root.join(&leaf);
-        if !store_file::directory_exists(self.root).map_err(|_| unavailable())? {
-            return Err(unavailable());
-        }
         if create {
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
@@ -99,22 +110,30 @@ impl<'a> Store<'a> {
             return Err(unavailable());
         }
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => {
+                history.check()?;
+                Ok(Some(TurnLease {
+                    _file: file,
+                    _history: history,
+                }))
+            }
             Err(TryLockError::WouldBlock) => Err(AgentError::new("turn_in_progress")),
             Err(_) => Err(unavailable()),
         }
     }
 
-    fn open(&self, create: bool) -> Result<Option<(Connection, store_file::StoreFile)>> {
-        if !store_file::directory_exists(self.root).map_err(|_| unavailable())? {
+    fn open(&self, create: bool) -> Result<Option<OrdinaryHistoryConnection<'_>>> {
+        let Some(admission) = LegacyHistoryAdmission::acquire(self.root)? else {
             return if create { Err(unavailable()) } else { Ok(None) };
-        }
-        let Some(mut conn) =
-            open_private_database(&self.root.join(NAME), create).map_err(|_| unavailable())?
+        };
+        admission.existing_legacy_main()?;
+        let Some(mut conn) = open_private_database(&self.root.join(LEGACY_DATABASE), create)
+            .map_err(|_| unavailable())?
         else {
             return Ok(None);
         };
-        let file = store_file::StoreFile::bind(self.root, NAME, true).map_err(|_| unavailable())?;
+        let file = store_file::StoreFile::bind(self.root, LEGACY_DATABASE, true)
+            .map_err(|_| unavailable())?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "trusted_schema", false)?;
         let tx = conn.transaction_with_behavior(if create {
@@ -143,30 +162,15 @@ impl<'a> Store<'a> {
         } else if !matches!(header, (APPLICATION_ID, 1..=3)) {
             return Err(unavailable());
         }
-        let mut statement =
-            tx.prepare("SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?;
-        let schema = statement
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(statement);
-        let extensions: &[(&str, &str)] = if header.1 >= 2 { &HISTORY_SCHEMA } else { &[] };
-        let mandates: &[(&str, &str)] = if header.1 == 3 { &MANDATE_SCHEMA } else { &[] };
-        if schema.len() != SCHEMA.len() + extensions.len() + mandates.len()
-            || !SCHEMA
-                .iter()
-                .chain(extensions)
-                .chain(mandates)
-                .all(|(name, sql)| {
-                    schema
-                        .iter()
-                        .any(|(actual, source)| actual == name && source == sql)
-                })
-        {
-            return Err(unavailable());
-        }
+        verify_schema(&tx, header.1)?;
+        admission.check()?;
         file.recheck().map_err(|_| unavailable())?;
         tx.commit()?;
-        Ok(Some((conn, file)))
+        Ok(Some(OrdinaryHistoryConnection {
+            connection: conn,
+            file,
+            admission,
+        }))
     }
 
     pub(super) fn write_history<T>(
@@ -180,42 +184,215 @@ impl<'a> Store<'a> {
         &self,
         write: impl FnOnce(&Transaction<'_>, &mut MaterialClaim) -> Result<T>,
     ) -> Result<T> {
-        let (mut conn, file) = self.open(true)?.ok_or_else(unavailable)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_history(&tx)?;
-        let mut materials = MaterialClaim::default();
-        let result = write(&tx, &mut materials)?;
-        file.recheck().map_err(|_| unavailable())?;
-        materials.commit(self.root, || {
+        self.write_history_with_materials_commit(None, write, |tx, _| {
             tx.commit()
                 .map_err(|_| AgentError::new("write_outcome_unknown"))
-        })?;
-        Ok(result)
+        })
+    }
+
+    pub(super) fn write_history_with_materials_commit<T>(
+        &self,
+        verification: Option<&ExpiringAccountVerification>,
+        write: impl FnOnce(&Transaction<'_>, &mut MaterialClaim) -> Result<T>,
+        commit: impl FnOnce(Transaction<'_>, &mut T) -> Result<()>,
+    ) -> Result<T> {
+        self.with_history_writer(true, verification, |conn, current| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_history(&tx)?;
+            let mut materials = MaterialClaim::default();
+            let mut result = write(&tx, &mut materials)?;
+            current()?;
+            materials.commit(self.root, || commit(tx, &mut result))?;
+            Ok(result)
+        })
+    }
+
+    fn with_history_writer<T>(
+        &self,
+        create_ordinary: bool,
+        verification: Option<&ExpiringAccountVerification>,
+        write: impl FnOnce(&mut Connection, &dyn Fn() -> Result<()>) -> Result<T>,
+    ) -> Result<T> {
+        // The original transport fixture measures SQLite's stock DELETE pager
+        // independently of the guarded writer. It must use its own existing root.
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(root) = verification.and_then(|proof| proof.legacy_transport_root.as_deref()) {
+            if root != self.root || verification.is_none_or(|proof| proof.native.is_none()) {
+                return Err(unavailable());
+            }
+            let mut opened = self.open(false)?.ok_or_else(unavailable)?;
+            opened
+                .connection
+                .pragma_update(None, "synchronous", "EXTRA")?;
+            return write(&mut opened.connection, &|| {
+                opened.admission.check()?;
+                opened.file.recheck().map_err(|_| unavailable())
+            });
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(original) = verification.and_then(|proof| proof.native.as_ref()) {
+            let admission = LegacyHistoryAdmission::acquire(self.root)
+                .and_then(|held| held.ok_or_else(unavailable))
+                .map_err(|_| AgentError::new("mail_authority_unavailable"))?;
+            let mut entered = false;
+            let outcome = private_sqlite::with_original_mail_history(
+                self.root,
+                &original.stores,
+                |conn, is_current| {
+                    entered = true;
+                    let validate = || {
+                        admission.check()?;
+                        is_current().then_some(()).ok_or_else(unavailable)
+                    };
+                    let result = (|| {
+                        validate()?;
+                        conn.pragma_update(None, "foreign_keys", true)?;
+                        conn.pragma_update(None, "trusted_schema", false)?;
+                        conn.pragma_update(None, "synchronous", "EXTRA")?;
+                        let (application_id, version): (i64, i64) = conn.query_row(
+                        "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
+                        [], |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                        if application_id != APPLICATION_ID || !(1..=3).contains(&version) {
+                            return Err(unavailable());
+                        }
+                        verify_schema(conn, version)?;
+                        write(conn, &validate)
+                    })();
+                    Ok(result)
+                },
+            );
+            return outcome
+                .and_then(|result| {
+                    admission
+                        .check()
+                        .map_err(|_| private_sqlite::PrivateStoreUnavailable)?;
+                    Ok(result)
+                })
+                .map_err(|_| {
+                    AgentError::new(if entered {
+                        "write_outcome_unknown"
+                    } else {
+                        "mail_authority_unavailable"
+                    })
+                })?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = verification;
+        let mut opened = self.open(create_ordinary)?.ok_or_else(unavailable)?;
+        write(&mut opened.connection, &|| {
+            opened.admission.check()?;
+            opened.file.recheck().map_err(|_| unavailable())
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_compatible<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<Option<T>> {
+        self.with_compatible_history(|| true, |db, _| read(db))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn with_compatible_history<T>(
+        &self,
+        is_current: impl Fn() -> bool,
+        read: impl FnOnce(&Connection, &dyn Fn() -> Result<()>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        use std::os::fd::AsFd;
+        let Some(admission) = LegacyHistoryAdmission::acquire(self.root)? else {
+            return Ok(None);
+        };
+        let Some(original) = admission.hold_legacy_main()? else {
+            return Ok(None);
+        };
+        let current = || is_current() && admission.check().is_ok();
+        let result = private_sqlite::read_application_history_with_file_check(
+            self.root,
+            admission.held_directory().as_fd(),
+            original.as_fd(),
+            &current,
+            |conn, still_original| {
+                Ok((|| {
+                    verified_application_history_version(conn)?;
+                    let recheck = || {
+                        if !current() {
+                            return Err(unavailable());
+                        }
+                        still_original().map_err(|_| unavailable())
+                    };
+                    read(conn, &recheck)
+                })())
+            },
+        )
+        .map_err(|_: private_sqlite::PrivateStoreUnavailable| unavailable())??;
+        Ok(Some(result))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn read_compatible<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<Option<T>> {
+        use crate::career_document_db::{check_read_snapshot, open_initialized_read};
+        let Some(admission) = LegacyHistoryAdmission::acquire(self.root)? else {
+            return Ok(None);
+        };
+        if !admission.existing_legacy_main()? {
+            return Ok(None);
+        }
+        let (mut connection, file) =
+            open_initialized_read(self.root, LEGACY_DATABASE).map_err(|_| unavailable())?;
+        let transaction = connection.transaction()?;
+        verified_application_history_version(&transaction)?;
+        let result = read(&transaction)?;
+        check_read_snapshot(&file, self.root, LEGACY_DATABASE).map_err(|_| unavailable())?;
+        transaction.commit()?;
+        drop(connection);
+        admission.check()?;
+        check_read_snapshot(&file, self.root, LEGACY_DATABASE).map_err(|_| unavailable())?;
+        Ok(Some(result))
     }
 
     pub(super) fn read_history<T>(
         &self,
         read: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<Option<T>> {
-        let Some((conn, file)) = self.open(false)? else {
-            return Ok(None);
-        };
-        if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
-            return Ok(None);
+        self.read_compatible(|conn| {
+            if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
+                return Ok(None);
+            }
+            read(conn).map(Some)
+        })
+        .map(Option::flatten)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn with_complete_mail_population<T>(
+        &self,
+        goal: &str,
+        is_current: impl Fn() -> bool,
+        read: impl FnOnce(
+            &Connection,
+            Vec<super::types::Application>,
+            &dyn Fn() -> Result<()>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        uuid(goal)?;
+        if !is_current() {
+            return Err(unavailable());
         }
-        let result = read(&conn)?;
-        file.recheck().map_err(|_| unavailable())?;
-        Ok(Some(result))
+        self.with_compatible_history(is_current, |conn, still_original| {
+            if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
+                return Err(unavailable());
+            }
+            let population = complete_mail_population(conn, goal)?;
+            still_original()?;
+            read(conn, population, still_original)
+        })?
+        .ok_or_else(unavailable)
     }
 
     pub fn read(&self, goal: &str) -> Result<Session> {
         uuid(goal)?;
-        let Some((conn, file)) = self.open(false)? else {
-            return Ok(Session::empty(goal));
-        };
-        let session = load(&conn, goal)?;
-        file.recheck().map_err(|_| unavailable())?;
-        Ok(session)
+        Ok(self
+            .read_compatible(|conn| load(conn, goal))?
+            .unwrap_or_else(|| Session::empty(goal)))
     }
 
     pub fn replay(
@@ -226,18 +403,14 @@ impl<'a> Store<'a> {
     ) -> Result<Option<Session>> {
         uuid(request.goal)?;
         uuid(request.id)?;
-        let Some((conn, file)) = self.open(false)? else {
-            return Ok(None);
-        };
-        let hash = digest(&(command, input))?;
-        let replayed = replay(&conn, request, &hash)?;
-        let result = if replayed {
-            Some(load(&conn, request.goal)?)
-        } else {
-            None
-        };
-        file.recheck().map_err(|_| unavailable())?;
-        Ok(result)
+        self.read_compatible(|conn| {
+            let hash = digest(&(command, input))?;
+            if replay(conn, request, &hash)? {
+                return load(conn, request.goal).map(Some);
+            }
+            Ok(None)
+        })
+        .map(Option::flatten)
     }
 
     pub fn apply<T>(
@@ -262,11 +435,14 @@ impl<'a> Store<'a> {
         uuid(request.goal)?;
         uuid(request.id)?;
         let hash = digest(&(command, input))?;
-        let (mut conn, file) = self.open(true)?.ok_or_else(unavailable)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut opened = self.open(true)?.ok_or_else(unavailable)?;
+        let tx = opened
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut session = load(&tx, request.goal)?;
         if replay(&tx, request, &hash)? {
-            file.recheck().map_err(|_| unavailable())?;
+            opened.admission.check()?;
+            opened.file.recheck().map_err(|_| unavailable())?;
             return Ok(Mutation {
                 session,
                 effect: None,
@@ -284,7 +460,8 @@ impl<'a> Store<'a> {
             "INSERT INTO requests VALUES (?1,?2,?3)",
             params![request.id, request.goal, hash.as_slice()],
         )?;
-        file.recheck().map_err(|_| unavailable())?;
+        opened.admission.check()?;
+        opened.file.recheck().map_err(|_| unavailable())?;
         materials.commit(self.root, || {
             tx.commit()
                 .map_err(|_| AgentError::new("write_outcome_unknown"))
@@ -300,19 +477,74 @@ impl<'a> Store<'a> {
         goal: &str,
         action: impl FnOnce(&Transaction<'_>, &mut Session) -> Result<T>,
     ) -> Result<(Session, T)> {
-        let (mut conn, file) = self.open(false)?.ok_or_else(unavailable)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut session = load(&tx, goal)?;
-        if session.revision == 0 {
-            return Err(unavailable());
-        }
-        let result = action(&tx, &mut session)?;
-        persist(&tx, &mut session)?;
-        file.recheck().map_err(|_| unavailable())?;
-        tx.commit()
-            .map_err(|_| AgentError::new("write_outcome_unknown"))?;
-        Ok((session, result))
+        self.checkpoint_with_commit(goal, None, action, |tx, _| {
+            tx.commit()
+                .map_err(|_| AgentError::new("write_outcome_unknown"))
+        })
     }
+
+    pub(super) fn checkpoint_with_commit<T>(
+        &self,
+        goal: &str,
+        verification: Option<&ExpiringAccountVerification>,
+        action: impl FnOnce(&Transaction<'_>, &mut Session) -> Result<T>,
+        commit: impl FnOnce(Transaction<'_>, &mut T) -> Result<()>,
+    ) -> Result<(Session, T)> {
+        self.with_history_writer(false, verification, |conn, current| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut session = load(&tx, goal)?;
+            if session.revision == 0 {
+                return Err(unavailable());
+            }
+            let mut result = action(&tx, &mut session)?;
+            persist(&tx, &mut session)?;
+            current()?;
+            commit(tx, &mut result)?;
+            Ok((session, result))
+        })
+    }
+}
+
+fn verify_schema(conn: &Connection, version: i64) -> Result<()> {
+    let mut statement =
+        conn.prepare("SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?;
+    let schema = statement
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let extensions: &[(&str, &str)] = if version >= 2 { &HISTORY_SCHEMA } else { &[] };
+    let mandates: &[(&str, &str)] = if version == 3 { &MANDATE_SCHEMA } else { &[] };
+    if schema.len() != SCHEMA.len() + extensions.len() + mandates.len()
+        || !SCHEMA
+            .iter()
+            .chain(extensions)
+            .chain(mandates)
+            .all(|(name, sql)| {
+                schema
+                    .iter()
+                    .any(|(actual, source)| actual == name && source == sql)
+            })
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+pub(super) fn verify_mail_history(conn: &Connection, delegated: bool) -> Result<()> {
+    let version = verified_application_history_version(conn)?;
+    if version < 2 || (delegated && version != 3) {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+pub(super) fn verified_application_history_version(conn: &Connection) -> Result<i64> {
+    let app: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if app != APPLICATION_ID || !matches!(version, 1..=3) {
+        return Err(unavailable());
+    }
+    verify_schema(conn, version)?;
+    Ok(version)
 }
 
 pub(super) fn ensure_history(tx: &Transaction<'_>) -> Result<()> {
@@ -357,7 +589,7 @@ pub(super) fn prior_delivery_from_sessions(conn: &Connection, source: &str) -> R
     Ok(false)
 }
 
-fn load(conn: &Connection, goal: &str) -> Result<Session> {
+pub(super) fn load(conn: &Connection, goal: &str) -> Result<Session> {
     let Some((revision, state)): Option<(i64, String)> = conn
         .query_row(
             "SELECT revision,state FROM sessions WHERE goal_id=?1",
@@ -374,6 +606,43 @@ fn load(conn: &Connection, goal: &str) -> Result<Session> {
         return Err(unavailable());
     }
     Ok(session)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn complete_mail_population(
+    conn: &Connection,
+    goal: &str,
+) -> Result<Vec<super::types::Application>> {
+    // Refuse an incomplete projection before allocation. The ordinary goal
+    // session API may synthesize an empty session for an absent original.
+    const MAX_STATE_BYTES: i64 = 24 * 1024 * 1024;
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Population {
+        goal_id: String,
+        revision: i64,
+        applications: Vec<super::types::Application>,
+    }
+
+    let (revision, state): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT revision, CASE WHEN length(CAST(state AS BLOB)) <= ?2 THEN state END \
+             FROM sessions WHERE goal_id=?1",
+            params![goal, MAX_STATE_BYTES],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(unavailable)?;
+    let state = state.ok_or_else(unavailable)?;
+    let population: Population = serde_json::from_str(&state).map_err(|_| unavailable())?;
+    if revision <= 0
+        || population.revision != revision
+        || population.goal_id != goal
+        || population.applications.len() > super::delivery::MAX_SESSION_APPLICATIONS
+    {
+        return Err(unavailable());
+    }
+    Ok(population.applications)
 }
 
 fn write_state(tx: &Transaction<'_>, session: &Session) -> Result<()> {

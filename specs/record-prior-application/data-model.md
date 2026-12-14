@@ -49,3 +49,27 @@ An actual Kareero attempt retains its existing attempt and preview identity, out
 2. A deliberate Save uses one frozen request. Its durable transaction either records one original receipt, leaves a positively provable absence, or temporarily leaves an unresolved outcome. Responding after a view leaves never confers new display authority.
 3. Passive Check joins exact original ownership, request and intent. Warm repeat or cold reads return the durable original when present. In lost-response cases, a fresh native and renderer lifetime recovers original custody or holds; neither infers another operation. Retry is a separate deliberate action keeping the same request and intent once absence is positively proved, the earlier invocation is fenced and current exact authority is rejoined.
 4. Correction appends a new revision to the same report. Withdrawal appends a visible historical disposition. Neither can replace the original receipt. Another exact selected posting requires its own separate deliberate Save.
+
+## Evidence for an original Campaign attempt
+
+The child supplies its applicant and held profile, goal, Campaign, assessment and official observation. The controlled issuer separately supplies the exact adopted `Selection` for that same child, including goal, vacancy ID, optional posting index and saved evidence revision. Compare all fields. An absent index and index zero are different. The assessment revision does not identify this saved occurrence. Keep the supplied proof attributable through release and identify it as controlled in the results.
+
+The matched mail record supplies the original operation ID and review digest. The packet supplies its full saved receipt for comparison, never the independent selection. The page retains only the original attempt reference, preview, uncertain outcome and absent receipt alongside separately owned report rows. The live checks, file handles and staged bytes expire with this one read. No durable field or serialized shape changes.
+
+## Selection from a saved official vacancy
+
+In AC-003a the comparison supplies the selected vacancy. In [AC-003b](acceptance-matrix.md) the application resolves it within the existing Direct History child. The controlled outer owner supplies the applicant, goal, Campaign and assessment. The native child verifies its original binding and publication. Only direct Campaign assessments with a verified official posting qualify for this additional comparison. Preserve the existing public posting fields, report occurrence digest, continuation scope and report-only paths.
+
+| Evidence | Meaning during this read |
+| --- | --- |
+| Official projection | From the original verified observation and held goal, derive the expected listing and vacancy identifiers with the existing official projection. This identifies a lookup, without establishing that the vacancy was saved. |
+| Saved occurrence | The exact existing official row for that goal must agree on provider, listing and vacancy, verification and source digests, lead, source, observation and checked times. Apply the saved adoption rules. An observed row has no predecessor. A changed row has a valid earlier observation and the selected current lead. Its previous lead cannot answer the lookup. |
+| Native choice | Derive the full evidence and revision with the existing assessment choice calculation using the held goal title, verified saved state and single source at index zero. Compare the full source and selection, including the distinction between `Some(0)` and `None`. Neither the Campaign revision, the packet nor a supplied expected result selects this value. |
+
+The choice and its verification last only through this response. It adds no stored field, public identifier or wire member.
+
+### Earlier observation on a changed vacancy
+
+For AC-003b, apply the existing [Greenhouse](../../src-tauri/crates/provider-connections/src/greenhouse.rs) and [other official posting](../../src-tauri/crates/provider-connections/src/ats_posting.rs) text rules. Require a title. Employer and location may be absent. Preserve each present value unchanged and require nonblank text of at most 1,024 UTF-8 bytes. Tab, carriage return and line feed are the only permitted control characters.
+
+The [official vacancy writer](../../src-tauri/src/vacancy_store.rs) stores a canonical UTC whole second representable as signed 64-bit nanoseconds. Require a strictly earlier observation with that same instant in all three earlier source times. Preserve recognized URL aliases for the same official posting. These checks establish whether this predecessor is possible. Only the current lead determines the choice.

@@ -496,6 +496,60 @@ pub(super) enum SubmissionChannel {
     Portal,
 }
 
+#[derive(Debug)]
+pub(super) struct SubmissionIdentity {
+    posting: String,
+    url: Option<String>,
+}
+
+impl SubmissionIdentity {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn for_original_source(
+        source: &crate::vacancy_assessment::EvidenceSource,
+    ) -> Result<Self> {
+        Ok(Self {
+            posting: super::tools::posting_identity(source)?,
+            url: owned_publication(source).as_deref().and_then(url_key),
+        })
+    }
+
+    pub(super) fn matches_pending_mail(
+        &self,
+        db: &Connection,
+        goal: &str,
+        attempt: &str,
+    ) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 AND goal=?2 AND channel='mail' AND settled=0 AND posting_key=?3 AND url_key IS ?4)",
+            params![attempt, goal, self.posting, self.url],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(super) fn unclaimed(&self, db: &Connection, attempt: &str) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 OR posting_key=?2 OR url_key=?3)",
+            params![attempt, self.posting, self.url],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(super) fn release_pending_mail(
+        &self,
+        tx: &Transaction<'_>,
+        goal: &str,
+        attempt: &str,
+    ) -> Result<()> {
+        if tx.execute(
+            "DELETE FROM submission_sources WHERE attempt=?1 AND goal=?2 AND channel='mail' AND settled=0 AND posting_key=?3 AND url_key IS ?4",
+            params![attempt, goal, self.posting, self.url],
+        )? != 1 {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn check_application(
     root: &Path,
     tx: &Transaction<'_>,
@@ -537,7 +591,7 @@ pub(super) fn claim_application(
     source: &crate::vacancy_assessment::EvidenceSource,
     attempt: &str,
     channel: SubmissionChannel,
-) -> Result<()> {
+) -> Result<SubmissionIdentity> {
     let (posting, url) = check_application(root, tx, source)?;
     let kind = match channel {
         SubmissionChannel::Mail => "mail",
@@ -550,7 +604,7 @@ pub(super) fn claim_application(
     if inserted != 1 {
         return Err(AgentError::new("duplicate_application"));
     }
-    Ok(())
+    Ok(SubmissionIdentity { posting, url })
 }
 
 pub(super) fn settle_mail(tx: &Transaction<'_>, attempt: &str, sent: bool) -> Result<()> {
@@ -573,6 +627,7 @@ pub(crate) fn claim_portal(
     uuid(attempt)?;
     Store::new(root)
         .write_history(|tx| claim_application(root, tx, source, attempt, SubmissionChannel::Portal))
+        .map(|_| ())
 }
 
 /// Serialize the local no-effect witness with competing submission claims.
@@ -665,7 +720,7 @@ mod tests {
             (mail_thread.join().unwrap(), portal_result)
         });
         match (mail_result, portal_result) {
-            (Ok(()), Err(error)) | (Err(error), Ok(())) => {
+            (Ok(_), Err(error)) | (Err(error), Ok(())) => {
                 assert_eq!(error.code, "duplicate_application");
             }
             _ => panic!("expected one claim and one duplicate refusal"),

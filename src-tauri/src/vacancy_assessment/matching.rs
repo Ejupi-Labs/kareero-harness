@@ -1023,6 +1023,61 @@ impl ProposedQuote {
     }
 }
 
+fn coverage_citations(
+    source: &OfficialObservation,
+    unresolved: Vec<&Sentence<'_>>,
+) -> Vec<Citation> {
+    unresolved
+        .into_iter()
+        .filter(|sentence| sentence.quote.len() <= MAX_QUOTE)
+        .take(4)
+        .map(|sentence| sentence.cite(source))
+        .collect()
+}
+
+/// The ordinary evaluator appends visible, distinct proposed quotes after its own coverage
+/// citations on a noneligible decision. This projection is only a candidate for verifying the
+/// original request digest. Duplication, truncation or an eligible decision can erase input.
+pub(crate) fn retained_quote_candidate(
+    decision: &Decision,
+    source: &OfficialObservation,
+) -> Option<Vec<ProposedQuote>> {
+    if decision.status == Status::Eligible
+        || decision.observation.as_ref() != Some(&ObservationVersion::from(source))
+    {
+        return None;
+    }
+    let (sentences, found_section) = sentences(source, &decision.plan.coverage);
+    let (_, unresolved) = coverage(source, &decision.plan, &sentences, found_section);
+    let generated = coverage_citations(source, unresolved);
+    let tail = decision
+        .unresolved_citations
+        .strip_prefix(generated.as_slice())?;
+    if tail.is_empty() || decision.unresolved_citations.len() > 8 {
+        return None;
+    }
+    tail.iter()
+        .map(|citation| {
+            let Citation::SourceText {
+                verification_id,
+                text_sha256,
+                span,
+                quote,
+            } = citation
+            else {
+                return None;
+            };
+            let proposal = ProposedQuote {
+                verification_id: *verification_id,
+                text_sha256: text_sha256.clone(),
+                span: *span,
+                quote: quote.clone(),
+            };
+            proposal.validates(source).then_some(proposal)
+        })
+        .collect()
+}
+
 pub(crate) fn evaluate<B: MatchingBinding>(
     assessment_id: Uuid,
     binding: B,
@@ -1064,12 +1119,7 @@ pub(crate) fn evaluate<B: MatchingBinding>(
             .collect::<Vec<_>>();
         let (sentences, found_section) = sentences(source, &plan.coverage);
         let (complete, unresolved) = coverage(source, plan, &sentences, found_section);
-        let unresolved = unresolved
-            .into_iter()
-            .filter(|sentence| sentence.quote.len() <= MAX_QUOTE)
-            .take(4)
-            .map(|sentence| sentence.cite(source))
-            .collect();
+        let unresolved = coverage_citations(source, unresolved);
         if !complete {
             holds.push(Reason::UncoveredRequirements);
         }

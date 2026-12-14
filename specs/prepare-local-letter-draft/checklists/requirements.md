@@ -20,6 +20,9 @@
 - [ ] CHK007 Independent real-model evidence judges a complete usable target-language letter and binds the accented boundary control, effective context/settings, measured token use, timing and finish. Within-byte complete stop replies over 512 output tokens or missing trustworthy measurement and proved enforcement stay unusable separately from cutoff, wrong-language and byte-limit controls.
 - [ ] CHK008 Ordinary keyboard input, decline, change, approval, delayed completion, Check, review, omission, fallback, Save and cold readback have observable status and focus criteria. Exact Save contests, interrupted import and same-byte decoys have independent custody controls.
 - [ ] CHK009 The plan and tasks retain the approved scope and written, implementation and observed-model prerequisite gates.
+- [ ] CHK010 The [measured input review](../quickstart.md#check-the-measured-input-review) distinguishes a current result from an equal-word substitution or a late loss of proof. Verify both rechecks, the exact serialized proposal or reason alone, keyboard recovery, disabled approval and zero external effects.
+
+- [ ] CHK011 [Structured attribution](../quickstart.md#check-structured-attribution-against-the-measured-words) preserves the exact title and employer through serialization and rejects substitutions even when the earlier joined display would match.
 
 ## Notes
 

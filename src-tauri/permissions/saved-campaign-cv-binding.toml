@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-read-saved-campaign-cv-binding"
+description = "Check the original local CV binding for a saved receipt or a History entry."
+commands.allow = ["read_saved_campaign_cv_binding"]

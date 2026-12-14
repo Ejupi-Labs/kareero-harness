@@ -1,0 +1,536 @@
+use super::*;
+use crate::{goal_store::GoalStore, goals::CreateGoalInput};
+use rusqlite::{Connection, params};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    caller: Caller,
+    first: Uuid,
+    other: Uuid,
+    collection: Uuid,
+    consent: Uuid,
+    brief: Uuid,
+}
+
+fn check_session(root: &Path, goal: Uuid) -> Result<(), Unavailable> {
+    crate::goal_agent::original_person_session(root, &goal.to_string())
+        .map(|_| ())
+        .map_err(|_| Unavailable)
+}
+
+fn original_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    for item in fs::read_dir(root).unwrap() {
+        let path = item.unwrap().path();
+        if path.is_dir() {
+            files.extend(original_files(&path));
+        } else {
+            files.push((path.clone(), fs::read(path).unwrap()));
+        }
+    }
+    files.sort();
+    files
+}
+
+fn create_fixture_ledger(
+    profile: &Path,
+    first: Uuid,
+    collection: Uuid,
+    consent: Uuid,
+    brief: Uuid,
+) {
+    let directory = profile.join("swiss-listing-access");
+    let ledger = directory.join("request-budget.sqlite3");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&ledger)
+        .unwrap();
+    let mut binding = Sha256::new();
+    for path in [profile, directory.as_path(), ledger.as_path()] {
+        let metadata = fs::symlink_metadata(path).unwrap();
+        binding.update(metadata.dev().to_be_bytes());
+        binding.update(metadata.ino().to_be_bytes());
+    }
+    let db = Connection::open(&ledger).unwrap();
+    for definition in panta_source::fixture_budget_schemas() {
+        db.execute_batch(definition).unwrap();
+    }
+    db.pragma_update(None, "application_id", 0x4b504e54_i64)
+        .unwrap();
+    db.pragma_update(None, "user_version", 2).unwrap();
+    db.execute(
+        "INSERT INTO retention_store VALUES (1,?1)",
+        [&binding.finalize()[..]],
+    )
+    .unwrap();
+    let created = 100_000_i64;
+    let json = br#"{"terms":"research","canton":null,"location":null,"internship_only":false}"#;
+    let query = panta_source::ReviewedBrief::new("research", None, None, false).unwrap();
+    let operation = Sha256::digest(query.first_page_url().as_str().as_bytes());
+    let origin = Sha256::new()
+        .chain_update(b"Panta retained start v1")
+        .chain_update(collection.as_bytes())
+        .chain_update(first.as_bytes())
+        .chain_update(brief.as_bytes())
+        .chain_update(consent.as_bytes())
+        .chain_update(created.to_be_bytes())
+        .chain_update(json)
+        .finalize();
+    db.execute(
+        "INSERT INTO attempts VALUES (?1,?2,?3,?4,'finished',0,2)",
+        params![
+            consent.to_string(),
+            brief.to_string(),
+            &operation[..],
+            created
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO retained_collections VALUES (?1,?2,?3,'Panta',?4,?5)",
+        params![
+            collection.to_string(),
+            first.to_string(),
+            brief.to_string(),
+            &json[..],
+            created
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO collection_attempts VALUES (?1,?2,1,?3)",
+        params![collection.to_string(), consent.to_string(), &origin[..]],
+    )
+    .unwrap();
+    drop(db);
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("com.ejupilabs.kareero");
+        let store = GoalStore::new(&profile);
+        let first = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        for id in [first, other] {
+            store
+                .create_goal(CreateGoalInput {
+                    id: id.to_string(),
+                    title: "Research".into(),
+                    aim: None,
+                })
+                .unwrap();
+        }
+        let directory = profile.join("swiss-listing-access");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let collection = Uuid::new_v4();
+        let consent = Uuid::new_v4();
+        let brief = Uuid::new_v4();
+        create_fixture_ledger(&profile, first, collection, consent, brief);
+        Self {
+            _temp: temp,
+            caller: Caller {
+                window: "main".into(),
+                profile,
+            },
+            first,
+            other,
+            collection,
+            consent,
+            brief,
+        }
+    }
+
+    fn open(&self, entries: &Entries, id: Uuid) -> Uuid {
+        let opening = entries.begin_open().unwrap();
+        let result = entries.accept_goal(&self.caller, opening, id).unwrap();
+        assert_eq!(result.entry.as_deref(), Some(opening.to_string().as_str()));
+        assert_eq!(result.goal.id, id.to_string());
+        opening
+    }
+}
+#[test]
+fn direct_and_agent_child_read_only_their_current_saved_goal_and_original_collection() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let bytes = original_files(&f.caller.profile);
+    let direct = f.open(&entries, f.first);
+    assert_eq!(
+        entries.list(&f.caller, direct, || ()).unwrap().rows[0].collection,
+        f.collection.to_string()
+    );
+    let parent = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, direct, Move::OpenAgent, check_session)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(entries.list(&f.caller, parent, || ()).is_err());
+    let child = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, parent, Move::OpenSearch, |_, _| {
+                panic!("child does not reopen session")
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        entries.list(&f.caller, child, || ()).unwrap().rows[0].collection,
+        f.collection.to_string()
+    );
+    assert!(
+        entries
+            .transition(&f.caller, parent, Move::OpenSearch, |_, _| Ok(()))
+            .is_err()
+    );
+    let paused = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, child, Move::LeaveAgentView, |_, _| Ok(()))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(entries.list(&f.caller, paused, || ()).is_err());
+    assert!(
+        entries
+            .transition(&f.caller, paused, Move::OpenSearch, |_, _| Ok(()))
+            .is_err()
+    );
+    let restored = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, paused, Move::OpenAgent, check_session)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_ne!(restored, parent);
+    assert!(
+        matches!(entries.get(&f.caller, restored).unwrap().route, Route::Agent { session } if session == parent)
+    );
+    let other = f.open(&entries, f.other);
+    assert!(entries.list(&f.caller, child, || ()).is_err());
+    assert!(
+        entries
+            .list(&f.caller, other, || ())
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert_eq!(original_files(&f.caller.profile), bytes);
+}
+
+#[test]
+fn a_withdrawn_read_cannot_release_into_a_new_entry_for_the_same_goal() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let bytes = original_files(&f.caller.profile);
+    for agent in [false, true] {
+        let direct = f.open(&entries, f.first);
+        let handle = if agent {
+            let parent = entries
+                .transition(&f.caller, direct, Move::OpenAgent, check_session)
+                .unwrap();
+            Uuid::parse_str(
+                &entries
+                    .transition(
+                        &f.caller,
+                        Uuid::parse_str(&parent).unwrap(),
+                        Move::OpenSearch,
+                        |_, _| Ok(()),
+                    )
+                    .unwrap(),
+            )
+            .unwrap()
+        } else {
+            direct
+        };
+        let mut next = None;
+        assert!(
+            entries
+                .list(&f.caller, handle, || {
+                    entries.leave(&f.caller, handle).unwrap();
+                    next = Some(f.open(&entries, f.first));
+                    entries.leave(&f.caller, handle).unwrap();
+                })
+                .is_err()
+        );
+        let successor = next.unwrap();
+        assert_ne!(handle, successor);
+        assert_eq!(
+            entries.list(&f.caller, successor, || ()).unwrap().rows[0].collection,
+            f.collection.to_string()
+        );
+    }
+    assert_eq!(original_files(&f.caller.profile), bytes);
+}
+
+#[test]
+fn foreign_window_profile_missing_goal_inactive_session_and_torn_down_handle_withhold_the_result() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let bytes = original_files(&f.caller.profile);
+    let handle = f.open(&entries, f.first);
+    for foreign in [
+        Caller {
+            window: "other".into(),
+            ..f.caller.clone()
+        },
+        Caller {
+            window: "main".into(),
+            profile: f.caller.profile.join("other"),
+        },
+    ] {
+        assert!(entries.list(&foreign, handle, || ()).is_err());
+        entries.leave(&foreign, handle).unwrap();
+    }
+    assert!(
+        entries
+            .transition(&f.caller, handle, Move::OpenSearch, |_, _| Ok(()))
+            .is_err()
+    );
+    assert!(
+        entries
+            .transition(&f.caller, handle, Move::OpenAgent, |_, _| Err(Unavailable))
+            .is_err()
+    );
+    assert!(entries.list(&f.caller, Uuid::new_v4(), || ()).is_err());
+    entries.teardown("main");
+    assert!(entries.list(&f.caller, handle, || ()).is_err());
+    let discarded = entries.begin_open().unwrap();
+    f.open(&entries, f.first);
+    assert!(entries.accept_goal(&f.caller, discarded, f.first).is_err());
+    let pending = entries.begin_open().unwrap();
+    assert!(
+        entries
+            .accept_goal(&f.caller, pending, Uuid::new_v4())
+            .is_err()
+    );
+    assert_eq!(original_files(&f.caller.profile), bytes);
+}
+
+#[test]
+fn the_passive_ipc_reply_contains_the_original_nonempty_collection_for_both_live_entries() {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let bytes = original_files(&f.caller.profile);
+    let mut handle = f.open(&entries, f.first);
+    for route in ["direct", "agent"] {
+        if route == "agent" {
+            let parent = entries
+                .transition(&f.caller, handle, Move::OpenAgent, check_session)
+                .unwrap();
+            let child = entries
+                .transition(
+                    &f.caller,
+                    Uuid::parse_str(&parent).unwrap(),
+                    Move::OpenSearch,
+                    |_, _| Ok(()),
+                )
+                .unwrap();
+            handle = Uuid::parse_str(&child).unwrap();
+        }
+        let computed = entries.list(&f.caller, handle, || ()).unwrap();
+        let reply = entries.release_list(&f.caller, handle, computed).unwrap();
+        let InvokeResponseBody::Json(body) = reply.body().unwrap() else {
+            panic!("expected a JSON IPC response")
+        };
+        let observed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(observed.as_array().unwrap().len(), 1);
+        assert_eq!(observed[0]["collection"], f.collection.to_string());
+        assert_eq!(observed[0]["brief"]["terms"], "research");
+        println!("retained-reply-{route}={body}");
+    }
+    assert_eq!(original_files(&f.caller.profile), bytes);
+}
+
+#[test]
+fn reply_release_requires_the_original_profile_and_goals_file_after_the_worker_finishes() {
+    for replace_profile in [false, true] {
+        let f = Fixture::new();
+        let entries = Entries::default();
+        let handle = f.open(&entries, f.first);
+        let computed = entries.list(&f.caller, handle, || ()).unwrap();
+        assert_eq!(computed.rows.len(), 1);
+        let profile = &f.caller.profile;
+        let goals = profile.join("goals.sqlite3");
+        if replace_profile {
+            let previous = profile.with_extension("previous");
+            fs::rename(profile, &previous).unwrap();
+            fs::DirBuilder::new().mode(0o700).create(profile).unwrap();
+            fs::copy(previous.join("goals.sqlite3"), &goals).unwrap();
+        } else {
+            let successor = profile.join("replacement.sqlite3");
+            fs::copy(&goals, &successor).unwrap();
+            fs::rename(successor, &goals).unwrap();
+        }
+        // The new pathname still exposes a valid saved goal with the same ID and fields.
+        assert_eq!(
+            GoalStore::new(profile)
+                .get_existing_goal(&f.first.to_string())
+                .unwrap()
+                .id,
+            f.first.to_string()
+        );
+        let before = original_files(profile);
+        assert!(entries.get(&f.caller, handle).is_ok());
+        assert!(entries.release_list(&f.caller, handle, computed).is_err());
+        assert_eq!(original_files(profile), before);
+    }
+}
+
+#[test]
+fn reply_release_refuses_a_removed_goal_or_collection_without_replacing_the_navigation_generation()
+{
+    for remove_goal in [false, true] {
+        let f = Fixture::new();
+        let entries = Entries::default();
+        let handle = f.open(&entries, f.first);
+        let computed = entries.list(&f.caller, handle, || ()).unwrap();
+        assert_eq!(computed.rows.len(), 1);
+        if remove_goal {
+            let db = Connection::open(f.caller.profile.join("goals.sqlite3")).unwrap();
+            assert_eq!(
+                db.execute("DELETE FROM goals WHERE id=?1", [f.first.to_string()])
+                    .unwrap(),
+                1
+            );
+        } else {
+            let db = Connection::open(
+                f.caller
+                    .profile
+                    .join("swiss-listing-access/request-budget.sqlite3"),
+            )
+            .unwrap();
+            db.execute(
+                "DELETE FROM collection_attempts WHERE collection=?1",
+                [f.collection.to_string()],
+            )
+            .unwrap();
+            assert_eq!(
+                db.execute(
+                    "DELETE FROM retained_collections WHERE collection=?1",
+                    [f.collection.to_string()]
+                )
+                .unwrap(),
+                1
+            );
+        }
+        let before = original_files(&f.caller.profile);
+        assert!(entries.get(&f.caller, handle).is_ok());
+        assert!(entries.release_list(&f.caller, handle, computed).is_err());
+        assert_eq!(original_files(&f.caller.profile), before);
+    }
+}
+
+#[test]
+fn an_old_worker_reply_cannot_reenter_a_fresh_same_goal_even_with_identical_visible_rows() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let bytes = original_files(&f.caller.profile);
+    let retired = f.open(&entries, f.first);
+    let delayed = entries.list(&f.caller, retired, || ()).unwrap();
+    entries.leave(&f.caller, retired).unwrap();
+    let successor = f.open(&entries, f.first);
+    let current = entries.list(&f.caller, successor, || ()).unwrap();
+    assert!(current.rows == delayed.rows);
+    assert!(entries.release_list(&f.caller, retired, delayed).is_err());
+    assert!(entries.release_list(&f.caller, successor, current).is_ok());
+    assert_eq!(original_files(&f.caller.profile), bytes);
+}
+
+#[test]
+fn an_equal_shelf_from_an_independently_bound_provider_store_cannot_release_an_earlier_reply() {
+    for restore_original in [false, true] {
+        let f = Fixture::new();
+        let entries = Entries::default();
+        let profile = &f.caller.profile;
+        let ledger = profile.join("swiss-listing-access/request-budget.sqlite3");
+        let first = f._temp.path().join("first.sqlite3");
+        let second = f._temp.path().join("second.sqlite3");
+        fs::rename(&ledger, &first).unwrap();
+        create_fixture_ledger(profile, f.first, f.collection, f.consent, f.brief);
+        fs::rename(&ledger, &second).unwrap();
+        let identity = |path: &Path| {
+            let metadata = fs::symlink_metadata(path).unwrap();
+            (metadata.dev(), metadata.ino())
+        };
+        let original_id = identity(&first);
+        let second_id = identity(&second);
+        assert_ne!(original_id, second_id);
+        let original_bytes = fs::read(&first).unwrap();
+        let second_bytes = fs::read(&second).unwrap();
+        fs::rename(&first, &ledger).unwrap();
+        let handle = f.open(&entries, f.first);
+        let before = original_files(profile);
+        let pending = entries.list(&f.caller, handle, || ()).unwrap();
+        assert_eq!(pending.rows.len(), 1);
+        assert_eq!(pending.rows[0].collection, f.collection.to_string());
+        assert_eq!(original_files(profile), before);
+
+        fs::rename(&ledger, &first).unwrap();
+        fs::rename(&second, &ledger).unwrap();
+        assert_eq!(identity(&ledger), second_id);
+        let before = original_files(profile);
+        let other = entries.list(&f.caller, handle, || ()).unwrap();
+        assert!(other.rows == pending.rows);
+        assert!(entries.release_list(&f.caller, handle, other).is_ok());
+        assert_eq!(original_files(profile), before);
+        if restore_original {
+            fs::rename(&ledger, &second).unwrap();
+            fs::rename(&first, &ledger).unwrap();
+            assert_eq!(identity(&ledger), original_id);
+        }
+        let before = original_files(profile);
+        assert!(entries.release_list(&f.caller, handle, pending).is_err());
+        let fresh = entries.list(&f.caller, handle, || ()).unwrap();
+        assert_eq!(fresh.rows[0].collection, f.collection.to_string());
+        assert!(entries.release_list(&f.caller, handle, fresh).is_ok());
+        assert_eq!(original_files(profile), before);
+        if restore_original {
+            assert_eq!(fs::read(&ledger).unwrap(), original_bytes);
+            assert_eq!(fs::read(&second).unwrap(), second_bytes);
+        } else {
+            assert_eq!(fs::read(&first).unwrap(), original_bytes);
+            assert_eq!(fs::read(&ledger).unwrap(), second_bytes);
+        }
+    }
+}
+
+#[test]
+fn a_continuously_absent_provider_can_return_empty_but_reappearing_storage_retires_the_pending_reply()
+ {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let profile = &f.caller.profile;
+    let directory = profile.join("swiss-listing-access");
+    let stored = f._temp.path().join("standby");
+    fs::rename(&directory, &stored).unwrap();
+    let handle = f.open(&entries, f.first);
+    let absent_files = original_files(profile);
+    let unaffected = entries.list(&f.caller, handle, || ()).unwrap();
+    assert!(unaffected.rows.is_empty());
+    let unrelated = profile.join("other-work");
+    fs::create_dir(&unrelated).unwrap();
+    fs::remove_dir(unrelated).unwrap();
+    assert!(entries.release_list(&f.caller, handle, unaffected).is_ok());
+    let pending = entries.list(&f.caller, handle, || ()).unwrap();
+    assert!(pending.rows.is_empty());
+    fs::rename(&stored, &directory).unwrap();
+    fs::rename(&directory, &stored).unwrap();
+    assert!(entries.release_list(&f.caller, handle, pending).is_err());
+    assert_eq!(original_files(profile), absent_files);
+    fs::rename(&stored, &directory).unwrap();
+    let before = original_files(profile);
+    let present = entries.list(&f.caller, handle, || ()).unwrap();
+    assert_eq!(present.rows[0].collection, f.collection.to_string());
+    assert!(entries.release_list(&f.caller, handle, present).is_ok());
+    assert_eq!(original_files(profile), before);
+}

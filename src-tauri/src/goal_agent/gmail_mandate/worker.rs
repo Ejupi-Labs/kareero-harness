@@ -1,8 +1,11 @@
 use super::*;
 use crate::goal_agent::material_claim::MaterialClaim;
 use crate::goal_agent::{
-    delivery::{Envelope, MailAttachment, MailResult},
+    delivery::{
+        Envelope, ExpiringAccountVerification, MailAttachment, MailResult, OriginalMailAuthority,
+    },
     history::{self, SubmissionChannel},
+    types::MailExpiryClosure,
 };
 use crate::{
     campaign::{self, matching},
@@ -13,6 +16,7 @@ use crate::{
         official_observation::{OfficialIdentity, OfficialObservation},
     },
 };
+use provider_connections::gmail_handoff::HandoffClock;
 
 struct Ready {
     mandate: Mandate,
@@ -41,6 +45,8 @@ pub(super) struct Attempt {
     document_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     document_origin: Option<OriginalOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expiry_before_handoff: Option<MailExpiryClosure>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -60,6 +66,82 @@ struct AttemptSnapshot {
     organization: Option<String>,
     recipient: String,
     document: Original,
+}
+
+pub(in crate::goal_agent) struct EmployerMailClaim {
+    prior: Mandate,
+    charged_use: u8,
+    attempt: Attempt,
+    reserved: history::SubmissionIdentity,
+}
+
+impl EmployerMailClaim {
+    pub(in crate::goal_agent) fn cutoff(&self) -> Result<OffsetDateTime> {
+        OffsetDateTime::from_unix_timestamp(self.prior.review.draft.expires_at)
+            .map_err(|_| unavailable())
+    }
+
+    pub(in crate::goal_agent) fn reservation(&self) -> &history::SubmissionIdentity {
+        &self.reserved
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::goal_agent) fn rolled_back(
+        &self,
+        db: &Connection,
+        goal: &str,
+        attempt: &str,
+    ) -> Result<bool> {
+        store::verify_mail_history(db, true)?;
+        let prior = &self.prior;
+        let mandate = load(db, &prior.id)?;
+        let no_attempt: bool = db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM gmail_mandate_attempts WHERE id=?1 OR (mandate=?2 AND assessment=?3))",
+            params![attempt, prior.id, self.attempt.assessment_id.to_string()], |row| row.get(0),
+        )?;
+        Ok(goal == prior.review.class.goal_id.to_string()
+            && attempt == self.attempt.attempt_id
+            && mandate == *prior
+            && no_attempt
+            && self.reserved.unclaimed(db, attempt)?)
+    }
+
+    pub(in crate::goal_agent) fn current(
+        &self,
+        db: &Connection,
+        goal: &str,
+        attempt: &str,
+    ) -> Result<bool> {
+        let prior = &self.prior;
+        if self.attempt.attempt_id != attempt || prior.review.class.goal_id.to_string() != goal {
+            return Err(unavailable());
+        }
+        let mandate = load(db, &prior.id)?;
+        let joined: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE id=?1 AND goal=?2 AND campaign=?3 AND review=?4)",
+            params![prior.id, goal, prior.review.class.campaign_id.to_string(), prior.review.id],
+            |row| row.get(0),
+        )?;
+        let stored: String = db.query_row(
+            "SELECT record FROM gmail_mandate_attempts WHERE id=?1 AND mandate=?2 AND assessment=?3",
+            params![attempt, prior.id, self.attempt.assessment_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let original: Attempt = decode(&stored)?;
+        if !joined
+            || original != self.attempt
+            || mandate.authorized_at != prior.authorized_at
+            || mandate.review != prior.review
+            || mandate.review_digest != prior.review_digest
+            || mandate.used < self.charged_use
+            || mandate.used > mandate.review.draft.max_attempts
+            || mandate.revision < prior.revision
+            || !self.reserved.matches_pending_mail(db, goal, attempt)?
+        {
+            return Err(unavailable());
+        }
+        Ok(mandate.state == State::Active && mandate.revision == prior.revision)
+    }
 }
 
 pub(super) fn attempts(conn: &Connection, mandate: &str) -> Result<Vec<Attempt>> {
@@ -98,7 +180,31 @@ fn due(mandate: &Mandate, at: i64) -> bool {
         && mandate.review.draft.expires_at > at
 }
 
-fn next_ready(root: &Path, at: i64) -> Result<Option<Ready>> {
+#[derive(Debug, PartialEq, Eq)]
+enum Next<T> {
+    Idle,
+    Held,
+    Ready(T),
+}
+
+// Preserve the stored order without recording a turn for a mandate that
+// lacks a writer. One held employer must not stall unrelated goals.
+fn first_runnable<T>(
+    ordered: impl IntoIterator<Item = Result<Option<T>>>,
+    eligible: impl Fn(&T) -> bool,
+) -> Result<Next<T>> {
+    let mut none = Next::Idle;
+    for item in ordered {
+        let Some(candidate) = item? else { continue };
+        if eligible(&candidate) {
+            return Ok(Next::Ready(candidate));
+        }
+        none = Next::Held;
+    }
+    Ok(none)
+}
+
+fn select_ready(root: &Path, at: i64, eligible: impl Fn(&Ready) -> bool) -> Result<Next<Ready>> {
     let due_grants: Vec<Mandate> = Store::new(root)
         .read_history(|conn| {
             if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
@@ -116,22 +222,29 @@ fn next_ready(root: &Path, at: i64) -> Result<Option<Ready>> {
             rows.map(|row| load(conn, &row?)).collect()
         })?
         .unwrap_or_default();
-    for mandate in due_grants {
+    let ordered = due_grants.into_iter().map(|mandate| {
         let class = &mandate.review.class;
         if gmail_candidates::current(root, class, at).is_err() {
-            continue;
+            return Ok(None);
         }
-        if let Some((cursor, assessment_id)) =
-            gmail_candidates::next(root, class, mandate.cursor).map_err(|_| unavailable())?
-        {
-            return Ok(Some(Ready {
+        Ok(gmail_candidates::next(root, class, mandate.cursor)
+            .map_err(|_| unavailable())?
+            .map(|(cursor, assessment_id)| Ready {
                 mandate,
                 cursor,
                 assessment_id,
-            }));
-        }
+            }))
+    });
+    first_runnable(ordered, eligible)
+}
+
+#[cfg(test)]
+fn next_ready(root: &Path, at: i64) -> Result<Option<Ready>> {
+    match select_ready(root, at, |_| true)? {
+        Next::Idle => Ok(None),
+        Next::Ready(value) => Ok(Some(value)),
+        Next::Held => unreachable!("synthetic selection accepts every candidate"),
     }
-    Ok(None)
 }
 
 fn record_turn(tx: &Transaction<'_>, mandate: &mut Mandate, mut outcome: Value) -> Result<()> {
@@ -304,131 +417,172 @@ impl Ready {
         &self,
         root: &Path,
         mail: &impl Mail,
-        verified: Option<&Account>,
+        verified: Option<Account>,
+        verified_expiring: Option<&ExpiringAccountVerification>,
         clock: &impl Fn() -> i64,
+        observed_clock: HandoffClock,
     ) -> ClaimResult {
         campaign::with_application_claim(root, || {
-            Store::new(root).write_history_with_materials(|tx, materials| {
-                let mut active = load(tx, &self.mandate.id)?;
-                let at = clock();
-                if active != self.mandate || !due(&active, at) {
-                    return Ok(Admission {
-                        outcome: json!({"status":"mandate_changed"}),
-                        delivery: None,
-                    });
-                }
-                let payload = match self.check(root, tx, at) {
-                    Ok(payload) => payload,
-                    Err(error)
-                        if matches!(
-                            error.code,
-                            "candidate_outside_class"
-                                | "stale_evidence"
-                                | "employer_has_specific_approval"
-                        ) =>
-                    {
-                        return self.hold(tx, &mut active, error.code, at);
+            Store::new(root).write_history_with_materials_commit(
+                verified_expiring,
+                |tx, materials| {
+                    let mut active = load(tx, &self.mandate.id)?;
+                    let at = clock();
+                    if active != self.mandate || !due(&active, at) {
+                        return Ok(Admission {
+                            outcome: json!({"status":"mandate_changed"}),
+                            delivery: None,
+                        });
                     }
-                    Err(error) => return Err(error),
-                };
-                let account = bound_account(&active.review, mail)?;
-                if !verified.is_some_and(|checked| {
-                    checked.id == account.id
-                        && checked.generation == account.generation
-                        && checked.label == account.label
-                        && checked.sender_key == account.sender_key
-                }) {
-                    return Err(AgentError::new("account_unavailable"));
-                }
-                let at = clock();
-                if at >= active.review.draft.expires_at {
-                    return Err(AgentError::new("mandate_expired"));
-                }
-                let draft = &active.review.draft;
-                let attempt_id = new_id();
-                let record = Attempt {
-                    attempt_id: attempt_id.clone(),
-                    assessment_id: self.assessment_id,
-                    claimed_at: at,
-                    status: "uncertain".into(),
-                    selection: payload.selection,
-                    packet_digest: payload.packet_digest,
-                    destination_digest: payload.destination_digest,
-                    verification_id: payload.verification_id,
-                    disclosure_digest: digest(&(
-                        &active.review_digest,
-                        &payload.recipient,
-                        &draft.subject,
-                        &draft.body,
-                        &draft.document,
-                    ))?,
-                    provider_reference: None,
-                    snapshot: Some(payload.snapshot),
-                    employer_destination: None,
-                    document_bytes: Some(active.review.document_bytes),
-                    document_origin: Some(payload.document_origin),
-                };
-                match history::claim_application(
-                    root,
-                    tx,
-                    &payload.source,
-                    &attempt_id,
-                    SubmissionChannel::Mail,
-                ) {
-                    Ok(()) => (),
-                    Err(error)
-                        if matches!(
-                            error.code,
-                            "duplicate_application" | "application_history_requires_review"
-                        ) =>
-                    {
-                        return self.hold(tx, &mut active, error.code, at);
+                    let payload = match self.check(root, tx, at) {
+                        Ok(payload) => payload,
+                        Err(error)
+                            if matches!(
+                                error.code,
+                                "candidate_outside_class"
+                                    | "stale_evidence"
+                                    | "employer_has_specific_approval"
+                            ) =>
+                        {
+                            return self.hold(tx, &mut active, error.code, at);
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let current_account = if active.review.draft.future_employers.is_none() {
+                        reviewed_account(&active.review)
+                    } else {
+                        bound_account(&active.review, mail)?
+                    };
+                    let account = verified
+                        .filter(|account| *account == current_account)
+                        .ok_or_else(|| AgentError::new("account_unavailable"))?;
+                    let at = clock();
+                    if at >= active.review.draft.expires_at {
+                        return Err(AgentError::new("mandate_expired"));
                     }
-                    Err(error) => return Err(error),
-                }
-                *materials = payload.material_claim;
-                let envelope = Envelope {
-                    account,
-                    attempt_id: attempt_id.clone(),
-                    message_id: delivery::message_id(&attempt_id),
-                    recipient: payload.recipient,
-                    subject: draft.subject.clone(),
-                    body: draft.body.clone(),
-                    attachments: payload.files,
-                    expires_at: Some(
-                        OffsetDateTime::from_unix_timestamp(draft.expires_at)
-                            .map_err(|_| unavailable())?,
-                    ),
-                };
-                tx.execute(
-                    "INSERT INTO gmail_mandate_attempts VALUES(?1,?2,?3,?4)",
-                    params![
-                        attempt_id,
-                        active.id,
-                        self.assessment_id.to_string(),
-                        encode(&record)?
-                    ],
-                )?;
-                active.used += 1;
-                active.next_at = at + i64::from(draft.interval_minutes) * 60;
-                active.cursor = self.cursor;
-                record_turn(
-                    tx,
-                    &mut active,
-                    json!({"status":"uncertain","assessmentId":self.assessment_id,"at":at}),
-                )?;
-                Ok(Admission {
-                    outcome: json!({"status":"uncertain"}),
-                    delivery: Some((record, envelope)),
-                })
-            })
+                    let draft = &active.review.draft;
+                    let attempt_id = new_id();
+                    let record = Attempt {
+                        attempt_id: attempt_id.clone(),
+                        assessment_id: self.assessment_id,
+                        claimed_at: at,
+                        status: "uncertain".into(),
+                        selection: payload.selection,
+                        packet_digest: payload.packet_digest,
+                        destination_digest: payload.destination_digest,
+                        verification_id: payload.verification_id,
+                        disclosure_digest: digest(&(
+                            &active.review_digest,
+                            &payload.recipient,
+                            &draft.subject,
+                            &draft.body,
+                            &draft.document,
+                        ))?,
+                        provider_reference: None,
+                        snapshot: Some(payload.snapshot),
+                        employer_destination: None,
+                        document_bytes: Some(active.review.document_bytes),
+                        document_origin: Some(payload.document_origin),
+                        expiry_before_handoff: None,
+                    };
+                    let reserved = match history::claim_application(
+                        root,
+                        tx,
+                        &payload.source,
+                        &attempt_id,
+                        SubmissionChannel::Mail,
+                    ) {
+                        Ok(reserved) => reserved,
+                        Err(error)
+                            if matches!(
+                                error.code,
+                                "duplicate_application" | "application_history_requires_review"
+                            ) =>
+                        {
+                            return self.hold(tx, &mut active, error.code, at);
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    *materials = payload.material_claim;
+                    let envelope = Envelope {
+                        account,
+                        attempt_id: attempt_id.clone(),
+                        message_id: delivery::message_id(&attempt_id),
+                        recipient: payload.recipient,
+                        subject: draft.subject.clone(),
+                        body: draft.body.clone(),
+                        attachments: payload.files,
+                        expires_at: Some(
+                            OffsetDateTime::from_unix_timestamp(draft.expires_at)
+                                .map_err(|_| unavailable())?,
+                        ),
+                        authority: if draft.future_employers.is_none() {
+                            Some(OriginalMailAuthority::EmployerMandate(Box::new(
+                                EmployerMailClaim {
+                                    prior: active.clone(),
+                                    charged_use: active
+                                        .used
+                                        .checked_add(1)
+                                        .ok_or_else(unavailable)?,
+                                    attempt: record.clone(),
+                                    reserved,
+                                },
+                            )))
+                        } else {
+                            None
+                        },
+                        #[cfg(target_os = "linux")]
+                        verified_expiring_account: None,
+                        #[cfg(target_os = "linux")]
+                        native_admission: None,
+                    };
+                    tx.execute(
+                        "INSERT INTO gmail_mandate_attempts VALUES(?1,?2,?3,?4)",
+                        params![
+                            attempt_id,
+                            active.id,
+                            self.assessment_id.to_string(),
+                            encode(&record)?
+                        ],
+                    )?;
+                    active.used += 1;
+                    active.next_at = at + i64::from(draft.interval_minutes) * 60;
+                    active.cursor = self.cursor;
+                    record_turn(
+                        tx,
+                        &mut active,
+                        json!({"status":"uncertain","assessmentId":self.assessment_id,"at":at}),
+                    )?;
+                    Ok(Admission {
+                        outcome: json!({"status":"uncertain"}),
+                        delivery: Some((record, envelope)),
+                    })
+                },
+                |tx, admission| match admission.delivery.as_mut() {
+                    Some((_, message)) if message.authority.is_some() => {
+                        let verification = verified_expiring.ok_or_else(unavailable)?;
+                        mail.commit_expiring_claim(tx, message, verification, observed_clock)
+                    }
+                    _ => tx
+                        .commit()
+                        .map_err(|_| AgentError::new("write_outcome_unknown")),
+                },
+            )
         })
         .map_err(|_| AgentError::new("campaign_changed"))?
     }
 }
 
-fn settle(root: &Path, mut record: Attempt, reply: MailResult) -> Result<Value> {
+fn settle(root: &Path, goal: &str, mut record: Attempt, reply: MailResult) -> Result<Value> {
     Store::new(root).write_history(|tx| {
+        let current: String = tx.query_row(
+            "SELECT record FROM gmail_mandate_attempts WHERE id=?1 AND assessment=?2",
+            params![record.attempt_id, record.assessment_id.to_string()], |row| row.get(0),
+        )?;
+        let current_record: Attempt = decode(&current)?;
+        if current_record != record {
+            return Err(unavailable());
+        }
         match reply {
             MailResult::Sent(reference) if text(&reference, 256, false, false).as_deref() == Ok(reference.as_str()) => {
                 history::settle_mail(tx, &record.attempt_id, true)?;
@@ -439,11 +593,18 @@ fn settle(root: &Path, mut record: Attempt, reply: MailResult) -> Result<Value> 
                 history::settle_mail(tx, &record.attempt_id, false)?;
                 record.status = "not_sent".into();
             }
-            _ => (),
+            MailResult::ExpiredBeforeHandoff { proof, original: original @ OriginalMailAuthority::EmployerMandate(_) } => {
+                record.expiry_before_handoff = Some(original.close_expired(tx, goal, &record.attempt_id, proof)?);
+                record.status = "not_sent".into();
+            }
+            MailResult::HandoffRefused(provider_connections::gmail_handoff::HandoffRefusal::AuthorityEnded) => {
+                return Ok(json!({"status":record.status,"attempt":record,"handoffRefusal":"authority_ended_before_first_write"}));
+            }
+            _ => return Ok(json!({"status":record.status,"attempt":record})),
         }
         if tx.execute(
-            "UPDATE gmail_mandate_attempts SET record=?2 WHERE id=?1 AND json_extract(record,'$.status')='uncertain'",
-            params![record.attempt_id, encode(&record)?],
+            "UPDATE gmail_mandate_attempts SET record=?2 WHERE id=?1 AND record=?3",
+            params![record.attempt_id, encode(&record)?, current],
         )? != 1
         {
             return Err(unavailable());
@@ -460,6 +621,15 @@ async fn run(
     gate: impl FnOnce(&mut dyn FnMut() -> ClaimResult) -> Option<ClaimResult>,
 ) -> Result<Value> {
     let review = &ready.mandate.review;
+    let observation = if review.draft.future_employers.is_some() {
+        crate::mail_request_observer::Operation::new()
+    } else {
+        crate::mail_request_observer::Operation::default()
+    };
+    if review.draft.future_employers.is_none() && !mail.expiring_ready() {
+        return Ok(json!({"status":"held","reason":"mail_authority_unavailable"}));
+    }
+    let observed_clock = HandoffClock::sample();
     // Avoid even probing the connector until current, retained data qualifies.
     let at = clock();
     let may_probe = match ready.source(root, at) {
@@ -471,27 +641,48 @@ async fn run(
         Err(error) if error.code == "candidate_outside_class" => false,
         Err(error) => return Err(error),
     };
-    let verified = if may_probe {
-        let account = bound_account(review, mail)?;
-        delivery::verify(mail, &account).await?;
-        Some(account)
+    let (mut verified, verified_expiring) = if may_probe {
+        if review.draft.future_employers.is_none() {
+            let account = reviewed_account(review);
+            let verification = delivery::verify_expiring(mail, &account).await?;
+            (Some(account), Some(verification))
+        } else {
+            let account = bound_account(review, mail)?;
+            delivery::verify(mail, &account, observation).await?;
+            (Some(account), None)
+        }
     } else {
-        None
+        (None, None)
     };
     let mut claimed = false;
     let admission = gate(&mut || {
         if std::mem::replace(&mut claimed, true) {
             return Err(unavailable());
         }
-        ready.claim(root, mail, verified.as_ref(), &clock)
+        ready.claim(
+            root,
+            mail,
+            verified.take(),
+            verified_expiring.as_ref(),
+            &clock,
+            observed_clock,
+        )
     });
     let Some(admission) = admission else {
         return Ok(json!({"status":"idle"}));
     };
     let Admission { outcome, delivery } = admission?;
-    if let Some((attempt, envelope)) = delivery {
-        let reply = delivery::dispatch(mail, envelope).await;
-        return settle(root, attempt, reply);
+    if let Some((attempt, mut envelope)) = delivery {
+        let observation = if envelope.authority.is_some() {
+            // The campaign admission callback and its history writer have returned.
+            envelope.retain_expiring_account(verified_expiring.ok_or_else(unavailable)?);
+            mail.verify_expiring_admission(&envelope)?;
+            observation
+        } else {
+            observation.claimed(&attempt.attempt_id)
+        };
+        let reply = delivery::dispatch(mail, envelope, observation).await;
+        return settle(root, &review.class.goal_id.to_string(), attempt, reply);
     }
     Ok(outcome)
 }
@@ -502,7 +693,12 @@ pub(crate) async fn poll_ready(
     root: &Path,
     gate: impl FnOnce(&mut dyn FnMut() -> ClaimResult) -> Option<ClaimResult>,
 ) -> Result<Value> {
-    poll_using(root, time_now(), async |candidate, goal| {
+    let selected = select_ready(root, time_now(), |candidate| {
+        let review = &candidate.mandate.review;
+        review.draft.future_employers.is_some()
+            || Connections::new(root, &review.class.goal_id.to_string()).expiring_ready()
+    })?;
+    poll_selected(root, selected, async |candidate, goal| {
         run(
             root,
             candidate,
@@ -515,13 +711,24 @@ pub(crate) async fn poll_ready(
     .await
 }
 
+#[cfg(test)]
 async fn poll_using(
     root: &Path,
     at: i64,
     poll: impl AsyncFnOnce(&Ready, &str) -> Result<Value>,
 ) -> Result<Value> {
-    let Some(candidate) = next_ready(root, at)? else {
-        return Ok(json!({"status":"idle"}));
+    poll_selected(root, select_ready(root, at, |_| true)?, poll).await
+}
+
+async fn poll_selected(
+    root: &Path,
+    selected: Next<Ready>,
+    poll: impl AsyncFnOnce(&Ready, &str) -> Result<Value>,
+) -> Result<Value> {
+    let candidate = match selected {
+        Next::Idle => return Ok(json!({"status":"idle"})),
+        Next::Held => return Ok(json!({"status":"held","reason":"mail_authority_unavailable"})),
+        Next::Ready(candidate) => candidate,
     };
     let goal = candidate.mandate.review.class.goal_id.to_string();
     let result = poll(&candidate, &goal).await;
@@ -554,6 +761,39 @@ pub(crate) mod tests {
 
     use provider_connections::campaign_fixture::Receiver;
 
+    #[test]
+    fn a_held_employer_does_not_consume_the_turn_of_another_goal() {
+        let first = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let pending = [Some(first), None, Some(other), Some(first)];
+        for _ in 0..2 {
+            assert_eq!(
+                first_runnable(pending.into_iter().map(Ok), |goal| *goal != first).unwrap(),
+                Next::Ready(other)
+            );
+        }
+        assert_eq!(
+            first_runnable(pending.into_iter().map(Ok), |_| false).unwrap(),
+            Next::Held
+        );
+        assert_eq!(
+            first_runnable(pending.into_iter().map(Ok), |_| true).unwrap(),
+            Next::Ready(first)
+        );
+        assert_eq!(
+            first_runnable([Ok(None::<Uuid>)], |_| true).unwrap(),
+            Next::Idle
+        );
+        // A failed original read cannot be silently reclassified as a hold.
+        assert!(
+            first_runnable(
+                [Ok(Some(first)), Err(unavailable()), Ok(Some(other))],
+                |goal| *goal != first
+            )
+            .is_err()
+        );
+    }
+
     pub(crate) fn network_command(
         root: &Path,
         goal: Uuid,
@@ -584,6 +824,23 @@ pub(crate) mod tests {
                 |claim| Some(claim()),
             )
             .await
+        })
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn network_poll_legacy_fixture(
+        root: &Path,
+        receiver: &Receiver,
+        phase: Option<private_sqlite::MailAdmissionPhase>,
+    ) -> Result<Value> {
+        poll_using(root, time_now(), async |candidate, goal| {
+            let mail = Connections::legacy_transport_fixture(root, goal, receiver);
+            let mail = match phase {
+                Some(phase) => mail.with_admission_pause(phase),
+                None => mail,
+            };
+            run(root, candidate, &mail, time_now, |claim| Some(claim())).await
         })
         .await
     }

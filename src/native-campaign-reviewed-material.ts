@@ -1,13 +1,19 @@
+import { createLetterFileService } from './campaign-letter-file';
+import { createLetterRecovery } from './campaign-letter-recovery';
 import { invoke } from '@tauri-apps/api/core';
+import { isGoalId } from './local-goals';
+import { SavedCvReceipts } from './saved-cv-receipt';
 import { createProfileAdapter } from './local-profile-facts';
-import { createCampaignReviewedMaterial, type MaterialOperation, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
+import { createCampaignReviewedMaterial, validHistoricalProjection, validHistoricalMaterial, type LetterDraftSave, type LetterHistoryAnchor, type LetterRead, type MaterialOperation, type MaterialRequest, type MaterialReview, type MaterialService, type HistoryPage, type HistoryItem, type UnavailableSectionReview } from './campaign-reviewed-material';
+import { readLetterDraftResult, validLetterRevision } from './campaign-letter-draft';
 import type { PacketContext } from './campaign-document-packet';
 import type { PacketPublication } from './campaign-packet-row';
 import type { SavedDocument } from './career-documents';
-import type { CvDraftService, ExportReference, Result } from './campaign-cv-draft';
+import { exactOperation, sameValue, validOperation, type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReference, type Result } from './campaign-cv-draft';
+import type { OpenCareerProfile } from './campaign-cv-wording-editor';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Options = { context: PacketContext; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onBack: () => void; announce?: (text: string) => void; call?: Call; makeId?: () => string };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -23,8 +29,32 @@ export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvD
     return { ok: false, reason: 'unavailable' };
   }
   const fileInput = ({ binding, revision }: ExportReference) => ({ ...binding, revision });
+  const wording: NonNullable<CvDraftService['wording']> = {
+    review: request => draftCall('campaign_cv_wording', { action: 'review', request }),
+    stage: review => draftCall('campaign_cv_wording', { action: 'stage', request: {
+      request: review.wording.request, reviewDigest: review.reviewDigest, accuracyConfirmed: true,
+    } }),
+    check: request => draftCall('campaign_cv_wording', { action: 'check', request }, true),
+    commit: request => draftCall('campaign_cv_wording', { action: 'commit', request }),
+    latest: binding => draftCall('campaign_cv_wording', { action: 'latest', binding }, true),
+  };
   return {
-    read: (context, draftId, review) => draftCall('read_campaign_cv_draft', { context, draftId, ...(review ? { review } : {}) }, true),
+    wording,
+    async read(context, draftId, review) {
+      const result = await draftCall<DraftView | null>('read_campaign_cv_draft', { context, draftId, ...(review ? { review } : {}) }, true);
+      if (!result.ok || !result.value?.review?.draft?.sectionMembership) return result;
+      const view = result.value;
+      if (!validOperation(view.root) || !sameValue(context, view.binding?.scope?.context) ||
+          (draftId !== undefined && view.binding.draftId !== draftId)) return { ok: false, reason: 'original_source_unavailable' };
+      const page = await draftCall<{ reviews: MaterialReview[]; nextBefore: string | null }>('list_campaign_materials',
+        { goalId: context.selection.goalId, before: null, operationId: view.root.operationId });
+      if (!page.ok || !Array.isArray(page.value.reviews) || page.value.reviews.length !== 1 || page.value.nextBefore !== null ||
+          !exactOperation(page.value.reviews[0]?.operation, view.root) ||
+          page.value.reviews[0]?.draft?.request?.kind !== 'cv' || page.value.reviews[0].draft.sectionMembership !== undefined ||
+          page.value.reviews[0].draft.authoredWording !== undefined ||
+          !validHistoricalMaterial(page.value.reviews[0], context.selection.goalId)) return { ok: false, reason: 'original_source_unavailable' };
+      return { ok: true, value: { ...view, membershipRoot: page.value.reviews[0] } };
+    },
     takeover: (context, review) => draftCall('take_over_campaign_cv_draft', { context, review }),
     stage: input => draftCall('stage_campaign_cv_order_save', input),
     save: input => draftCall('save_campaign_cv_order', input),
@@ -35,16 +65,143 @@ export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvD
     checkFile: input => draftCall('check_campaign_cv_draft_export', fileInput(input)),
   };
 }
-export async function readMaterialPage(call: Call, goalId: string, before: string | null, operationId?: string): ReturnType<MaterialService['list']> {
-  try {
-    const input = operationId === undefined ? { goalId, before } : { goalId, before, operationId };
-    const r = await call('list_campaign_materials', { input });
-    if (object(r) && Array.isArray(r.reviews) && (r.nextBefore === null || typeof r.nextBefore === 'string')) {
-      return { outcome: 'available', value: { reviews: r.reviews as MaterialReview[], nextBefore: r.nextBefore } };
-    }
-  } catch { /* The caller can repeat this passive read. */ }
-  return { outcome: 'unavailable' };
+type ListInput = { goalId: string; before: string | null; operationId?: string; originalLetter?: MaterialOperation };
+const unavailable = { outcome: 'unavailable' } as const;
+const exactKeys = (value: Record<string, unknown>, keys: string[]) =>
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const operation = (value: unknown): value is MaterialOperation => object(value) &&
+  exactKeys(value, ['operationId', 'reviewDigest']) && validOperation(value as MaterialOperation);
+
+function unavailableSection(row: Record<string, unknown>, goalId: string): UnavailableSectionReview | null {
+  if (!exactKeys(row, ['state', 'goalId', 'operation', 'contentDigest', 'root']) ||
+      row.goalId !== goalId || !operation(row.operation) || !operation(row.root) ||
+      row.operation.operationId === row.root.operationId || typeof row.contentDigest !== 'string' ||
+      !/^[0-9a-f]{64}$/u.test(row.contentDigest)) return null;
+  return { operation: row.operation, root: row.root, contentDigest: row.contentDigest };
 }
+
+// Validate the native positions before indexing possible roots or projecting a vacancy's drafts.
+async function readCatalogue(call: Call, input: ListInput): Promise<HistoryPage> {
+  const { goalId, before, operationId, originalLetter } = input;
+  const id = operationId ?? originalLetter?.operationId;
+  if (!isGoalId(goalId) || (before !== null && !isGoalId(before)) ||
+      (id !== undefined && (!isGoalId(id) || before !== null))) return unavailable;
+  try {
+    const result = await call('list_campaign_materials', { input });
+    if (!object(result) || !Array.isArray(result.reviews) || result.reviews.length > 20 ||
+        (id !== undefined && (result.reviews.length > 1 || result.nextBefore !== null))) return unavailable;
+    const items: HistoryItem[] = [];
+    let previous = before;
+    for (const item of result.reviews) {
+      if (!object(item) || !operation(item.operation)) return unavailable;
+      const current = item.operation.operationId;
+      if ((previous !== null && current >= previous) || (id !== undefined && current !== id)) return unavailable;
+      previous = current;
+      if (item.state === 'section_unavailable') {
+        const identity = unavailableSection(item, goalId);
+        if (id !== undefined || !identity) return unavailable;
+        items.push({ unavailable: identity });
+        continue;
+      }
+      const review = item as MaterialReview;
+      if (originalLetter && (review.draft?.request?.kind !== 'letter' || !exactOperation(review.operation, originalLetter))) return unavailable;
+      const membership = review.draft?.sectionMembership;
+      if ((membership !== undefined && !operation(membership?.root)) ||
+          !validHistoricalProjection(review, goalId, !!originalLetter)) return unavailable;
+      items.push({ review });
+    }
+    const { nextBefore } = result;
+    if (nextBefore !== null && (!isGoalId(nextBefore) || items.length !== 20 || nextBefore !== previous)) return unavailable;
+    return { outcome: 'available', value: { items, nextBefore } };
+  } catch { return unavailable; }
+}
+
+export async function readMaterialHistoryPage(call: Call, goalId: string, before: string | null, operationId?: string): Promise<HistoryPage> {
+  const page = await readCatalogue(call, operationId === undefined ? { goalId, before } : { goalId, before, operationId });
+  if (page.outcome !== 'available') return page;
+  const roots = new Map<string, MaterialReview | null>();
+  for (const item of page.value.items) {
+    if ('review' in item && item.review.draft.sectionMembership === undefined) {
+      roots.set(item.review.operation.operationId, item.review);
+    }
+  }
+  const items: HistoryItem[] = [];
+  for (const item of page.value.items) {
+    if ('unavailable' in item || !item.review.draft.sectionMembership) { items.push(item); continue; }
+    const row = item.review, root = item.review.draft.sectionMembership.root;
+    const rootId = root.operationId;
+    if (!roots.has(rootId)) {
+      const exact = await readCatalogue(call, { goalId, before: null, operationId: rootId });
+      const candidate = exact.outcome === 'available' ? exact.value.items[0] : null;
+      roots.set(rootId, candidate && 'review' in candidate && !candidate.review.draft.sectionMembership ? candidate.review : null);
+    }
+    const original = roots.get(rootId);
+    if (original && exactOperation(original.operation, root)) {
+      const review = { ...row, membershipRoot: original };
+      if (!validHistoricalMaterial(review, goalId)) return unavailable;
+      items.push({ review });
+    } else {
+      // The complete item can also be held if its supplementary exact root read failed.
+      items.push({ unavailable: { operation: row.operation, contentDigest: row.contentDigest, root } });
+    }
+  }
+  return { outcome: 'available', value: { items, nextBefore: page.value.nextBefore } };
+}
+
+function completeReviews(page: HistoryPage): Awaited<ReturnType<MaterialService['list']>> {
+  if (page.outcome !== 'available') return page;
+  const reviews: MaterialReview[] = [];
+  for (const item of page.value.items) {
+    if ('unavailable' in item) return unavailable;
+    reviews.push(item.review);
+  }
+  return { outcome: 'available', value: { reviews, nextBefore: page.value.nextBefore } };
+}
+
+export async function readMaterialPage(call: Call, goalId: string, before: string | null, operationId?: string): ReturnType<MaterialService['list']> {
+  return completeReviews(await readMaterialHistoryPage(call, goalId, before, operationId));
+}
+
+export async function readOriginalLetterHistory(call: Call, goalId: string, originalLetter: MaterialOperation) {
+  return completeReviews(await readCatalogue(call, { goalId, before: null, originalLetter }));
+}
+
+function letterAnchor(context: PacketContext, original: MaterialOperation) {
+  const vacancy = context.campaignId
+    ? { kind: 'campaign', campaignId: context.campaignId }
+    : { kind: 'panta', pantaContextId: context.pantaContextId };
+  return { vacancy, assessment: context.assessmentId, selection: context.selection, original };
+}
+
+function createNativeLetterRead(call: Call): LetterRead {
+  return async (context, original) => {
+    const reply = await call('read_campaign_standalone_letter', { input: letterAnchor(context, original) });
+    if (!object(reply) || !object(reply.original) || (reply.status !== 'editable' && reply.status !== 'held')) return null;
+    const revision = reply.draftRevision;
+    if (revision !== undefined && (reply.status !== 'editable' || !validLetterRevision(revision, original))) return null;
+    return { status: reply.status, original: reply.original as unknown as MaterialReview,
+      ...(revision === undefined ? {} : { draftRevision: revision }) };
+  };
+}
+
+function createNativeLetterSave(call: Call, deadlineMs = 10_000): LetterDraftSave {
+  return async (context, original, input) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject('unavailable'), deadlineMs); });
+      const reply = await Promise.race([call('save_campaign_letter_draft', {
+        input: { anchor: letterAnchor(context, original), ...input },
+      }), deadline]);
+      return readLetterDraftResult(reply, original, input) ?? { status: 'unavailable' };
+    } catch (reason) {
+      if (typeof reason === 'string' && ['stale_evidence', 'review_unavailable', 'stale_revision', 'request_conflict', 'invalid_request'].includes(reason)) {
+        return { status: 'held' };
+      }
+      return { status: 'unavailable' };
+    } finally { clearTimeout(timer); }
+  };
+}
+
 export function createNativeCampaignReviewedMaterial(options: Options) {
   const call: Call = options.call ?? invoke;
   const profile = createProfileAdapter(call);
@@ -52,13 +209,19 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     async facts() { const result = await profile.list(); return result.ok ? { outcome: 'available', value: result.value } : { outcome: 'unavailable' }; },
     async documents(before) { try { const r = await call('list_career_documents', { input: { before } }); return object(r) && Array.isArray(r.documents) && (r.nextBefore === null || typeof r.nextBefore === 'string') ? { outcome: 'available', value: { documents: r.documents as SavedDocument[], nextBefore: r.nextBefore } } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
     async narrative(fileVersionId, contentDigest, offset) { try { const r = await call('read_campaign_narrative', { input: { fileVersionId, contentDigest, offset } }); return object(r) && typeof r.fileVersionId === 'string' && typeof r.contentDigest === 'string' && typeof r.offset === 'number' && typeof r.text === 'string' && (r.nextOffset === null || typeof r.nextOffset === 'number') ? { outcome: 'available', value: { fileVersionId: r.fileVersionId, contentDigest: r.contentDigest, offset: r.offset, text: r.text, nextOffset: r.nextOffset } } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
+    catalogue: (goalId, before) => readMaterialHistoryPage(call, goalId, before),
     list: (goalId, before, operationId) => readMaterialPage(call, goalId, before, operationId),
     async review(input: MaterialRequest) { try { const r = await call('review_campaign_material', { input }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
     async present(operation: MaterialOperation) { try { const r = await call('present_campaign_material', { input: { operation } }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
     async save(operation: MaterialOperation) { try { const r = await call('save_campaign_material', { input: { operation } }); return object(r) && object(r.operation) && object(r.document) ? { outcome: 'available', value: { operation: r.operation as MaterialOperation, document: r.document as SavedDocument } } : { outcome: 'unavailable' }; } catch (reason) { return { outcome: reason === 'draft_owns_review' ? 'draft_owned' : 'unavailable' }; } },
     async check(operation: MaterialOperation) { try { const r = await call('check_campaign_material', { input: { operation } }); if (object(r) && object(r.operation) && r.outcome === 'saved' && object(r.document)) return { outcome: 'saved', operation: r.operation as MaterialOperation, document: r.document as SavedDocument }; if (object(r) && object(r.operation) && r.outcome === 'not_observed' && r.document === null) return { outcome: 'not_observed', operation: r.operation as MaterialOperation }; return { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
   };
-  return createCampaignReviewedMaterial({ context: options.context, publication: options.publication,
-    checkDraftEntry: options.checkDraftEntry, service, cvDrafts: createNativeCvDraftService(call), onBack: options.onBack,
-    announce: options.announce, makeId: options.makeId });
+  return createCampaignReviewedMaterial({ context: options.context, goalTitle: options.goalTitle, publication: options.publication,
+    cvReceipts: new SavedCvReceipts(options.context.selection.goalId, call),
+    checkDraftEntry: options.checkDraftEntry, service, cvDrafts: createNativeCvDraftService(call), readLetter: createNativeLetterRead(call),
+    saveLetterDraft: createNativeLetterSave(call),
+    letterFile: original => createLetterFileService(call, letterAnchor(options.context, original.operation), original),
+    letterRecovery: original => createLetterRecovery(call, { goal: options.context.selection.goalId, original }),
+    onLetterHistory: options.onLetterHistory, onBack: options.onBack,
+    announce: options.announce, appStatus: options.appStatus, makeId: options.makeId, correctSource: options.correctSource, cvDraftWorkspace: options.cvDraftWorkspace });
 }

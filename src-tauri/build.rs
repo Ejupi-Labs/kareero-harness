@@ -1,4 +1,8 @@
+mod local_letter_counter_build;
+
 fn main() {
+    local_letter_counter_build::configure();
+    println!("cargo::rerun-if-env-changed=KAREERO_LINUX_PACKAGE_REVISION");
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new()),
     )

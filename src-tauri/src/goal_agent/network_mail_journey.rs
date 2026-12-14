@@ -1,6 +1,6 @@
 use super::*;
 use provider_connections::campaign_fixture::{Receiver, SOURCE};
-use std::fs;
+use std::{fs, io::Write as _, time::SystemTime};
 
 fn emit(work: &Path, name: &str, value: &impl serde::Serialize) {
     fs::write(work.join(name), serde_json::to_vec(value).unwrap()).unwrap();
@@ -12,9 +12,22 @@ pub(crate) async fn submit_mail(
     receiver: &Receiver,
     packet: CampaignMailPacket,
 ) {
+    submit_observed_mail(root, goal, receiver, packet, None).await;
+}
+
+pub(crate) async fn submit_observed_mail(
+    root: &Path,
+    goal: &str,
+    receiver: &Receiver,
+    packet: CampaignMailPacket,
+    connector_log: Option<&Path>,
+) {
     let store = Store::new(root);
     let work = root.parent().unwrap();
-    let mail = providers::Connections::with_receiver(root, goal, receiver);
+    let mail = ObservedMail {
+        connections: providers::Connections::with_receiver(root, goal, receiver),
+        connector_log,
+    };
     let apply = |action| {
         update(
             root,
@@ -81,6 +94,55 @@ pub(crate) async fn submit_mail(
         }
     );
     emit(work, "terminal.json", app);
+}
+
+pub(crate) fn saved_mail_applications(root: &Path, goal: &str) -> serde_json::Value {
+    serde_json::to_value(Store::new(root).read(goal).unwrap().applications).unwrap()
+}
+
+struct ObservedMail<'a> {
+    connections: providers::Connections<'a>,
+    connector_log: Option<&'a Path>,
+}
+
+impl ObservedMail<'_> {
+    fn record(&self, operation: &str, attempt_id: Option<&str>) {
+        if let Some(path) = self.connector_log {
+            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            let recorded_ns = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let event = serde_json::json!({
+                "pid": std::process::id(),
+                "recordedNs": u64::try_from(recorded_ns).unwrap(),
+                "operation": operation,
+                "attemptId": attempt_id,
+            });
+            writeln!(file, "{event}").unwrap();
+        }
+    }
+}
+
+impl Mail for ObservedMail<'_> {
+    fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.connections.account(id, generation)
+    }
+
+    async fn verify(&self, account: &Account) -> Result<()> {
+        self.record("verify_account", None);
+        self.connections.verify(account).await
+    }
+
+    async fn send(&self, message: Envelope) -> MailResult {
+        self.record("send", Some(&message.attempt_id));
+        self.connections.send(message).await
+    }
+
+    async fn reconcile(&self, lookup: Lookup) -> MailResult {
+        self.record("reconcile", Some(&lookup.attempt_id));
+        self.connections.reconcile(lookup).await
+    }
 }
 
 // Account lookup and send-only reconciliation are local. A replay must not verify or dispatch.

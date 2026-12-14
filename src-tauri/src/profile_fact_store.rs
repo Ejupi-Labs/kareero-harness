@@ -247,6 +247,33 @@ impl ProfileFactStore {
         action(&facts)
     }
 
+    /// An empty disclosure may use a positively absent facts store. The
+    /// surrounding typed vacancy read supplies the root authority.
+    pub(crate) fn with_disclosure_facts<T, E>(
+        &self,
+        action: impl FnOnce(&[ProfileFact]) -> Result<T, E>,
+        map_error: impl Fn(ProfileError) -> E,
+    ) -> Result<T, E> {
+        let path = self.directory.join("career-profile.sqlite3");
+        if !verified_absent(&path).map_err(&map_error)? {
+            return self.with_existing_facts(action, map_error);
+        }
+        let root_witness =
+            crate::store_file::StoreFile::bind(&self.directory, "goal-vacancies.sqlite3", true)
+                .map_err(|_| map_error(unavailable()))?;
+        if !verified_absent(&path).map_err(&map_error)? {
+            return Err(map_error(unavailable()));
+        }
+        let result = action(&[]);
+        if !verified_absent(&path).map_err(&map_error)? {
+            return Err(map_error(unavailable()));
+        }
+        root_witness
+            .recheck()
+            .map_err(|_| map_error(unavailable()))?;
+        result
+    }
+
     pub fn list(&self) -> Result<Vec<ProfileFact>, ProfileError> {
         let mut facts: Vec<_> = self.snapshot()?.facts.into_values().collect();
         facts.sort_by(|a, b| {

@@ -22,6 +22,17 @@ An applicant working on one vacancy can choose a supported local model and targe
 2. **Given** complete disclosure, **when** the applicant declines, leaves, or changes the model, language, or source selection, **then** previous disclosure cannot authorize a request. Changed input requires fresh disclosure and deliberate approval. **Change inputs** returns to the originating fields. **Continue without a model** returns to the existing deterministic **Review draft text** and manual wording where available.
 3. **Given** Cover letter preparation lacks enrollment, a chosen or available model, current vacancy or source proof, **when** the applicant reaches **Draft with a local model** by keyboard, **then** a linked status identifies the missing proof and offers the appropriate enrollment, model choice, **Check local model**, or **Change inputs** action. **Continue without a model** returns to the deterministic route. After a later change, only a deliberate current selection can reopen disclosure. Unresolved proof transfers zero letter input and creates no draft or saved file.
 
+#### Show the same letter input after measuring it
+
+The [controlled input review](contracts/local-letter-preparation.md#return-the-measured-input-for-review) exercises FR-001–FR-004 and FR-010 before ordinary activation. A person should be able to tell exactly whose letter, which posting and which selected words were measured, and what to do if they can no longer be verified.
+
+- **Given** an unchanged selection and a current measurement with room for the whole reply, **when** the person deliberately opens **Review local model input**, **then** the complete ordered input, source attribution and destination agree with that measurement. The screen identifies this as input review only. **Ask this local model to draft** remains disabled.
+- **Given** a lost, changed, expired or insufficient proof during the read, **when** the response settles, **then** withhold the proposal. Explain the specific problem once and offer an appropriate next action, including **Continue without a model**. Returning to the same person, words or destination cannot restore the old review. Recovery requires a fresh deliberate opening.
+
+- **Given** a title or employer containing the same punctuation used to join display text, **when** the measured result identifies the vacancy, **then** the native title and employer stay distinct from the remaining attribution and agree individually with the measured units. Crossed fields hold the entire proposal even if their joined display would have been identical.
+
+The [offline checks](quickstart.md#check-the-measured-input-review) use controlled native owners and an isolated component. This increment issues no model request, preparation approval or Save and adds no ordinary entry or enrollment.
+
 ### User Story 2 - Recover one approved preparation (Priority: P1)
 
 The applicant explicitly requests a draft. If the result is delayed, unavailable, or uncertain, the applicant can check that exact operation without starting the model again.

@@ -12,8 +12,8 @@ pub(super) enum Mode {
     Background,
 }
 
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Settings {
     pub(super) control_revision: i64,
     pub(super) background_enabled: bool,
@@ -48,7 +48,7 @@ pub(super) fn settings(db: &Connection, campaign: &str, plan_revision: i64) -> R
     Ok(current)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     EnableBackground,
@@ -68,6 +68,67 @@ pub(crate) struct Control {
     expected_revision: i64,
     expected_control_revision: i64,
     action: Action,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ControlReceipt {
+    version: u8,
+    status: String,
+    campaign_id: Uuid,
+    revision: i64,
+    control: Settings,
+}
+
+/// Type and authenticate a historical control request against the previously approved plan.
+pub(super) fn prove_historical_control(
+    id: Uuid,
+    hash: &str,
+    raw: &str,
+    plans: &std::collections::BTreeMap<(Uuid, i64), Plan>,
+) -> Result<bool> {
+    let saved: ControlReceipt = stored(raw)?;
+    ids(saved.version, &[id, saved.campaign_id])?;
+    if saved.status != "control_updated" || saved.revision < 1 || saved.control.control_revision < 1
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let Some(plan) = plans.get(&(saved.campaign_id, saved.revision)) else {
+        return Ok(false);
+    };
+    let state = saved.control;
+    let actions = if state.revoked {
+        [
+            (!state.background_enabled && state.paused).then_some(Action::Revoke),
+            None,
+        ]
+    } else {
+        [
+            Some(if state.background_enabled {
+                Action::EnableBackground
+            } else {
+                Action::DisableBackground
+            }),
+            Some(if state.paused {
+                Action::Pause
+            } else {
+                Action::Resume
+            }),
+        ]
+    };
+    for action in actions.into_iter().flatten() {
+        let input = (
+            "control",
+            saved.campaign_id,
+            saved.revision,
+            state.control_revision - 1,
+            action,
+        );
+        if hash == digest(&input)? || hash == digest(&(input, plan.goal_id))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn change(root: &Path, input: Control, at: i64) -> Result<Value> {

@@ -9,7 +9,8 @@ pub(crate) fn jobs_url() -> Url {
     Url::parse(JOBS_URL).expect("fixed Panta jobs URL")
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SwissLocation {
     Physical,
     RemoteEligible,
@@ -24,7 +25,8 @@ pub enum BriefError {
 
 /// Only these independently reviewed discovery fields can cross the provider boundary.
 /// The caller must collect generic role terms separately from goal titles, notes, names and CVs.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReviewedBrief {
     pub(crate) terms: String,
     pub(crate) canton: Option<String>,

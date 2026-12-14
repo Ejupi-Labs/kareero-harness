@@ -1,7 +1,7 @@
 //! Reviewed one-citation browser navigation. The paired host owns the effect.
 use super::*;
 
-const GRANT: &str = "retained_companion_grant";
+pub(super) const GRANT: &str = "retained_companion_grant";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -126,6 +126,40 @@ fn load(tx: &Connection, grant_id: Uuid) -> Result<Option<Grant>> {
         Ok(grant)
     })
     .transpose()
+}
+
+pub(super) fn historical_grant(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    plans: &std::collections::BTreeMap<(Uuid, i64), Plan>,
+) -> Result<Option<(Reference, i64, Option<Uuid>)>> {
+    let grant = load(tx, id)?.ok_or(Error::ReviewUnavailable)?;
+    let Some(review) = historical_review(tx, grant.reference, grant.campaign_revision, plans)?
+    else {
+        return Ok(None);
+    };
+    let hash: String = tx
+        .query_row(
+            "SELECT digest FROM requests WHERE id=?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(database_error)?;
+    let expected = digest(&(
+        "retained-companion-navigation-grant-v1",
+        grant.reference,
+        &review,
+        grant.expires_at,
+        1_u8,
+    ))?;
+    if grant.revision == 0 || grant.review_digest != expected || hash != expected {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(Some((
+        grant.reference,
+        grant.campaign_revision,
+        grant.read_id,
+    )))
 }
 
 pub fn authorize(root: &Path, input: Authorize) -> Result<Grant> {

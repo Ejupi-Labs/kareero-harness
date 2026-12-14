@@ -35,19 +35,37 @@ def select_binary(metadata, artifacts, manifest):
 
 def report(receipt):
     profiles = receipt["profiles"]
-    expected = {(scope, result) for scope, accepted in (
-        ("individual", "sent"), ("delegated", "connector_accepted"), ("future", "connector_accepted")
-    ) for result in (accepted, "uncertain")}
-    if len(profiles) != len(expected) or {(p["journey"], p["result"]) for p in profiles} != expected:
+    expected = {
+        ("individual", "accepted", "sent"), ("individual", "lost", "uncertain"),
+        ("delegated", "accepted", "held"), ("delegated", "lost", "held"),
+        ("future", "accepted", "connector_accepted"), ("future", "lost", "uncertain"),
+    }
+    observed = {(p["journey"], p["receiverMode"], p["result"]) for p in profiles}
+    if len(profiles) != len(expected) or observed != expected:
         raise ValueError("Incomplete campaign journey evidence")
+    if any(p.get("coldRequestCount") != 0 for p in profiles):
+        raise ValueError("Campaign journey resumed receiver traffic after restart")
+    for profile in profiles:
+        if profile["journey"] != "delegated":
+            continue
+        if (profile.get("reason") != "mail_authority_unavailable"
+                or any(profile.get(key) != 0 for key in ("used", "attemptCount", "historyClaimCount",
+                                                         "deliveryClaimCount", "mailRequestCount"))
+                or profile.get("requestCounts") != {
+                    "POST /v1/responses": 1,
+                    **{f"GET /v1/boards/synthetic/jobs/{posting}": 1 for posting in ("40", "41", "43")},
+                }):
+            raise ValueError("The ordinary finite mandate did not hold before mail activity")
     print(json.dumps(receipt, indent=2))
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as file:
             print("### Controlled campaign applications on Windows ARM64\n", file=file)
             print(f"Native test executable SHA-256 `{receipt['binarySha256']}`\n", file=file)
-            print("| Journey | Outcome | Requests after restart |\n| --- | --- | ---: |", file=file)
+            print("| Journey | Receiver scenario | Outcome | Held reason | Requests after restart |"
+                  "\n| --- | --- | --- | --- | ---: |", file=file)
             for profile in profiles:
-                print(f"| {profile['journey']} | {profile['result']} | {profile['coldRequestCount']} |", file=file)
+                print(f"| {profile['journey']} | {profile['receiverMode']} | {profile['result']} "
+                      f"| {profile.get('reason') or '—'} | {profile['coldRequestCount']} |", file=file)
 
 
 def main():

@@ -14,6 +14,11 @@ pub(crate) mod packet_picker;
 mod panta_assessment;
 mod panta_intake;
 mod panta_official;
+#[path = "prior_application_history/commands.rs"]
+pub(crate) mod prior_application_history;
+pub(crate) use panta_assessment::{
+    HistoricalAdoption, HistoricalAdoptionError, read_historical_adoption,
+};
 pub mod panta_source;
 pub mod retained_browser;
 pub use verify::application_channel;
@@ -311,6 +316,40 @@ pub(crate) struct GoalRun {
     deny_unknown_fields
 )]
 pub(crate) enum GoalCampaignSearch {
+    CurrentVerifiedOpening {
+        entry: Uuid,
+        request: verify::public_openings::entry::Read,
+    },
+    PreviouslyVerifiedOpenings {
+        #[serde(rename = "goalId")]
+        _goal_id: Uuid,
+        #[serde(rename = "request")]
+        _request: verify::public_openings::Search,
+    },
+    PreviewPreviouslyVerifiedOpening {
+        #[serde(rename = "goalId")]
+        _goal_id: Uuid,
+        #[serde(rename = "request")]
+        _request: verify::public_openings::Preview,
+    },
+    ReviewPublicOpeningAssessment {
+        #[serde(rename = "goalId")]
+        _goal_id: Uuid,
+        #[serde(rename = "request")]
+        _request: verify::public_openings::assessment::ReviewInput,
+    },
+    AssessPreviouslyVerifiedOpening {
+        #[serde(rename = "goalId")]
+        _goal_id: Uuid,
+        #[serde(rename = "request")]
+        _request: verify::public_openings::assessment::AssessInput,
+    },
+    CheckPublicOpeningAssessment {
+        #[serde(rename = "goalId")]
+        _goal_id: Uuid,
+        #[serde(rename = "request")]
+        _request: verify::public_openings::assessment::AssessInput,
+    },
     ReviewCandidates {
         goal_id: Uuid,
         request: advance::Occurrence,
@@ -627,10 +666,15 @@ fn open(root: &Path, create: bool) -> Result<Option<Connection>> {
 }
 
 fn validate_campaign_store(connection: &Connection) -> Result<()> {
-    let (application_id, version, mode): (i64, i64, String) = connection.query_row(
-        "SELECT application_id,user_version,journal_mode FROM pragma_application_id,pragma_user_version,pragma_journal_mode",
-        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    ).map_err(database_error)?;
+    let application_id: i64 = connection
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(database_error)?;
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(database_error)?;
+    let mode: String = connection
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .map_err(database_error)?;
     let mut expected = SCHEMA
         .split(';')
         .map(str::trim)
@@ -644,7 +688,7 @@ fn validate_campaign_store(connection: &Connection) -> Result<()> {
     }
     expected.sort_unstable();
     let actual = connection.prepare(
-        "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY sql",
+        "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND substr(name,1,7) != 'sqlite_' ORDER BY sql",
     ).and_then(|mut q| q.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(database_error)?;
     if application_id != APPLICATION_ID
@@ -1432,6 +1476,22 @@ where
 #[tauri::command]
 pub(crate) async fn goal_campaign_search(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    input: GoalCampaignSearch,
+) -> Result<tauri::ipc::Response> {
+    let ordinary = match input {
+        GoalCampaignSearch::CurrentVerifiedOpening { entry, request } => {
+            return verify::public_openings::entry::read(window, entry, request).await;
+        }
+        other => other,
+    };
+    serde_json::to_string(&ordinary_goal_campaign_search(app, ordinary).await?)
+        .map(tauri::ipc::Response::new)
+        .map_err(|_| Error::StoreUnavailable)
+}
+
+async fn ordinary_goal_campaign_search(
+    app: tauri::AppHandle,
     input: GoalCampaignSearch,
 ) -> Result<Value> {
     use tauri::Manager;
@@ -1442,6 +1502,13 @@ pub(crate) async fn goal_campaign_search(
         .map_err(|_| Error::StoreUnavailable)?;
     let at = now();
     match input {
+        // A goal ID from an older client cannot identify the current applicant or saved-goal entry.
+        GoalCampaignSearch::CurrentVerifiedOpening { .. }
+        | GoalCampaignSearch::PreviouslyVerifiedOpenings { .. }
+        | GoalCampaignSearch::PreviewPreviouslyVerifiedOpening { .. }
+        | GoalCampaignSearch::ReviewPublicOpeningAssessment { .. }
+        | GoalCampaignSearch::AssessPreviouslyVerifiedOpening { .. }
+        | GoalCampaignSearch::CheckPublicOpeningAssessment { .. } => Err(Error::ReviewUnavailable),
         GoalCampaignSearch::ReviewCandidates { goal_id, request } => {
             advance::inspect(&root, goal_id, request, at, true)
         }

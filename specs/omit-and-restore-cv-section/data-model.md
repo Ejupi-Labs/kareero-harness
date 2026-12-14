@@ -11,6 +11,19 @@
 
 Read earlier order-only and authored revisions with all of their original members included. Interpret their existing records in their original format. A read or first membership save must preserve their serialized identities and all earlier exports. An unsupported or indeterminate historical lineage stays unresolved under the exact historical receipt. Never infer a missing member from the active head or deduce a prior omission from missing paragraphs.
 
+## Recovery in the editor
+
+| Evidence | Lifetime and meaning |
+| --- | --- |
+| Original change | Retain the exact binding, root, parent operation and review digest, request UUID, typed intent, fact and revision, reviewed order and any returned payload digest. Preserve the associated local proposal, including its chosen gap and effective occurrences. Seek the original outcome by this identity even when another receipt is displayed. |
+| Selected save | The displayed request and its passive result belong to that request only. Keep other known pending operations and verified terminal receipts by exact identity, including those outside the visible page. A different selection confers no eligibility. |
+| Current comparison | Require an independently validated current draft with its exact head, root, source references, included order, omitted blocks, authored occurrences and required evidence. Match any observed head by operation, digest, ordinal and all supplied revision fields. Remember prior positive observations through selection changes. Preserve consistent gaps. Reject regression, contradictory links and competing committed owners of one revision. Multiple legitimate unchanged receipts may name it. |
+| Current decision feedback | The initiating editor, exact request and action identify this result. Keep refers to the verified winning revision and earlier pending order. A Check of a reapplication refers to its own fresh request. Feedback expires with the interaction and changes neither record. |
+| Focus during Keep | Only the current control, its original request, position and later interaction in this editor matter. The failure suffix and matching Check transfer expire with that interaction. Neither changes the request or the chosen revision. |
+| Choice for a superseded ordinary order | Relate the original checked order and payload to its verified winner. For Keep, retain that exact revision. For deliberate Reapply, associate its fresh request with this one original at activation, then verify its own payload, result and current lineage. Keep the link through a lost reply only in the same workspace. Require the exact scope and a proved successor chain before honoring the choice again. It changes no stored outcome. |
+
+Use the existing editor workspace for unresolved local intent across Back and reopening that exact draft. Keep unrelated local proposals and Undo separate. No new persistent ledger is introduced. After process exit only native evidence can recover admitted requests. A pre-admission edit that was never stored cannot be promised after restart. A local copy cannot establish a saved outcome, supersede a newer revision or establish permission to write.
+
 ## Evidence for an unavailable History item
 
 The [catalogue alternative](contracts/section-membership.md#partial-document-review-history) is derived on a passive read. All of the following must agree independently of the missing supporting material.

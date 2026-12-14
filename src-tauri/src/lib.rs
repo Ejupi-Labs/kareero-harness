@@ -1,3 +1,8 @@
+mod applicant_enrollment_bootstrap;
+mod applicant_enrollment_commands;
+#[cfg(all(test, target_os = "linux", feature = "enrollment-custody-proof"))]
+mod applicant_enrollment_custody;
+mod applicant_enrollment_review;
 mod application_actions;
 mod application_commands;
 mod application_followup;
@@ -18,9 +23,22 @@ pub mod career_history;
 pub mod career_history_drafts;
 mod companion_delivery_commands;
 mod controlled_portal;
+mod cv_order_feedback;
 mod direction_comparison;
 mod draft_commands;
+mod employer_exclusion;
+#[cfg(test)]
+mod employer_exclusion_fixture;
+#[cfg(test)]
+mod followed_companies;
 mod goal_agent;
+#[cfg(target_os = "linux")]
+pub mod mail_calibration;
+pub mod mail_request_observer;
+#[cfg(target_os = "linux")]
+mod prior_application_history;
+mod retained_entries;
+mod saved_goal_entries;
 pub use goal_agent::companion_delivery as reviewed_application;
 pub mod goal_draft_store;
 pub mod goal_drafts;
@@ -49,6 +67,7 @@ pub mod profile_fact_store;
 pub mod profile_facts;
 mod provider_connection_actions;
 mod provider_connection_commands;
+mod saved_cv_inspection;
 mod schedule_commands;
 mod search_schedule;
 mod search_schedule_store;
@@ -60,6 +79,20 @@ mod vacancy_assessment;
 mod vacancy_commands;
 pub mod vacancy_service;
 mod vacancy_store;
+
+// The native ordering tests exercise the same state engine as the isolated
+// inspection target, with the real profile custody and Materials writers.
+#[cfg(all(test, unix))]
+use saved_cv_inspection::contract;
+#[cfg(all(test, unix))]
+#[path = "saved_cv_inspection/tests/fault_controls.rs"]
+mod fault_controls;
+#[cfg(all(test, unix))]
+#[path = "saved_cv_inspection/ordered_content.rs"]
+mod ordered_content;
+#[cfg(all(test, unix))]
+#[path = "saved_cv_inspection/state.rs"]
+mod state;
 
 use goal_search::SearchService;
 use goal_search_types::{
@@ -258,8 +291,58 @@ async fn get_goal_search(
         .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
 }
 
+/// A package diagnostic for the compiled counter without opening a model.
+#[cfg(target_os = "linux")]
+pub fn local_letter_counter_link_available() -> bool {
+    campaign_materials::local_letter_disclosure::native_counter::link_available()
+}
+
+/// Report the native build identity used by the Linux distribution builder.
+#[cfg(target_os = "linux")]
+pub fn linux_package_diagnostic(
+    mut arguments: impl Iterator<Item = std::ffi::OsString>,
+    check_counter_link: Option<fn() -> bool>,
+) -> Option<u8> {
+    if arguments.next().as_deref() != Some(std::ffi::OsStr::new("--check-linux-package")) {
+        return None;
+    }
+    if arguments.next().is_some() {
+        return Some(2);
+    }
+    let enabled = cfg!(kareero_local_letter_counter);
+    if check_counter_link.is_some_and(|check| check() != enabled) {
+        return Some(1);
+    }
+    let revision = option_env!("KAREERO_LINUX_PACKAGE_REVISION").unwrap_or("unpackaged");
+    let variant = if enabled { "counter" } else { "default" };
+    println!("{revision} {variant}");
+    Some(0)
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let applicant_reviews = applicant_enrollment_review::ApplicantSetupReviews::default();
+    let builder = tauri::Builder::default().manage(applicant_reviews.clone());
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(
+        applicant_enrollment_bootstrap::linux::anchor::NativeApplicantReviews(Arc::new(
+            applicant_reviews,
+        )),
+    );
+    builder
+        .manage(Arc::new(saved_goal_entries::Entries::default()))
+        .on_page_load(|view, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                view.state::<Arc<saved_goal_entries::Entries>>()
+                    .teardown(view.label());
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<Arc<saved_goal_entries::Entries>>()
+                    .teardown(window.label());
+            }
+        })
         .manage(goal_agent::LiveOperations::default())
         .manage(Arc::new(
             companion_delivery_commands::LiveApplication::default(),
@@ -281,6 +364,14 @@ pub fn run() {
                 .title("Kareero")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
+                .on_page_load(|window, page| {
+                    if matches!(page.event(), tauri::webview::PageLoadEvent::Started)
+                        && let Some(reviews) =
+                            window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
+                    {
+                        reviews.page_replaced();
+                    }
+                })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .on_navigation(|url| {
                     let bundled = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
@@ -323,15 +414,30 @@ pub fn run() {
             campaign_materials_commands::read_campaign_material_origin,
             campaign_materials_commands::review_campaign_material,
             campaign_materials_commands::list_campaign_materials,
+            campaign_materials_commands::read_campaign_standalone_letter,
+            campaign_materials_commands::save_campaign_letter_draft,
+            campaign_materials_commands::read_campaign_letter_draft_saves,
+            campaign_materials_commands::check_campaign_letter_draft_save,
+            campaign_materials_commands::continue_campaign_letter_draft_save,
+            campaign_materials_commands::read_campaign_letter_file_view,
+            campaign_materials_commands::retire_campaign_letter_file_review,
+            campaign_materials_commands::review_campaign_letter_file,
+            campaign_materials_commands::save_campaign_letter_file,
+            campaign_materials_commands::continue_campaign_letter_file_save,
+            campaign_materials_commands::check_campaign_letter_file_save,
+            campaign_materials_commands::finish_campaign_letter_file_save,
             campaign_materials_commands::present_campaign_material,
             campaign_materials_commands::save_campaign_material,
             campaign_materials_commands::check_campaign_material,
             campaign_materials_commands::read_campaign_cv_draft,
+            campaign_materials_commands::read_saved_campaign_cv_binding,
             campaign_materials_commands::take_over_campaign_cv_draft,
             campaign_materials_commands::read_campaign_cv_save_recovery,
             campaign_materials_commands::stage_campaign_cv_order_save,
             campaign_materials_commands::save_campaign_cv_order,
             campaign_materials_commands::check_campaign_cv_order_save,
+            cv_order_feedback::announce_cv_order_outcome,
+            campaign_materials_commands::campaign_cv_wording,
             campaign_materials_commands::present_campaign_cv_draft_export,
             campaign_materials_commands::save_campaign_cv_draft_export,
             campaign_materials_commands::check_campaign_cv_draft_export,
@@ -354,6 +460,7 @@ pub fn run() {
             provider_connection_actions::read_provider_connection_action,
             provider_connection_actions::acknowledge_provider_connection_action,
             provider_connection_actions::list_provider_models,
+            employer_exclusion::get_employer_exclusion_access,
             goal_agent::get_goal_agent_session,
             goal_agent::get_goal_agent_choices,
             goal_agent::update_goal_agent_session,
@@ -383,6 +490,22 @@ pub fn run() {
             draft_commands::check_goal_draft,
             draft_commands::confirm_goal_draft,
             draft_commands::decline_goal_draft,
+            saved_goal_entries::open_saved_goal_entry,
+            saved_goal_entries::suspend_person_agent_view,
+            saved_goal_entries::enter_person_agent,
+            retained_entries::enter_agent_panta_search,
+            saved_goal_entries::leave_saved_goal_entry,
+            saved_goal_entries::enter_verified_openings,
+            saved_goal_entries::return_from_verified_openings,
+            saved_goal_entries::enter_prior_application_history,
+            saved_goal_entries::read_prior_application_posting,
+            saved_goal_entries::read_prior_application_history,
+            saved_goal_entries::read_previous_application_report_saves,
+            saved_goal_entries::offer_prior_application_report,
+            saved_goal_entries::return_from_prior_application_history,
+            saved_goal_entries::enter_followed_companies,
+            saved_goal_entries::return_from_followed_companies,
+            retained_entries::list_retained_panta_collections,
             get_goal,
             create_goal,
             list_saved_goals,
@@ -391,6 +514,9 @@ pub fn run() {
             withdraw_goal_search_review,
             start_goal_search,
             get_goal_search,
+            applicant_enrollment_commands::check_applicant_enrollment,
+            applicant_enrollment_review::review_local_applicant,
+            applicant_enrollment_bootstrap::prepare_applicant_registry,
             list_profile_facts,
             get_profile_fact,
             confirm_profile_fact,

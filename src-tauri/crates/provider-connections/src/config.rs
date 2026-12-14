@@ -1,8 +1,10 @@
 use std::{
-    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
+
+#[cfg(not(target_os = "linux"))]
+use std::io::Read;
 
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -128,6 +130,9 @@ impl ProviderConnection {
 pub struct ProviderStore {
     db: Connection,
 }
+
+const GMAIL_CONNECTIONS_SCHEMA: &str = "CREATE TABLE gmail_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL, revocation TEXT NOT NULL DEFAULT 'none' CHECK(revocation IN ('none','unconfirmed','confirmed'))) STRICT";
+const USED_GENERATIONS_SCHEMA: &str = "CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT";
 
 fn bind_secret(tx: &Transaction<'_>, owner: &str, reference: &SecretRef) -> Result<()> {
     let existing: Option<String> = tx
@@ -332,16 +337,35 @@ impl ProviderStore {
             }
         }
         let mut header = [0u8; 20];
-        std::fs::File::open(path)
-            .and_then(|mut file| file.read_exact(&mut header))
-            .map_err(|_| Failure::Unavailable)?;
-        if &header[..16] != b"SQLite format 3\0" || header[18] != 1 || header[19] != 1 {
-            return Err(Failure::Unavailable);
+        let is_rollback = |header: &[u8; 20]| {
+            &header[..16] == b"SQLite format 3\0" && header[18] == 1 && header[19] == 1
+        };
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::fs::File::open(path)
+                .and_then(|mut file| file.read_exact(&mut header))
+                .map_err(|_| Failure::Unavailable)?;
+            if !is_rollback(&header) {
+                return Err(Failure::Unavailable);
+            }
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
+        #[cfg(target_os = "linux")]
+        {
+            // A second readable descriptor for this inode could drop the
+            // process's held SQLite locks when Settings closes that file.
+            use crate::sqlite_header::{HeaderRead, read_header};
+            if !matches!(
+                read_header(&db, c"main", &mut header),
+                Ok(HeaderRead::Present)
+            ) || !is_rollback(&header)
+            {
+                return Err(Failure::Unavailable);
+            }
+        }
         let mode: String = db
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
             .map_err(|_| Failure::Unavailable)?;
@@ -662,13 +686,84 @@ impl ProviderStore {
 
     /// Resolve only the same active revision that the native session reviewed.
     pub fn resolve_gmail(&self, id: Uuid, generation: Uuid) -> Result<GmailAccount> {
-        let encoded: Option<String> = self
-            .db
-            .query_row(
-                "SELECT config FROM gmail_connections WHERE id=?1 AND generation=?2 AND active=1",
-                params![id.to_string(), generation.to_string()],
-                |r| r.get(0),
-            )
+        Self::resolve_gmail_in(&self.db, id, generation, false)
+    }
+
+    /// Resolve within a caller-held current mailbox catalogue, without opening it.
+    /// An absent active generation remains distinct from an unreadable catalogue.
+    pub fn resolve_current_gmail_catalog(
+        db: &Connection,
+        id: Uuid,
+        generation: Uuid,
+    ) -> Result<GmailAccount> {
+        Self::verify_current_gmail_catalog(db)?;
+        let account = Self::resolve_gmail_in(db, id, generation, true)?;
+        let registered: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM used_generations WHERE kind='gmail' AND id=?1 AND generation=?2)",
+            params![id.to_string(), generation.to_string()], |row| row.get(0),
+        ).map_err(|_| Failure::Unavailable)?;
+        if !registered || account.client_secret.as_ref() == Some(&account.refresh_token) {
+            return Err(Failure::Unavailable);
+        }
+        let owner = format!("gmail:{id}");
+        for reference in
+            std::iter::once(&account.refresh_token).chain(account.client_secret.as_ref())
+        {
+            let owned: bool = db.query_row(
+                "SELECT count(*)=1 AND min(id)=?2 FROM used_generations WHERE kind='secret' AND generation=?1",
+                params![reference.id(), owner], |row| row.get::<_, Option<bool>>(0),
+            ).map_err(|_| Failure::Unavailable)?.unwrap_or(false);
+            if !owned {
+                return Err(Failure::Unavailable);
+            }
+        }
+        Ok(account)
+    }
+
+    /// Validate the current existing catalogue before admitting an expiring action.
+    pub fn verify_current_gmail_catalog(db: &Connection) -> Result<()> {
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        let application: i64 = db
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        if (version, application) != (2, 1263551566) {
+            return Err(Failure::Unavailable);
+        }
+        for (name, expected) in [
+            ("gmail_connections", GMAIL_CONNECTIONS_SCHEMA),
+            ("used_generations", USED_GENERATIONS_SCHEMA),
+        ] {
+            let actual: String = db
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name=?1 AND type='table'",
+                    [name],
+                    |row| row.get(0),
+                )
+                .map_err(|_| Failure::Unavailable)?;
+            if actual != expected {
+                return Err(Failure::Unavailable);
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_gmail_in(
+        db: &Connection,
+        id: Uuid,
+        generation: Uuid,
+        held: bool,
+    ) -> Result<GmailAccount> {
+        let sql = if held {
+            "SELECT config FROM gmail_connections WHERE id=?1 AND generation=?2 AND active=1 AND revocation='none'"
+        } else {
+            "SELECT config FROM gmail_connections WHERE id=?1 AND generation=?2 AND active=1"
+        };
+        let encoded: Option<String> = db
+            .query_row(sql, params![id.to_string(), generation.to_string()], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(|_| Failure::Unavailable)?;
         let account: GmailAccount = serde_json::from_str(&encoded.ok_or(Failure::Disconnected)?)
@@ -979,6 +1074,65 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "spawned by the same-process catalog lock regression"]
+    fn competing_catalog_writer_reports_its_actual_lock_result() {
+        let path = std::env::var_os("KAREERO_CATALOG_LOCK_FIXTURE").unwrap();
+        let db = Connection::open(path).unwrap();
+        db.busy_timeout(Duration::ZERO).unwrap();
+        match db.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;") {
+            Ok(()) => println!("catalog-writer-acquired"),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) =>
+            {
+                println!("catalog-writer-blocked");
+            }
+            Err(error) => panic!("unexpected catalog writer failure: {error}"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn settings_header_probe_preserves_the_original_process_catalog_read_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("provider-connections.sqlite3");
+        drop(ProviderStore::open(&path).unwrap());
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("BEGIN;").unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM gmail_connections", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0,
+        );
+        let writer = |expected: &str| {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "config::tests::competing_catalog_writer_reports_its_actual_lock_result",
+                    "--nocapture",
+                ])
+                .env("KAREERO_CATALOG_LOCK_FIXTURE", &path)
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "{child:?}");
+            assert!(
+                String::from_utf8_lossy(&child.stdout).contains(expected),
+                "{child:?}"
+            );
+        };
+        writer("catalog-writer-blocked");
+        assert!(ProviderStore::read_snapshot(&path).unwrap().is_empty());
+        writer("catalog-writer-blocked");
+        db.execute_batch("ROLLBACK;").unwrap();
+        writer("catalog-writer-acquired");
     }
 
     #[test]

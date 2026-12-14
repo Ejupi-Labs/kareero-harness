@@ -1,8 +1,13 @@
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod campaign_history;
 pub(crate) mod companion_application;
 pub mod companion_delivery;
 mod delivery;
 pub(crate) mod gmail_mandate;
 pub(crate) mod history;
+mod history_storage;
+#[cfg(target_os = "linux")]
+pub(crate) mod mail_calibration;
 mod material_claim;
 pub(crate) use types::AgentError;
 mod providers;
@@ -427,6 +432,30 @@ impl Model for LocalModelAdapter<'_> {
     }
 }
 
+pub(crate) use types::Session as PersonSession;
+
+/// The accepted person-operated Agent view reads the same session as the ordinary native route.
+pub(crate) fn original_person_session(root: &Path, id: &str) -> Result<PersonSession> {
+    // The ordinary view and its optional retained admission may request the same
+    // history concurrently. Keep their original pathname/handle reads serial.
+    static READING: Mutex<()> = Mutex::new(());
+    let _reading = READING.lock().map_err(|_| unavailable())?;
+    let session = Store::new(root).read(id)?;
+    if session.goal_id == id {
+        Ok(session)
+    } else {
+        Err(unavailable())
+    }
+}
+
+pub(crate) fn present_person_session(
+    session: PersonSession,
+    root: &Path,
+    live: &LiveOperations,
+) -> PersonSession {
+    snapshot(session, root, live)
+}
+
 fn directory(app: &AppHandle) -> Result<PathBuf> {
     app.path().app_local_data_dir().map_err(|_| unavailable())
 }
@@ -460,7 +489,7 @@ pub(crate) async fn get_goal_agent_session(
     let work_root = root.clone();
     let session = local(move || {
         tools::goal(&work_root, &input.goal_id)?;
-        Store::new(&work_root).read(&input.goal_id)
+        original_person_session(&work_root, &input.goal_id)
     })
     .await?;
     Ok(snapshot(session, &root, &live))

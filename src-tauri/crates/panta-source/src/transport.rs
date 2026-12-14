@@ -91,6 +91,20 @@ pub(crate) async fn get(client: &Client, reviewed: Url) -> Result<Reply, ReadFai
     get_with_deadline(client, provider_url(&reviewed)?, DEADLINE).await
 }
 
+#[cfg(test)]
+pub(super) async fn get_from_loopback_fixture(
+    reviewed: Url,
+    receiver: std::net::SocketAddr,
+) -> Result<Reply, ReadFailure> {
+    assert!(receiver.ip().is_loopback());
+    let original = provider_url(&reviewed)?;
+    let mut local = Url::parse(&format!("http://{receiver}")).unwrap();
+    local.set_path(original.path());
+    local.set_query(original.query());
+    let client = builder().build().unwrap();
+    get_with_deadline(&client, local, DEADLINE).await
+}
+
 async fn get_with_deadline(
     client: &Client,
     url: Url,

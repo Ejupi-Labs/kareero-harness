@@ -285,6 +285,90 @@ pub(crate) fn for_packet(
     }))
 }
 
+pub(in crate::campaign) fn prove_historical_request(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hash: &str,
+    kind: &str,
+    plans: &std::collections::BTreeMap<(Uuid, i64), Plan>,
+) -> Result<bool> {
+    if kind != KIND {
+        return Ok(false);
+    }
+    let (_, record) = saved(tx, id)?.ok_or(Error::ReviewUnavailable)?;
+    let reference = record.reference;
+    reference.validate(record.version)?;
+    let Some(plan) = plans.get(&(reference.campaign_id, record.revision)) else {
+        return Ok(false);
+    };
+    let Some(evidence) = historical_attempt(
+        tx,
+        reference.campaign_id,
+        reference.operation_id,
+        record.revision,
+    )?
+    else {
+        return Ok(false);
+    };
+    let row = evidence
+        .postings
+        .iter()
+        .find(|row| row.id == reference.verification_id)
+        .ok_or(Error::ReviewUnavailable)?;
+    official_api::validate_saved(
+        row,
+        &evidence,
+        reference.campaign_id,
+        reference.operation_id,
+        record.revision,
+        Some(reference.goal_id),
+    )?;
+    let observation = row.observation.as_ref().ok_or(Error::ReviewUnavailable)?;
+    let decision =
+        crate::campaign::matching::read_receipt(tx, reference.campaign_id, record.assessment_id)?
+            .assessment;
+    let binding = &decision.binding;
+    if row.state != State::Verified
+        || plan.goal_id != reference.goal_id
+        || binding.goal_id != reference.goal_id
+        || binding.revision != record.revision
+        || binding.operation_id != reference.operation_id
+        || binding.verification_id != reference.verification_id
+        || decision.observation.as_ref()
+            != Some(&crate::vacancy_assessment::matching::ObservationVersion::from(observation))
+        || decision.status != crate::vacancy_assessment::matching::Status::Eligible
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let source = canonical(&row.source_url).ok_or(Error::ReviewUnavailable)?;
+    let address = row
+        .official_api
+        .as_ref()
+        .and_then(|api| api.apply_url.as_deref())
+        .and_then(canonical)
+        .ok_or(Error::ReviewUnavailable)?;
+    let interpretation = decision
+        .interpretation
+        .as_ref()
+        .map(|value| value.operation_id);
+    let expected = digest(&(
+        KIND,
+        reference,
+        record.assessment_id,
+        record.revision,
+        &row.approval,
+        &observation.response_sha256,
+        &observation.content_sha256,
+        &observation.text_sha256,
+        &decision.plan.selected_facts,
+        interpretation,
+        Some(address.as_str()),
+    ))?;
+    Ok(hash == expected
+        && record.source_url == display(&source)
+        && record.destination == display(&address))
+}
+
 fn saved(tx: &Connection, id: Uuid) -> Result<Option<(String, Record)>> {
     let row: Option<(String, String)> = tx
         .query_row(

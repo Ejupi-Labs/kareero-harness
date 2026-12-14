@@ -8,6 +8,7 @@ use crate::{
         Selection,
         matching::{
             AssessmentBinding, Decision, Eligibility, EvaluationError, ProposedQuote, evaluate,
+            retained_quote_candidate,
             semantic::{self, Policy, ReviewInput},
         },
         official_observation::OfficialObservation,
@@ -20,6 +21,7 @@ use provider_connections::{
     generation::{self, ModelTurn},
 };
 
+pub(crate) mod historical_file;
 pub(crate) mod retained;
 pub(crate) mod shortlist;
 
@@ -68,6 +70,13 @@ pub(super) struct Receipt {
     semantic_state: Option<SemanticState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assessment_only_review_id: Option<Uuid>,
+}
+
+#[cfg(target_os = "linux")]
+impl Receipt {
+    pub(super) fn is_direct(&self) -> bool {
+        self.assessment_only_review_id.is_none()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,8 +131,19 @@ pub(super) fn selected_snapshot(root: &Path) -> Result<Vec<ProfileFact>> {
         .map_err(|_| Error::StoreUnavailable)
 }
 
+pub(super) fn shortlist_receipt(id: &str, wire: &str, goal: Uuid) -> Result<Receipt> {
+    let receipt: Receipt = stored(wire)?;
+    if receipt.version != 1
+        || receipt.assessment.binding.goal_id != goal
+        || receipt.assessment.assessment_id.to_string() != id
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(receipt)
+}
+
 pub(super) fn read_receipt(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     campaign_id: Uuid,
     assessment_id: Uuid,
 ) -> Result<Receipt> {
@@ -144,6 +164,55 @@ pub(super) fn read_receipt(
         return Err(Error::ReviewUnavailable);
     }
     Ok(receipt)
+}
+
+pub(super) fn verify_historical_assessment(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hash: &str,
+    kind: &str,
+    raw: &str,
+) -> Result<bool> {
+    if kind != "vacancy_assessment" {
+        return Ok(false);
+    }
+    let saved: Receipt = stored(raw)?;
+    let assessment = &saved.assessment;
+    if saved.version != 1 || assessment.assessment_id != id {
+        return Err(Error::StoreUnavailable);
+    }
+    if let Some(review_id) = saved.assessment_only_review_id {
+        return retained::verify_historical_assessment(tx, hash, assessment, review_id);
+    }
+    let binding = &assessment.binding;
+    let mut input = Assess {
+        version: 1,
+        request_id: id,
+        campaign_id: binding.campaign_id,
+        expected_revision: binding.revision,
+        operation_id: binding.operation_id,
+        verification_id: binding.verification_id,
+        proposed_quotes: Vec::new(),
+    };
+    let operation = if saved.semantic_state.is_some() {
+        "semantic_vacancy_assessment"
+    } else {
+        "assess_vacancy"
+    };
+    if hash == digest(&(operation, &input))? {
+        return Ok(true);
+    }
+    if saved.semantic_state.is_some() || assessment.unresolved_citations.is_empty() {
+        return Ok(false);
+    }
+    let Some(source) = verify::historical_greenhouse_observation(tx, binding)? else {
+        return Ok(false);
+    };
+    let Some(quotes) = retained_quote_candidate(assessment, &source) else {
+        return Ok(false);
+    };
+    input.proposed_quotes = quotes;
+    Ok(hash == digest(&(operation, &input))?)
 }
 
 pub(super) fn decision_for(

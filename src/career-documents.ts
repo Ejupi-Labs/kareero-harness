@@ -36,7 +36,7 @@ function validDocument(value: InspectedDocument): boolean {
 function matches(saved: SavedDocument, selected: InspectedDocument, request: ImportRequest): boolean {
   return validSaved(saved) && saved.filename === selected.filename && saved.format === selected.format && saved.contentDigest === request.contentDigest && saved.byteLength === selected.byteLength && saved.interpretation === request.interpretation && saved.parentVersionId === request.parentVersionId;
 }
-function validSaved(value: SavedDocument): boolean {
+export function validSaved(value: SavedDocument): boolean {
   if (!value || !uuid(value.fileVersionId)) return false;
   const history = value.format === 'history_json';
   const validMetadata = typeof value.filename === 'string' && !!value.filename && value.filename.length <= 255 && !/[\u0000-\u001f\\/:]/u.test(value.filename) && hash(value.contentDigest) && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= (history ? 1024 * 1024 : ['text', 'markdown'].includes(value.format) ? 256 * 1024 : 16 * 1024 * 1024);

@@ -178,6 +178,65 @@ fn saved(tx: &Connection, read_id: Uuid) -> Result<Option<(String, Receipt)>> {
     .transpose()
 }
 
+pub(super) fn prove_historical_request(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hash: &str,
+    kind: &str,
+    plans: &std::collections::BTreeMap<(Uuid, i64), Plan>,
+) -> Result<bool> {
+    if kind == automatic::GRANT {
+        return automatic::historical_grant(tx, id, plans).map(|grant| grant.is_some());
+    }
+    if !matches!(kind, KIND | AUTO_KIND) {
+        return Ok(false);
+    }
+    let (_, receipt) = saved(tx, id)?.ok_or(Error::ReviewUnavailable)?;
+    let reference = receipt.reference;
+    reference.validate(receipt.version)?;
+    let Some(review) = historical_review(tx, reference, receipt.campaign_revision, plans)? else {
+        return Ok(false);
+    };
+    if let Some(nav) = receipt.navigation {
+        let grant = automatic::historical_grant(tx, nav.grant_id, plans)?;
+        Ok(
+            grant == Some((reference, receipt.campaign_revision, Some(id)))
+                && nav.grant_revision > 0
+                && hash
+                    == digest(&(
+                        "retained-companion-automatic-read-v1",
+                        reference,
+                        nav.grant_id,
+                        nav.grant_revision,
+                        id,
+                    ))?,
+        )
+    } else {
+        Ok(hash == digest(&("retained-companion-read-v1", reference, id, &review))?)
+    }
+}
+
+fn historical_review(
+    tx: &Transaction<'_>,
+    reference: Reference,
+    revision: i64,
+    plans: &std::collections::BTreeMap<(Uuid, i64), Plan>,
+) -> Result<Option<String>> {
+    let Some(plan) = plans.get(&(reference.campaign_id, revision)) else {
+        return Ok(None);
+    };
+    if plan.goal_id != reference.goal_id {
+        return Err(Error::StoreUnavailable);
+    }
+    let Some(evidence) =
+        verify::historical_attempt(tx, reference.campaign_id, reference.operation_id, revision)?
+    else {
+        return Ok(None);
+    };
+    let source = verify::companion_source(&evidence, reference.verification_id)?;
+    digest(&("retained-companion-review-v1", reference, revision, &source)).map(Some)
+}
+
 fn previous(tx: &Connection, scope: Reference) -> Result<Option<Uuid>> {
     let found: Option<String> = tx
         .query_row(

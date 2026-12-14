@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { verifyUnsavedOmissionAndPlacement } from './campaign-cv-omission.test-fixture';
+import { verifySectionDrag } from './campaign-cv-section-drag-route.test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { agentToolOutcome, createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
@@ -7,6 +9,10 @@ import type { Goal } from './local-goals';
 import { createOnlineDiscovery, type Campaign, type ReviewRequest } from './local-online-discovery';
 import { createVacancyAdapter, type SavedVacancy, type Vacancy, type VacancyResult } from './vacancy-reads';
 import { draftFixture } from './campaign-cv-draft.test-fixture';
+import { leaveDirtyWording, profileSourceFixture, verifyCareerProfileRoundTrip } from './campaign-cv-workspace.test-fixture';
+
+it.each([true, false])('keeps the retained Panta draft and its authored text on a drag with Restore %s',
+  restore => verifySectionDrag('Agent', restore));
 
 const goalId = '123e4567-e89b-42d3-a456-426614174000';
 const laterId = '123e4567-e89b-42d3-a456-426614174001';
@@ -99,7 +105,7 @@ function setup(
     action('open-agent').click();
     await flush();
   }
-  return { root, button, action, open, dispose: instance.dispose };
+  return { root, button, action, open, dispose: instance.dispose, listRetained: instance.listRetainedCollections };
 }
 function edit(root: HTMLElement, id: string, value: string) {
   const field = root.querySelector<HTMLInputElement>('#' + id)!;
@@ -108,7 +114,194 @@ function edit(root: HTMLElement, id: string, value: string) {
 }
 
 describe('goal agent session through the normal desktop shell', () => {
-  it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'take over while inactive'] as const)(
+  describe.each(['direct', 'agent'] as const)('native verified-opening entry from %s', surface => {
+    it.each(['returned', 'denied', 'abandoned'] as const)('opens once and retains the correct owner when %s', async outcome => {
+      const delayed = deferred();
+      const timeline: [string, unknown][] = [];
+      const caller: Call = async (command, args) => {
+        timeline.push([command, args?.input]);
+        if (command === 'open_saved_goal_entry') return { goal: earlier, entry: requestId };
+        if (command === 'enter_person_agent') return { entry: applicationId, session: empty() };
+        if (command === 'enter_verified_openings') return outcome === 'denied' ? null : mandateId;
+        if (command === 'return_from_verified_openings') return operationId;
+        if (command === 'leave_saved_goal_entry') return null;
+        if (command === 'goal_campaign_search') {
+          return outcome === 'abandoned' ? delayed.promise : { openings: [], next: null, unavailableSources: [] };
+        }
+        throw new Error('Unexpected verified-opening entry command ' + command);
+      };
+      const view = setup(async command => {
+        if (command === 'get_goal_agent_session') return empty();
+        throw new Error(command);
+      }, undefined, { retainedInvoke: caller });
+      if (surface === 'agent') {
+        await view.open();
+        view.button('Choose a source').click();
+      } else {
+        await flush();
+        view.action('toggle-earlier-goals').click(); await flush();
+        view.action('open-earlier-goal').click(); await flush();
+      }
+      const parent = surface === 'direct' ? requestId : applicationId;
+      view.button('Previously verified openings').click(); await flush();
+      expect(timeline.filter(([name]) => name === 'enter_verified_openings')).toEqual([
+        ['enter_verified_openings', { entry: parent }],
+      ]);
+      const requests = timeline.filter(([name]) => name === 'goal_campaign_search');
+      if (outcome === 'denied') {
+        expect(requests).toEqual([]);
+        expect(view.root.textContent).toContain('Verified openings could not be read for this goal.');
+      } else {
+        expect(requests).toEqual([['goal_campaign_search', {
+          action: 'current_verified_opening', entry: mandateId, request: { action: 'search', terms: '', continuation: null },
+        }]]);
+      }
+      if (outcome === 'abandoned') {
+        view.dispose(); await flush();
+        delayed.resolve({ openings: [], next: null, unavailableSources: [] }); await flush();
+        expect(timeline).toContainEqual(['leave_saved_goal_entry', { entry: mandateId }]);
+        expect(timeline.some(([name]) => name === 'return_from_verified_openings')).toBe(false);
+      } else {
+        view.button(surface === 'direct' ? 'Back to goal' : 'Back to agent session').click(); await flush();
+        expect(document.activeElement?.textContent).toBe('Previously verified openings');
+        expect(timeline.filter(([name]) => name === 'return_from_verified_openings')).toEqual(outcome === 'denied'
+          ? [] : [['return_from_verified_openings', { entry: mandateId }]]);
+        view.button('Previously verified openings').click(); await flush();
+        expect(timeline.filter(([name]) => name === 'enter_verified_openings').at(-1)).toEqual([
+          'enter_verified_openings', { entry: outcome === 'denied' ? parent : operationId },
+        ]);
+      }
+      expect(timeline.filter(([name]) => name === 'open_saved_goal_entry')).toHaveLength(1);
+      expect(timeline.some(([name]) => name.includes('panta') || name === 'suspend_person_agent_view')).toBe(false);
+    });
+  });
+  describe.each(['direct', 'agent'] as const)('Settings from verified openings on %s', surface => {
+    it.each(['available', 'revoked parent', 'revoked feature'] as const)('revalidates the original parent when access is %s', async authority => {
+      const timeline: [string, unknown][] = [];
+      let opens = 0, agentVisits = 0, childVisits = 0;
+      const caller: Call = async (command, args) => {
+        timeline.push([command, args?.input]);
+        if (command === 'open_saved_goal_entry') return { goal: earlier, entry: ++opens === 1 ? requestId
+          : authority === 'revoked parent' ? null : secondManualId };
+        if (command === 'enter_person_agent') return { session: empty(), entry: ++agentVisits === 1 ? applicationId
+          : authority === 'revoked parent' ? null : secondManualId };
+        if (command === 'enter_verified_openings') {
+          if (++childVisits === 1) return mandateId;
+          if (authority === 'revoked feature') throw new Error('Current applicant selection is unavailable');
+          return operationId;
+        }
+        if (command === 'return_from_verified_openings') return manualId;
+        if (command === 'suspend_person_agent_view') return laterId;
+        if (command === 'goal_campaign_search') return { openings: [], next: null, unavailableSources: [] };
+        if (command === 'leave_saved_goal_entry') return null;
+        throw new Error('Unexpected Settings operation ' + command);
+      };
+      const view = setup(async command => {
+        if (command === 'get_goal_agent_session') return empty();
+        throw new Error('Unexpected Agent operation ' + command);
+      }, undefined, { retainedInvoke: caller });
+      if (surface === 'agent') {
+        await view.open();
+        view.button('Choose a source').click();
+      } else {
+        await flush(); view.action('toggle-earlier-goals').click(); await flush(); view.action('open-earlier-goal').click(); await flush();
+      }
+      view.button('Previously verified openings').click(); await flush();
+      view.action('settings').click(); await flush(); view.action('back-settings').click(); await flush();
+      const entry = view.button('Previously verified openings');
+      expect(document.activeElement).toBe(entry);
+      expect(view.root.textContent).toContain(earlier.title);
+      expect(timeline.filter(([name]) => name === 'goal_campaign_search')).toHaveLength(1);
+      entry.click(); await flush();
+      expect(view.root.textContent).toContain(authority === 'available'
+        ? 'No verified openings match this search.' : 'Verified openings could not be read for this goal.');
+      expect(timeline.filter(([name]) => name === 'enter_verified_openings')).toEqual([
+        ['enter_verified_openings', { entry: surface === 'agent' ? applicationId : requestId }],
+        ...(authority !== 'revoked parent' ? [['enter_verified_openings', { entry: secondManualId }]] : []),
+      ]);
+      expect(opens).toBe(surface === 'agent' ? 1 : 2);
+      expect(agentVisits).toBe(surface === 'agent' ? 2 : 0);
+      if (surface === 'agent') {
+        expect(timeline).toContainEqual(['return_from_verified_openings', { entry: mandateId }]);
+        expect(timeline).toContainEqual(['suspend_person_agent_view', { entry: manualId }]);
+        expect(timeline).toContainEqual(['enter_person_agent', { entry: laterId }]);
+      }
+      expect(timeline.filter(([name]) => name === 'goal_campaign_search')).toHaveLength(authority === 'available' ? 2 : 1);
+      expect(timeline.some(([name]) => name.includes('panta') || name.includes('assess'))).toBe(false);
+    });
+  });
+  it.each(['direct', 'agent'] as const)('pages and reopens the exact verified posting from the %s goal entry', async surface => {
+    const rows = Array.from({ length: 21 }, (_, index) => {
+      const postingId = String(4200 + index);
+      return {
+        reference: String(index + 1).padStart(64, '0'), title: 'Firmware engineer', employer: 'Example Circuits',
+        verificationId: applicationId, apiUrl: 'https://example.test/api/jobs/' + postingId,
+        responseSha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64),
+        observedAt: 1797068000, identity: { authority: 'greenhouse', tenant: 'example-circuits', postingId },
+        originGoalLabel: 'Software engineering', sourceUrl: 'https://example.test/jobs/' + postingId,
+      };
+    });
+    const final = rows[20];
+    const continuation = { offset: 20, seal: 'a'.repeat(64) };
+    const search = vi.fn(async (request: { terms: string; continuation: typeof continuation | null }) => {
+      if (!request.terms) return { openings: [], next: null, unavailableSources: [] };
+      expect(request.terms).toBe('Firmware');
+      if (request.continuation) expect(request.continuation).toEqual(continuation);
+      return request.continuation ? { openings: [final], next: null, unavailableSources: [] }
+        : { openings: rows.slice(0, 20), next: continuation, unavailableSources: [] };
+    });
+    const preview = vi.fn(async (request: { reference: string }) => {
+      expect(request.reference).toBe(final.reference);
+      return { status: 'available' as const, opening: final, observation: {
+        ...final, text: 'Board validation is required.',
+      } };
+    });
+    const enter = vi.fn(() => ({ search, preview }));
+    const view = setup(async name => {
+      if (name === 'get_goal_agent_session') return empty();
+      throw new Error('Unexpected Agent command ' + name);
+    }, undefined, { verifiedOpenings: enter });
+    if (surface === 'agent') {
+      await view.open();
+      view.button('Choose a source').click();
+    } else {
+      await flush();
+      view.action('toggle-earlier-goals').click(); await flush();
+      view.action('open-earlier-goal').click(); await flush();
+    }
+    view.button('Previously verified openings').click();
+    await flush();
+    expect(enter).toHaveBeenCalledWith(earlier, surface);
+    const input = view.root.querySelector<HTMLInputElement>('input[type=search]')!;
+    input.value = 'Firmware';
+    input.dispatchEvent(new Event('input'));
+    input.form!.requestSubmit();
+    await flush();
+    const rowButtons = () => Array.from(view.root.querySelectorAll<HTMLButtonElement>('button[aria-label^="Review opening"]'));
+    expect(rowButtons().map(row => row.getAttribute('aria-label'))).toEqual(rows.slice(0, 20).map(row =>
+      expect.stringContaining(row.identity.postingId)));
+    const next = view.button('Next page of verified openings');
+    next.focus(); next.click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Search results');
+    expect(rowButtons()).toHaveLength(1);
+    expect(rowButtons()[0].getAttribute('aria-label')).toContain('4220');
+    rowButtons()[0].focus(); rowButtons()[0].click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Firmware engineer for ' + earlier.title);
+    expect(view.root.textContent).toContain('Originally verified for Software engineering');
+    expect(view.root.textContent).toContain('Board validation is required.');
+    view.button('Back to search results').click();
+    await flush();
+    expect(input.value).toBe('Firmware');
+    expect(document.activeElement).toBe(rowButtons()[0]);
+    expect(search.mock.calls.at(-1)?.[0]).toEqual({ terms: 'Firmware', continuation });
+    view.button(surface === 'agent' ? 'Back to agent session' : 'Back to goal').click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Previously verified openings');
+  });
+
+  it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'take over while inactive', 'workspace exits', 'Career profile returns'] as const)(
     'opens the correlated Agent packet and scoped CV draft with %s', async sequence => {
     const candidate = { campaignId: requestId, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),
       title: 'Bread production', organization: 'Example bakery',
@@ -121,6 +314,7 @@ describe('goal agent session through the normal desktop shell', () => {
     const rootDraft = draftFixture(draftScope, candidate.officialIdentity);
     const retained = draftFixture(draftScope, candidate.officialIdentity, 2, [...rootDraft.head.order].reverse(), rootDraft.head);
     const takeOver = sequence === 'take over while inactive';
+    const profileSource = profileSourceFixture(retained.review.draft.facts[0]);
     let finishDraft!: (value: typeof retained) => void;
     const file = { fileVersionId: operationId, filename: 'original.pdf', format: 'pdf', interpretation: 'document',
       byteLength: 18, contentDigest: 'c'.repeat(64), parentVersionId: null };
@@ -152,7 +346,7 @@ describe('goal agent session through the normal desktop shell', () => {
         vacancyId: selection.vacancyId, eligibility: { vacancySourceIdentity: responseIdentity },
         selection: { ...selection, goalId: responseGoal } };
     });
-    const view = setup(async () => empty(), undefined, { careerDocumentsInvoke: call });
+    const view = setup(async () => empty(), undefined, { careerDocumentsInvoke: call, profileAdapter: profileSource.adapter });
     await view.open();
     view.button('Review campaign documents').click();
     await flush();
@@ -200,6 +394,34 @@ describe('goal agent session through the normal desktop shell', () => {
     }
     expect(view.root.textContent).toContain('Revision 2 · Local editor');
     expect(view.root.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
+    const paragraph = view.root.querySelector<HTMLButtonElement>('[data-cv-focus^="edit-wording"]')!;
+    const paragraphKey = paragraph.dataset.cvFocus;
+    paragraph.focus(); paragraph.click();
+    const wording = view.root.querySelector<HTMLTextAreaElement>('#campaign-cv-wording-proposal');
+    expect(document.activeElement).toBe(wording);
+    expect(wording?.labels?.[0]?.textContent).toBe('Your CV wording');
+    Array.from(view.root.querySelectorAll('button')).find(control => control.textContent === 'Cancel edit')!.click();
+    expect((document.activeElement as HTMLElement)?.dataset.cvFocus).toBe(paragraphKey);
+    if (sequence === 'Career profile returns') {
+      await verifyCareerProfileRoundTrip(view.root, profileSource);
+      expect(call.mock.calls.some(([name]) => /campaign_cv_wording|stage_campaign_cv_order|save_campaign_cv_|^save_/u.test(name))).toBe(false);
+      return;
+    }
+    if (sequence === 'workspace exits') {
+      const restoredOrder = await leaveDirtyWording(view.root, 'Today');
+      if (view.action('open-earlier-goal')) {
+        view.action('open-earlier-goal').click(); await flush(); view.action('open-agent').click(); await flush();
+      } else await view.open();
+      view.button('Review campaign documents').click(); await flush();
+      view.button(label('42')).click(); await flush();
+      view.root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
+      const reopened = view.button('Open saved CV draft'); reopened.focus(); reopened.click(); finishDraft(retained); await flush();
+      expect(view.root.querySelector('.campaign-cv-sections li')?.textContent).toBe(restoredOrder);
+      expect(view.root.querySelector('#campaign-cv-wording-proposal')).toBeNull();
+      expect(call.mock.calls.some(([name]) => /campaign_cv_wording|stage_campaign_cv_order|save_campaign_cv_|^save_/u.test(name))).toBe(false);
+      return;
+    }
+
     if (!takeOver) expect(call).toHaveBeenLastCalledWith('read_campaign_cv_draft', {
       input: { context: draftScope, draftId: retained.binding.draftId },
     });
@@ -221,6 +443,47 @@ describe('goal agent session through the normal desktop shell', () => {
     await flush();
     expect(document.activeElement?.textContent).toBe('Review campaign documents');
     expect(call.mock.calls.some(([name]) => name.includes('send'))).toBe(false);
+  });
+
+  it('omits one sourced section and previews local Undo in the retained Agent Panta CV editor without a durable request', async () => {
+    const contextId = mandateId, assessmentId = applicationId;
+    const officialIdentity = { authority: 'greenhouse', tenant: 'example-bakery', postingId: '51' };
+    const selection = { goalId, vacancyId: '4'.repeat(64), postingIndex: 2, revision: 'b'.repeat(64) };
+    const candidate = { sourceKind: 'panta_local', contextId, assessmentId, candidateDigest: 'a'.repeat(64),
+      title: 'Bread production', organization: 'Example bakery', officialIdentity };
+    const scope = { pantaContextId: contextId, assessmentId, selection };
+    const draft = draftFixture(scope, officialIdentity);
+    const call = vi.fn<Call>(async (name, args) => {
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (name === 'list_profile_facts') return { facts: draft.review.draft.facts };
+      if (name === 'read_campaign_cv_draft') {
+        expect((args?.input as { context: unknown }).context).toEqual(scope);
+        return draft;
+      }
+      if (name !== 'manage_goal_packet_candidate') throw new Error('Unexpected document command');
+      const input = args?.input as { action: string };
+      if (input.action === 'list') return { version: 1, status: 'candidates', goalId, candidates: [candidate], nextBefore: null };
+      if (input.action === 'get_panta') {
+        expect(input).toEqual({ version: 1, action: 'get_panta', goalId, contextId, assessmentId });
+        return { version: 1, status: 'candidate', goalId, ...candidate, vacancyId: selection.vacancyId, selection,
+          eligibility: draft.review.draft.eligibility };
+      }
+      expect(input).toEqual({ version: 1, action: 'adopt_panta', goalId, contextId, assessmentId, candidateDigest: candidate.candidateDigest });
+      return { version: 1, status: 'adopted', goalId, ...candidate, vacancyId: selection.vacancyId, selection,
+        eligibility: draft.review.draft.eligibility };
+    });
+    const window = setup(async () => empty(), undefined, { careerDocumentsInvoke: call });
+    await window.open();
+    window.button('Review campaign documents').click(); await flush();
+    const picked = [...window.root.querySelectorAll('button')].find(button => button.textContent?.includes('example-bakery / 51'))!;
+    picked.click(); await flush();
+    window.root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
+    const entry = window.button('Open saved CV draft'); entry.focus(); entry.click(); await flush();
+    const callsBefore = [...call.mock.calls];
+    verifyUnsavedOmissionAndPlacement(window.root, draft);
+    expect(call.mock.calls).toEqual(callsBefore);
   });
 
   it('opens the installed worker settings from Applications and returns to the same Gmail setup', async () => {
@@ -2780,3 +3043,190 @@ it.each(['different goal', 'unknown goal', 'failed read', 'interrupted read'])(
     expect(native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
   },
 );
+
+it('uses only the accepted Direct or person-operated Agent child generation for a passive shelf read', async () => {
+  const handles = [goalId, laterId, requestId, operationId];
+  const pending = deferred();
+  let hold = false;
+  const retained = vi.fn<Call>(async (name, args) => {
+    const input = args?.input as { id?: string; entry?: string };
+    if (name === 'open_saved_goal_entry') return { goal: latest, entry: handles.shift() };
+    if (name === 'enter_person_agent') return { entry: handles.shift(), session: empty(laterId) };
+    if (name === 'enter_agent_panta_search') return handles.shift();
+    if (name === 'list_retained_panta_collections') return hold ? pending.promise : [];
+    if (name === 'leave_saved_goal_entry') return null;
+    throw new Error('Unexpected retained command ' + name + ' ' + JSON.stringify(input));
+  });
+  const unretained = vi.fn<Call>(async name => name === 'list_goal_vacancies' ? { vacancies: [] } : undefined);
+  const view = setup(async command => command === 'get_goal_agent_session' ? empty(laterId) : undefined,
+    undefined, { retainedInvoke: retained, vacancyAdapter: createVacancyAdapter(unretained) });
+  await flush();
+  view.action('open-recent').click();
+  await flush();
+  expect(await view.listRetained()).toEqual([]);
+  expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: goalId } });
+  view.action('open-agent').click();
+  await flush();
+  expect(await view.listRetained()).toBeNull();
+  expect(retained).toHaveBeenCalledWith('enter_person_agent', { input: { entry: goalId } });
+  view.button('Choose a source').click();
+  view.button('Open Panta search').click();
+  await flush();
+  expect(retained).toHaveBeenCalledWith('enter_agent_panta_search', { input: { entry: laterId } });
+  hold = true;
+  const reading = view.listRetained();
+  await flush();
+  expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: requestId } });
+  view.button('Back to agent session').click();
+  await flush();
+  pending.resolve([]);
+  expect(await reading).toBeNull();
+  expect(await view.listRetained()).toBeNull();
+  expect(retained).toHaveBeenCalledWith('enter_person_agent', { input: { entry: requestId } });
+  expect(unretained.mock.calls.every(([name]) => name === 'list_goal_vacancies')).toBe(true);
+});
+
+it('withdraws a late opening by its own handle after another goal is displayed', async () => {
+  const delayed = deferred();
+  const retained = vi.fn<Call>(async (name, args) => {
+    const input = args?.input as { id?: string; entry?: string };
+    if (name === 'open_saved_goal_entry') return input.id === laterId ? delayed.promise : { goal: earlier, entry: requestId };
+    if (name === 'list_retained_panta_collections') return [];
+    if (name === 'leave_saved_goal_entry') return null;
+    throw new Error('Unexpected command');
+  });
+  const view = setup(async () => empty(), undefined, { retainedInvoke: retained });
+  await flush();
+  view.action('open-recent').click();
+  await flush();
+  view.action('back-detail').click();
+  await flush();
+  view.action('toggle-earlier-goals').click();
+  await flush();
+  view.action('open-earlier-goal').click();
+  await flush();
+  delayed.resolve({ goal: latest, entry: operationId });
+  await flush();
+  expect(retained).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: operationId } });
+  expect(await view.listRetained()).toEqual([]);
+  expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: requestId } });
+});
+
+it('shows the bounded ordinary Agent result and retires only an abandoned late receipt after same-goal reentry', async () => {
+  vi.useFakeTimers();
+  const old = deferred();
+  const neverCleaned = deferred();
+  const priorDirect = goalId, nextDirect = requestId, abandoned = operationId, nextAgent = manualId, child = secondManualId;
+  let opens = 0, sessions = 0;
+  const retained = vi.fn<Call>(async (name, args) => {
+    const input = args?.input as { entry?: string };
+    if (name === 'open_saved_goal_entry') return { goal: latest, entry: opens++ === 0 ? priorDirect : nextDirect };
+    if (name === 'enter_person_agent') return sessions++ === 0 ? old.promise : { entry: nextAgent, session: empty(laterId) };
+    if (name === 'leave_saved_goal_entry') return input.entry === abandoned ? neverCleaned.promise : null;
+    if (name === 'enter_agent_panta_search') return child;
+    if (name === 'list_retained_panta_collections') return [];
+    throw new Error('Unexpected retained command');
+  });
+  const ordinary = vi.fn<Call>(async () => empty(laterId));
+  const view = setup(ordinary, undefined, { retainedInvoke: retained });
+  await view.open(laterId);
+  expect(ordinary).toHaveBeenCalledWith('get_goal_agent_session', { input: { goalId: laterId } });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await flush();
+  expect(view.button('Choose a source')).toBeTruthy();
+  view.button('Back to goal').click();
+  await flush();
+  view.action('open-agent').click();
+  await flush();
+  view.button('Choose a source').click();
+  view.button('Open Panta search').click();
+  await flush();
+  old.resolve({ entry: abandoned, session: empty(laterId) });
+  await flush();
+  expect(retained).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: abandoned } });
+  expect(retained).not.toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: nextAgent } });
+  expect(retained).not.toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: child } });
+  expect(await view.listRetained()).toEqual([]);
+  expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: child } });
+});
+
+it('keeps an ordinary Agent usable while cleanup of an invalid retained response is pending', async () => {
+  const neverCleaned = deferred();
+  const retained = vi.fn<Call>(async name => {
+    if (name === 'open_saved_goal_entry') return { goal: latest, entry: goalId };
+    if (name === 'enter_person_agent') return { entry: requestId, session: empty(goalId) };
+    if (name === 'leave_saved_goal_entry') return neverCleaned.promise;
+    throw new Error('Unexpected retained command');
+  });
+  const view = setup(async () => empty(laterId), undefined, { retainedInvoke: retained });
+  await view.open(laterId);
+  expect(view.button('Choose a source')).toBeTruthy();
+  expect(retained).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: requestId } });
+  view.button('Choose a source').click();
+  view.button('Open Panta search').click();
+  expect(await view.listRetained()).toBeNull();
+});
+
+it.each(['original control', 'removed control', 'later focus', 'later focus returned to heading'] as const)(
+  'reacquires the saved goal after Settings and preserves %s', async mode => {
+    const delayed = deferred();
+    let opens = 0;
+    const retained = vi.fn<Call>(async name => {
+      if (name === 'open_saved_goal_entry') return opens++ === 0 ? { goal: latest, entry: goalId } : delayed.promise;
+      if (name === 'leave_saved_goal_entry') return null;
+      if (name === 'list_retained_panta_collections') return [];
+      throw new Error('Unexpected retained command');
+    });
+    const view = setup(async () => empty(laterId), undefined, { retainedInvoke: retained });
+    await flush();
+    view.action('open-recent').click();
+    await flush();
+    const original = view.action('open-agent');
+    if (mode === 'removed control') original.dataset.focus = 'previously-mounted-control';
+    original.focus();
+    view.action('settings').click();
+    view.action('back-settings').click();
+    await flush();
+    expect(retained.mock.calls.filter(([name]) => name === 'open_saved_goal_entry')).toHaveLength(2);
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('detail-heading');
+    if (mode.startsWith('later focus')) view.action('today').focus();
+    if (mode === 'later focus returned to heading') view.root.querySelector<HTMLElement>('[data-focus="detail-heading"]')!.focus();
+    delayed.resolve({ goal: latest, entry: requestId });
+    await flush();
+    const expected = mode === 'original control' ? 'open-agent' : mode === 'later focus' ? 'nav-today' : 'detail-heading';
+    expect(document.activeElement?.getAttribute('data-focus')).toBe(expected);
+    expect(await view.listRetained()).toEqual([]);
+    expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: requestId } });
+});
+
+it('accepts a still-current delayed Agent generation and its nonempty shelf before the ordinary deadline', async () => {
+  vi.useFakeTimers();
+  const opening = deferred();
+  const rows = [{ collection: manualId, originalRead: operationId, briefId: secondManualId,
+    brief: { terms: 'research', canton: null, location: null, internshipOnly: false }, created: 100000 }];
+  const retained = vi.fn<Call>(async name => {
+    if (name === 'open_saved_goal_entry') return { goal: latest, entry: goalId };
+    if (name === 'enter_person_agent') return opening.promise;
+    if (name === 'enter_agent_panta_search') return requestId;
+    if (name === 'list_retained_panta_collections') return rows;
+    if (name === 'leave_saved_goal_entry') return null;
+    throw new Error('Unexpected retained command');
+  });
+  const view = setup(async () => empty(laterId), undefined, { retainedInvoke: retained });
+  await flush();
+  view.action('open-recent').click();
+  await flush();
+  expect(await view.listRetained()).toEqual(rows);
+  view.action('open-agent').click();
+  await flush();
+  await vi.advanceTimersByTimeAsync(9_999);
+  opening.resolve({ entry: laterId, session: empty(laterId) });
+  await flush();
+  view.button('Choose a source').click();
+  view.button('Open Panta search').click();
+  await flush();
+  expect(retained).toHaveBeenCalledWith('enter_agent_panta_search', { input: { entry: laterId } });
+  expect(await view.listRetained()).toEqual(rows);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(retained).not.toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: requestId } });
+});

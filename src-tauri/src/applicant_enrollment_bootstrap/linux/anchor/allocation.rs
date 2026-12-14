@@ -1,0 +1,736 @@
+//! Reserve one native-chosen directory under the verified application data
+//! parent. The independent account control retains the reservation and original
+//! child witness across restarts. A directory name can never recover a child.
+#[cfg(test)]
+use super::super::registry::OriginalRegistryPair;
+use super::*;
+#[cfg(test)]
+use crate::applicant_enrollment_commands::EnrollmentReceipt;
+#[cfg(test)]
+use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
+#[cfg(test)]
+use std::os::unix::fs::OpenOptionsExt;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum AllocationPoint {
+    BeforeCreate,
+    Started,
+    Created,
+    Durable,
+}
+
+fn held_child(parent: &File, name: &CStr) -> Result<Option<File>, Unconfirmed> {
+    match open_child(parent, name, DIRECTORY) {
+        Ok(child) => {
+            require_owner_only(&child, true)?;
+            Ok(Some(child))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Unconfirmed),
+    }
+}
+
+fn require_empty(child: &File) -> Result<(), Unconfirmed> {
+    if std::fs::read_dir(descriptor_path(child))?.next().is_some() {
+        return Err(Unconfirmed);
+    }
+    Ok(())
+}
+
+struct AllocatedWorkspace<'a> {
+    control: &'a HeldControl<'a>,
+    child: File,
+    name: CString,
+    origin: ControlOrigin,
+}
+
+impl HeldPreparation for AllocatedWorkspace<'_> {
+    fn authorized_context(&self) -> [u8; 16] {
+        self.control.authorized_context()
+    }
+    fn objects(&self) -> HeldObjects<'_> {
+        HeldObjects {
+            workspace: &self.child,
+            origin: &self.origin,
+            ..self.control.objects()
+        }
+    }
+    fn registry_record_offset(&self, records: &[Record]) -> Result<usize, Unconfirmed> {
+        match records {
+            [
+                Record::WorkspaceReserved {
+                    version: 1,
+                    parent_origin,
+                    reviewed,
+                    child,
+                },
+                Record::CreatingWorkspace,
+                Record::WorkspaceDurable { original },
+                ..,
+            ] if parent_origin == &self.control.original.origin
+                && reviewed == &self.control.original.reviewed
+                && Some(*child) == self.control.original.child_reservation
+                && original == &self.origin.workspace =>
+            {
+                Ok(3)
+            }
+            _ => Err(Unconfirmed),
+        }
+    }
+    fn still_current(&self) -> bool {
+        self.control.still_current()
+            && held_child(self.control.review.workspace(), &self.name)
+                .ok()
+                .flatten()
+                .and_then(|f| ObjectWitness::original(&f, true).ok())
+                .as_ref()
+                == Some(&self.origin.workspace)
+            && ObjectWitness::original(&self.child, true).ok().as_ref()
+                == Some(&self.origin.workspace)
+    }
+    fn can_release(&self) -> bool {
+        self.control.can_release() && self.still_current()
+    }
+    fn watch_prepared_registry(&self, file: &File) -> Result<(), Unconfirmed> {
+        self.control.watch_prepared_registry(file)
+    }
+    fn watch_prepared_journal(&self, file: &File) -> Result<(), Unconfirmed> {
+        self.control.watch_prepared_journal(file)
+    }
+    fn admit_effect(
+        &self,
+        effect: ProvisionalEffect,
+        prior_registry: Option<&PreparedLeaf>,
+    ) -> Result<Box<dyn ProvisionalEffectCustody + '_>, Unconfirmed> {
+        let admitted = self.control.admit_original_effect(
+            effect,
+            Some((&self.child, &self.origin.workspace)),
+            prior_registry,
+        )?;
+        if !self.still_current() {
+            return Err(Unconfirmed);
+        }
+        verify(&self.objects())?;
+        Ok(admitted)
+    }
+}
+
+fn create_child(
+    outer: &HeldControl<'_>,
+    log: &mut File,
+    name: &CStr,
+    observe: &mut impl FnMut(AllocationPoint),
+) -> Result<(File, ObjectWitness), Unconfirmed> {
+    let parent = outer.review.workspace();
+    observe(AllocationPoint::BeforeCreate);
+    let mut creation = continuity::ExpectedDirectoryCreation::observe(parent, name)?;
+    let _admitted = outer.admit_effect(ProvisionalEffect::CreateRegistryWorkspace, None)?;
+    if held_child(parent, name)?.is_some() {
+        return Err(Unconfirmed);
+    }
+    append_record(log, &Record::CreatingWorkspace)?;
+    if !outer.can_release() {
+        return Err(Unconfirmed);
+    }
+    observe(AllocationPoint::Started);
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+        return Err(Unconfirmed);
+    }
+    let child = open_child(parent, name, DIRECTORY)?;
+    let original = ObjectWitness::original(&child, true)?;
+    outer.review.observe_original(&child, false)?;
+    creation.confirm()?;
+    require_empty(&child)?;
+    child.sync_all()?;
+    parent.sync_all()?;
+    observe(AllocationPoint::Created);
+    let current = held_child(parent, name)?.ok_or(Unconfirmed)?;
+    if ObjectWitness::original(&current, true)? != original {
+        return Err(Unconfirmed);
+    }
+    append_record(
+        log,
+        &Record::WorkspaceDurable {
+            original: original.clone(),
+        },
+    )?;
+    observe(AllocationPoint::Durable);
+    Ok((child, original))
+}
+
+pub(super) fn reserved_name(original: &PublishedControl) -> Result<CString, Unconfirmed> {
+    let child = original.child_reservation.ok_or(Unconfirmed)?;
+    CString::new(format!(
+        "applicant-registry-{}",
+        uuid::Uuid::from_bytes(child).simple()
+    ))
+    .map_err(|_| Unconfirmed)
+}
+
+pub(super) fn perform(
+    outer: &HeldControl<'_>,
+    action: Action,
+    observe: impl FnMut(AllocationPoint),
+) -> Result<PreparationStatus, Unconfirmed> {
+    perform_observed(outer, action, observe, |_| {})
+}
+pub(super) fn perform_observed(
+    outer: &HeldControl<'_>,
+    action: Action,
+    observe: impl FnMut(AllocationPoint),
+    leaf: impl FnMut(Cut),
+) -> Result<PreparationStatus, Unconfirmed> {
+    perform_allocation(outer, action, false, observe, leaf, |_, _, _| Ok(()))
+}
+
+#[cfg(test)]
+pub(super) fn prepare_named_fresh_pair(
+    outer: &HeldControl<'_>,
+    observe: impl FnMut(Cut),
+) -> Result<PreparationStatus, Unconfirmed> {
+    prepare_named_with_pair(outer, observe, |_, _, _| Ok(()))
+}
+
+struct FreshRegistryLeaves {
+    #[cfg(test)]
+    main: PreparedLeaf,
+    #[cfg(test)]
+    journal: PreparedLeaf,
+    #[cfg(test)]
+    records: [Record; 8],
+}
+
+#[cfg(test)]
+fn prepare_named_with_pair(
+    outer: &HeldControl<'_>,
+    observe: impl FnMut(Cut),
+    complete: impl FnOnce(
+        &AllocatedWorkspace<'_>,
+        &mut File,
+        FreshRegistryLeaves,
+    ) -> Result<(), Unconfirmed>,
+) -> Result<PreparationStatus, Unconfirmed> {
+    if !outer.fresh || outer.original.version != 2 || !outer.can_release() {
+        return Err(Unconfirmed);
+    }
+    perform_allocation(outer, Action::Confirm, true, |_| {}, observe, complete)
+}
+
+fn perform_allocation(
+    outer: &HeldControl<'_>,
+    action: Action,
+    prepare_fresh_pair: bool,
+    mut observe: impl FnMut(AllocationPoint),
+    leaf: impl FnMut(Cut),
+    complete: impl FnOnce(
+        &AllocatedWorkspace<'_>,
+        &mut File,
+        FreshRegistryLeaves,
+    ) -> Result<(), Unconfirmed>,
+) -> Result<PreparationStatus, Unconfirmed> {
+    let parent = outer.data_parent.as_ref().ok_or(Unconfirmed)?;
+    let child_id = outer.original.child_reservation.ok_or(Unconfirmed)?;
+    let name = reserved_name(&outer.original)?;
+    let mut log = OpenOptions::new()
+        .read(true)
+        .append(action != Action::Check)
+        .open(descriptor_path(&outer.control))?;
+    let lock = if action == Action::Check {
+        libc::LOCK_SH
+    } else {
+        libc::LOCK_EX
+    };
+    if unsafe { libc::flock(log.as_raw_fd(), lock | libc::LOCK_NB) } != 0
+        || !outer.still_current()
+        || ObjectWitness::original(&log, false)? != outer.original.origin.control
+    {
+        return Err(Unconfirmed);
+    }
+    verify(&outer.objects())?;
+    let records = history(&mut log)?;
+    let Some((
+        Record::WorkspaceReserved {
+            version: 1,
+            parent_origin,
+            reviewed,
+            child,
+        },
+        rest,
+    )) = records.split_first()
+    else {
+        return Err(Unconfirmed);
+    };
+    if parent_origin != &outer.original.origin
+        || reviewed != &outer.original.reviewed
+        || *child != child_id
+        || parent.original != parent_origin.workspace
+        || (prepare_fresh_pair && !rest.is_empty())
+    {
+        return Err(Unconfirmed);
+    }
+    let deliberate = action == Action::Continue || (action == Action::Confirm && outer.fresh);
+    let (child, witness) = match rest {
+        [] => {
+            if held_child(parent.path.last(), &name)?.is_some() {
+                return Err(Unconfirmed);
+            }
+            if !deliberate {
+                return Ok(PreparationStatus::OriginalWorkspaceReserved);
+            }
+            create_child(outer, &mut log, &name, &mut observe)?
+        }
+        [
+            Record::CreatingWorkspace,
+            Record::WorkspaceDurable { original },
+            ..,
+        ] => {
+            let child = held_child(parent.path.last(), &name)?.ok_or(Unconfirmed)?;
+            if ObjectWitness::original(&child, true)? != *original {
+                return Err(Unconfirmed);
+            }
+            (child, original.clone())
+        }
+        _ => return Err(Unconfirmed),
+    };
+    let child_origin = ControlOrigin {
+        workspace: witness,
+        ..outer.original.origin.clone()
+    };
+    let held = AllocatedWorkspace {
+        control: outer,
+        child,
+        name,
+        origin: child_origin,
+    };
+    if prepare_fresh_pair {
+        require_empty(&held.child)?;
+        // The extra workspace records are already durable. The pair preparer
+        // writes its own reservation on this same exclusive log description.
+        let outcome = prepare_locked_with_created_leaves(
+            &held,
+            Action::Confirm,
+            &mut log,
+            leaf,
+            |control, main, journal| {
+                let pair = verify_fresh_pair(&held, control, main, journal)?;
+                complete(&held, control, pair)
+            },
+        )?;
+        if outcome != PreparationStatus::OriginalPairCreated {
+            return Err(Unconfirmed);
+        }
+        return Ok(outcome);
+    }
+    let needs_registry_reservation = rest.is_empty() || rest.len() == 2;
+    if needs_registry_reservation {
+        require_empty(&held.child)?;
+        if !deliberate {
+            return Ok(PreparationStatus::OriginalWorkspaceCreated);
+        }
+        let _admitted = held.admit_effect(ProvisionalEffect::Reserve, None)?;
+        require_empty(&held.child)?;
+        append_record(
+            &mut log,
+            &Record::Reserved {
+                version: 1,
+                origin: held.origin.clone(),
+                reviewed: outer.original.reviewed.clone(),
+            },
+        )?;
+    }
+    // The existing writer takes its own independent lock. It validates the
+    // exact allocation prefix again and operates only on the held child.
+    drop(log);
+    let next = if needs_registry_reservation {
+        Action::Check
+    } else {
+        action
+    };
+    let status = prepare(&held, next, leaf)?;
+    if !held.can_release() {
+        return Err(Unconfirmed);
+    }
+    Ok(status)
+}
+
+fn verify_fresh_pair(
+    held: &AllocatedWorkspace<'_>,
+    control: &mut File,
+    main: PreparedLeaf,
+    journal: PreparedLeaf,
+) -> Result<FreshRegistryLeaves, Unconfirmed> {
+    let original = &held.control.original;
+    let expected = [
+        Record::WorkspaceReserved {
+            version: 1,
+            parent_origin: original.origin.clone(),
+            reviewed: original.reviewed.clone(),
+            child: original.child_reservation.ok_or(Unconfirmed)?,
+        },
+        Record::CreatingWorkspace,
+        Record::WorkspaceDurable {
+            original: held.origin.workspace.clone(),
+        },
+        Record::Reserved {
+            version: 1,
+            origin: held.origin.clone(),
+            reviewed: original.reviewed.clone(),
+        },
+        Record::CreatingRegistry,
+        Record::RegistryDurable {
+            original: main.original.clone(),
+        },
+        Record::CreatingJournal,
+        Record::JournalDurable {
+            original: journal.original.clone(),
+        },
+    ];
+    control.rewind()?;
+    if history(control)? != expected {
+        return Err(Unconfirmed);
+    }
+    for (name, leaf) in [(REGISTRY, &main), (JOURNAL, &journal)] {
+        leaf.verify_named(&held.child, name)?;
+        if leaf.file.metadata()?.len() != 0 {
+            return Err(Unconfirmed);
+        }
+    }
+    for sidecar in [
+        c"applicant-registry.sqlite3-wal",
+        c"applicant-registry.sqlite3-shm",
+    ] {
+        if observed_leaf(&held.child, sidecar)?.is_some() {
+            return Err(Unconfirmed);
+        }
+    }
+    if !held.can_release() {
+        return Err(Unconfirmed);
+    }
+    Ok(FreshRegistryLeaves {
+        #[cfg(test)]
+        main,
+        #[cfg(test)]
+        journal,
+        #[cfg(test)]
+        records: expected,
+    })
+}
+
+#[cfg(test)]
+pub(super) fn enroll_named_fresh_pair(
+    outer: &HeldControl<'_>,
+    content: &PreparedRegistryContent,
+    display_name: &str,
+    workspace_code: &str,
+    observe: impl FnMut(Cut),
+) -> Result<EnrollmentReceipt, Unconfirmed> {
+    let mut enrolled = None;
+    prepare_named_with_pair(outer, observe, |workspace, log, pair| {
+        let held = PreparedRegistryWrite::admit(workspace, log, pair, content)?;
+        let pair = held.pair()?;
+        committed(pair.initialize(&held))?;
+        let reserved = committed(pair.reserve_writing_namespace(
+            &held,
+            &outer.original.origin.owner,
+            &outer.original.reviewed,
+        ))?;
+        let created =
+            committed(pair.create_writing_namespace(&held, &held.read_journal, reserved))?;
+        enrolled = Some(committed(pair.commit_enrollment(
+            &held,
+            &created,
+            display_name,
+            workspace_code,
+        ))?);
+        Ok(())
+    })?;
+    enrolled.ok_or(Unconfirmed)
+}
+
+#[cfg(test)]
+fn committed<T>(result: PreparedPairResult<T>) -> Result<T, Unconfirmed> {
+    match result {
+        PreparedPairResult::CommittedCandidate(value) => Ok(value),
+        _ => Err(Unconfirmed),
+    }
+}
+
+#[cfg(test)]
+struct PreparedRegistryWrite<'a, 'control> {
+    workspace: &'a AllocatedWorkspace<'control>,
+    control_log: &'a File,
+    records: [Record; 8],
+    control_observation: OriginalContinuity,
+    main: File,
+    journal: File,
+    read_journal: File,
+    content: &'a PreparedRegistryContent,
+}
+
+#[cfg(test)]
+impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
+    fn admit(
+        workspace: &'a AllocatedWorkspace<'control>,
+        control_log: &'a mut File,
+        pair: FreshRegistryLeaves,
+        content: &'a PreparedRegistryContent,
+    ) -> Result<Self, Unconfirmed> {
+        let control_observation = OriginalContinuity::new()?;
+        control_observation.observe_changes(control_log, libc::IN_MODIFY)?;
+        let FreshRegistryLeaves {
+            main,
+            journal,
+            records,
+        } = pair;
+        let metadata_main = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(descriptor_path(&main.file))?;
+        let read_journal = File::open(descriptor_path(&journal.file))?;
+        if ObjectWitness::original(&metadata_main, false)? != main.original
+            || ObjectWitness::original(&read_journal, false)? != journal.original
+        {
+            return Err(Unconfirmed);
+        }
+        // Closing another ordinary fd for the main can drop SQLite's process
+        // locks. Retain only its metadata descriptor before opening the pager.
+        drop(main);
+        let held = Self {
+            workspace,
+            control_log,
+            records,
+            control_observation,
+            main: metadata_main,
+            journal: journal.file,
+            read_journal,
+            content,
+        };
+        held.current().then_some(held).ok_or(Unconfirmed)
+    }
+
+    fn pair(&self) -> Result<OriginalRegistryPair<'_>, Unconfirmed> {
+        let parent = self
+            .workspace
+            .control
+            .data_parent
+            .as_ref()
+            .ok_or(Unconfirmed)?;
+        Ok(OriginalRegistryPair {
+            control: &self.workspace.origin,
+            parent_path: &parent.location,
+            parent: parent.original_directory(),
+            workspace_name: self.workspace.name.to_str().map_err(|_| Unconfirmed)?,
+            workspace: &self.workspace.child,
+            main: &self.main,
+            journal: &self.journal,
+        })
+    }
+
+    fn current(&self) -> bool {
+        let outer = self.workspace.control;
+        let verify_control = || -> Result<bool, Unconfirmed> {
+            let (current, publication) = recover(&outer.path, outer.review.as_ref())?;
+            let mut original_log = self.control_log.try_clone()?;
+            original_log.rewind()?;
+            Ok(publication == outer.original
+                && same_object(&current, &original_log)?
+                && history(&mut original_log)? == self.records)
+        };
+        self.control_observation.current()
+            && self.workspace.can_release()
+            && verify_control().unwrap_or(false)
+            && self
+                .workspace
+                .registry_record_offset(&self.records)
+                .is_ok_and(|at| {
+                    matches!(
+                        compare_originals(&self.workspace.objects(), &self.records[at..]),
+                        Ok(PreparationStatus::OriginalPairCreated)
+                    )
+                })
+            && [
+                c"applicant-registry.sqlite3-wal",
+                c"applicant-registry.sqlite3-shm",
+            ]
+            .into_iter()
+            .all(|sidecar| {
+                observed_leaf(&self.workspace.child, sidecar).is_ok_and(|found| found.is_none())
+            })
+            && self.control_observation.current()
+            && self.workspace.can_release()
+    }
+}
+
+#[cfg(test)]
+impl PreparedPairCustody for PreparedRegistryWrite<'_, '_> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        self.current()
+            && (at != PreparedPairUse::BeforeClose
+                || self.content.finish_pager_write(&self.main, &self.journal))
+            && self.current()
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        self.current() && self.content.begin_pager_write() && self.current()
+    }
+}
+
+/// The current account-control owner retains the exact prepared files and its
+/// live Review independently from the registry bytes. This path is read-only.
+#[cfg(test)]
+pub(super) fn read_initialized_registry(outer: &HeldControl<'_>) -> Result<bool, Unconfirmed> {
+    let original = PreparedRegistryRead::admit(outer)?;
+    original
+        .pair()?
+        .read_initialized_empty(&original)
+        .map_err(|_| Unconfirmed)
+}
+
+#[cfg(test)]
+struct PreparedRegistryRead<'a> {
+    allocated: AllocatedWorkspace<'a>,
+    control_log: File,
+    main: File,
+    journal: File,
+    records: Vec<Record>,
+    consent: Box<dyn PassiveRegistryConsent + 'a>,
+    continuity: OriginalContinuity,
+}
+
+#[cfg(test)]
+impl<'a> PreparedRegistryRead<'a> {
+    fn admit(outer: &'a HeldControl<'a>) -> Result<Self, Unconfirmed> {
+        if outer.original.version != 2 || !outer.still_current() {
+            return Err(Unconfirmed);
+        }
+        let consent = outer.review.hold_passive_registry().ok_or(Unconfirmed)?;
+        let mut control_log = File::open(descriptor_path(&outer.control))?;
+        if unsafe { libc::flock(control_log.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0
+            || ObjectWitness::original(&control_log, false)? != outer.original.origin.control
+        {
+            return Err(Unconfirmed);
+        }
+        let continuity = OriginalContinuity::new()?;
+        continuity.observe(&control_log, true)?;
+        let records = history(&mut control_log)?;
+        let [
+            Record::WorkspaceReserved {
+                version: 1,
+                parent_origin,
+                reviewed,
+                child: reserved_id,
+            },
+            Record::CreatingWorkspace,
+            Record::WorkspaceDurable {
+                original: workspace,
+            },
+            Record::Reserved {
+                version: 1,
+                origin,
+                reviewed: preparation,
+            },
+            Record::CreatingRegistry,
+            Record::RegistryDurable { original: main_id },
+            Record::CreatingJournal,
+            Record::JournalDurable {
+                original: journal_id,
+            },
+        ] = records.as_slice()
+        else {
+            return Err(Unconfirmed);
+        };
+        let expected_origin = ControlOrigin {
+            workspace: workspace.clone(),
+            ..outer.original.origin.clone()
+        };
+        if parent_origin != &outer.original.origin
+            || reviewed != outer.review.reviewed()
+            || Some(*reserved_id) != outer.original.child_reservation
+            || origin != &expected_origin
+            || preparation != reviewed
+        {
+            return Err(Unconfirmed);
+        }
+        let name = reserved_name(&outer.original)?;
+        let child = held_child(outer.review.workspace(), &name)?.ok_or(Unconfirmed)?;
+        continuity.observe(&child, false)?;
+        let main = open_child(&child, REGISTRY, libc::O_PATH)?;
+        let journal = open_child(&child, JOURNAL, libc::O_RDONLY)?;
+        continuity.observe(&main, true)?;
+        continuity.observe(&journal, true)?;
+        if ObjectWitness::original(&main, false)? != *main_id
+            || ObjectWitness::original(&journal, false)? != *journal_id
+        {
+            return Err(Unconfirmed);
+        }
+        let held = Self {
+            allocated: AllocatedWorkspace {
+                control: outer,
+                child,
+                name,
+                origin: expected_origin,
+            },
+            control_log,
+            main,
+            journal,
+            records,
+            consent,
+            continuity,
+        };
+        if !held.current() {
+            return Err(Unconfirmed);
+        }
+        Ok(held)
+    }
+
+    fn pair(&self) -> Result<super::super::registry::OriginalRegistryPair<'_>, Unconfirmed> {
+        let parent = self
+            .allocated
+            .control
+            .data_parent
+            .as_ref()
+            .ok_or(Unconfirmed)?;
+        let workspace_name = self.allocated.name.to_str().map_err(|_| Unconfirmed)?;
+        Ok(super::super::registry::OriginalRegistryPair {
+            control: &self.allocated.origin,
+            parent_path: &parent.location,
+            parent: parent.original_directory(),
+            workspace_name,
+            workspace: &self.allocated.child,
+            main: &self.main,
+            journal: &self.journal,
+        })
+    }
+
+    fn current(&self) -> bool {
+        let outer = self.allocated.control;
+        let control_matches = || -> Result<bool, Unconfirmed> {
+            let (current, publication) = recover(&outer.path, outer.review.as_ref())?;
+            Ok(publication == outer.original && same_object(&current, &self.control_log)?)
+        };
+        self.consent.original_review_current()
+            && self.continuity.current()
+            && self.allocated.still_current()
+            && control_matches().unwrap_or(false)
+            && [
+                c"applicant-registry.sqlite3-wal",
+                c"applicant-registry.sqlite3-shm",
+            ]
+            .into_iter()
+            .all(|sidecar| {
+                observed_leaf(&self.allocated.child, sidecar).is_ok_and(|found| found.is_none())
+            })
+            && matches!(
+                compare_originals(&self.allocated.objects(), &self.records[3..]),
+                Ok(PreparationStatus::OriginalPairCreated)
+            )
+            && self.continuity.current()
+    }
+}
+
+#[cfg(test)]
+impl private_sqlite::PreparedPairCustody for PreparedRegistryRead<'_> {
+    fn originals_current(&self, _: private_sqlite::PreparedPairUse) -> bool {
+        self.current()
+    }
+}

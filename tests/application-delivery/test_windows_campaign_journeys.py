@@ -49,10 +49,22 @@ class WindowsCampaignJourneys(unittest.TestCase):
             with self.subTest(file=file), self.assertRaises(ValueError):
                 self.select([self.row | {"executable": str(file)}])
 
+    def journey_profiles(self):
+        ordinary_hold = {
+            "reason": "mail_authority_unavailable", "used": 0, "attemptCount": 0,
+            "historyClaimCount": 0, "deliveryClaimCount": 0, "mailRequestCount": 0,
+            "requestCounts": {"POST /v1/responses": 1,
+                              **{f"GET /v1/boards/synthetic/jobs/{posting}": 1 for posting in ("40", "41", "43")}},
+        }
+        return [{"journey": scope, "receiverMode": mode, "result": result, "coldRequestCount": 0,
+                 **(ordinary_hold if scope == "delegated" else {})}
+                for scope, outcomes in (("individual", ("sent", "uncertain")),
+                                        ("delegated", ("held", "held")),
+                                        ("future", ("connector_accepted", "uncertain")))
+                for mode, result in zip(("accepted", "lost"), outcomes)]
+
     def test_runs_all_cases_and_keeps_their_synthetic_evidence(self):
-        profiles = [{"journey": scope, "result": result, "coldRequestCount": 0}
-                    for scope in ("individual", "delegated", "future")
-                    for result in ("sent" if scope == "individual" else "connector_accepted", "uncertain")]
+        profiles = self.journey_profiles()
         receipt = {"binarySha256": "a" * 64, "profiles": profiles}
         summary = self.work / "summary.md"
 
@@ -72,9 +84,29 @@ class WindowsCampaignJourneys(unittest.TestCase):
         self.assertEqual(cargo.call_args.args[0], ["cargo", "test", "--manifest-path", str(ci.MANIFEST),
                                                    "--locked", "--workspace", "--no-run", "--message-format=json-render-diagnostics"])
         self.assertEqual(json.loads(log.getvalue()), receipt)
-        self.assertIn("| future | uncertain | 0 |", summary.read_text(encoding="utf-8"))
+        rows = summary.read_text(encoding="utf-8")
+        self.assertIn("| future | lost | uncertain | — | 0 |", rows)
+        self.assertIn("| delegated | accepted | held | mail_authority_unavailable | 0 |", rows)
+        self.assertIn("| delegated | lost | held | mail_authority_unavailable | 0 |", rows)
         with self.assertRaises(ValueError):
             ci.report(receipt | {"profiles": profiles[:-1]})
+
+    def test_rejects_duplicate_or_charged_ordinary_finite_evidence(self):
+        for change in (
+                {"receiverMode": "accepted"},
+                {"result": "connector_accepted"},
+                {"reason": "mandate_expired"},
+                {"used": 1},
+                {"attemptCount": 1},
+                {"historyClaimCount": 1},
+                {"deliveryClaimCount": 1},
+                {"mailRequestCount": 1},
+                {"requestCounts": self.journey_profiles()[3]["requestCounts"] | {"POST /token": 1}},
+                {"coldRequestCount": 1}):
+            profiles = self.journey_profiles()
+            profiles[3] = profiles[3] | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                ci.report({"binarySha256": "a" * 64, "profiles": profiles})
 
     def test_cargo_or_journey_failure_propagates(self):
         error = subprocess.CalledProcessError(1, ["failed fixture command"])

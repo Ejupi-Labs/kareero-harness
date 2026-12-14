@@ -68,6 +68,7 @@ fn access_code(error: AccessError) -> &'static str {
         AccessError::ClockChanged => "clock_changed",
         AccessError::UnsettledAttempt => "unsettled_attempt",
         AccessError::WaitUntil(_) => "wait_until",
+        AccessError::CollectionCapacity => "collection_capacity",
         AccessError::BriefBudgetExhausted => "budget_exhausted",
         AccessError::AlreadyAttempted => "already_attempted",
         AccessError::RetryNotEligible => "retry_not_eligible",

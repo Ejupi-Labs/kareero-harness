@@ -12,6 +12,12 @@ base64 = "=0.22.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 copilot-sdk = { version = "=2.0.7", default-features = false, features = ["local-runtime"] }
 html5ever = "=0.38.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.0", features = ["client", "http1"] }
+hyper-tls = "=0.6.0"
+hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "tokio"] }
+native-tls = "=0.2.18"
+tower-service = "=0.3.3"
 # Sharing libdbus with GTK and AT-SPI keeps dispatch and initialization in one runtime.
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls-no-alpn", "json", "form"] }

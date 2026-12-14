@@ -40,6 +40,19 @@ The Apple Silicon package check opened the installed app and verified rollback. 
 a synthetic Keychain entry. The independent key-value read timed out, so the app's own key read and request path remain
 unverified by that check.
 
+### Build an optional Linux ARM64 package
+
+The ordinary Linux package leaves the local counter unavailable. To build the counter-enabled package on native Linux ARM64, use the normal Tauri prerequisites and GCC, G++, CMake 3.28 or later, Ninja, GNU binutils, Git, and tar. Supply a local llama.cpp Git repository containing revision `44d50873b56b568c28ef2ad8d6445069feaa9fbd`. The build verifies its tree and uses the committed source. It builds the CPU components without fetching dependencies or adding shared llama.cpp libraries.
+
+```sh
+python3 tools/distribution/package_unix.py --product . --output /path/to/output \
+  --local-letter-counter-source /path/to/llama.cpp
+```
+
+The archive name ends in `-local-letter-counter.tar.gz`. The packager verifies that the captured desktop and CLI match the requested revision and variant, and the desktop verifies the compiled counter without opening a model or window. On the built desktop, `--check-local-letter-counter` returns `linked` for the optional package and `unavailable` for the ordinary package. The optional archive includes the upstream notices in `INSTALL.txt` and uses the existing installer format. Use a separate test installation for two packages built from the same commit, since the installer binds each retained revision to its first manifest.
+
+Record the enabled desktop's runtime dependencies and test it on the target distribution before claiming support. A linked counter still needs a current verified applicant, worker and connection before the reviewed-letter flow can use it.
+
 ## Run the checks
 
 ```sh
