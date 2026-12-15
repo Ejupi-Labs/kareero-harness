@@ -144,6 +144,7 @@ export function listingDecision(
   }
 
   let displayed: readonly HTMLElement[] = [];
+  let showsBack = false;
   let named: HTMLButtonElement | undefined;
   let pending: AbortController | undefined;
   let readingGoals: AbortController | undefined;
@@ -203,8 +204,9 @@ export function listingDecision(
     // Keep the return control and surviving evidence mounted through local reads.
     const children = view.controls ?? [];
     displayed = children;
+    showsBack = view.exit !== false;
     for (const child of Array.from(controls.children)) {
-      if (child !== back || view.exit === false) child.remove();
+      if (child !== back || !showsBack) child.remove();
     }
     controls.prepend(...children);
     // The editor moves this same button into its form. Restore its original
@@ -215,7 +217,7 @@ export function listingDecision(
     if (exit || !backName) back.removeAttribute('aria-label');
     else back.setAttribute('aria-label', backName);
     back.className = 'button ' + (exit?.primary ? 'button-primary' : 'button-secondary');
-    if (view.exit !== false && back.parentElement !== controls) controls.append(back);
+    if (showsBack && back.parentElement !== controls) controls.append(back);
     controls.hidden = !controls.childElementCount;
     if (item) {
       if (!content.firstElementChild?.isEqualNode(item.evidence)) content.replaceChildren(item.evidence);
@@ -505,7 +507,9 @@ export function listingDecision(
     let usedExit = false;
     const leave = (event?: Event) => {
       interrupted = true;
-      if (event?.target instanceof Node && back.contains(event.target)) usedExit = true;
+      const selection = doc.getSelection();
+      if (event?.target instanceof Node && back.contains(event.target) ||
+        selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(back)) usedExit = true;
     };
     function move(target: HTMLElement) {
       movingTo = target;
@@ -554,7 +558,7 @@ export function listingDecision(
       render.abort();
     }, { once: true });
     const finish = whenStatusFree(render, leave);
-    return (label: string, result: string, view: Review, target: HTMLButtonElement) => {
+    return (label: string, result: string, view: Review, target: HTMLButtonElement, waitingExit?: HTMLButtonElement) => {
       window.clearTimeout(progressTimer);
       if (!current() || (action && action.parentElement !== controls)) { stopInboxRead(controller); return; }
       finish(() => {
@@ -562,7 +566,13 @@ export function listingDecision(
         const returning = action && doc.activeElement === action;
         const owned = waiting();
         const next = action && owned ? target : undefined;
-        show(label, arrival ? '' : result, usedExit || doc.activeElement === back ? { ...view, exit: undefined } : view, next, true);
+        let resultView = view;
+        if (usedExit || doc.activeElement === back) resultView = { ...view, exit: undefined };
+        else if (arrival && owned && waitingExit && back.parentElement === controls && !back.closest(unavailableControl)) {
+          // Expose the waiting action with its final name from first insertion.
+          resultView = { ...view, controls: [...(view.controls ?? []), waitingExit], exit: false };
+        }
+        show(label, arrival ? '' : result, resultView, next, true);
         if (action) {
           if (next && !interrupted && target.parentElement === controls &&
             (doc.activeElement === focusOwner || (returning && doc.activeElement === doc.body))) focus(target);
@@ -589,7 +599,7 @@ export function listingDecision(
   }
 
   return { heading, status, controls, content, report, show, focus, afterAction, afterRead, beginInboxRead,
-    stopInboxRead, currentReview, afterRowChoice, afterGoalRead, afterChoice, afterAssignment, beginManualDecision, action,
+    hasBack: () => showsBack && back.parentElement === controls, stopInboxRead, currentReview, afterRowChoice, afterGoalRead, afterChoice, afterAssignment, beginManualDecision, action,
     dispose() {
       disposed = true;
       lifetime.abort();

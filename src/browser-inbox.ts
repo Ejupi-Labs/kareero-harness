@@ -60,9 +60,7 @@ export function mountBrowserInbox(
 ) {
   const doc = host.ownerDocument;
   const exit = control(doc, 'Back', () => {
-    if (!available(exit)) return;
-    screen.stopInboxRead();
-    back();
+    if (screen.hasBack() && available(exit)) leave();
   });
   if ('sessionGoalId' in goals) exit.setAttribute('aria-label', 'Back to agent session');
   const screen = listingDecision(host, 'browser-inbox', exit, openingPress);
@@ -70,6 +68,11 @@ export function mountBrowserInbox(
   let live = true;
   let busy = false;
   let continuation: HTMLButtonElement | undefined;
+
+  function leave() {
+    screen.stopInboxRead();
+    back();
+  }
 
   function available(button: HTMLButtonElement) {
     return live && host.contains(screen.controls) && screen.controls.contains(button)
@@ -154,9 +157,10 @@ export function mountBrowserInbox(
       present('', chooser.controls);
       void chooser.load(focus);
     });
+    const defer = screen.action('Review later', leave);
     finish(title, 'Received on this device. This listing is waiting for a goal.', {
       item: observation, controls: [choose], exit: { label: 'Review later' },
-    }, choose);
+    }, choose, defer);
   }
 
   async function load(action?: HTMLButtonElement) {
