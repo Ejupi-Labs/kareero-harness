@@ -330,6 +330,30 @@ fn applicant_enrollment_permission_only_grants_passive_check_to_the_main_window(
 }
 
 #[test]
+fn applicant_confirmation_and_its_passive_check_are_separate_main_window_permissions() {
+    let (capabilities, manifests) = compiled_acl();
+    for (permission, command) in [
+        (
+            "allow-applicant-enrollment-confirmation",
+            "confirm_local_applicant",
+        ),
+        ("allow-check-local-applicant", "check_local_applicant"),
+    ] {
+        assert!(permission_ids(&capabilities).contains(permission));
+        let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+        assert_eq!(allowed, BTreeSet::from([command]));
+        assert!(allowed.is_subset(&registered_main_commands()));
+        for (name, cap) in capabilities.as_object().unwrap() {
+            if name != "main-window" {
+                assert!(cap["permissions"].as_array().unwrap().iter().all(|entry| {
+                    entry.as_str().or_else(|| entry["identifier"].as_str()) != Some(permission)
+                }));
+            }
+        }
+    }
+}
+
+#[test]
 fn applicant_preparation_permission_only_grants_the_reviewed_registry_command_to_the_main_window() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-applicant-registry-preparation";
