@@ -3,6 +3,7 @@ import { exactOperation, sameValue, validWordingHistory, type DraftView } from '
 import { captureDocumentScroll } from './document-recovery-feedback';
 import type { Fact, ProfileAdapter } from './local-profile-facts';
 import { observeReviewText } from './review-text-interaction';
+import { revealWorkspaceControl } from './workspace-focus';
 import {
   occurrence, validProposedParagraph, validWordingReceipt, validWordingReview, wordingKey,
   type ParagraphTarget, type WordingReceipt, type WordingReview, type WordingService,
@@ -87,7 +88,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const accuracy = make('input'); accuracy.type = 'checkbox'; accuracy.id = `${identity}-accuracy`;
   const accuracyLabel = make('label', 'I confirm this wording accurately reflects the confirmed source.');
   accuracyLabel.htmlFor = accuracy.id;
-  const accuracyRow = make('div'); accuracyRow.append(accuracy, accuracyLabel);
+  const accuracyRow = make('div');
+  accuracyRow.className = 'campaign-cv-wording-accuracy';
+  accuracyRow.append(accuracy, accuracyLabel);
   const saveButton = control('Save CV wording', () => void submit());
   const describedReview = `${occurrenceLabel.id} ${original.id} ${savedText.id} ${frozen.id}`;
   reviewHeading.setAttribute('aria-describedby', describedReview);
@@ -263,6 +266,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   function change(text: string) { proposal.value = text; textChanges++; resetReview(); update(); }
   proposal.addEventListener('input', () => { textChanges++; resetReview(); update(); });
   accuracy.addEventListener('change', update);
+  accuracy.addEventListener('focus', () => {
+    if (accuracy.matches(':focus-visible')) revealWorkspaceControl(accuracy, accuracyLabel);
+  });
   panel.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !busy) { event.preventDefault(); requestLeave(returnToDraft); }
   });

@@ -1,4 +1,5 @@
 //! Deliberate selection and passive historical receipt use different authority.
+#[cfg(test)]
 use super::{ApplicantContext, binding};
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
@@ -12,6 +13,7 @@ pub(in super::super) struct OwnedOperation<'a> {
     pub(in super::super) applicant: Uuid,
 }
 
+#[cfg(test)]
 pub(super) fn commit(
     rows: &PreparedRows<'_>,
     operation: &OwnedOperation<'_>,

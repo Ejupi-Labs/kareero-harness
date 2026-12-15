@@ -47,6 +47,10 @@ pub trait ArtifactAccess {
     fn confirms_text(&self, binding: &SavedBinding, text: &TextEvidence) -> bool;
     /// Read-only native verification of current availability for the exact frozen release.
     fn configuration_available(&self, configuration: &str) -> bool;
+    /// The controlled worker checks its terminal fence at the snapshot's publication boundary.
+    fn before_publication(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -1060,6 +1064,7 @@ impl InspectionStore {
         lock: &StoreFile,
         first_admission: bool,
         reservation: Option<&AdmissionReservation>,
+        before_publication: impl FnOnce() -> Result<()>,
     ) -> std::result::Result<(), ChangeFailure> {
         let unavailable = Failure::InspectionStateUnreadable;
         snapshot.validate()?;
@@ -1127,6 +1132,7 @@ impl InspectionStore {
             lock.recheck().map_err(|_| unavailable)?;
             witness.recheck().map_err(|_| unavailable)?;
         }
+        before_publication()?;
         if first_admission {
             temporary
                 .persist_noclobber(record_path)
@@ -1166,8 +1172,23 @@ impl InspectionStore {
         .map_err(ChangeFailure::reason)
     }
 
-    // The local lock orders the snapshot and the independent profile reservation. Keep it
-    // through publication, and never hold a source-store read when entering this guard.
+    fn change_checked<T>(
+        &self,
+        verified: &VerifiedSavedVersion,
+        action: impl FnOnce(&mut Record) -> Result<(T, bool)>,
+        before_publication: impl FnOnce() -> Result<()>,
+    ) -> Result<T> {
+        self.change_at_publication(
+            verified,
+            None,
+            None,
+            None,
+            |record, _, _| action(record),
+            before_publication,
+        )
+        .map_err(ChangeFailure::reason)
+    }
+
     fn change_with_publication<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1175,6 +1196,27 @@ impl InspectionStore {
         request: Option<&AdmissionRequest>,
         continuation: Option<&AdmissionContinuation>,
         action: impl FnOnce(&mut Record, Option<&AdmissionReservation>, bool) -> Result<(T, bool)>,
+    ) -> std::result::Result<T, ChangeFailure> {
+        self.change_at_publication(
+            verified,
+            operation,
+            request,
+            continuation,
+            action,
+            || Ok(()),
+        )
+    }
+
+    // The local lock orders the snapshot and the independent profile reservation. Keep it
+    // through publication, and never hold a source-store read when entering this guard.
+    fn change_at_publication<T>(
+        &self,
+        verified: &VerifiedSavedVersion,
+        operation: Option<&str>,
+        request: Option<&AdmissionRequest>,
+        continuation: Option<&AdmissionContinuation>,
+        action: impl FnOnce(&mut Record, Option<&AdmissionReservation>, bool) -> Result<(T, bool)>,
+        before_publication: impl FnOnce() -> Result<()>,
     ) -> std::result::Result<T, ChangeFailure> {
         let unavailable = Failure::InspectionStateUnreadable;
         let binding = verified.binding();
@@ -1302,6 +1344,7 @@ impl InspectionStore {
                 &lock.owner,
                 first_admission,
                 reservation.as_ref(),
+                before_publication,
             )
             .map_err(|failure| {
                 if reservation.is_some() {
@@ -1750,6 +1793,34 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn refuse_unclaimed_launch(
+        &self,
+        verified: &VerifiedSavedVersion,
+        request: &AdmissionRequest,
+        id: &str,
+        reason: EndReason,
+    ) -> Result<()> {
+        if &request.binding != verified.binding() {
+            return Err(Failure::BindingUnconfirmed);
+        }
+        self.change(verified, None, |record| {
+            let attempt = record.attempt_mut(id)?;
+            if attempt.operation_id != request.operation_id || attempt.intent != request.intent {
+                return Err(Failure::ChangedIntent);
+            }
+            if attempt.stage != Stage::Admitted || !matches!(attempt.status, AttemptStatus::Open {})
+            {
+                return Err(Failure::AttemptFenced);
+            }
+            attempt.status = AttemptStatus::Ended {
+                reason,
+                cleanup: Cleanup::Exited,
+            };
+            Ok(((), true))
+        })
+    }
+
     pub fn end_attempt(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1796,22 +1867,36 @@ impl InspectionStore {
         staged_digest: &str,
         text: TextEvidence,
     ) -> Result<()> {
-        self.change(fresh_original, None, |record| {
-            let attempt = record.attempt_mut(&text.attempt_id)?;
-            if !matches!(attempt.status, AttemptStatus::Open {})
-                || attempt.stage != Stage::Rendering
-            {
-                return Err(Failure::AttemptFenced);
-            }
-            if staged_digest != fresh_original.binding().content_digest
-                || !text.valid_for(&attempt.id, staged_digest)
-            {
-                return Err(Failure::EvidenceUnconfirmed);
-            }
-            attempt.text_evidence = Some(text);
-            attempt.stage = Stage::TextCompared;
-            Ok(((), true))
-        })
+        self.publish_text_checked(fresh_original, staged_digest, text, || Ok(()))
+    }
+
+    pub(crate) fn publish_text_checked(
+        &self,
+        fresh_original: &VerifiedSavedVersion,
+        staged_digest: &str,
+        text: TextEvidence,
+        before_publication: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.change_checked(
+            fresh_original,
+            |record| {
+                let attempt = record.attempt_mut(&text.attempt_id)?;
+                if !matches!(attempt.status, AttemptStatus::Open {})
+                    || attempt.stage != Stage::Rendering
+                {
+                    return Err(Failure::AttemptFenced);
+                }
+                if staged_digest != fresh_original.binding().content_digest
+                    || !text.valid_for(&attempt.id, staged_digest)
+                {
+                    return Err(Failure::EvidenceUnconfirmed);
+                }
+                attempt.text_evidence = Some(text);
+                attempt.stage = Stage::TextCompared;
+                Ok(((), true))
+            },
+            before_publication,
+        )
     }
 
     pub fn publish_pages(
@@ -1824,43 +1909,48 @@ impl InspectionStore {
         artifacts: &impl ArtifactAccess,
     ) -> Result<()> {
         let binding = fresh_original.binding();
-        self.change(fresh_original, None, |record| {
-            let attempt = record.attempt_mut(&pages.key.attempt_id)?;
-            if !matches!(attempt.status, AttemptStatus::Open {})
-                || attempt.stage != Stage::TextCompared
-            {
-                return Err(Failure::AttemptFenced);
-            }
-            let text = attempt
-                .text_evidence
-                .as_ref()
-                .ok_or(Failure::EvidenceUnconfirmed)?;
-            let coverage_confirmed = match coverage {
-                Some(proof) => pages.coverage_complete && proof.confirms(binding, &pages),
-                None => !pages.coverage_complete,
-            };
-            if staged_digest != binding.content_digest
-                || text.output_digest != pages.key.output_digest
-                || text.comparison_digest != pages.key.comparison_digest
-                || text.matches != pages.text_matches
-                || pages.render.configuration_digest != attempt.requested_configuration
-                || !pages.valid()
-                || !coverage_confirmed
-                || !valid_progress(&pages, &[], &findings)
-                || !artifacts.confirms(binding, &pages)
-                || !artifacts.confirms_text(binding, text)
-            {
-                return Err(Failure::EvidenceUnconfirmed);
-            }
-            attempt.coverage_commitment = pages
-                .coverage_complete
-                .then(|| coverage_commitment(binding, &pages));
-            attempt.pages = Some(pages);
-            attempt.findings = findings;
-            attempt.stage = Stage::PagesReady;
-            attempt.status = AttemptStatus::Finished {};
-            Ok(((), true))
-        })
+        self.change_checked(
+            fresh_original,
+            |record| {
+                let attempt = record.attempt_mut(&pages.key.attempt_id)?;
+                if !matches!(attempt.status, AttemptStatus::Open {})
+                    || attempt.stage != Stage::TextCompared
+                {
+                    return Err(Failure::AttemptFenced);
+                }
+                let text = attempt
+                    .text_evidence
+                    .as_ref()
+                    .ok_or(Failure::EvidenceUnconfirmed)?;
+                let coverage_confirmed = match coverage {
+                    Some(proof) => pages.coverage_complete && proof.confirms(binding, &pages),
+                    None => !pages.coverage_complete,
+                };
+                if staged_digest != binding.content_digest
+                    || text.output_digest != pages.key.output_digest
+                    || text.comparison_digest != pages.key.comparison_digest
+                    || text.matches != pages.text_matches
+                    || text.artifact_manifest_digest != pages.render.artifact_manifest_digest
+                    || pages.render.configuration_digest != attempt.requested_configuration
+                    || !pages.valid()
+                    || !coverage_confirmed
+                    || !valid_progress(&pages, &[], &findings)
+                    || !artifacts.confirms(binding, &pages)
+                    || !artifacts.confirms_text(binding, text)
+                {
+                    return Err(Failure::EvidenceUnconfirmed);
+                }
+                attempt.coverage_commitment = pages
+                    .coverage_complete
+                    .then(|| coverage_commitment(binding, &pages));
+                attempt.pages = Some(pages);
+                attempt.findings = findings;
+                attempt.stage = Stage::PagesReady;
+                attempt.status = AttemptStatus::Finished {};
+                Ok(((), true))
+            },
+            || artifacts.before_publication(),
+        )
     }
 
     /// Order an explicit visit without changing the last confirmed reading position.
@@ -4804,6 +4894,61 @@ mod tests {
         );
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn prelaunch_refusal_requires_the_exact_request_and_can_win_before_launch() {
+        let profile = Profile::new();
+        let store = profile.store();
+        let saved = verified(&binding());
+        let execution = Execution::default();
+        let request = start(saved.binding(), "original-preflight");
+        let attempt = admitted(store.admit(&saved, &request, CONFIGURATION, &ARTIFACTS));
+        let before = snapshot(profile.path());
+        let different = start(saved.binding(), "different-preflight");
+        assert_eq!(
+            store.refuse_unclaimed_launch(
+                &saved,
+                &different,
+                &attempt.attempt_id,
+                EndReason::CustodyUnconfirmed,
+            ),
+            Err(Failure::ChangedIntent)
+        );
+        assert_eq!(snapshot(profile.path()), before);
+        store
+            .refuse_unclaimed_launch(
+                &saved,
+                &request,
+                &attempt.attempt_id,
+                EndReason::CustodyUnconfirmed,
+            )
+            .unwrap();
+        assert_eq!(
+            store.claim_launch(&saved, &request, &attempt.attempt_id),
+            Err(Failure::AttemptFenced)
+        );
+        let cold = profile.store();
+        let held = confirmed(cold.check(&saved, &original_check(&request), &ARTIFACTS));
+        assert_eq!(held.stage, Stage::Admitted);
+        assert_eq!(
+            held.status,
+            AttemptStatus::Ended {
+                reason: EndReason::CustodyUnconfirmed,
+                cleanup: Cleanup::Exited,
+            }
+        );
+        assert!(held.retry_eligible);
+        assert_eq!(counts(&cold, saved.binding(), &execution), (1, 1, 0, 0));
+        let next = retry(
+            saved.binding(),
+            "deliberate-preflight-retry",
+            &attempt.attempt_id,
+        );
+        let admitted = admitted(cold.admit(&saved, &next, CONFIGURATION, &ARTIFACTS));
+        execution.launch(&cold, &saved, &admitted).unwrap();
+        assert_eq!(counts(&cold, saved.binding(), &execution), (2, 2, 1, 1));
+    }
+
     #[test]
     fn definitely_refused_retry_reads_the_exact_eligible_predecessor_without_allocating() {
         let profile = Profile::new();
@@ -5235,7 +5380,7 @@ mod tests {
         let destination = profile.path().join(RECORD_FILE);
         fs::create_dir(&destination).unwrap();
         assert_eq!(
-            store.save(&snapshot_to_publish, &lock_owner, true, None),
+            store.save(&snapshot_to_publish, &lock_owner, true, None, || Ok(())),
             Err(ChangeFailure::Refused(Failure::InspectionStateUnreadable))
         );
         fs::remove_dir(&destination).unwrap();
