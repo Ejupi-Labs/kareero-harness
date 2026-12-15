@@ -28,9 +28,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex="-1
 ::selection { color: var(--ink); background: #e9c8b5; }
 
 .app-shell { max-width: 86rem; margin: 0 auto; padding: 0 2rem 4rem; }
-.app-header { min-height: 6rem; display: flex; align-items: center; gap: 2rem; border-bottom: 1px solid var(--border); }
+.app-header { min-height: 6rem; display: flex; align-items: center; gap: 2rem; padding-block: .5rem; border-bottom: 1px solid var(--border); }
 .brand { display: flex; align-items: center; gap: .75rem; font-size: 1.25rem; font-weight: 650; }
 .brand img { flex: none; }
+.brand p { margin: 0; }
 .nav-current { border: 0; border-radius: .45rem; background: var(--soft); color: var(--ink); padding: .55rem 1rem; font-weight: 600; }
 .workspace { position: relative; --art-size: clamp(14rem, 21vw, 17.5rem); }
 .entrance { position: absolute; inset-block-start: 2.5rem; inset-inline-end: 0; width: var(--art-size); aspect-ratio: 1; background: #d45c2f; overflow: hidden; pointer-events: none; }
