@@ -1393,7 +1393,13 @@ describe('choosing a destination for a browser listing from the desktop', () => 
     if (!match) throw new Error('Expected ' + label);
     return match;
   }
-  async function open(from: 'Today' | 'goal' | 'session') {
+  function key(type: 'keydown' | 'keyup', code: 'Enter' | 'NumpadEnter' | 'ShiftLeft') {
+    const active = document.activeElement!;
+    const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, code, key: code === 'ShiftLeft' ? 'Shift' : 'Enter' });
+    if (active.dispatchEvent(event) && type === 'keydown' && event.key === 'Enter' && active instanceof HTMLButtonElement) active.click();
+    return event.defaultPrevented;
+  }
+  async function open(from: 'Today' | 'goal' | 'session', held?: 'Enter' | 'NumpadEnter') {
     const m = mocks();
     m.today.mockResolvedValue({ ok: true, value: goal });
     m.listSavedGoals.mockResolvedValue({ ok: true, value: { goals: [goal, other], nextGoalId: null } });
@@ -1419,22 +1425,53 @@ describe('choosing a destination for a browser listing from the desktop', () => 
       },
     }).dispose;
     await flush();
-    if (from === 'Today') byAction('browser-inbox').click();
+    let opener: HTMLButtonElement;
+    if (from === 'Today') opener = byAction('browser-inbox');
     else {
       byAction('open-recent').click(); await flush(); await flush();
-      if (from === 'goal') action('Review browser inbox').click();
+      if (from === 'goal') opener = action('Review browser inbox');
       else {
         byAction('open-agent').click(); await flush();
         setField('agent-saved-terms', 'packaging');
         action('Choose a source').click();
-        action('Open Browser Inbox').click();
+        opener = action('Open Browser Inbox');
       }
     }
-    await flush();
-    expect(document.activeElement?.textContent).toBe('Browser inbox');
+    opener.focus();
+    const focusedWindow = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      if (held) expect(key('keydown', held)).toBe(false);
+      else opener.click();
+      await flush();
+      expect(document.activeElement?.textContent).toBe('Browser inbox');
+    } finally { focusedWindow.mockRestore(); }
     m.listSavedGoals.mockClear(); m.get.mockClear();
     return { ...m, assign, pending, mutate };
   }
+
+  it.each((['Today', 'goal', 'session'] as const).flatMap(from =>
+    (['Enter', 'NumpadEnter'] as const).map(code => ({ from, code }))))(
+    'blocks the held $code that opened Browser inbox from $from across both Shift edges', async ({ from, code }) => {
+      const view = await open(from, code);
+      const choose = action('Choose a goal');
+      choose.focus();
+      for (const edge of ['keydown', 'keyup'] as const) {
+        expect(key(edge, 'ShiftLeft')).toBe(false);
+        expect(key('keydown', code)).toBe(true);
+        expect(document.activeElement).toBe(choose);
+      }
+      expect(view.listSavedGoals).not.toHaveBeenCalled();
+      expect(view.get).not.toHaveBeenCalled();
+      expect(view.pending).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('#browser-listing-goal')).toBeNull();
+      expect(key('keyup', code)).toBe(false);
+      expect(key('keydown', code)).toBe(false);
+      await flush();
+      expect(root.querySelector('#browser-listing-goal')).not.toBeNull();
+      expect(view.assign).not.toHaveBeenCalled();
+      expect(view.pending).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each(['Today', 'goal', 'session'] as const)('keeps the destination and return scoped to %s', async from => {
     const m = await open(from);

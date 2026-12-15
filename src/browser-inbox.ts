@@ -3,7 +3,7 @@ import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities
 import { browserAssessmentId, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { GoalSummary } from './local-goals';
-import { listingDecision, listingGoalChoice, type ListingGoals } from './listing-decision';
+import { listingDecision, listingGoalChoice, type ListingEnterPress, type ListingGoals } from './listing-decision';
 
 function control(doc: Document, label: string, action: () => void, primary = false) {
   const button = doc.createElement('button');
@@ -55,7 +55,9 @@ function consistentListings(items: BrowserListing[]) {
     && new Set(items.map(item => item.commitReceiptId)).size === items.length;
 }
 
-export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: () => void) {
+export function mountBrowserInbox(
+  host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: () => void, openingPress?: ListingEnterPress,
+) {
   const doc = host.ownerDocument;
   const exit = control(doc, 'Back', () => {
     if (!available(exit)) return;
@@ -63,7 +65,7 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
     back();
   });
   if ('sessionGoalId' in goals) exit.setAttribute('aria-label', 'Back to agent session');
-  const screen = listingDecision(host, 'browser-inbox', exit);
+  const screen = listingDecision(host, 'browser-inbox', exit, openingPress);
   const title = 'Browser inbox';
   let live = true;
   let busy = false;
@@ -176,7 +178,6 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
     } finally { busy = false; }
   }
   screen.show(title, '', {});
-  screen.focus(screen.heading);
   void load();
   return { dispose() { live = false; screen.dispose(); } };
 }

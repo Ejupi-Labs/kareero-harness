@@ -1105,9 +1105,12 @@ describe('agent review through the existing Panta flow', () => {
     provider.mockClear();
     edit(view.root, 'agent-saved-terms', 'bakery Porto');
     view.button('Choose a source').click();
-    view.button('Open Browser Inbox').click();
-    expect(document.activeElement?.textContent).toBe('Browser inbox');
-    await flush();
+    const focusedWindow = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      view.button('Open Browser Inbox').click();
+      await flush();
+      expect(document.activeElement?.textContent).toBe('Browser inbox');
+    } finally { focusedWindow.mockRestore(); }
     expect(assign).not.toHaveBeenCalled();
     view.button('Choose a goal').click();
     await flush();

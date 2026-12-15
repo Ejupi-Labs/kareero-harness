@@ -16,8 +16,26 @@ type Review = {
 export type ManualResult = (title: string, message: string, view: Review, next: HTMLButtonElement) => void;
 
 let assignmentNumber = 0;
+let inboxReadNumber = 0;
+const inboxProgressDelay = 250;
+const unavailableControl = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
 
-export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manual-listings', back: HTMLButtonElement) {
+export type ListingEnterPress = { start: KeyboardEvent; modifierChanged: boolean };
+const returnModifiers = new Set([
+  'Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock',
+]);
+export function isListingEnterModifier(event: KeyboardEvent) {
+  return returnModifiers.has(event.key) || returnModifiers.has(event.code) ||
+    /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(event.code);
+}
+export function listingEnterKey(event: KeyboardEvent) {
+  return event.code === 'Enter' || event.code === 'NumpadEnter' ? event.code :
+    event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter';
+}
+
+export function listingDecision(
+  host: HTMLElement, kind: 'browser-inbox' | 'manual-listings', back: HTMLButtonElement, openingPress?: ListingEnterPress,
+) {
   const doc = host.ownerDocument;
   const backLabel = back.textContent;
   const backName = back.getAttribute('aria-label');
@@ -43,14 +61,6 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   content.className = 'listing-content';
   decision.append(identity, status, controls);
   section.append(decision, content);
-  const inboxAnnouncement = kind === 'browser-inbox' ? doc.createElement('div') : undefined;
-  if (inboxAnnouncement) {
-    inboxAnnouncement.className = 'visually-hidden';
-    inboxAnnouncement.setAttribute('role', 'status');
-    inboxAnnouncement.setAttribute('aria-live', 'polite');
-    inboxAnnouncement.setAttribute('aria-atomic', 'true');
-    section.append(inboxAnnouncement);
-  }
   host.replaceChildren(heading, section);
 
   const reading = watchReadingPosition(doc);
@@ -65,29 +75,26 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   const lifetime = new AbortController();
   const input = { capture: true, signal: lifetime.signal };
   const repeats = new WeakSet<Event>();
-  const pressed = new Map<string, { start: KeyboardEvent; modifierChanged: boolean }>();
-  const enterKey = (event: KeyboardEvent) => event.code === 'Enter' || event.code === 'NumpadEnter' ? event.code :
-    event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter';
+  const pressed = new Map<string, ListingEnterPress>();
+  if (openingPress) pressed.set(listingEnterKey(openingPress.start), openingPress);
   const window = doc.defaultView!;
-  const modifiers = new Set([
-    'Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock',
-  ]);
   function owns(target: EventTarget | null) {
     return target instanceof HTMLElement && target === doc.activeElement && !doc.hidden && host.isConnected &&
-      section.parentElement === host && (target === heading && heading.parentElement === host || section.contains(target));
+      section.parentElement === host && (target === heading && heading.parentElement === host || section.contains(target) ||
+        kind === 'browser-inbox' && readingInbox !== undefined && target === doc.body);
   }
   // WebKit can label the next held Return as a new press on either
   // edge of a modifier. A modifier flag alone cannot establish that.
   function observeModifier(event: KeyboardEvent) {
     if (!pressed.size || event.isComposing || !owns(event.target)) return;
-    if (modifiers.has(event.key) || modifiers.has(event.code) || /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(event.code)) {
+    if (isListingEnterModifier(event)) {
       for (const press of pressed.values()) press.modifierChanged = true;
     }
   }
   window.addEventListener('keydown', event => {
     if (event.key !== 'Enter') { observeModifier(event); return; }
     if (event.isComposing) return;
-    const key = enterKey(event);
+    const key = listingEnterKey(event);
     const press = pressed.get(key);
     // A listener later in dispatch may have cancelled the opener.
     const held = press && !press.start.defaultPrevented && (event.repeat || press.modifierChanged);
@@ -95,7 +102,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     const target = event.target;
     if (!owns(target)) return;
     const action = target instanceof HTMLButtonElement;
-    if (held && (target === heading || action)) {
+    if (held && (target === heading || target === status || target === doc.body || action)) {
       event.preventDefault();
       repeats.add(event);
     } else if (action && !event.repeat && !event.defaultPrevented &&
@@ -104,7 +111,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     }
   }, input);
   window.addEventListener('keyup', event => {
-    if (event.key === 'Enter') pressed.delete(enterKey(event));
+    if (event.key === 'Enter') pressed.delete(listingEnterKey(event));
     else observeModifier(event);
   }, input);
   // A press on a destination can precede both the change and a page read.
@@ -167,7 +174,14 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     if (readingInbox !== read) return;
     readingInbox?.abort();
     readingInbox = undefined;
-    if (inboxAnnouncement?.textContent) inboxAnnouncement.textContent = '';
+    clearInboxDescription();
+  }
+
+  function clearInboxDescription() {
+    const description = heading.getAttribute('aria-describedby');
+    if (!description) return;
+    heading.removeAttribute('aria-describedby');
+    if (status.id === description) status.removeAttribute('id');
   }
 
   function show(label: string, message: string, view: Review, continuation?: HTMLButtonElement, inboxRead = false) {
@@ -465,55 +479,93 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     report(progress, undefined, undefined, false);
     const current = currentReview();
     const origin = doc.activeElement;
-    const owner = actionOwner(false);
+    let focusOwner = origin;
+    let samePosition = reading.capture();
     const controller = new AbortController();
     readingInbox = controller;
     const options = { capture: true, signal: controller.signal };
-    const startX = window.scrollX, startY = window.scrollY;
+    let startX = window.scrollX, startY = window.scrollY;
+    let movingTo: HTMLElement | undefined;
     let interrupted = false;
     let usedExit = false;
+    let terminal = false;
     const leave = (event?: Event) => {
       interrupted = true;
       if (event?.target instanceof Node && back.contains(event.target)) usedExit = true;
-      if (inboxAnnouncement?.textContent) inboxAnnouncement.textContent = '';
+      if (terminal) stopInboxRead(controller);
     };
-    for (const type of ['focusin', 'pointerdown', 'keydown', 'wheel', 'touchmove', 'copy', 'blur']) {
-      window.addEventListener(type, event => { if (!repeats.has(event)) leave(event); }, options);
+    function move(target: HTMLElement) {
+      movingTo = target;
+      focus(target);
+      movingTo = undefined;
+      focusOwner = doc.activeElement;
+      startX = window.scrollX;
+      startY = window.scrollY;
+      samePosition = reading.capture();
     }
+    function waiting() {
+      return !interrupted && !doc.hidden && doc.hasFocus() && doc.activeElement === focusOwner &&
+        samePosition() && doc.getSelection()?.isCollapsed !== false && heading.parentElement === host &&
+        !controls.closest(unavailableControl) && (!action || origin === heading || origin === action);
+    }
+    window.addEventListener('focusin', event => { if (event.target !== movingTo) leave(event); }, options);
+    window.addEventListener('keydown', event => {
+      if (repeats.has(event) || (!action && isListingEnterModifier(event))) return;
+      const earlyTab = !action && focusOwner !== status && !host.contains(focusOwner) && current() && waiting() &&
+        event.key === 'Tab' && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey;
+      leave(event);
+      if (!earlyTab) return;
+      // The opener has gone. Go straight to the available forward action,
+      // or give native reverse traversal a starting point inside the review.
+      if (!event.shiftKey && back.parentElement === controls && !back.closest(unavailableControl)) {
+        focus(back);
+        if (doc.activeElement === back) event.preventDefault();
+      } else focusWithoutMovingReadingPosition(heading);
+    }, options);
+    for (const type of ['pointerdown', 'wheel', 'touchmove', 'copy']) window.addEventListener(type, leave, options);
+    window.addEventListener('blur', () => leave(), { signal: controller.signal });
     window.addEventListener('scroll', () => {
       if (window.scrollX !== startX || window.scrollY !== startY) leave();
     }, options);
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) leave(); }, options);
     doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) leave(); }, options);
-    const waiting = () => !interrupted && !doc.hidden && doc.hasFocus() && owner.current() && owner.waiting()
-      && heading.parentElement === host && (origin === heading || origin === action);
+    const progressTimer = action ? undefined : window.setTimeout(() => {
+      if (!current() || !waiting()) return;
+      status.tabIndex = -1;
+      status.addEventListener('focusout', () => status.removeAttribute('tabindex'), { once: true, signal: lifetime.signal });
+      move(status);
+    }, inboxProgressDelay);
     const render = new AbortController();
-    controller.signal.addEventListener('abort', () => render.abort(), { once: true });
+    controller.signal.addEventListener('abort', () => {
+      window.clearTimeout(progressTimer);
+      render.abort();
+    }, { once: true });
     const finish = whenStatusFree(render, leave);
-    return (label: string, result: string, view: Review, target: HTMLButtonElement) => finish(() => {
+    return (label: string, result: string, view: Review, target: HTMLButtonElement) => {
+      window.clearTimeout(progressTimer);
       if (!current() || (action && action.parentElement !== controls)) { stopInboxRead(controller); return; }
-      const returning = action && doc.activeElement === action;
-      const unavailable = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
-      const owned = waiting() && !controls.closest(unavailable);
-      const next = action && owned ? target : undefined;
-      show(label, result, usedExit || doc.activeElement === back ? { ...view, exit: undefined } : view, next, true);
-      const stillCurrent = currentReview();
-      if (next && stillCurrent() && owner.current() && target.parentElement === controls) focus(target);
-      else if (returning && !action.isConnected && doc.activeElement === doc.body && controls.contains(target)) {
-        focusWithoutMovingReadingPosition(target);
-      }
-      if (action || !owned || !inboxAnnouncement) { stopInboxRead(controller); return; }
-      // Expose the empty region through a rendering opportunity before inserting
-      // its first message. The visible result and keyboard focus are already set.
-      let frame = window.requestAnimationFrame(() => {
-        frame = window.requestAnimationFrame(() => {
-          if (stillCurrent() && waiting() && inboxAnnouncement.parentElement === section) {
-            inboxAnnouncement.textContent = result;
+      finish(() => {
+        if (!current() || (action && action.parentElement !== controls)) { stopInboxRead(controller); return; }
+        const returning = action && doc.activeElement === action;
+        const owned = waiting();
+        const next = action && owned ? target : undefined;
+        show(label, result, usedExit || doc.activeElement === back ? { ...view, exit: undefined } : view, next, true);
+        if (action) {
+          if (next && !interrupted && target.parentElement === controls &&
+            (doc.activeElement === focusOwner || (returning && doc.activeElement === doc.body))) focus(target);
+          else if (returning && !action.isConnected && doc.activeElement === doc.body && controls.contains(target)) {
+            focusWithoutMovingReadingPosition(target);
           }
-        });
-      });
-      controller.signal.addEventListener('abort', () => window.cancelAnimationFrame(frame), { once: true });
-    }, action ? [status, back, action] : [status, back]);
+        } else if (owned && !interrupted && doc.activeElement === focusOwner) {
+          status.id = 'browser-inbox-result-' + ++inboxReadNumber;
+          heading.setAttribute('aria-describedby', status.id);
+          move(heading);
+          terminal = true;
+          if (!interrupted && doc.activeElement === heading) return;
+        }
+        stopInboxRead(controller);
+      }, action ? [status, back, action] : [status, back]);
+    };
   }
 
   // Back can show a new review in the same container. An old action
