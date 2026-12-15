@@ -796,6 +796,8 @@ fn lookup_review_row(
     operation: &Operation,
 ) -> Result<Option<Stored>, Error> {
     validate_operation(operation)?;
+    #[cfg(all(test, unix))]
+    draft_order::historical_row_reads::material();
     type MaterialRow = (String, String, String, Vec<u8>, String, i64, String);
     let row: Option<MaterialRow> = db.query_row("SELECT goal,token,record,docx,content_digest,save_attempted,draft_digest FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(goal AS BLOB))=36 AND length(CAST(token AS BLOB))=36 AND length(CAST(content_digest AS BLOB))=64 AND length(CAST(draft_digest AS BLOB))=64 AND length(CAST(record AS BLOB))<=? AND length(docx)<=?", params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32,DOCX_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_| Error::StoreUnavailable)?;
     let Some((goal, token, record, bytes, expected_digest, save_attempted, draft_digest)) = row

@@ -405,16 +405,7 @@ impl SectionMembership {
         let Some(original) = supporting_material(db, root)? else {
             return Ok(Support::MissingMaterial);
         };
-        if draft.root != root.operation_id
-            || original_revision.ordinal != 1
-            || original.draft.section_membership.is_some()
-            || original.draft.authored_wording.is_some()
-            || original_revision.order != order_for(&original.draft)
-            || DraftScope::from_material(&original.draft)? != draft.scope
-            || docx(&original.draft)? != original.bytes
-        {
-            return Err(Error::StoreUnavailable);
-        }
+        Self::verify_original(&draft, &original_revision, &original)?;
 
         // Check each membership record against its actual preceding material. The
         // earlier-format boundary has its own existing verifier, so no recursive
@@ -437,17 +428,13 @@ impl SectionMembership {
             let Some(previous_material) = supporting_material(db, parent)? else {
                 return Ok(Support::MissingMaterial);
             };
-            membership.verify_carry(&material.draft, &previous, &previous_material.draft)?;
-            if material.draft.authored_wording != previous_material.draft.authored_wording {
-                super::wording::verify_membership_edit(
-                    db,
-                    &draft.binding(),
-                    (root, &original.draft),
-                    &previous,
-                    &previous_material.draft,
-                    &revision.operation,
-                )?;
-            }
+            membership.verify_predecessor(
+                db,
+                &draft,
+                (root, &original.draft),
+                (&revision, material),
+                (&previous, &previous_material),
+            )?;
             if previous_material.draft.section_membership.is_none() {
                 if previous.section_membership_digest.is_some() {
                     return Err(Error::StoreUnavailable);
@@ -455,17 +442,13 @@ impl SectionMembership {
                 if let Some(wording) = &previous_material.draft.authored_wording {
                     super::verify_authored_material(db, parent, &previous_material, wording)?;
                 } else {
-                    super::check_unauthored_material(db, parent)?;
-                    Self::for_parent(
-                        draft.id,
-                        root,
-                        &original.draft,
+                    Self::verify_unauthored_parent(
+                        db,
+                        &draft,
+                        (root, &original.draft),
                         &previous,
-                        &previous_material.draft,
+                        &previous_material,
                     )?;
-                    if docx(&previous_material.draft)? != previous_material.bytes {
-                        return Err(Error::StoreUnavailable);
-                    }
                 }
                 return Ok(Support::Complete);
             }
@@ -475,7 +458,40 @@ impl SectionMembership {
         Err(Error::ReviewUnavailable)
     }
 
-    fn verify_revision(
+    pub(super) fn verify_original(
+        draft: &RetainedDraft,
+        revision: &Revision,
+        material: &Stored,
+    ) -> Result<(), Error> {
+        if draft.root != revision.operation.operation_id
+            || revision.ordinal != 1
+            || material.draft.section_membership.is_some()
+            || material.draft.authored_wording.is_some()
+            || revision.order != order_for(&material.draft)
+            || DraftScope::from_material(&material.draft)? != draft.scope
+            || docx(&material.draft)? != material.bytes
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_unauthored_parent(
+        db: &Connection,
+        draft: &RetainedDraft,
+        (root, original): (&Operation, &Draft),
+        revision: &Revision,
+        material: &Stored,
+    ) -> Result<(), Error> {
+        super::check_unauthored_material(db, &revision.operation)?;
+        Self::for_parent(draft.id, root, original, revision, &material.draft)?;
+        if docx(&material.draft)? != material.bytes {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_revision(
         &self,
         db: &Connection,
         draft: &RetainedDraft,
@@ -503,6 +519,28 @@ impl SectionMembership {
             || material.save_attempted != has_exact_file_claim(db, *draft_id, &revision.operation)?
         {
             return Err(Error::StoreUnavailable);
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_predecessor(
+        &self,
+        db: &Connection,
+        draft: &RetainedDraft,
+        original: (&Operation, &Draft),
+        (revision, current): (&Revision, &Stored),
+        (parent, previous): (&Revision, &Stored),
+    ) -> Result<(), Error> {
+        self.verify_carry(&current.draft, parent, &previous.draft)?;
+        if current.draft.authored_wording != previous.draft.authored_wording {
+            super::wording::verify_membership_edit(
+                db,
+                &draft.binding(),
+                original,
+                parent,
+                &previous.draft,
+                &revision.operation,
+            )?;
         }
         Ok(())
     }
