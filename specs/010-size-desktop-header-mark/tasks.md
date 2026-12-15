@@ -10,6 +10,7 @@ Use the [specification](spec.md), [plan](plan.md) and [verification procedure](q
 ## User Story 1 · Recognize Kareero and use the desktop header (P1)
 
 - [ ] T003 [US1] Size the existing desktop header image in `src/main.ts` or its scoped style in `src/styles.css`. Keep the image exactly 32 × 32 CSS px in the tested layouts. Give the adjacent name ordinary paragraph semantics with no extra margin, label or stop. Keep the navigation markup. FR-001, FR-002.
+- [ ] T003a [US1] Keep the full keyboard outline in view when labels grow. Compare the [controlled doubled-text case](quickstart.md#controlled-renderer-when-a-stock-case-is-unavailable) with the clipped original. Verify the default header heights remain unchanged. FR-002, SC-002.
 - [ ] T004 [US1] Add a descriptive regression at the mounted sizing rule in `src/main.test.ts` or the existing renderer test path that can resolve it. Record the test failing against the original 40 CSS px treatment and passing at 32 CSS px. Run the focused shell and entrance tests, TypeScript checking and the renderer build. Verify exact raster, entrance and configuration identity. FR-001–FR-003, SC-004.
 
 ## Candidate verification
