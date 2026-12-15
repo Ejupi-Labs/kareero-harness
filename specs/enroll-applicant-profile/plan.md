@@ -7,6 +7,13 @@
 
 Add one main-window native enrollment owner and an explicit desktop route for first and second enrollment, selection and receipt recovery. Bind each writing namespace to native principal and actual filesystem/connection proof. Keep historical material routes on their existing independently authorized scope. Keep indistinguishable absence held and allow a deliberate distinct new identity with zero inheritance. Record ordinary desktop outcomes separately from portable or controlled native evidence.
 
+## First delivery sequence
+
+1. Reuse the registered named Review, Linux account and workspace resolver, bounded independent account control, prepared registry adapter and original writing-root proof. Read-only Review checks eligibility through the independently held account control and app data parent. Missing or unsupported proof leaves the action unavailable. Treat recognized prior or unresolved control as a hold except for Check of the attributable live original. Review does not create missing storage.
+2. Connect the native named consent lease and existing original-pair writer to a main-window-only Confirm. Resolve the opaque Review, establish the exact request and claim its scope before any durable effect. Order each consequential effect against withdrawal and validate actual physical objects through its durability decision. Keep any admitted effect on the original objects and stop further effects if withdrawal wins the next admission. Prepare and initialize the original pair, then separately reserve, prove and bind the empty writing root. Verify journal finalization through close and read back the exact binding, selection and receipt before projecting success.
+3. Attach settlement to a native live original request owner independently of the visible Review. Expose a passive warm Check through that owner and serialize identical replays and competing claims. A delivery timeout, navigation or page replacement cannot create a new attempt on the same scope. Where owner proof is unavailable, project the held result and return route. Keep historical/current cold resolution and downstream issuance outside this delivery.
+4. Bind the real Career profile controls to the registered paths. Verify compiled permissions, native storage and intervention controls, mounted late replies and an ordinary desktop keyboard journey including normal restart to the held state. Follow the [first-delivery acceptance cases](acceptance-matrix.md#first-delivery--named-confirmation-and-warm-recovery).
+
 ## Technical context
 
 | Area | Approach |

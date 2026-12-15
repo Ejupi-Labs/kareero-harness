@@ -2,6 +2,14 @@
 
 **Tracking** [Applicant enrollment](https://github.com/Ejupi-Labs/kareero-harness/issues/59)
 
+## First delivery · Confirm the reviewed local applicant on Linux
+
+In **Career profile**, choose **Set up writing for this workspace**, enter a display name and review a separate new local applicant. When the main-window native owner verifies a supported Linux account, eligible new scope and original physical workspace, the focused **Confirm this applicant** action describes both the frozen applicant and the recognizable workspace cue. One deliberate confirmation creates and selects that exact local binding, with one enrollment generation, one selection transition and one original receipt. The desktop reports completion only after the native owner verifies durable settlement. The first binding starts with an empty writing namespace. Existing materials keep their original identities and access.
+
+If the confirmation reply is lost or uncertain, **Check enrollment** is a passive action on the same attributable original request in the live owning desktop session. A pending attempt stays attached to its original request. Check or an exact eligible replay can report the original confirmed outcome without another effect. The person can leave at any point through **Continue without writing preferences**. When the process restarts without independent returning-owner proof, show **This workspace’s applicant could not be verified** at enrollment entry and keep the return to saved materials available.
+
+This delivery qualifies the first binding in an isolated new registry under ordinary Linux permissions, warm original receipt recovery and a held cold outcome. The complete feature below still requires positive cold current and historical recovery, existing-applicant selection, a deliberate second enrollment in the same registry, other platform qualification and protected writing consumers.
+
 ## User scenarios and testing
 
 ### User story 1 · Confirm and reopen my applicant profile (P1)
