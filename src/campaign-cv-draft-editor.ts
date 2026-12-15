@@ -656,6 +656,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           // Use the actual focus at release. A changed drop can remove
           // a file decision or a previously available movement direction.
           const key = focused(), owner = doc.activeElement;
+          // A split selection may collapse during redraw, but still owns the viewport.
+          const selectedAtRelease = doc.getSelection()?.isCollapsed === false;
           const wasEnabled = owner instanceof HTMLButtonElement && !owner.disabled && owner.getAttribute('aria-disabled') !== 'true';
           const before = order;
           if (!applyMove(reference, next)) return;
@@ -663,8 +665,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
             (key === 'down-' + item.id && !canMove(i, 1)));
           const destination = key === 'present-file' || key === 'save-file' ? reference : edge;
           reportMove(before, reference, 'moved', () => {
-            render(destination ? 'section-' + destination.id : key, key, false, 'drop');
+            const heading = destination ? 'section-' + destination.id : undefined;
+            const reveal = !selectedAtRelease && doc.activeElement === owner;
+            const control = render(heading ?? key, key, false, 'drop');
             mountedSection?.querySelector('.campaign-cv-sections')?.children[index]?.classList.add('campaign-cv-placed');
+            if (heading && reveal && control?.dataset.cvFocus === heading) revealDroppedHeading(control);
           }, release);
         },
       });
@@ -1207,6 +1212,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       scroll?.restore();
       if (control && control.dataset.cvFocus === old) retainReader?.(control);
     });
+    return control;
   }
 
   function wordingFocus(target: ParagraphTarget) {
@@ -1606,8 +1612,22 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return true;
   }
 
-  // A drop leaves the viewport at the last edge-scroll position. A subsequent
-  // owned keyboard command can reveal a heading at the far end of a tall row.
+  function revealDroppedHeading(control: HTMLElement) {
+    if (disposed || doc.hidden || !doc.hasFocus() || doc.activeElement !== control ||
+        mountedSection?.parentElement !== host || !mountedSection.contains(control) || !control.isConnected ||
+        control.closest('[hidden], [inert]') || doc.getSelection()?.isCollapsed === false) return;
+    const scroll = doc.scrollingElement ?? doc.documentElement;
+    const height = scroll.clientHeight || doc.defaultView?.innerHeight || 0;
+    const bounds = control.getBoundingClientRect();
+    if (!height || !bounds.height) return;
+    const outline = 6; // The shared focus style adds a 3px outline and a 3px offset.
+    const top = bounds.top - outline, bottom = bounds.bottom + outline;
+    const adjustment = top < 0 || bottom - top > height ? top : Math.max(0, bottom - height);
+    const next = Math.max(0, Math.min(scroll.scrollHeight - height, scroll.scrollTop + adjustment));
+    if (adjustment && next !== scroll.scrollTop) scroll.scrollTop = next;
+  }
+
+  // An owned keyboard command can reveal a heading at the far end of a tall row.
   function renderMovement(target: string, origin: string) {
     const owned = focused() === origin;
     render(target, origin);
