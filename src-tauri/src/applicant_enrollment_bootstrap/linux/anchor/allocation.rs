@@ -588,6 +588,8 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
 
 impl PreparedPairCustody for PreparedRegistryWrite<'_, '_> {
     fn originals_current(&self, at: PreparedPairUse) -> bool {
+        #[cfg(test)]
+        super::super::binding_fault::observe(at);
         self.current()
             && (at != PreparedPairUse::BeforeClose
                 || self.content.finish_pager_write(&self.main, &self.journal))

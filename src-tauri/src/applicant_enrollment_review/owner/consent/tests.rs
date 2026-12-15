@@ -1972,3 +1972,5 @@ fn losing_the_real_registry_watch_before_journal_admission_preserves_the_origina
 fn losing_the_real_registry_watch_after_journal_creation_withholds_the_pair_record() {
     check_required_registry_at_journal(JournalComparison::MonitorLostAfterCreate);
 }
+
+mod fault_cases;

@@ -16,6 +16,34 @@ use std::{
 
 pub(crate) mod anchor;
 mod registry;
+#[cfg(test)]
+pub(crate) mod binding_fault {
+    use private_sqlite::PreparedPairUse;
+    use std::cell::RefCell;
+
+    type Observer = Box<dyn FnMut(PreparedPairUse)>;
+    thread_local! {
+        static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(observer: impl FnMut(PreparedPairUse) + 'static) {
+        OBSERVER.with(|slot| {
+            assert!(slot.replace(Some(Box::new(observer))).is_none());
+        });
+    }
+
+    pub(crate) fn clear() {
+        OBSERVER.with(|slot| slot.replace(None));
+    }
+
+    pub(super) fn observe(point: PreparedPairUse) {
+        OBSERVER.with(|slot| {
+            if let Some(observer) = slot.borrow_mut().as_mut() {
+                observer(point);
+            }
+        });
+    }
+}
 
 const CONTROL: &CStr = c"applicant-preparation.log";
 const REGISTRY: &CStr = c"applicant-registry.sqlite3";
