@@ -5,6 +5,13 @@ import { createCareerProfile } from './career-profile';
 import { createProfileAdapter } from './local-profile-facts';
 import { createApplicantReturn, createApplicantReview, type ApplicantReviewPresentation } from './native-applicant-review';
 import type { ConfirmationIntent, ConfirmationResult, Fact, ProfileAdapter } from './local-profile-facts';
+const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async original => ({
+  ...await original<typeof import('@tauri-apps/api/core')>(), invoke, isTauri,
+}));
+const presented = () => root.querySelector('[data-applicant-return-announcement]')?.textContent || '';
+const returnResult = () => root.querySelector<HTMLElement>('[data-focus="applicant-return-status"]');
+const currentResult = 'Enrollment confirmed. This applicant is still selected.';
 const ids=['123e4567-e89b-42d3-a456-426614174000','123e4567-e89b-42d3-a456-426614174001','123e4567-e89b-42d3-a456-426614174002'];
 const stamp='2026-11-29T13:40:00.123Z';
 const proposedApplicant = { reviewId: ids[2], displayName: 'نور <East>', workspaceCode: 'aabbcc-ddeeff' };
@@ -40,8 +47,8 @@ function setup(
   const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,applicantEnrollment:enrollment,applicantReturn:returning,makeId:()=>ids[cursor++],deadlineMs,onBack:vi.fn(),announce}); instance.mount(root);
   return {adapter,list,get,confirm,check,announce,records:()=>records};
 }
-beforeEach(()=>{root=document.createElement('main');document.body.append(root);});
-afterEach(()=>{instance?.dispose();document.body.replaceChildren();vi.useRealTimers();});
+beforeEach(()=>{root=document.createElement('main');document.body.append(root);invoke.mockReset().mockResolvedValue('dispatched');isTauri.mockReset().mockReturnValue(false);});
+afterEach(()=>{instance?.dispose();document.getSelection()?.removeAllRanges();document.documentElement.scrollTop=0;document.body.replaceChildren();vi.useRealTimers();});
 
 describe('career profile',()=>{
   it.each(['acknowledged', 'missed'])('rechecks the exact scope after an %s confirmation', async (delivery) => {
@@ -497,7 +504,7 @@ describe('return to a previous applicant', () => {
     check.click();
     await flush();
     expect(root.querySelector('#applicant-return-name bdi')?.textContent).toBe(previous.displayName);
-    expect(check.hasAttribute('aria-labelledby')).toBe(true);
+    expect(presented()).toBe(currentResult);
     await vi.advanceTimersByTimeAsync(299_000);
     check.click();
     expect(check.hasAttribute('aria-labelledby')).toBe(false);
@@ -526,7 +533,7 @@ describe('return to a previous applicant', () => {
     check.focus();
     check.click();
     await flush();
-    expect(check.hasAttribute('aria-labelledby')).toBe(true);
+    expect(presented()).toBe(currentResult);
     const later = action('back-applicant-return');
     later.focus();
     const selected = document.createRange();
@@ -584,7 +591,8 @@ describe('return to a previous applicant', () => {
   it.each([
     [true, 'Enrollment confirmed. This applicant is still selected.'],
     [false, 'Enrollment confirmed. Your current applicant has not changed.'],
-  ] as const)('names the same focused Check with each current or historical result', async (current, statusText) => {
+  ] as const)('presents each fixed result while retaining the same Check button', async (current, statusText) => {
+    isTauri.mockReturnValue(true);
     const returning = native(current);
     setup(undefined, null, returning);
     await flush();
@@ -611,31 +619,28 @@ describe('return to a previous applicant', () => {
     expect(status?.textContent).toBe(statusText);
     expect(status?.getAttribute('aria-describedby')).toBe('applicant-return-name applicant-return-workspace');
     expect(root.querySelector('#applicant-return-name bdi')?.textContent).toBe(previous.displayName);
-    const name = () => check.getAttribute('aria-labelledby')?.split(' ')
-      .map(id => document.getElementById(id)?.textContent).join(' ');
-    expect(name()).toBe('Check enrollment ' + statusText);
-    expect(root.querySelector('[role="status"], [aria-live]')).toBeNull();
+    const payload = ['announce_applicant_check_outcome', { input: { outcome: current ? 'current' : 'historical' } }];
+    expect(invoke.mock.calls).toEqual([payload]);
+    expect(presented()).toBe('');
     expect(check.getAttribute('aria-describedby')).toBe('applicant-return-name applicant-return-workspace');
     expect(check.textContent).toBe('Check enrollment');
+    expect(check.hasAttribute('aria-labelledby')).toBe(false);
 
     const heldEnter = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
     expect(check.dispatchEvent(heldEnter)).toBe(false);
-    expect(name()).toBe('Check enrollment ' + statusText);
     expect(returning.check).toHaveBeenCalledTimes(1);
 
     check.click();
-    expect(name()).toBeUndefined();
     await flush();
-    expect(name()).toBe('Check enrollment ' + statusText);
+    expect(invoke.mock.calls).toEqual([payload, payload]);
+    expect(presented()).toBe('');
     expect(returning.check.mock.calls).toEqual([[ids[1]], [ids[1]]]);
     expect(action('check-applicant-return')).toBe(check);
     expect(document.activeElement).toBe(check);
     expect(focus).not.toHaveBeenCalled();
-
     action('back-applicant-return').focus();
-    expect(name()).toBeUndefined();
     check.focus();
-    expect(name()).toBeUndefined();
+    expect(check.hasAttribute('aria-labelledby')).toBe(false);
     expect(status?.textContent).toBe(statusText);
     expect(returning.check).toHaveBeenCalledTimes(2);
   });
@@ -664,7 +669,7 @@ describe('return to a previous applicant', () => {
     expect(root.querySelector('#applicant-return-workspace bdi')).toBe(cue);
     expect(document.getSelection()?.toString()).toBe(previous.workspaceCode);
     expect(check.hasAttribute('aria-labelledby')).toBe(false);
-    expect(root.querySelector('[role="status"], [aria-live]')).toBeNull();
+    expect(presented()).toBe('');
   });
 
   it.each(['focus return', 'later selection', 'later input', 'hidden view'] as const)(
@@ -697,11 +702,138 @@ describe('return to a previous applicant', () => {
       late.resolve(previous);
       await flush();
       expect(check.hasAttribute('aria-labelledby')).toBe(false);
-      expect(root.querySelector('[role="status"], [aria-live]')).toBeNull();
+      expect(presented()).toBe('');
       expect(document.activeElement).toBe(check);
       expect(returning.check).toHaveBeenCalledExactlyOnceWith(ids[1]);
       expect(root.textContent).toContain('Enrollment confirmed. This applicant is still selected.');
       document.getSelection()?.removeAllRanges();
+    },
+  );
+
+  it.each(['forward', 'backward'] as const)('keeps the original %s progress selection alongside the current answer', async direction => {
+    const returning = native();
+    const late = deferred<typeof previous>();
+    returning.check.mockReturnValueOnce(late.promise);
+    setup(undefined, null, returning);
+    await flush();
+    action('return-applicant').click();
+    await flush();
+    const check = action('check-applicant-return');
+    check.focus();
+    check.click();
+    const progress = root.querySelector<HTMLElement>('[data-applicant-return-progress]') ?? returnResult()!;
+    const walker = document.createTreeWalker(progress, NodeFilter.SHOW_TEXT);
+    let text = walker.nextNode();
+    while (text?.textContent !== 'Checking this enrollment…' && text) text = walker.nextNode();
+    const [anchor, focus] = direction === 'forward' ? [2, 8] : [8, 2];
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text!, anchor, text!, focus);
+    document.dispatchEvent(new Event('selectionchange'));
+    const range = selection.getRangeAt(0);
+    const words = selection.toString();
+    late.resolve(previous);
+    await flush();
+    expect(returnResult()?.textContent).toBe(currentResult);
+    expect(returnResult()?.hidden).toBe(false);
+    expect(progress.hidden).toBe(false);
+    expect(progress.textContent).toContain('Earlier message');
+    expect(progress.hasAttribute('role')).toBe(false);
+    expect(document.activeElement).toBe(check);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, anchor, text, focus]);
+    expect(selection.getRangeAt(0)).toBe(range);
+    expect(selection.toString()).toBe(words);
+    expect(presented()).toBe('');
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(progress.hidden || !progress.isConnected).toBe(true);
+    expect(returnResult()?.textContent).toBe(currentResult);
+    expect(presented()).toBe('');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(returning.check).toHaveBeenCalledExactlyOnceWith(ids[1]);
+  });
+
+  it.each(['web', 'unsupported', 'dispatched', 'retired', 'uncertain', 'rejected'] as const)(
+    'uses one uninterrupted web publication only for web or definite unsupported delivery (%s)', async mode => {
+      isTauri.mockReturnValue(mode !== 'web');
+      if (mode === 'rejected') invoke.mockRejectedValue(new Error('Lost presentation reply'));
+      else invoke.mockResolvedValue(mode === 'uncertain' ? { status: 'unsupported' } : mode);
+      const returning = native();
+      setup(undefined, null, returning);
+      await flush();
+      action('return-applicant').click();
+      await flush();
+      const check = action('check-applicant-return');
+      check.focus();
+      check.click();
+      await flush();
+      const fallback = mode === 'web' || mode === 'unsupported';
+      expect(presented()).toBe(fallback ? currentResult : '');
+      expect(returnResult()?.textContent).toBe(currentResult);
+      const firstText = root.querySelector('[data-applicant-return-announcement]')?.firstChild;
+      check.click();
+      await flush();
+      expect(presented()).toBe(fallback ? currentResult : '');
+      if (fallback) expect(root.querySelector('[data-applicant-return-announcement]')?.firstChild).not.toBe(firstText);
+      expect(invoke).toHaveBeenCalledTimes(mode === 'web' ? 0 : 2);
+      expect(returning.check).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(check);
+    },
+  );
+
+  it.each(['scroll return', 'focus return', 'selection', 'hidden', 'window blur', 'repeat', 'hold', 'expiry', 'departure', 'disposal'] as const)(
+    'does not publish an unsupported reply after %s interrupts the original result', async interruption => {
+      vi.useFakeTimers();
+      isTauri.mockReturnValue(true);
+      const desktop = deferred<'unsupported'>();
+      invoke.mockReturnValueOnce(desktop.promise);
+      const returning = native();
+      setup(undefined, null, returning, 1000);
+      await flush();
+      action('return-applicant').click();
+      await flush();
+      const check = action('check-applicant-return');
+      check.focus();
+      check.click();
+      await flush();
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('announce_applicant_check_outcome', { input: { outcome: 'current' } });
+      if (interruption === 'scroll return') {
+        document.documentElement.scrollTop = 90;
+        document.dispatchEvent(new Event('scroll'));
+        document.documentElement.scrollTop = 0;
+        document.dispatchEvent(new Event('scroll'));
+      } else if (interruption === 'focus return') {
+        action('back-applicant-return').focus();
+        check.focus();
+      } else if (interruption === 'selection') {
+        const selection = document.getSelection()!;
+        selection.selectAllChildren(returnResult()!);
+        document.dispatchEvent(new Event('selectionchange'));
+        selection.removeAllRanges();
+      } else if (interruption === 'hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange'));
+        hidden.mockRestore();
+        document.dispatchEvent(new Event('visibilitychange'));
+      } else if (interruption === 'window blur') {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('focus'));
+      } else if (interruption === 'repeat' || interruption === 'hold') {
+        returning.check.mockResolvedValueOnce(interruption === 'hold' ? null : { ...previous, current: false });
+        check.click();
+        await flush();
+      } else if (interruption === 'expiry') {
+        await vi.advanceTimersByTimeAsync(300_000);
+      } else if (interruption === 'departure') {
+        action('leave-applicant-return').click();
+      } else {
+        instance.dispose();
+      }
+      desktop.resolve('unsupported');
+      await flush();
+      expect(presented()).toBe('');
+      expect(returning.check).toHaveBeenCalledTimes(interruption === 'repeat' || interruption === 'hold' ? 2 : 1);
+      if (interruption === 'repeat') expect(returnResult()?.textContent).toBe('Enrollment confirmed. Your current applicant has not changed.');
+      if (interruption === 'disposal') expect(root.textContent).not.toContain(previous.displayName);
     },
   );
 
@@ -716,7 +848,7 @@ describe('return to a previous applicant', () => {
     check.focus();
     check.click();
     await flush();
-    expect(check.hasAttribute('aria-labelledby')).toBe(true);
+    expect(presented()).toBe(currentResult);
     check.click();
     await flush();
     expect(check.hasAttribute('aria-labelledby')).toBe(false);
