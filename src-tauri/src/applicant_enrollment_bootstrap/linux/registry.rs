@@ -285,6 +285,7 @@ impl OriginalRegistryPair<'_> {
         result
     }
 
+    #[cfg(test)]
     pub(super) fn select_applicant(
         &self,
         custody: &impl PreparedPairCustody,
@@ -310,12 +311,27 @@ impl OriginalRegistryPair<'_> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn read_owned_receipt(
         &self,
         custody: &impl PreparedPairCustody,
         original: &OwnedOperation<'_>,
         reserved_child: Uuid,
         child: &File,
+    ) -> Result<EnrollmentReceipt, PrivateStoreUnavailable> {
+        self.read_receipt(custody, original, reserved_child, child, |_, _| Ok(()))
+    }
+
+    fn read_receipt(
+        &self,
+        custody: &impl PreparedPairCustody,
+        original: &OwnedOperation<'_>,
+        reserved_child: Uuid,
+        child: &File,
+        verify: impl FnOnce(
+            &private_sqlite::PreparedRows<'_>,
+            &EnrollmentReceipt,
+        ) -> Result<(), PrivateStoreUnavailable>,
     ) -> Result<EnrollmentReceipt, PrivateStoreUnavailable> {
         let scope = self.identity().map_err(|_| PrivateStoreUnavailable)?;
         let writing =
@@ -324,12 +340,52 @@ impl OriginalRegistryPair<'_> {
         let witness = serde_json::to_vec(&writing.original).map_err(|_| PrivateStoreUnavailable)?;
         read_prepared_pair(self.prepared(), &writing, |rows| {
             schema::require_original_schema(rows, &scope)?;
-            selection::read_receipt(rows, original, &witness)
+            let receipt = selection::read_receipt(rows, original, &witness)?;
+            verify(rows, &receipt)?;
+            Ok(receipt)
+        })
+    }
+
+    pub(super) fn read_first_enrollment(
+        &self,
+        custody: &impl PreparedPairCustody,
+        original: &OwnedOperation<'_>,
+        reserved_child: Uuid,
+        child: &File,
+        cues: (&str, &str),
+    ) -> Result<EnrollmentReceipt, PrivateStoreUnavailable> {
+        self.read_receipt(custody, original, reserved_child, child, |rows, receipt| {
+            let matches: bool = rows.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM applicant_bindings AS binding
+                    JOIN applicant_receipts AS receipt
+                        ON receipt.applicant = binding.applicant
+                        AND receipt.enrollment = binding.enrollment
+                    WHERE receipt.operation = ?1 AND receipt.kind = 'enrollment'
+                        AND receipt.outcome = 'selected'
+                        AND binding.display_name = ?2 COLLATE BINARY
+                        AND binding.local_cue = ?3 COLLATE BINARY
+                )",
+                rusqlite::params![receipt.operation_id.as_bytes().as_slice(), cues.0, cues.1],
+                |row| row.get(0),
+            )?;
+            if !matches {
+                return Err(PrivateStoreUnavailable);
+            }
+            binding::require_current_selection(
+                rows,
+                &ApplicantContext::Existing {
+                    applicant: *receipt.applicant_id.as_bytes(),
+                    enrollment: *receipt.enrollment_generation.as_bytes(),
+                    selection: *receipt.selection_generation.as_bytes(),
+                },
+            )
         })
     }
 
     /// Returns only whether all four enrollment record sets are empty. Neither
     /// state confers applicant authority or identifies a returning person.
+    #[cfg(test)]
     pub(super) fn read_initialized_empty(
         &self,
         custody: &impl PreparedPairCustody,

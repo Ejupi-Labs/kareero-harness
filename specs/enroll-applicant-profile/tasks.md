@@ -1,5 +1,12 @@
 # Tasks for local applicant enrollment
 
+## First delivery · Linux named first binding
+
+- [ ] Review the first-delivery amendment and establish the exact Linux candidate and synthetic ordinary workspace. Confirm the Review eligibility and withdrawal behavior before enabling a new command.
+- [ ] Join the existing named native consent and account-control path to a guarded first registry binding. Wire the main-window Confirm and passive warm original Check. Preserve per-effect custody and frozen intent, classify prepared, pending and committed separately, and settle exact replays without a second write.
+- [ ] Connect Career profile Review, focused Confirm, same-request Check and return. Hold through loss of owner or unsupported platform, preserve later focus and context, and retain access to existing materials.
+- [ ] Run the first-delivery acceptance matrix against the exact joined source and applicable installed artifact. Obtain independent acceptance of its bounded ordinary Linux outcomes. Continue the later phases for positive cold recovery, subsequent enrollment/selection and consumer authority.
+
 ## Phase 1 · Written and native prerequisites
 
 - [ ] T001 Obtain Architecture, Product Design and independent QA approval of the exact written [specification](spec.md), native authority, compatibility and [verification matrix](acceptance-matrix.md). Bind the implementation base and verified root/principal seams before changes. [FR-002, FR-006, FR-008]
