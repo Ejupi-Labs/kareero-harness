@@ -30,11 +30,11 @@ Use a conservative elapsed-time guard starting before deliberate entry. Enforce 
 
 ### Qualify the spoken Check
 
-In the existing `src/career-profile.ts` return panel, retain the mounted button and recognition descriptions. Compare the existing focused-result pattern in `src/listing-decision.ts` with the [required reading behavior](contracts/applicant-enrollment.md#hear-the-result-of-check-enrollment). Keep the outcome text in the current panel and retire only the temporary relationship owned by that action. Guard delivery against a different attempt, later reading, lost ownership, expiry and disposal. No new IPC, identity storage or native operation. Obtain independent listening evidence on the installed build.
+Keep the existing `src/career-profile.ts` button name and recognition descriptions stable. Implement the [verified outcome presentation](contracts/applicant-enrollment.md#deliver-a-verified-result-on-the-current-desktop) separately from the Check. Share the existing Linux accessibility dispatch in `src-tauri/src/cv_order_feedback/linux.rs` through a presentation-only module. Keep CV inputs, outcomes, callers and existing presentation rules unchanged. Give applicant results their own fixed operation, command registration, permission and compiled coverage. No new dependencies, storage or changes to the native enrollment protocol. Provide an action-scoped web fallback and verify the installed reader independently of dispatch.
 
 ### Protect the reader of a pending Check
 
-Separate transient progress from the verified outcome in the existing panel. Scope any selection listener to that panel and active attempt. Preserve the selected original occurrence until the person leaves it, with a quiet earlier-message cue only when needed. The completed result remains immediately readable. Discard old status ownership on a newer action or retirement. Keep the native command and a single visible Check unchanged.
+Separate transient progress from the verified outcome in the existing panel. Scope any selection listener to that panel and active attempt. Preserve the selected original occurrence until the person leaves it, with a quiet earlier-message cue only when needed. The completed result remains immediately readable. Discard old status ownership on a newer action or retirement. Keep the native enrollment read and a single visible Check unchanged.
 
 ## Technical context
 

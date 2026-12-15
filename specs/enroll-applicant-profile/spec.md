@@ -26,6 +26,8 @@ After a deliberate **Check enrollment** a person who waits hears the actual [cur
 
 If I am copying the [progress message](contracts/applicant-enrollment.md#keep-a-selection-in-the-check-progress) when the answer arrives, the selection stays intact and I can see the settled answer immediately. The selected words must be distinguishable from the current state.
 
+A waiting reader can hear the [installed result](contracts/applicant-enrollment.md#deliver-a-verified-result-on-the-current-desktop) without leaving **Check enrollment**. Reading elsewhere wins. Presentation never performs another check or changes an applicant.
+
 On loss of proof clear stale cues, announce **This workspace’s applicant could not be verified**, and keep **Continue without writing preferences** available. Back returns to the connected invoker or the Career profile heading. Existing saved goals, facts, documents and saved reviews or History keep their own access paths. No return action initializes storage, resumes Confirm, selects a profile, issues writing access or opens its writing history. Real second enrollment, deliberate selection, later active binding, consumer isolation, other platforms and full issue acceptance remain open.
 
 ## User scenarios and testing

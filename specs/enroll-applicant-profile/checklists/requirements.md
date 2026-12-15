@@ -28,3 +28,5 @@
 - [ ] For an uninterrupted reader, does each [deliberate Check](../acceptance-matrix.md#listen-to-the-first-and-repeated-check) speak the correct result exactly once at both supported sizes without a second publication or focus change? Are old details and temporary associations retired on expiry or departure?
 
 - [ ] Does [selected progress](../acceptance-matrix.md#keep-selected-progress-and-show-the-actual-answer) stay readable through a verified answer, clearly separate from the current outcome and silently retired when left?
+
+- [ ] Do the two [fixed presentation choices](../contracts/applicant-enrollment.md#deliver-a-verified-result-on-the-current-desktop) convey no identifying data, preserve the stable action and avoid duplicate or late fallback after any uncertain delivery? Did installed CV feedback still work?
