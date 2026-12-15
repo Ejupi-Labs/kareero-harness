@@ -4,6 +4,12 @@ Use the ordinary installed baseline and candidate on the same supported desktop 
 
 Confirm the shell image loads and decodes as the original 64 × 64 PNG. Verify SHA-256 `7993ea922d81d30207e4cabc1f02d8937a5308b2165f12fc4fbed5b737f56633` from source and the candidate resource used for the header. For an inline resource, decode and hash the bytes backing the image URL. Check that the [artwork notice](../../src/assets/NOTICE.md), entrance assets and system icon inputs retain their identities. The installed Linux ARM64 baseline on the starting revision measured a 40 × 40 CSS px square with a painted extent of 40 × 40 device pixels at 1× and 80 × 80 at 2×.
 
+## Identify the product in the actual header
+
+With AT-SPI active before an ordinary launch, bind the native window and executable to the same process, then read the exposed document and its first header landmark. Locate the Workspace navigation and its Today and Settings actions within that landmark. Count the preceding product text in the header subtree, excluding application, frame and document titles and any content outside the banner. A single visible text object can expose the same text through both its name and text interfaces. Count that object once. Check that the mark contributes no named image, action or focus stop.
+
+At each display density, traverse both controls with Tab and reverse Tab. Compare the returned roles, names, focused states, native client captures and ordinary close. Pair the integrated baseline’s missing text with the corrected header. Keep any WebDriver geometry measurements separate from the ordinary process. Add a mounted regression for the text and decorative mark beside the sizing regression and show that the original markup fails it. A mounted test alone cannot prove text exposure in the installed application.
+
 ## Header matrix
 
 At default page zoom and text scale, pair the baseline and candidate at the same native size in each row. Use both the 960 × 700 wide client and the 600 × 480 minimum logical client on the measured Linux route. For another platform, record its actual supported minimum. The candidate must meet the following sizing targets.
@@ -33,6 +39,8 @@ Use the real mounted desktop header and shipped stylesheet from the exact candid
 
 - For the unreachable stock wrap case, move a real CSS viewport from above 400 CSS px to at or below 400 CSS px so the header actually wraps, then back. For example, use 480 → 320 → 480 CSS px. Begin with **Settings** keyboard-focused and **Today** current. At each step verify the exact same focused button, visible focus ring, intended image size, readable aligned name, and unobscured navigation labels and controls. Press Enter on the still-focused button and confirm the destination and current page.
 - For unavailable stock text enlargement, apply a controlled text-only change at fixed renderer viewport and page scale. Measure the larger computed font sizes and record the visible Kareero name and both **Today** and **Settings** labels. Check the same image size, alignment, clipping, tab order, focus and activation. For a 200% control, use the same measured twofold font-size criterion as the installed route.
+
+At a fixed 600 × 480 CSS px viewport and 2× display density, use 40 CSS px for the name and 32 CSS px for both navigation labels. Keep page zoom, padding and spacing at their shipped settings. Focus each button from the keyboard, then check its full outline before and after navigation. Compare the button bounds expanded by the computed outline width plus offset with the top of the viewport and the lower header divider. Confirm the full stroke in native pixels. The [first sizing candidate](https://github.com/Ejupi-Labs/kareero-harness/commit/a48167d10bba1f58c6778abce5f85e884b31a68e) started the button at 2.70 CSS px with a 6 CSS px focus extent, clipping the upper edge. Preserve that failing control. At ordinary text size, verify the existing 96 CSS px wide-layout height and 72 CSS px compact height.
 
 Label each result as controlled renderer evidence. Keep the paired evidence of the stock limit, installed mark and focus observations, and actual installed accessibility-tree result with the installed runs.
 

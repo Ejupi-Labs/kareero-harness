@@ -50,6 +50,29 @@ function mount(adapter: GoalAdapter) {
 beforeEach(() => { root = document.createElement('div'); document.body.append(root); });
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); });
 
+describe('Desktop header identity', () => {
+  it('renders the decorative mark in a 32 by 32 CSS pixel square', () => {
+    mount(mocks().adapter);
+    const mark = root.querySelector<HTMLImageElement>('.app-header .brand img')!;
+    expect(mark.getAttribute('alt')).toBe('');
+    expect(mark.width).toBe(32);
+    expect(mark.height).toBe(32);
+  });
+
+  it('exposes the visible product name as a paragraph beside the separate workspace navigation', () => {
+    mount(mocks().adapter);
+    const header = root.querySelector('header')!;
+    const brand = header.querySelector('.brand')!;
+    expect(brand.querySelectorAll('p')).toHaveLength(1);
+    expect(brand.querySelector('p')?.textContent).toBe('Kareero');
+    expect(brand.textContent).toBe('Kareero');
+    expect(brand.querySelector('button, a, [tabindex]')).toBeNull();
+    const navigation = header.querySelector('nav[aria-label="Workspace"]')!;
+    expect(Array.from(navigation.querySelectorAll('button'), button => button.textContent)).toEqual(['Today', 'Settings']);
+    expect(navigation.querySelector('[aria-current="page"]')).toBe(byAction('today'));
+  });
+});
+
 describe('Career documents navigation', () => {
   it('opens the local library and history, returns focus to Settings and reads again on remount', async () => {
     const call = vi.fn(async (command: string) => {
@@ -1282,7 +1305,7 @@ describe('The next action on Today', () => {
     byAction('back-editor').click(); await flush();
     expect(root.querySelector('header')).toBe(header);
     expect(root.querySelector('.entrance')).toBe(artwork);
-    expect(header.querySelector('img')?.getAttribute('width')).toBe('40');
+    expect(header.querySelector('img')?.getAttribute('width')).toBe('32');
     expect(header.querySelector('[aria-current]')).toBe(byAction('today'));
   });
 
