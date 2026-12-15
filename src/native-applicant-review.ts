@@ -10,6 +10,16 @@ export function hasRecognizableApplicantName(value: string): boolean {
   return /[\p{L}\p{N}]/u.test(value.replace(/[\u115f\u1160\u3164\uffa0]/gu, ''));
 }
 
+function readPresentation(value: unknown): ApplicantReviewPresentation | null {
+  if (!record(value) || !isGoalId(value.reviewId)
+      || typeof value.displayName !== 'string' || [...value.displayName].length > 100
+      || !hasRecognizableApplicantName(value.displayName)
+      || typeof value.workspaceCode !== 'string' || !/^[a-f0-9]{6}-[a-f0-9]{6}$/.test(value.workspaceCode)) {
+    return null;
+  }
+  return { reviewId: value.reviewId, displayName: value.displayName, workspaceCode: value.workspaceCode };
+}
+
 /** A browser identifier only correlates withdrawal with the person's click.
  * The native owner resolves the workspace and issues the proposal generation. */
 export function createApplicantReview(call: Call = invoke, correlation = newGoalId) {
@@ -30,13 +40,9 @@ export function createApplicantReview(call: Call = invoke, correlation = newGoal
       try {
         const result = await request({ action: 'review_named_new', request: reference, displayName });
         if (signal.aborted) return null;
-        const presentation = record(result) && result.status === 'named_proposal' ? result.presentation : null;
-        if (record(presentation) && isGoalId(presentation.reviewId)
-            && typeof presentation.displayName === 'string' && [...presentation.displayName].length <= 100
-            && hasRecognizableApplicantName(presentation.displayName)
-            && typeof presentation.workspaceCode === 'string' && /^[a-f0-9]{6}-[a-f0-9]{6}$/.test(presentation.workspaceCode)) {
-          return { reviewId: presentation.reviewId, displayName: presentation.displayName, workspaceCode: presentation.workspaceCode };
-        }
+        const presentation = record(result) && result.status === 'named_proposal'
+          ? readPresentation(result.presentation) : null;
+        if (presentation) return presentation;
       } catch { /* The same original request may still need withdrawal. */ }
       if (!signal.aborted) withdraw();
       return null;
@@ -46,7 +52,8 @@ export function createApplicantReview(call: Call = invoke, correlation = newGoal
 
 export type NamedEnrollmentResult =
   | { status: 'ready' | 'held' | 'unknown' }
-  | { status: 'original' | 'pending' | 'confirmed'; reviewId: string };
+  | { status: 'original' | 'pending'; reviewId: string }
+  | { status: 'confirmed'; reviewId: string; presentation: ApplicantReviewPresentation };
 
 export function createApplicantEnrollment(call: Call = invoke) {
   const request = async (command: string, input: Record<string, unknown>, expected?: string): Promise<NamedEnrollmentResult> => {
@@ -63,7 +70,10 @@ export function createApplicantEnrollment(call: Call = invoke) {
         if (result.status === 'confirmed' && record(result.receipt)
             && isGoalId(result.receipt.operationId) && isGoalId(result.receipt.applicantId)
             && isGoalId(result.receipt.enrollmentGeneration) && isGoalId(result.receipt.selectionGeneration)) {
-          return { status: 'confirmed', reviewId: expected };
+          const presentation = readPresentation(result.presentation);
+          if (presentation?.reviewId === expected) {
+            return { status: 'confirmed', reviewId: expected, presentation };
+          }
         }
       }
     } catch { return { status: 'unknown' }; }

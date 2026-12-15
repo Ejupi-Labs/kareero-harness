@@ -50,15 +50,18 @@ describe('native applicant enrollment', () => {
       .mockResolvedValueOnce({ status: 'ready' })
       .mockResolvedValueOnce({ status: 'pending', reviewId })
       .mockResolvedValueOnce({ status: 'confirmed', reviewId: requestId, receipt })
-      .mockResolvedValueOnce({ status: 'confirmed', reviewId, receipt });
+      .mockResolvedValueOnce({ status: 'confirmed', reviewId, receipt, presentation: { ...presentation, reviewId: requestId } })
+      .mockResolvedValueOnce({ status: 'confirmed', reviewId, receipt, presentation });
     const enrolled = createApplicantEnrollment(call);
     expect(await enrolled.firstUse()).toEqual({ status: 'ready' });
     expect(await enrolled.confirm(reviewId)).toEqual({ status: 'pending', reviewId });
     expect(await enrolled.check(reviewId)).toEqual({ status: 'held' });
-    expect(await enrolled.check(reviewId)).toEqual({ status: 'confirmed', reviewId });
+    expect(await enrolled.check(reviewId)).toEqual({ status: 'held' });
+    expect(await enrolled.check(reviewId)).toEqual({ status: 'confirmed', reviewId, presentation });
     expect(call.mock.calls).toEqual([
       ['check_local_applicant', { input: { version: 1, target: { action: 'first_use' } } }],
       ['confirm_local_applicant', { input: { version: 1, reviewId } }],
+      ['check_local_applicant', { input: { version: 1, target: { action: 'original', reviewId } } }],
       ['check_local_applicant', { input: { version: 1, target: { action: 'original', reviewId } } }],
       ['check_local_applicant', { input: { version: 1, target: { action: 'original', reviewId } } }],
     ]);

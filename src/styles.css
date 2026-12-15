@@ -120,6 +120,10 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .profile-fact .button { margin-top: 1rem; }
 .profile-text { margin-top: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .profile-source { margin-top: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.applicant-setup { display: grid; gap: 1.25rem; overflow-wrap: anywhere; }
+.applicant-setup > :is(h1, .intro, .detail-body, .form-actions) { margin-block: 0; }
+.applicant-setup > *, .applicant-setup .detail-body > * { min-inline-size: 0; }
+.applicant-setup :focus-visible { scroll-margin-block: .5rem; }
 .document-history { max-width: 52rem; overflow-wrap: anywhere; }
 .document-history > h1 { font-size: 2rem; text-wrap: balance; }
 .document-history > :is(button, .actions, p:not(:empty)) { margin-block-start: 1rem; }

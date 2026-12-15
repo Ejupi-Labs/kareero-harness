@@ -145,6 +145,293 @@ fn assert_original_named_pair(config: &Path, location: &Path) {
 }
 
 #[test]
+fn withdrawal_after_config_sync_stops_control_admission() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    assert!(!config.exists());
+    withdraw_during_named_confirmation(&location, &config, Cut::ConfigurationDirectoryDurable);
+    assert!(config.is_dir());
+    assert_eq!(
+        fs::read_dir(&config).unwrap().count(),
+        0,
+        "withdrawal must stop the control directory"
+    );
+    assert_eq!(fs::read_dir(&location).unwrap().count(), 1);
+    assert_eq!(
+        fs::read(location.join("old-saved-item")).unwrap(),
+        b"synthetic existing saved item"
+    );
+}
+
+#[test]
+fn withdrawal_after_control_sync_stops_original_reservation() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    assert!(!config.exists());
+    withdraw_during_named_confirmation(&location, &config, Cut::ControlDirectoryDurable);
+    let control = config.join("applicant-enrollment");
+    assert!(control.is_dir());
+    assert_eq!(fs::read_dir(control).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&location).unwrap().count(), 1);
+    assert_eq!(
+        fs::read(location.join("old-saved-item")).unwrap(),
+        b"synthetic existing saved item"
+    );
+}
+
+#[test]
+fn withdrawal_before_binding_admission_preserves_only_the_original_provisional_effects() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let (reviews, review_id) =
+        withdraw_during_named_confirmation(&location, &config, Cut::BeforeBindingAdmission);
+    let before = original_settlement_counts(&config, &location);
+    assert_eq!(before, [0, 0, 0, 1]);
+    assert!(matches!(
+        reviews.check_named(&config, &location, review_id),
+        NamedEnrollmentResult::Pending { .. }
+    ));
+    assert_eq!(original_settlement_counts(&config, &location), before);
+}
+
+#[test]
+fn binding_admitted_before_withdrawal_commits_once_without_releasing_the_retired_reply() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let (reviews, review_id) =
+        withdraw_during_named_confirmation(&location, &config, Cut::BindingAdmitted);
+    let before = original_settlement_counts(&config, &location);
+    assert_eq!(before, [1, 1, 1, 1]);
+    assert!(matches!(reviews.check_named(&config, &location, review_id),
+        NamedEnrollmentResult::Confirmed { review_id: exact, .. } if exact == review_id));
+    assert_eq!(original_settlement_counts(&config, &location), before);
+}
+
+fn withdraw_during_named_confirmation(
+    location: &Path,
+    config: &Path,
+    at: Cut,
+) -> (ApplicantSetupReviews, Uuid) {
+    let reviews = ApplicantSetupReviews::default();
+    let (request, presentation) = begin_named_window(&reviews, location, config);
+    let review_id = presentation.review_id;
+    let proposal = reviews.0.lock().unwrap().proposal.clone().unwrap();
+    std::thread::scope(|scope| {
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (resume, next) = std::sync::mpsc::channel();
+        let reviews_ref = &reviews;
+        let confirm = scope.spawn(move || {
+            reviews_ref.confirm_named_observed(config, location, review_id, |cut| {
+                if cut == at {
+                    entered.send(()).unwrap();
+                    next.recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                }
+            })
+        });
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let withdraw = scope.spawn(|| reviews.review(ReviewAction::Withdraw { request }, None));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !proposal.intent.withdrawal_requested.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        resume.send(()).unwrap();
+        withdraw.join().unwrap();
+        assert!(matches!(
+            confirm.join().unwrap(),
+            NamedEnrollmentResult::Held
+        ));
+    });
+    (reviews, review_id)
+}
+
+fn original_settlement_counts(config: &Path, location: &Path) -> [i64; 4] {
+    let database = reserved_child(config, location).join("applicant-registry.sqlite3");
+    let opened =
+        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    [
+        "SELECT count(*) FROM applicant_bindings",
+        "SELECT count(*) FROM applicant_selection",
+        "SELECT count(*) FROM applicant_receipts",
+        "SELECT count(*) FROM applicant_namespace_intents",
+    ]
+    .map(|query| {
+        opened
+            .query_row(query, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    })
+}
+
+#[test]
+fn first_same_name_contender_wins_the_original_scope() {
+    compare_same_name_contenders(0);
+}
+
+#[test]
+fn second_same_name_contender_wins_the_original_scope() {
+    compare_same_name_contenders(1);
+}
+
+fn compare_same_name_contenders(winner: usize) {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&config)
+        .unwrap();
+    let reviews = std::array::from_fn::<_, 2, _>(|_| ApplicantSetupReviews::default());
+    let presentations = reviews
+        .each_ref()
+        .map(|owner| begin_named_window(owner, &location, &config).1);
+    assert_eq!(presentations[0].display_name, presentations[1].display_name);
+    assert_ne!(
+        presentations[0].workspace_code,
+        presentations[1].workspace_code
+    );
+    std::thread::scope(|scope| {
+        let (config_ref, location_ref) = (&config, &location);
+        let contenders = std::array::from_fn::<_, 2, _>(|index| {
+            let (entered, waiting) = std::sync::mpsc::channel();
+            let (resume, next) = std::sync::mpsc::channel();
+            let owner = &reviews[index];
+            let review_id = presentations[index].review_id;
+            let completion = scope.spawn(move || {
+                owner.confirm_named_observed(config_ref, location_ref, review_id, |cut| {
+                    if cut == Cut::BeforeControlDirectory {
+                        entered.send(()).unwrap();
+                        next.recv_timeout(std::time::Duration::from_secs(5))
+                            .unwrap();
+                    }
+                })
+            });
+            (waiting, resume, completion)
+        });
+        let mut contenders = contenders.map(Some);
+        for contender in contenders.iter().flatten() {
+            contender
+                .0
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+        let (_, resume, completion) = contenders[winner].take().unwrap();
+        resume.send(()).unwrap();
+        assert!(matches!(completion.join().unwrap(),
+            NamedEnrollmentResult::Confirmed { presentation, .. } if presentation == presentations[winner]));
+        let loser = 1 - winner;
+        let before = original_bytes(&config);
+        let (_, resume, completion) = contenders[loser].take().unwrap();
+        resume.send(()).unwrap();
+        assert!(matches!(
+            completion.join().unwrap(),
+            NamedEnrollmentResult::Pending { .. } | NamedEnrollmentResult::Held
+        ));
+        assert!(matches!(
+            reviews[loser].check_named(&config, &location, presentations[winner].review_id),
+            NamedEnrollmentResult::Held
+        ));
+        assert_eq!(original_bytes(&config), before);
+    });
+    assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
+    assert_eq!(fs::read_dir(&location).unwrap().count(), 2);
+}
+
+#[test]
+fn withheld_committed_response_recovers_scope_until_owning_page_is_replaced() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let reviews = ApplicantSetupReviews::default();
+    let (request, original) = begin_named_window(&reviews, &location, &config);
+    let withheld = reviews.confirm_named(&config, &location, original.review_id);
+    assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
+    reviews.review(ReviewAction::Withdraw { request }, None);
+    assert!(matches!(
+        reviews.first_use_status(&config, &location),
+        NamedEnrollmentResult::Original { .. }
+    ));
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        presentation,
+        ..
+    } = reviews.check_named(&config, &location, original.review_id)
+    else {
+        panic!("warm original must be confirmed")
+    };
+    assert_eq!(presentation, original);
+    assert!(
+        matches!(withheld, NamedEnrollmentResult::Confirmed { receipt: same, presentation: scope, .. }
+        if same == receipt && scope == original)
+    );
+    let before = original_bytes(&config);
+    std::thread::scope(|scope| {
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (resume, next) = std::sync::mpsc::channel();
+        let (reviews_ref, config_ref, location_ref) = (&reviews, &config, &location);
+        let read = scope.spawn(move || {
+            reviews_ref.check_named_observed(config_ref, location_ref, original.review_id, || {
+                entered.send(()).unwrap();
+                next.recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+            })
+        });
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        reviews.page_replaced();
+        resume.send(()).unwrap();
+        assert!(matches!(read.join().unwrap(), NamedEnrollmentResult::Held));
+    });
+    assert!(matches!(
+        reviews.first_use_status(&config, &location),
+        NamedEnrollmentResult::Held
+    ));
+    assert!(matches!(
+        reviews.check_named(&config, &location, original.review_id),
+        NamedEnrollmentResult::Held
+    ));
+    assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
+    assert_eq!(original_bytes(&config), before);
+}
+
+fn begin_named_window(
+    reviews: &ApplicantSetupReviews,
+    location: &Path,
+    config: &Path,
+) -> (Request, ApplicantReviewPresentation) {
+    let ReviewStatus::Generation { generation } =
+        reviews.review(ReviewAction::ReadGeneration, None)
+    else {
+        panic!("review generation")
+    };
+    let request = Request {
+        predecessor: generation,
+        request_id: Uuid::new_v4(),
+    };
+    let ReviewStatus::NamedProposal { presentation } = reviews.review_for_window(
+        ReviewAction::ReviewNamedNew {
+            request,
+            display_name: "Synthetic applicant".into(),
+        },
+        Some(location),
+        Some(config),
+    ) else {
+        panic!("eligible original named Review")
+    };
+    (request, presentation)
+}
+
+#[test]
 fn named_first_use_replays_the_owned_receipt_after_back_and_holds_a_fresh_owner() {
     let Some((location, config)) = isolated_application_paths() else {
         return;
@@ -188,8 +475,9 @@ fn named_first_use_replays_the_owned_receipt_after_back_and_holds_a_fresh_owner(
         NamedEnrollmentResult::Held
     ));
     assert!(!config.join("applicant-enrollment").exists());
-    let NamedEnrollmentResult::Confirmed { review_id, receipt } =
-        reviews.confirm_named(&config, &location, presentation.review_id)
+    let NamedEnrollmentResult::Confirmed {
+        review_id, receipt, ..
+    } = reviews.confirm_named(&config, &location, presentation.review_id)
     else {
         panic!("expected verified original settlement")
     };

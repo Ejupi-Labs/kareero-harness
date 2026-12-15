@@ -37,7 +37,6 @@ pub(crate) enum ReviewAction {
     },
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplicantReviewPresentation {

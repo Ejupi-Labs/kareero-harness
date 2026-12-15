@@ -478,7 +478,7 @@ impl HeldApplicantReview for HeldPersonChoice {
             return Some(Box::new(()));
         }
         let held = self.proposal.intent.consent.lock().ok()?;
-        if !self.proposal.intent.live() {
+        if !self.proposal.intent.permits_new_admission() {
             return None;
         }
         Some(Box::new(PublicationConsent { _held: held }))
@@ -622,10 +622,10 @@ impl ApplicantSetupReviews {
             let Ok(mut consent) = proposal.intent.consent.lock() else {
                 return NamedEnrollmentResult::Held;
             };
-            if !proposal
+            if proposal
                 .presentation
                 .as_ref()
-                .is_some_and(|p| p.review_id == review_id)
+                .is_none_or(|p| p.review_id != review_id)
                 || !proposal.intent.permits_new_admission()
                 || consent.named_confirmation_admitted
                 || !proposal.workspace.is_current(location)
@@ -677,6 +677,16 @@ impl ApplicantSetupReviews {
         location: &Path,
         review_id: Uuid,
     ) -> NamedEnrollmentResult {
+        self.check_named_observed(config, location, review_id, || {})
+    }
+
+    fn check_named_observed(
+        &self,
+        config: &Path,
+        location: &Path,
+        review_id: Uuid,
+        before_reply: impl FnOnce(),
+    ) -> NamedEnrollmentResult {
         let original = self
             .0
             .lock()
@@ -695,6 +705,9 @@ impl ApplicantSetupReviews {
         }) else {
             return NamedEnrollmentResult::Held;
         };
+        let Some(presentation) = original.presentation.as_ref() else {
+            return NamedEnrollmentResult::Held;
+        };
         let result = original.intent.writing_root.lock().ok().and_then(|root| {
             let root = root.as_ref()?;
             let settled = root.settled.as_ref()?;
@@ -708,10 +721,12 @@ impl ApplicantSetupReviews {
                 },
                 root.id,
                 &root.directory,
+                (&presentation.display_name, &presentation.workspace_code),
             )
             .ok()
             .filter(|receipt| receipt == settled)
         });
+        before_reply();
         if !self.0.lock().is_ok_and(|current| {
             current
                 .attempt
@@ -722,7 +737,11 @@ impl ApplicantSetupReviews {
             return NamedEnrollmentResult::Held;
         }
         match result {
-            Some(receipt) => NamedEnrollmentResult::Confirmed { review_id, receipt },
+            Some(receipt) => NamedEnrollmentResult::Confirmed {
+                review_id,
+                receipt,
+                presentation: presentation.clone(),
+            },
             None => NamedEnrollmentResult::Pending { review_id },
         }
     }

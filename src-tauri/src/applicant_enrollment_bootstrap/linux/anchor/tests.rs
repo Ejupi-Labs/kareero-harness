@@ -241,6 +241,9 @@ fn original_control_in_a_fresh_native_process() {
         },
         |state| {
             let point = match state {
+                Progress::ConfigurationDirectoryDurable | Progress::BeforeControlDirectory => {
+                    return;
+                }
                 Progress::ParentCreated => 51,
                 Progress::ControlCreated => 52,
                 Progress::ControlDurable => 53,

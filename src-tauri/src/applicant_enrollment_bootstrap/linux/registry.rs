@@ -352,8 +352,26 @@ impl OriginalRegistryPair<'_> {
         original: &OwnedOperation<'_>,
         reserved_child: Uuid,
         child: &File,
+        cues: (&str, &str),
     ) -> Result<EnrollmentReceipt, PrivateStoreUnavailable> {
         self.read_receipt(custody, original, reserved_child, child, |rows, receipt| {
+            let matches: bool = rows.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM applicant_bindings AS binding
+                    JOIN applicant_receipts AS receipt
+                        ON receipt.applicant = binding.applicant
+                        AND receipt.enrollment = binding.enrollment
+                    WHERE receipt.operation = ?1 AND receipt.kind = 'enrollment'
+                        AND receipt.outcome = 'selected'
+                        AND binding.display_name = ?2 COLLATE BINARY
+                        AND binding.local_cue = ?3 COLLATE BINARY
+                )",
+                rusqlite::params![receipt.operation_id.as_bytes().as_slice(), cues.0, cues.1],
+                |row| row.get(0),
+            )?;
+            if !matches {
+                return Err(PrivateStoreUnavailable);
+            }
             binding::require_current_selection(
                 rows,
                 &ApplicantContext::Existing {

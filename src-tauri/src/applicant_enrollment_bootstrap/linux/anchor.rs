@@ -246,6 +246,7 @@ impl HeldPath {
         name: &CStr,
         allow_new: bool,
         preprovisioned_workspace: Option<&File>,
+        scope: &dyn HeldApplicantReview,
         claim: &mut impl FnMut() -> Result<(), Unconfirmed>,
     ) -> Result<bool, Unconfirmed> {
         let (file, created) = match open_child(self.last(), name, DIRECTORY) {
@@ -263,6 +264,7 @@ impl HeldPath {
                         }
                     }
                 }
+                let _admitted = scope.hold_control_publication().ok_or(Unconfirmed)?;
                 self.recheck()?;
                 ObjectWitness::original(self.last(), true)?;
                 claim()?;
@@ -558,6 +560,8 @@ fn check_scope(
 
 #[derive(Clone, Copy, PartialEq)]
 enum Progress {
+    ConfigurationDirectoryDurable,
+    BeforeControlDirectory,
     ParentCreated,
     ControlCreated,
     ControlDurable,
@@ -579,6 +583,7 @@ fn initialize(
     };
     let parent = path.last();
     observe(Progress::ParentCreated);
+    let reservation_admission = scope.hold_control_publication().ok_or(Unconfirmed)?;
     check_bindings()?;
     let mut control = open_child(parent, CONTROL, NEW_FILE)?;
     observe(Progress::ControlCreated);
@@ -610,7 +615,9 @@ fn initialize(
     };
     append_record(&mut control, &reservation)?;
     parent.sync_all()?;
+    drop(reservation_admission);
     observe(Progress::ControlDurable);
+    let receipt_admission = scope.hold_control_publication().ok_or(Unconfirmed)?;
     check_bindings()?;
     let mut pending = open_child(parent, PENDING, NEW_FILE)?;
     let original = PublishedControl {
@@ -632,7 +639,10 @@ fn initialize(
     }
     pending.write_all(&bytes)?;
     pending.sync_all()?;
+    parent.sync_all()?;
+    drop(receipt_admission);
     observe(Progress::ReceiptDurable);
+    let publication_admission = scope.hold_control_publication().ok_or(Unconfirmed)?;
     check_bindings()?;
     if observed_leaf(parent, CONTROL)?.as_ref() != Some(&original.origin.control)
         || observed_leaf(parent, PENDING)?.as_ref() != Some(&original.receipt)
@@ -652,6 +662,7 @@ fn initialize(
         return Err(Unconfirmed);
     }
     parent.sync_all()?;
+    drop(publication_admission);
     observe(Progress::Published);
     Ok(())
 }
@@ -715,7 +726,7 @@ fn hold_below_home<'a>(
     config_parts: &[CString],
     scope: Box<dyn HeldApplicantReview + 'a>,
     request: ControlRequest,
-    observe: impl FnMut(Progress),
+    mut observe: impl FnMut(Progress),
 ) -> Result<HeldControl<'a>, Unconfirmed> {
     let ControlRequest {
         operation,
@@ -726,7 +737,6 @@ fn hold_below_home<'a>(
     if !scope.current_for_release() {
         return Err(Unconfirmed);
     }
-    let publication_guard = scope.hold_control_publication().ok_or(Unconfirmed)?;
     if scope.requires_new_registry_workspace() != data_parent.is_some()
         || data_parent.as_ref().is_some_and(|parent| {
             !parent.is_current(&parent.location) || &parent.original != scope.workspace_witness()
@@ -760,8 +770,17 @@ fn hold_below_home<'a>(
         if contains(scope.workspace(), path.last())? {
             return Err(Unconfirmed);
         }
-        path.descend(part, allow_new, preprovisioned_workspace, &mut claim)?;
+        let created = path.descend(
+            part,
+            allow_new,
+            preprovisioned_workspace,
+            scope.as_ref(),
+            &mut claim,
+        )?;
         scope.observe_original(path.last(), false)?;
+        if created && part.as_c_str() == c"com.ejupilabs.kareero" {
+            observe(Progress::ConfigurationDirectoryDurable);
+        }
     }
     if contains(scope.workspace(), path.last())? || contains(path.last(), scope.workspace())? {
         return Err(Unconfirmed);
@@ -772,6 +791,7 @@ fn hold_below_home<'a>(
     } else {
         libc::LOCK_SH
     };
+    observe(Progress::BeforeControlDirectory);
     if unsafe { libc::flock(path.last().as_raw_fd(), lock | libc::LOCK_NB) } != 0 {
         return Err(Unconfirmed);
     }
@@ -779,6 +799,7 @@ fn hold_below_home<'a>(
         CONTROL_DIRECTORY,
         allow_new,
         preprovisioned_workspace,
+        scope.as_ref(),
         &mut claim,
     )?;
     path.recheck()?;
@@ -793,7 +814,6 @@ fn hold_below_home<'a>(
         return Err(Unconfirmed);
     }
     scope.observe_original(&control, false)?;
-    drop(publication_guard);
     let held = HeldControl {
         data_parent,
         fresh,
@@ -846,6 +866,7 @@ impl AccountControlOwner {
             operation,
             context,
             action,
+            |_| {},
         )
         .ok()
     }
@@ -921,6 +942,7 @@ fn hold_account_scope<'a>(
     operation: [u8; 16],
     context: [u8; 16],
     action: Action,
+    observe: impl FnMut(Progress),
 ) -> Result<HeldControl<'a>, Unconfirmed> {
     let data_parent = if scope.requires_new_registry_workspace() {
         Some(ReviewWorkspace::open(app_workspace)?)
@@ -938,7 +960,7 @@ fn hold_account_scope<'a>(
             context,
             action,
         },
-        |_| {},
+        observe,
     )
 }
 
@@ -961,6 +983,7 @@ pub(crate) fn prepare_named_registry(
         operation,
         review,
         Action::Confirm,
+        |_| {},
     )?;
     allocation::prepare_named_fresh_pair(&held, observe)
 }
@@ -969,7 +992,7 @@ pub(crate) fn enroll_named_registry(
     app_config: &Path,
     app_workspace: &Path,
     scope: crate::applicant_enrollment_review::NamedRegistryPreparation<'_, '_>,
-    observe: impl FnMut(Cut),
+    mut observe: impl FnMut(Cut),
     retain_root: impl FnOnce(Uuid, File) -> Result<(), Unconfirmed>,
 ) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
     let ReviewedPreparation {
@@ -983,6 +1006,12 @@ pub(crate) fn enroll_named_registry(
         operation,
         review,
         Action::Confirm,
+        |phase| match phase {
+            Progress::ConfigurationDirectoryDurable => observe(Cut::ConfigurationDirectoryDurable),
+            Progress::BeforeControlDirectory => observe(Cut::BeforeControlDirectory),
+            Progress::ParentCreated => observe(Cut::ControlDirectoryDurable),
+            _ => {}
+        },
     )?;
     allocation::enroll_named_fresh_pair(
         &held,
@@ -1000,6 +1029,7 @@ pub(crate) fn read_named_receipt(
     scope: impl HeldApplicantReview,
     writing_id: Uuid,
     writing_root: &File,
+    cues: (&str, &str),
 ) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
     let operation = scope.reviewed().operation;
     let context = scope.recovery_context();
@@ -1010,8 +1040,9 @@ pub(crate) fn read_named_receipt(
         operation,
         context,
         Action::Check,
+        |_| {},
     )?;
-    allocation::read_named_receipt(&held, writing_id, writing_root)
+    allocation::read_named_receipt(&held, writing_id, writing_root, cues)
 }
 
 impl PreparationOwner for AccountControlOwner {

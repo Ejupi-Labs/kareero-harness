@@ -41,10 +41,11 @@ beforeEach(()=>{root=document.createElement('main');document.body.append(root);}
 afterEach(()=>{instance?.dispose();document.body.replaceChildren();vi.useRealTimers();});
 
 describe('career profile',()=>{
-  it('recovers the exact named confirmation after leaving the original view', async () => {
-    const original = deferred<{ status: 'pending'; reviewId: string }>();
+  it.each(['acknowledged', 'missed'])('rechecks the exact scope after an %s confirmation', async (delivery) => {
+    const confirmed = { status: 'confirmed' as const, reviewId: ids[2], presentation: proposedApplicant };
+    const original = deferred<typeof confirmed>();
     const confirm = vi.fn(() => original.promise);
-    const check = vi.fn(async () => ({ status: 'confirmed' as const, reviewId: ids[2] }));
+    const check = vi.fn(async () => confirmed);
     const firstUse = vi.fn()
       .mockResolvedValueOnce({ status: 'ready' })
       .mockResolvedValueOnce({ status: 'original', reviewId: ids[2] });
@@ -57,16 +58,78 @@ describe('career profile',()=>{
     expect(confirmation.getAttribute('aria-describedby')).toBe('applicant-proposal-name applicant-proposal-workspace');
     confirmation.click();
     expect(confirm).toHaveBeenCalledExactlyOnceWith(proposedApplicant.reviewId);
+    if (delivery === 'acknowledged') {
+      original.resolve(confirmed);
+      await flush();
+      expect(root.textContent).toContain('Applicant confirmed for this workspace.');
+    }
     action('leave-applicant-setup').click(); action('add').click();
-    original.resolve({ status: 'pending', reviewId: ids[2] });
+    if (delivery === 'missed') original.resolve(confirmed);
     await flush();
     expect(document.activeElement?.id).toBe('profile-contribution');
     action('discard-edit').click(); action('applicant-setup').click(); await flush();
     expect(root.querySelector('#applicant-display-name')).toBeNull();
+    expect(root.textContent).toContain('Check the result of your previous enrollment.');
+    expect(root.textContent).not.toContain('could not yet be confirmed');
+    expect(root.textContent).not.toContain(proposedApplicant.displayName);
+    action('check-applicant').focus();
     action('check-applicant').click(); await flush();
     expect(check).toHaveBeenCalledExactlyOnceWith(proposedApplicant.reviewId);
     expect(root.textContent).toContain('Applicant confirmed for this workspace.');
+    expect(document.activeElement?.getAttribute('aria-describedby')).toBe('applicant-proposal-name applicant-proposal-workspace');
+    expect(root.querySelector('#applicant-proposal-name bdi')?.textContent).toBe(proposedApplicant.displayName);
+    expect(root.querySelector('#applicant-proposal-workspace bdi')?.textContent).toBe(proposedApplicant.workspaceCode);
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('associates a verified original result without taking later keyboard focus', async () => {
+    const confirmed = { status: 'confirmed' as const, reviewId: ids[2], presentation: proposedApplicant };
+    const reply = deferred<typeof confirmed>();
+    setup(vi.fn(), {
+      firstUse: async () => ({ status: 'original', reviewId: ids[2] }),
+      confirm: vi.fn(),
+      check: () => reply.promise,
+    });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    action('check-applicant').focus();
+    action('check-applicant').click();
+    action('leave-applicant-setup').focus();
+    reply.resolve(confirmed);
+    await flush();
+    expect(document.activeElement).toBe(action('leave-applicant-setup'));
+    const status = root.querySelector('[data-focus="applicant-enrollment-status"]');
+    expect(status?.getAttribute('aria-describedby')).toBe('applicant-proposal-name applicant-proposal-workspace');
+    expect(root.querySelector('#applicant-proposal-name bdi')?.textContent).toBe(proposedApplicant.displayName);
+    expect(root.querySelector('#applicant-proposal-workspace bdi')?.textContent).toBe(proposedApplicant.workspaceCode);
+  });
+
+  it('keeps new-page hold and later focus when an older verified Check arrives', async () => {
+    const confirmed = { status: 'confirmed' as const, reviewId: ids[2], presentation: proposedApplicant };
+    const reply = deferred<typeof confirmed>();
+    const check = vi.fn(() => reply.promise);
+    setup(vi.fn(), {
+      firstUse: async () => ({ status: 'original', reviewId: ids[2] }),
+      confirm: vi.fn(),
+      check,
+    });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    action('check-applicant').click();
+    expect(check).toHaveBeenCalledTimes(1);
+    instance.dispose();
+    setup(vi.fn(), { firstUse: async () => ({ status: 'held' }), confirm: vi.fn(), check: vi.fn() });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    const back = action('leave-applicant-setup');
+    back.focus();
+    reply.resolve(confirmed);
+    await flush();
+    expect(document.activeElement).toBe(back);
+    expect(root.textContent).toContain('This workspace’s applicant could not be verified.');
+    expect(root.textContent).not.toContain(proposedApplicant.displayName);
+    expect(root.textContent).not.toContain(proposedApplicant.workspaceCode);
+    expect(root.textContent).not.toContain('Applicant confirmed for this workspace.');
   });
 
   it('withdraws the obsolete presentation when the display name is edited', async () => {

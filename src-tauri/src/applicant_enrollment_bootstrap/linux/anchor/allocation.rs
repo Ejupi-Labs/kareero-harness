@@ -410,41 +410,48 @@ pub(super) fn enroll_named_fresh_pair(
     content: &PreparedRegistryContent,
     display_name: &str,
     workspace_code: &str,
-    observe: impl FnMut(Cut),
+    mut observe: impl FnMut(Cut),
     retain_root: impl FnOnce(Uuid, File) -> Result<(), Unconfirmed>,
 ) -> Result<EnrollmentReceipt, Unconfirmed> {
     let mut enrolled = None;
-    prepare_named_with_pair(outer, observe, |workspace, log, pair| {
-        let held = PreparedRegistryWrite::admit(workspace, log, pair, content)?;
-        let pair = held.pair()?;
-        let review = outer.review.as_ref();
-        {
+    let observe = std::cell::RefCell::new(&mut observe);
+    prepare_named_with_pair(
+        outer,
+        |cut| (observe.borrow_mut())(cut),
+        |workspace, log, pair| {
+            let held = PreparedRegistryWrite::admit(workspace, log, pair, content)?;
+            let pair = held.pair()?;
+            let review = outer.review.as_ref();
+            {
+                let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
+                committed(pair.initialize(&held))?;
+            }
+            let reserved = {
+                let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
+                committed(pair.reserve_writing_namespace(
+                    &held,
+                    &outer.original.origin.owner,
+                    &outer.original.reviewed,
+                ))?
+            };
+            let writing_id = reserved.child_id();
+            let created = {
+                let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
+                committed(pair.create_writing_namespace(&held, &held.read_journal, reserved))?
+            };
+            retain_root(writing_id, created.directory().try_clone()?)?;
+            (observe.borrow_mut())(Cut::BeforeBindingAdmission);
             let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
-            committed(pair.initialize(&held))?;
-        }
-        let reserved = {
-            let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
-            committed(pair.reserve_writing_namespace(
+            (observe.borrow_mut())(Cut::BindingAdmitted);
+            enrolled = Some(committed(pair.commit_enrollment(
                 &held,
-                &outer.original.origin.owner,
-                &outer.original.reviewed,
-            ))?
-        };
-        let writing_id = reserved.child_id();
-        let created = {
-            let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
-            committed(pair.create_writing_namespace(&held, &held.read_journal, reserved))?
-        };
-        retain_root(writing_id, created.directory().try_clone()?)?;
-        let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
-        enrolled = Some(committed(pair.commit_enrollment(
-            &held,
-            &created,
-            display_name,
-            workspace_code,
-        ))?);
-        Ok(())
-    })?;
+                &created,
+                display_name,
+                workspace_code,
+            ))?);
+            Ok(())
+        },
+    )?;
     enrolled.ok_or(Unconfirmed)
 }
 
@@ -452,6 +459,7 @@ pub(super) fn read_named_receipt(
     outer: &HeldControl<'_>,
     writing_id: Uuid,
     writing_root: &File,
+    cues: (&str, &str),
 ) -> Result<EnrollmentReceipt, Unconfirmed> {
     let original = PreparedRegistryRead::admit(outer)?;
     let reviewed = &outer.original.reviewed;
@@ -463,7 +471,7 @@ pub(super) fn read_named_receipt(
     };
     original
         .pair()?
-        .read_first_enrollment(&original, &operation, writing_id, writing_root)
+        .read_first_enrollment(&original, &operation, writing_id, writing_root, cues)
         .map_err(|_| Unconfirmed)
 }
 

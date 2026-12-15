@@ -283,6 +283,11 @@ pub(crate) enum Record {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Cut {
+    ConfigurationDirectoryDurable,
+    BeforeControlDirectory,
+    ControlDirectoryDurable,
+    BeforeBindingAdmission,
+    BindingAdmitted,
     BeforeRegistryEffect,
     BeforeJournalEffect,
     Reserved,

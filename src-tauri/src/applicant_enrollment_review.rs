@@ -2,7 +2,9 @@
 mod owner;
 #[cfg(target_os = "linux")]
 pub(crate) use owner::NamedRegistryPreparation;
-pub(crate) use owner::{ApplicantSetupReviews, ReviewAction, ReviewStatus};
+pub(crate) use owner::{
+    ApplicantReviewPresentation, ApplicantSetupReviews, ReviewAction, ReviewStatus,
+};
 use tauri::{Manager, Runtime, WebviewWindow};
 
 #[tauri::command]

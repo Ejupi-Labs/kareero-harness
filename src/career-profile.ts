@@ -17,7 +17,7 @@ export function createCareerProfile(options: Options) {
   const enrollment = options.applicantEnrollment === undefined ? createApplicantEnrollment() : options.applicantEnrollment;
   let applicantReview: AbortController | null = null;
   let enrollmentResponse: object | null = null;
-  let applicantAttempt: { reviewId: string; phase: 'saving' | 'pending' | 'checking' | 'confirmed' | 'held' } | null = null;
+  let applicantAttempt: { reviewId: string; phase: 'original' | 'saving' | 'pending' | 'checking' | 'confirmed' | 'held' } | null = null;
   let checkingWorkspace = false;
   let workspaceHeld = false;
   let setupPhase: 'choice' | 'reviewing' | 'held' = 'choice';
@@ -78,9 +78,10 @@ export function createCareerProfile(options: Options) {
         <div class="detail-body">
           <h2 tabindex="-1" data-focus="applicant-proposal-heading" aria-describedby="${proposalCues}">${applicantAttempt?.phase === 'confirmed' ? 'Confirmed applicant' : 'Proposed applicant'}</h2>
           <p class="profile-text" id="applicant-proposal-name"><strong>Display name</strong> <bdi dir="auto">${escape(applicantPresentation.displayName)}</bdi></p>
-          <p class="profile-text" id="applicant-proposal-workspace"><strong>New workspace code</strong> <bdi dir="ltr">${escape(applicantPresentation.workspaceCode)}</bdi></p>
+          <p class="profile-text" id="applicant-proposal-workspace"><strong>${applicantAttempt?.phase === 'confirmed' ? 'Workspace code' : 'New workspace code'}</strong> <bdi dir="ltr">${escape(applicantPresentation.workspaceCode)}</bdi></p>
         </div>` : '';
       const attemptStatus = applicantAttempt ? {
+        original: 'Check the result of your previous enrollment.',
         saving: 'Confirming this applicant…',
         checking: 'Checking this enrollment…',
         pending: 'This enrollment could not yet be confirmed. Check the original request.',
@@ -88,11 +89,11 @@ export function createCareerProfile(options: Options) {
         held: applicantReviewUnavailable,
       }[applicantAttempt.phase] : '';
       const enrollmentStatus = checkingWorkspace ? 'Checking this workspace…' : workspaceHeld ? applicantReviewUnavailable : attemptStatus;
-      const check = applicantAttempt?.phase === 'pending' ? button('Check enrollment', 'check-applicant') : '';
+      const check = applicantAttempt?.phase === 'original' || applicantAttempt?.phase === 'pending' ? button('Check enrollment', 'check-applicant') : '';
       const confirmApplicant = `<button type="button" class="button button-primary" data-profile-action="confirm-applicant" data-focus="confirm-applicant" aria-describedby="${proposalCues}">Confirm this applicant</button>`;
       const review = checkingWorkspace || workspaceHeld || applicantAttempt ? `
         ${proposal}
-        <p role="status" tabindex="-1" data-focus="applicant-enrollment-status">${enrollmentStatus}</p>
+        <p role="status" tabindex="-1" data-focus="applicant-enrollment-status"${applicantAttempt?.phase === 'confirmed' && applicantPresentation ? ` aria-describedby="${proposalCues}"` : ''}>${enrollmentStatus}</p>
         <div class="actions form-actions">${check}${leave}</div>` : applicantPresentation ? `
         ${proposal}
         ${enrollment ? '<p>Confirming creates a separate applicant and selects this workspace for their writing.</p>' : '<p>Confirmation is currently unavailable.</p>'}
@@ -110,7 +111,7 @@ export function createCareerProfile(options: Options) {
             ${leave}
           </div>
         </form>`;
-      body = `<section class="editor profile" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">Set up writing for this workspace</h1>${review}</section>`;
+      body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">Set up writing for this workspace</h1>${review}</section>`;
     } else if (view === 'editor' && draft) {
       const fieldError = (key: string) => error?.field === key ? `<p class="field-error" id="profile-${key}-error">${escape(error.message)}</p>` : '';
       body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution">What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters. You can use multiple lines.</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
@@ -283,28 +284,31 @@ export function createCareerProfile(options: Options) {
     if (disposed || view !== 'applicant-setup' || enrollmentResponse !== ownership) return;
     checkingWorkspace = false;
     workspaceHeld = result.status !== 'ready' && result.status !== 'original';
-    if (result.status === 'original') applicantAttempt = { reviewId: result.reviewId, phase: 'pending' };
+    if (result.status === 'original') applicantAttempt = { reviewId: result.reviewId, phase: 'original' };
     render(focusOwned('applicant-setup-heading', before) && workspaceHeld ? 'applicant-enrollment-status' : undefined);
   }
 
   async function settleApplicant(action: 'confirm' | 'check') {
     if (!enrollment || view !== 'applicant-setup') return;
     if (action === 'confirm' && (!applicantPresentation || applicantAttempt)) return;
-    if (action === 'check' && applicantAttempt?.phase !== 'pending') return;
+    if (action === 'check' && applicantAttempt?.phase !== 'original' && applicantAttempt?.phase !== 'pending') return;
     const reviewId = applicantAttempt?.reviewId ?? applicantPresentation?.reviewId;
     if (!reviewId) return;
     const ownership = {};
     enrollmentResponse = ownership;
     const actionFocus = action === 'confirm' ? 'confirm-applicant' : 'check-applicant';
     const owns = container?.ownerDocument.activeElement === container?.querySelector(`[data-focus="${actionFocus}"]`);
+    applicantPresentation = null;
     applicantAttempt = { reviewId, phase: action === 'confirm' ? 'saving' : 'checking' };
     render(owns ? 'applicant-enrollment-status' : undefined);
     const before = focusVersion;
     const finish = (result: NamedEnrollmentResult) => {
       if (disposed || view !== 'applicant-setup' || enrollmentResponse !== ownership) return;
       enrollmentResponse = null;
-      const phase = result.status === 'confirmed' && result.reviewId === reviewId ? 'confirmed'
-        : result.status === 'held' ? 'held' : 'pending';
+      const presentation = result.status === 'confirmed' && result.reviewId === reviewId
+        && result.presentation.reviewId === reviewId ? result.presentation : null;
+      applicantPresentation = presentation;
+      const phase = presentation ? 'confirmed' : result.status === 'held' ? 'held' : 'pending';
       applicantAttempt = { reviewId, phase };
       render(focusOwned('applicant-enrollment-status', before)
         ? phase === 'pending' ? 'check-applicant' : 'applicant-enrollment-status'
