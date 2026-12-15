@@ -1,5 +1,6 @@
 //! Test-enrolled Linux ARM64 render path. Ordinary file confirmation has no access to it.
 mod decode;
+mod pdf;
 mod process;
 
 use crate::{
@@ -17,7 +18,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -69,14 +70,45 @@ impl From<io::Error> for Failure {
     }
 }
 
-struct Work {
-    path: PathBuf,
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Observation<'a> {
+    BeforePreflightRefusal,
+    BeforeDecoder(&'a str),
+    CapturedDecoder {
+        label: &'a str,
+        deadline: Instant,
+    },
+    WorkerRunning {
+        label: &'a str,
+        pid: u32,
+        deadline: Instant,
+    },
+    BeforeSeal,
+    BeforeRelease(Instant),
+    BeforeStagePublication {
+        stage: Stage,
+        deadline: Instant,
+    },
+    BeforeWrite {
+        leaf: &'a str,
+        bytes: usize,
+    },
 }
 
-impl Work {
+type Observer<'a> = &'a dyn Fn(&Path, Observation<'_>);
+
+struct Work<'a> {
+    path: PathBuf,
+    observer: Option<Observer<'a>>,
+    cleanup_wait: Duration,
+}
+
+impl<'a> Work<'a> {
     fn locate(root: &Path, attempt: &str) -> Option<Self> {
         valid_id(attempt).then(|| Self {
             path: root.join(format!("saved-cv-render-{attempt}")),
+            observer: None,
+            cleanup_wait: Duration::from_secs(2),
         })
     }
 
@@ -89,6 +121,12 @@ impl Work {
         Ok(work)
     }
 
+    fn observe(&self, observation: Observation<'_>) {
+        if let Some(observer) = self.observer {
+            observer(&self.path, observation);
+        }
+    }
+
     fn file(&self, leaf: &str) -> io::Result<File> {
         OpenOptions::new()
             .write(true)
@@ -99,16 +137,24 @@ impl Work {
     }
 
     fn write(&self, leaf: &str, data: &[u8]) -> io::Result<()> {
+        self.observe(Observation::BeforeWrite {
+            leaf,
+            bytes: data.len(),
+        });
+        if self.budget_remaining()? < data.len() as u64 {
+            return Err(io::Error::other("attempt output limit"));
+        }
         let mut file = self.file(leaf)?;
         file.write_all(data)?;
-        file.sync_all()
+        file.sync_all()?;
+        self.budget_remaining().map(|_| ())
     }
 
     fn read(&self, leaf: &str, bound: u64) -> io::Result<Vec<u8>> {
         process::read_bounded(&self.path.join(leaf), bound)
     }
 
-    fn output_within_bound(&self) -> bool {
+    fn budget_remaining(&self) -> io::Result<u64> {
         fn size(path: &Path, left: &mut u64, depth: usize) -> io::Result<()> {
             let metadata = match path.symlink_metadata() {
                 Ok(metadata) => metadata,
@@ -132,8 +178,23 @@ impl Work {
 
         // Include Writer caches and logs. A small depth cap bounds unexpected trees.
         let mut left = Limits::OUTPUT;
-        size(&self.path, &mut left, 16).is_ok()
+        size(&self.path, &mut left, 16)?;
+        Ok(left)
     }
+
+    fn output_within_bound(&self) -> bool {
+        self.budget_remaining().is_ok()
+    }
+}
+
+pub(super) fn check_active(deadline: Instant, interrupted: &AtomicBool) -> Result<(), Failure> {
+    if Instant::now() >= deadline {
+        return Err(Failure::exited(EndReason::TimedOut));
+    }
+    if interrupted.load(Ordering::Acquire) {
+        return Err(Failure::exited(EndReason::Interrupted));
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,29 +204,101 @@ struct Manifest {
     attempt: String,
     configuration: String,
     pdf: String,
+    pdf_identity: (u64, u64),
     text: String,
+    text_leaves: Vec<String>,
     comparison: String,
     pages: Vec<PageEvidence>,
     files: BTreeMap<String, String>,
 }
 
 impl Manifest {
-    fn seal(mut self, work: &Work) -> Result<String, Failure> {
-        for child in fs::read_dir(work.path.join("decode"))? {
-            let child = child?;
-            let leaf = child
+    fn observed_files(
+        work: &Work,
+        include_images: bool,
+    ) -> Result<BTreeMap<String, String>, Failure> {
+        let mut files = BTreeMap::new();
+        for entry in fs::read_dir(work.path.join("decode"))? {
+            let entry = entry?;
+            let leaf = entry
                 .file_name()
                 .into_string()
                 .map_err(|_| Failure::evidence())?;
             if !safe_leaf(&leaf) {
                 return Err(Failure::evidence());
             }
-            if self.pages.is_empty() && decode::is_raster(&leaf) {
-                continue;
+            if include_images || !decode::is_raster(&leaf) {
+                files.insert(leaf, process::digest(&entry.path(), Limits::PDF)?);
             }
-            self.files
-                .insert(leaf, process::digest(&child.path(), Limits::PDF)?);
-            process::open_bounded(&child.path(), Limits::PDF)?.sync_all()?;
+        }
+        Ok(files)
+    }
+
+    fn validate_members(
+        &self,
+        work: &Work,
+        observed: &BTreeMap<String, String>,
+        include_images: bool,
+    ) -> Result<(), Failure> {
+        let count = self.text_leaves.len();
+        if !(1..=PageSet::MAX_PAGES).contains(&count)
+            || (include_images && self.pages.len() != count)
+            || observed
+                .keys()
+                .filter(|name| name.starts_with("text-") && name.ends_with(".txt"))
+                .count()
+                != count
+            || (include_images
+                && observed
+                    .keys()
+                    .filter(|name| decode::is_raster(name))
+                    .count()
+                    != count)
+        {
+            return Err(Failure::evidence());
+        }
+        let mut ordered = Vec::new();
+        let mut text_size = 0;
+        for (index, digest) in self.text_leaves.iter().enumerate() {
+            let ordinal = index + 1;
+            let name = format!("text-{ordinal}.txt");
+            let bytes = work.read(&format!("decode/{name}"), Limits::TEXT as u64)?;
+            text_size += bytes.len();
+            if text_size > Limits::TEXT
+                || observed.get(&name) != Some(digest)
+                || &sha256(&bytes) != digest
+            {
+                return Err(Failure::evidence());
+            }
+            ordered.push(String::from_utf8(bytes).map_err(|_| Failure::evidence())?);
+            if include_images {
+                let page = &self.pages[index];
+                let label = format!("{ordinal:0width$}", width = count.to_string().len());
+                let image = format!("page-{label}.png");
+                if page.key.ordinal as usize != ordinal
+                    || &page.key.text_digest != digest
+                    || observed.get(&image) != Some(&page.key.image_digest)
+                {
+                    return Err(Failure::evidence());
+                }
+            }
+        }
+        if sha256(&serde_json::to_vec(&ordered).map_err(|_| Failure::evidence())?) != self.text {
+            return Err(Failure::evidence());
+        }
+        let metadata = serde_json::to_vec(&self.pages).map_err(|_| Failure::evidence())?;
+        if observed.get("page-evidence.json") != Some(&sha256(&metadata)) {
+            return Err(Failure::evidence());
+        }
+        Ok(())
+    }
+
+    fn seal(mut self, work: &Work) -> Result<String, Failure> {
+        let include_images = !self.pages.is_empty();
+        self.files = Self::observed_files(work, include_images)?;
+        self.validate_members(work, &self.files, include_images)?;
+        for leaf in self.files.keys() {
+            process::open_bounded(&work.path.join("decode").join(leaf), Limits::PDF)?.sync_all()?;
         }
         for directory in ["render", "decode"] {
             File::open(work.path.join(directory))?.sync_all()?;
@@ -186,7 +319,7 @@ impl Manifest {
     ) -> Option<Self> {
         let work = Work::locate(root, attempt)?;
         let metadata = work.path.symlink_metadata().ok()?;
-        if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+        if !metadata.is_dir() || metadata.mode() & 0o077 != 0 || !work.output_within_bound() {
             return None;
         }
         let bytes = work.read("artifacts.json", Limits::DIAGNOSTIC).ok()?;
@@ -194,21 +327,24 @@ impl Manifest {
             return None;
         }
         let record: Self = serde_json::from_slice(&bytes).ok()?;
+        let pdf = work.path.join("render/saved.pdf");
         if record.attempt != attempt
             || &record.request.binding != binding
-            || process::digest(&work.path.join("render/saved.pdf"), Limits::PDF).ok()? != record.pdf
-            || record
-                .files
-                .iter()
-                .filter(|(leaf, _)| include_images || !decode::is_raster(leaf))
-                .any(|(leaf, digest)| {
-                    !safe_leaf(leaf)
-                        || process::digest(&work.path.join("decode").join(leaf), Limits::PDF)
-                            .ok()
-                            .as_ref()
-                            != Some(digest)
-                })
+            || file_identity(&pdf).ok()? != record.pdf_identity
+            || process::digest(&pdf, Limits::PDF).ok()? != record.pdf
+            || work.path.join("render").read_dir().ok()?.count() != 1
         {
+            return None;
+        }
+        let observed = Self::observed_files(&work, include_images).ok()?;
+        record
+            .validate_members(&work, &observed, include_images)
+            .ok()?;
+        let members = record
+            .files
+            .iter()
+            .filter(|(leaf, _)| include_images || !decode::is_raster(leaf));
+        if !members.eq(observed.iter()) || !work.output_within_bound() {
             return None;
         }
         Some(record)
@@ -311,6 +447,66 @@ impl ArtifactAccess for Artifacts<'_> {
     }
 }
 
+struct Publication<'a> {
+    backing: &'a Artifacts<'a>,
+    work: &'a Work<'a>,
+    pdf: &'a pdf::Pdf,
+    binding: &'a SavedBinding,
+    attempt: &'a str,
+    manifest: &'a str,
+    deadline: Instant,
+    interrupted: &'a AtomicBool,
+}
+
+impl Publication<'_> {
+    fn check(&self, include_images: bool) -> Result<(), UnresolvedReason> {
+        self.pdf
+            .check()
+            .map_err(|_| UnresolvedReason::EvidenceUnconfirmed)?;
+        if Manifest::read(
+            self.backing.root,
+            self.attempt,
+            Some(self.manifest),
+            self.binding,
+            include_images,
+        )
+        .is_none()
+        {
+            return Err(UnresolvedReason::EvidenceUnconfirmed);
+        }
+        self.work.observe(Observation::BeforeStagePublication {
+            stage: if include_images {
+                Stage::PagesReady
+            } else {
+                Stage::TextCompared
+            },
+            deadline: self.deadline,
+        });
+        check_active(self.deadline, self.interrupted).map_err(|_| UnresolvedReason::AttemptFenced)
+    }
+
+    fn failure(&self) -> Failure {
+        check_active(self.deadline, self.interrupted)
+            .err()
+            .unwrap_or_else(Failure::evidence)
+    }
+}
+
+impl ArtifactAccess for Publication<'_> {
+    fn confirms(&self, binding: &SavedBinding, pages: &PageSet) -> bool {
+        self.backing.confirms(binding, pages)
+    }
+    fn confirms_text(&self, binding: &SavedBinding, text: &TextEvidence) -> bool {
+        self.backing.confirms_text(binding, text)
+    }
+    fn configuration_available(&self, configuration: &str) -> bool {
+        self.backing.configuration_available(configuration)
+    }
+    fn before_publication(&self) -> Result<(), UnresolvedReason> {
+        self.check(true)
+    }
+}
+
 pub(crate) struct Rendering<'a> {
     pub store: &'a InspectionStore,
     pub artifacts: &'a Artifacts<'a>,
@@ -336,6 +532,25 @@ impl Rendering<'_> {
         release: impl FnOnce() -> Option<VerifiedSavedVersion>,
         stage_limits: [Duration; 2],
     ) -> Result<PageSet, Failure> {
+        self.render_observed(
+            source,
+            roles,
+            release,
+            stage_limits,
+            None,
+            Duration::from_secs(2),
+        )
+    }
+
+    pub(crate) fn render_observed(
+        &self,
+        source: Input<'_>,
+        roles: Option<&RoleEvidence>,
+        release: impl FnOnce() -> Option<VerifiedSavedVersion>,
+        stage_limits: [Duration; 2],
+        observer: Option<Observer<'_>>,
+        cleanup_wait: Duration,
+    ) -> Result<PageSet, Failure> {
         let configuration = self.artifacts.configuration()?;
         if self.attempt.request != *self.request
             || self.attempt.requested_configuration != configuration
@@ -346,7 +561,18 @@ impl Rendering<'_> {
             Ok(ordered) => ordered,
             Err(_) => {
                 let failure = Failure::custody();
-                self.end(source.original, failure);
+                let id = &self.attempt.attempt_id;
+                if let Some(observer) = observer
+                    && let Some(work) = Work::locate(self.artifacts.root, id)
+                {
+                    observer(&work.path, Observation::BeforePreflightRefusal);
+                }
+                let _ = self.store.refuse_unclaimed_launch(
+                    source.original,
+                    self.request,
+                    id,
+                    failure.reason,
+                );
                 return Err(failure);
             }
         };
@@ -355,7 +581,9 @@ impl Rendering<'_> {
             .claim_launch(source.original, self.request, attempt)
             .map_err(|_| Failure::custody())?;
         let result = (|| {
-            let work = Work::create(self.artifacts.root, attempt)?;
+            let mut work = Work::create(self.artifacts.root, attempt)?;
+            work.observer = observer;
+            work.cleanup_wait = cleanup_wait;
             work.write("saved.docx", source.bytes)?;
             work.write("fonts.conf", process::FONT_CONFIG.as_bytes())?;
             let staged_path = work.path.join("saved.docx");
@@ -378,31 +606,26 @@ impl Rendering<'_> {
                 "writer",
                 start + stage_limits[0],
                 self.interrupted,
+                None,
             )?;
             let opened = fonts.observed()?;
             let out = work.path.join("render");
             if out.read_dir()?.count() != 1 {
                 return Err(Failure::evidence());
             }
-            let pdf = out.join("saved.pdf");
-            let output_identity = file_identity(&pdf)?;
-            let output = process::digest(&pdf, Limits::PDF)?;
-            let bytes = work.read("render/saved.pdf", Limits::PDF)?;
-            if !bytes.starts_with(b"%PDF-")
-                || !bytes.trim_ascii_end().ends_with(b"%%EOF")
-                || sha256(&bytes) != output
-            {
-                return Err(Failure::evidence());
-            }
+            let pdf = pdf::Pdf::acquire(out.join("saved.pdf"))?;
+            let output = pdf.digest().to_owned();
+            let deadline = Instant::now() + stage_limits[1];
             let decoded = decode::decode(
                 &work,
                 attempt,
-                output.clone(),
+                &pdf,
                 &ordered,
                 opened,
-                Instant::now() + stage_limits[1],
+                deadline,
                 self.interrupted,
             )?;
+            check_active(deadline, self.interrupted)?;
             let comparison = compare_pages(&ordered, attempt, &output, &decoded.output);
             let comparison_digest = comparison
                 .as_ref()
@@ -425,17 +648,31 @@ impl Rendering<'_> {
                 Err(failure) => format!("{failure:?}").into_bytes(),
             };
             work.write("decode/ordered-comparison", &account)?;
+            let page_record =
+                serde_json::to_vec(&decoded.pages).map_err(|_| Failure::evidence())?;
+            work.write("decode/page-evidence.json", &page_record)?;
+            work.observe(Observation::BeforeSeal);
+            check_active(deadline, self.interrupted)?;
             let manifest = Manifest {
                 request: self.request.clone(),
                 attempt: attempt.clone(),
                 configuration: configuration.clone(),
                 pdf: output.clone(),
+                pdf_identity: pdf.identity(),
                 text: text_digest.clone(),
+                text_leaves: decoded
+                    .output
+                    .pages
+                    .iter()
+                    .map(|page| page.key.text_digest.clone())
+                    .collect(),
                 comparison: comparison_digest.clone(),
                 pages: decoded.pages.clone(),
                 files: BTreeMap::new(),
             }
             .seal(&work)?;
+            work.observe(Observation::BeforeRelease(deadline));
+            check_active(deadline, self.interrupted)?;
             let fresh = release()
                 .filter(|fresh| fresh.binding() == source.original.binding())
                 .ok_or_else(Failure::custody)?;
@@ -445,14 +682,18 @@ impl Rendering<'_> {
             {
                 return Err(Failure::custody());
             }
-            if file_identity(&pdf)? != output_identity
-                || process::digest(&pdf, Limits::PDF)? != output
-            {
-                return Err(Failure::evidence());
-            }
-            if self.interrupted.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(Failure::exited(EndReason::Interrupted));
-            }
+            pdf.check()?;
+            check_active(deadline, self.interrupted)?;
+            let publication = Publication {
+                backing: self.artifacts,
+                work: &work,
+                pdf: &pdf,
+                binding: fresh.binding(),
+                attempt,
+                manifest: &manifest,
+                deadline,
+                interrupted: self.interrupted,
+            };
             let effective_fonts = process::FONTS
                 .into_iter()
                 .zip(decoded.font_members)
@@ -483,8 +724,10 @@ impl Rendering<'_> {
             if let Some(failure) = decoded.raster_failure {
                 if text.matches {
                     self.store
-                        .publish_text(&fresh, &staged_digest, text)
-                        .map_err(|_| Failure::evidence())?;
+                        .publish_text_checked(&fresh, &staged_digest, text, || {
+                            publication.check(false)
+                        })
+                        .map_err(|_| publication.failure())?;
                 }
                 return Err(failure);
             }
@@ -498,7 +741,7 @@ impl Rendering<'_> {
                 },
                 render: RenderIdentity {
                     configuration_digest: configuration,
-                    artifact_manifest_digest: Some(manifest),
+                    artifact_manifest_digest: Some(manifest.clone()),
                     renderer: identity(
                         "LibreOffice Writer",
                         process::WRITER_VERSION,
@@ -551,8 +794,8 @@ impl Rendering<'_> {
                     FindingLocation::Unverified {}, Vec::new()));
             }
             self.store
-                .publish_text(&fresh, &staged_digest, text)
-                .map_err(|_| Failure::evidence())?;
+                .publish_text_checked(&fresh, &staged_digest, text, || publication.check(false))
+                .map_err(|_| publication.failure())?;
             self.store
                 .publish_pages(
                     &fresh,
@@ -560,9 +803,9 @@ impl Rendering<'_> {
                     pages.clone(),
                     proof.as_ref(),
                     findings,
-                    self.artifacts,
+                    &publication,
                 )
-                .map_err(|_| Failure::evidence())?;
+                .map_err(|_| publication.failure())?;
             Ok(pages)
         })();
         if let Err(failure) = result {
@@ -598,5 +841,26 @@ fn finding(name: &str, reason: &str, location: FindingLocation, expected: Vec<&s
         location,
         recovery: "Return to the editor or check the original saved CV.".into(),
         expected_passages: expected.into_iter().map(str::to_owned).collect(),
+    }
+}
+
+#[test]
+fn final_artifacts_share_the_inclusive_aggregate_bound() {
+    for leaf in [
+        "decode/ordered-comparison",
+        "decode/page-evidence.json",
+        "artifacts.json",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let work = Work::create(directory.path(), &Uuid::new_v4().to_string()).unwrap();
+        let padding = work.file("decode/other-output").unwrap();
+        padding.set_len(Limits::OUTPUT - 1).unwrap();
+        assert!(
+            work.write(leaf, b"12").is_err(),
+            "{leaf} exceeded the budget"
+        );
+        assert!(!work.path.join(leaf).exists());
+        work.write(leaf, b"1").unwrap();
+        assert!(work.output_within_bound());
     }
 }

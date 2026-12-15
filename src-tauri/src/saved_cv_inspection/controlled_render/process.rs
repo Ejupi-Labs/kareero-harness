@@ -1,4 +1,7 @@
-use super::{Failure, Limits, Work};
+use super::{
+    Failure, Limits, Observation, Work,
+    pdf::{Pdf, WORKER_PDF},
+};
 use crate::contract::EndReason;
 use sha2::{Digest, Sha256};
 use std::{
@@ -314,7 +317,11 @@ pub(super) fn run(
     label: &str,
     deadline: Instant,
     interrupted: &AtomicBool,
+    pdf: Option<&Pdf>,
 ) -> Result<(), Failure> {
+    if let Some(pdf) = pdf {
+        pdf.check()?;
+    }
     if Instant::now() >= deadline {
         return Err(Failure::exited(EndReason::TimedOut));
     }
@@ -364,8 +371,13 @@ pub(super) fn run(
         .arg(work.path.join("saved.docx"))
         .args(["/work/saved.docx", "--ro-bind"])
         .arg(work.path.join("fonts"))
+        .arg("/work/fonts");
+    let descriptor = pdf.map(Pdf::descriptor);
+    if let Some(fd) = descriptor {
+        child.args(["--ro-bind", &format!("/proc/self/fd/{fd}"), WORKER_PDF]);
+    }
+    child
         .args([
-            "/work/fonts",
             "--chdir",
             "/work",
             "--setenv",
@@ -406,7 +418,7 @@ pub(super) fn run(
         .process_group(0);
     // Keep the worker's inherited descriptors and per-file writes bounded before exec.
     unsafe {
-        child.pre_exec(|| {
+        child.pre_exec(move || {
             libc::umask(0o077);
             let bound = libc::rlimit {
                 rlim_cur: Limits::PDF,
@@ -422,6 +434,11 @@ pub(super) fn run(
             {
                 return Err(io::Error::last_os_error());
             }
+            if let Some(fd) = descriptor
+                && libc::fcntl(fd, libc::F_SETFD, 0) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
             Ok(())
         });
     }
@@ -429,12 +446,35 @@ pub(super) fn run(
     let mut child = child
         .spawn()
         .map_err(|_| Failure::exited(EndReason::RenderFailed))?;
+    let mut worker_observed = false;
+    let actual = if matches!(tool, Tool::Writer) {
+        TOOLS[4].0
+    } else {
+        binary
+    };
     let reason = loop {
+        if let Some(pdf) = pdf
+            && let Err(failure) = pdf.alive()
+        {
+            break failure.reason;
+        }
         if interrupted.load(Ordering::Acquire) {
             break EndReason::Interrupted;
         }
         if Instant::now() >= deadline {
             break EndReason::TimedOut;
+        }
+        if work.observer.is_some()
+            && !worker_observed
+            && let Some(pid) = active_descendant(child.id(), actual)
+        {
+            worker_observed = true;
+            work.observe(Observation::WorkerRunning {
+                label,
+                pid,
+                deadline,
+            });
+            continue;
         }
         if !work.output_within_bound() {
             break EndReason::EvidenceUnavailable;
@@ -447,7 +487,6 @@ pub(super) fn run(
                 let loader = work.read(&format!("decode/{label}.stderr"), Limits::DIAGNOSTIC)?;
                 let loader = std::str::from_utf8(&loader).map_err(|_| Failure::evidence())?;
                 let writer = matches!(tool, Tool::Writer);
-                let actual = if writer { TOOLS[4].0 } else { binary };
                 let libraries: &[&str] = if writer {
                     &[TOOLS[5].0, TOOLS[6].0]
                 } else {
@@ -486,7 +525,16 @@ pub(super) fn run(
                     ))
                     .map_err(|_| Failure::evidence())?,
                 )?;
+                if let Some(pdf) = pdf {
+                    pdf.check()?;
+                }
+                if Instant::now() >= deadline {
+                    return Err(Failure::exited(EndReason::TimedOut));
+                }
                 return Ok(());
+            }
+            Ok(None) if work.observer.is_some() && !worker_observed => {
+                thread::sleep(Duration::from_millis(2));
             }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(_) => break EndReason::RenderFailed,
@@ -497,7 +545,7 @@ pub(super) fn run(
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
-    let cleanup = Instant::now() + Duration::from_secs(2);
+    let cleanup = Instant::now() + work.cleanup_wait;
     while Instant::now() < cleanup {
         if matches!(child.try_wait(), Ok(Some(_))) {
             // The namespace mount excludes retained stores and later attempt directories.
@@ -512,6 +560,34 @@ pub(super) fn run(
         reason,
         cleanup: crate::contract::Cleanup::Unknown,
     })
+}
+
+fn active_descendant(supervisor: u32, expected: &str) -> Option<u32> {
+    let binary = std::fs::metadata(expected).ok()?;
+    let identity = (binary.dev(), binary.ino());
+    let mut queue = vec![supervisor];
+    for _ in 0..96 {
+        let pid = queue.pop()?;
+        if std::fs::metadata(format!("/proc/{pid}/exe"))
+            .is_ok_and(|binary| (binary.dev(), binary.ino()) == identity)
+        {
+            return Some(pid);
+        }
+        // A launcher may create its rendering child on a non-leader thread.
+        if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+            for task in tasks.flatten().take(96) {
+                if let Ok(children) = std::fs::read_to_string(task.path().join("children")) {
+                    queue.extend(
+                        children
+                            .split_whitespace()
+                            .take(96)
+                            .filter_map(|id| id.parse::<u32>().ok()),
+                    );
+                }
+            }
+        }
+    }
+    None
 }
 
 fn loader_mentions(log: &str, action: &str, expected: &str) -> bool {

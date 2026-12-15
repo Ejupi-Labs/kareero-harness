@@ -577,7 +577,7 @@ mod controlled_page_evidence {
     };
     use std::sync::{Arc, atomic::AtomicBool};
 
-    async fn specimen(root: &Path, long: bool) -> ExportReceipt {
+    pub(super) async fn specimen(root: &Path, long: bool) -> ExportReceipt {
         let goal = goal(root);
         let adoption = draft_order_fixture::current_campaign(root, goal, "42").await;
         let mut facts = vec![
@@ -602,7 +602,7 @@ mod controlled_page_evidence {
         save_and_check(root, &selected(root, &review))
     }
 
-    fn lookup<'a>(root: &'a Path, entry: &Value) -> saved_binding::Observation<'a> {
+    pub(super) fn lookup<'a>(root: &'a Path, entry: &Value) -> saved_binding::Observation<'a> {
         saved_binding::Lookup::parse("main", entry)
             .unwrap()
             .inspection_observation(root)
@@ -641,10 +641,10 @@ mod controlled_page_evidence {
     ) {
         // This review export is available only through the explicit controlled test. Its
         // destination is the precreated private verifier mount, never a renderer argument.
-        if std::env::var_os("KAREERO_RECORD_CONTROLLED_CV_PAGES").is_none() {
+        if std::env::var_os("KAREERO_RECORD_CONTROLLED_CV_CORRECTION").is_none() {
             return;
         }
-        let output = Path::new("/build/saved-cv-render-evidence").join(case);
+        let output = Path::new("/build/inspection-correction-evidence").join(case);
         assert!(output.parent().unwrap().is_dir());
         fs::create_dir(&output).unwrap();
         let pages = attempt.pages.as_ref().unwrap();
@@ -1178,3 +1178,7 @@ mod controlled_page_evidence {
         });
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[path = "controlled_render_correction_tests.rs"]
+mod corrections;

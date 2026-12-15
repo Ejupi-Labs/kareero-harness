@@ -1,5 +1,6 @@
 use super::{
     Failure, Limits, Work,
+    pdf::{Pdf, WORKER_PDF},
     process::{self, FONTS, Tool},
 };
 use crate::{
@@ -14,8 +15,6 @@ use std::{
     sync::atomic::AtomicBool,
     time::Instant,
 };
-
-const OUTPUT: &str = "/work/render/saved.pdf";
 
 #[derive(Clone, Debug, Serialize)]
 struct Geometry {
@@ -54,47 +53,63 @@ pub(super) struct Decoded {
     pub raster_failure: Option<Failure>,
 }
 
-fn decode_tool(
-    work: &Work,
-    tool: Tool,
-    number_args: &[&OsStr],
-    dest: Option<&str>,
-    label: &str,
+struct Decoder<'a> {
+    work: &'a Work<'a>,
+    pdf: &'a Pdf,
     deadline: Instant,
-    interrupted: &AtomicBool,
-) -> Result<String, Failure> {
-    let before = process::digest(&work.path.join("render/saved.pdf"), Limits::PDF)?;
-    let mut args = number_args.to_vec();
-    args.push(OsStr::new(OUTPUT));
-    if let Some(dest) = dest {
-        args.push(OsStr::new(dest));
+    interrupted: &'a AtomicBool,
+}
+
+impl Decoder<'_> {
+    fn run(
+        &self,
+        tool: Tool,
+        number_args: &[&OsStr],
+        dest: Option<&str>,
+        label: &str,
+    ) -> Result<String, Failure> {
+        self.work.observe(super::Observation::BeforeDecoder(label));
+        let mut args = number_args.to_vec();
+        args.push(OsStr::new(WORKER_PDF));
+        if let Some(dest) = dest {
+            args.push(OsStr::new(dest));
+        }
+        process::run(
+            self.work,
+            tool,
+            &args,
+            label,
+            self.deadline,
+            self.interrupted,
+            Some(self.pdf),
+        )?;
+        let bytes = self
+            .work
+            .read(&format!("decode/{label}.stdout"), Limits::DIAGNOSTIC)?;
+        self.work
+            .observe(super::Observation::CapturedDecoder { label, deadline: self.deadline });
+        super::check_active(self.deadline, self.interrupted)?;
+        String::from_utf8(bytes).map_err(|_| Failure::evidence())
     }
-    process::run(work, tool, &args, label, deadline, interrupted)?;
-    if before != process::digest(&work.path.join("render/saved.pdf"), Limits::PDF)? {
-        return Err(Failure::evidence());
-    }
-    let bytes = work.read(&format!("decode/{label}.stdout"), Limits::DIAGNOSTIC)?;
-    String::from_utf8(bytes).map_err(|_| Failure::evidence())
 }
 
 pub(super) fn decode(
     work: &Work,
     attempt: &str,
-    output_digest: String,
+    pdf: &Pdf,
     ordered: &OrderedDocument,
     opened_faces: [bool; 2],
     deadline: Instant,
     interrupted: &AtomicBool,
 ) -> Result<Decoded, Failure> {
-    let info = decode_tool(
+    let decoder = Decoder {
         work,
-        Tool::Info,
-        &[],
-        None,
-        "page-count",
+        pdf,
         deadline,
         interrupted,
-    )?;
+    };
+    let output_digest = pdf.digest().to_owned();
+    let info = decoder.run(Tool::Info, &[], None, "page-count")?;
     let count = info
         .lines()
         .find_map(|line| line.strip_prefix("Pages:"))
@@ -108,14 +123,11 @@ pub(super) fn decode(
         OsStr::new("-l"),
         OsStr::new(&last),
     ];
-    let boxes = decode_tool(
-        work,
+    let boxes = decoder.run(
         Tool::Info,
         &[range.as_slice(), &[OsStr::new("-box")]].concat(),
         None,
         "boxes",
-        deadline,
-        interrupted,
     )?;
     let frames = geometry(&boxes, count)?;
     let mut pixel_budget = 0u64;
@@ -130,15 +142,7 @@ pub(super) fn decode(
     if pixel_budget > Limits::TOTAL_PIXELS {
         return Err(Failure::evidence());
     }
-    let raw = decode_tool(
-        work,
-        Tool::Raw,
-        &range,
-        Some("-"),
-        "raw-text",
-        deadline,
-        interrupted,
-    )?;
+    let raw = decoder.run(Tool::Raw, &range, Some("-"), "raw-text")?;
     let raw_pages: Vec<_> = raw
         .strip_suffix('\x0c')
         .ok_or_else(Failure::evidence)?
@@ -147,46 +151,14 @@ pub(super) fn decode(
     if raw_pages.len() != count || raw.len() > Limits::TEXT {
         return Err(Failure::evidence());
     }
-    let boxes = decode_tool(
-        work,
-        Tool::Positions,
-        &range,
-        Some("-"),
-        "positions",
-        deadline,
-        interrupted,
-    )?;
+    let boxes = decoder.run(Tool::Positions, &range, Some("-"), "positions")?;
     let positioned = positions(&boxes, &frames, &raw_pages)?;
-    let inventory = decode_tool(
-        work,
-        Tool::Fonts,
-        &range,
-        None,
-        "embedded-fonts",
-        deadline,
-        interrupted,
-    )?;
+    let inventory = decoder.run(Tool::Fonts, &range, None, "embedded-fonts")?;
     let args = [range.as_slice(), &[OsStr::new("-stdout")]].concat();
-    let runs = decode_tool(
-        work,
-        Tool::Runs,
-        &args,
-        None,
-        "run-fonts",
-        deadline,
-        interrupted,
-    )?;
+    let runs = decoder.run(Tool::Runs, &args, None, "run-fonts")?;
     let font_members = attributed_fonts(&inventory, &runs, &raw_pages, opened_faces)?;
     let raster = (|| {
-        decode_tool(
-            work,
-            Tool::Raster,
-            &range,
-            Some("/work/decode/page"),
-            "raster",
-            deadline,
-            interrupted,
-        )?;
+        decoder.run(Tool::Raster, &range, Some("/work/decode/page"), "raster")?;
         let raster_count = std::fs::read_dir(work.path.join("decode"))?
             .filter(|entry| {
                 entry
@@ -207,12 +179,15 @@ pub(super) fn decode(
             })
             .collect::<Result<Vec<_>, _>>()
     })();
+    super::check_active(deadline, interrupted)?;
     let (images, raster_failure) = match raster {
-        Ok(images) if Instant::now() < deadline => (images, None),
-        Ok(_) => (Vec::new(), Some(Failure::exited(EndReason::TimedOut))),
+        Ok(images) => (images, None),
         Err(failure)
             if failure.cleanup != crate::contract::Cleanup::Unknown
-                && failure.reason != EndReason::Interrupted =>
+                && matches!(
+                    failure.reason,
+                    EndReason::RenderFailed | EndReason::EvidenceUnavailable
+                ) =>
         {
             (Vec::new(), Some(failure))
         }
@@ -263,9 +238,7 @@ pub(super) fn decode(
     if !work.output_within_bound() {
         return Err(Failure::evidence());
     }
-    if raster_failure.is_none() && Instant::now() >= deadline {
-        return Err(Failure::exited(EndReason::TimedOut));
-    }
+    super::check_active(deadline, interrupted)?;
     Ok(Decoded {
         output: DecodedOutput {
             attempt_id: attempt.into(),
