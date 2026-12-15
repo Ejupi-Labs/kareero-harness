@@ -1,0 +1,22 @@
+# Plan for trying an external vacancy source
+
+[Specification](spec.md) · [Definition format](contracts/source-trial.md) · [Interaction](contracts/reading-the-preview.md) · [Tests](quickstart.md)
+
+## Architecture and ownership
+
+Build one end-to-end route from the existing Settings workspace in `src/main.ts` to an isolated source-trial view. Use normal navigation, the project’s focus utilities, real buttons, labels and textareas, plus the shared settings typography and palette. Scope layout styles to this page. Keep all draft and reading state on that mounted view. Use the existing native invocation convention with a typed result and explicit unavailable state.
+
+Use a pure Rust interpreter and narrow command in `src-tauri/src` with existing serde dependencies. Keep the interpreter independent of the window and of storage, external transport, accounts, model clients, source fetchers and the application pipeline. Decode only the admitted string inputs. Reject duplicate keys before converting a document to a map. Preserve structural page boundaries so a semantically invalid later page can yield a useful prefix. Bound the total input and output and the number of examples before expensive work.
+
+Register the command once in the application and one named permission on the existing local main window. Cover compiled registration, exact protocol and permission checks independently. Existing browser and native listing interfaces remain unchanged. No schema migration, background job, new dependency or release action is needed.
+
+## Delivery sequence
+
+1. Obtain architecture and interaction review of the format and the user-visible comparison. Record corrections before code.
+2. Use test-first native interpretation on the two independent sample sets, ambiguity and page-error controls. Include command and permission tests. Record exact shape and limits.
+3. Independently exercise the Settings route, all loading and recovery states, final content, copying and ownership with deferred replies. Use the same sample texts in the application and the contributor guide. Preserve the existing return paths.
+4. Integrate and verify the installed route on the exact candidate. Compare source examples against independent expected rows, browser compatibility, full local checks, CI, UX and architecture reviews. Record partial or missing platform evidence by name.
+
+## Constitution check
+
+The unit of delivery is one observable local comparison. All inputs are supplied for this action. Existing durable work must be identical on return. The [verification matrix](quickstart.md) separates deterministic, installed and hosted observations. Keep the independent verdicts tied to the exact candidate and review affected results again when it changes. Use purpose-based names and synthetic fixtures. A successful comparison never approves publication or collection.

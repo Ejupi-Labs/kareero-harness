@@ -1,0 +1,31 @@
+# Try two independent vacancy examples
+
+All organizations and records in these examples are synthetic. The trial runs locally. No account, website, browser companion, credentials or application are needed.
+
+## External definition
+
+1. Save a goal and record its current state. Capture the original Settings view. In the candidate, use the keyboard to open Settings and **Vacancy sources**. Check the heading and scope. Inspect the blank form. Use the example action and verify that it runs nothing, then Back and return.
+2. Select **Check a definition**. Paste [this definition](examples/maintenance-definition.json) and [the two maintenance pages](examples/community.json). Choose **Check sample**. Check claimed publisher, name, platform, version, permitted use, all five mapped fields and the individual opening evidence. Supplied origin is unverified.
+3. The five observations describe three openings. MT-101 repeats unchanged on page 2. MT-102 has the same title as MT-101 but a different identity. Its location changes from Renens to Morges. Show the two versions with source positions as conflicting. MT-103 is explicitly closed. Inspect the original punctuation and accents.
+4. In a separate editor, change the version to 2, the location mapping to `town` and every input key `workplace` to `town`. Check again without rebuilding. Only the revision and relevant field name change. Try a capability other than `preview_examples`, a new schema, a duplicated field and an unknown field. Each unsupported definition identifies a correction and grants nothing. Return to the accepted version.
+
+## Local generation and reuse
+
+1. Select **Create from a sample**. Give the source a short name and paste [the hotel pages](examples/generated.json). Check the suggested field mapping and the local origin. H-201 repeats, H-202 has a location conflict and H-203 is closed. Check for three identities, two pages, one repeat, one conflict and one unambiguous closure.
+2. Select and copy the proposed JSON with ordinary keyboard commands. Confirm it contains no sample vacancies. Leave, then paste it under **Check a definition** with [a different page](examples/generated-reuse.json). The only opening is H-204 in Dublin. Authorship is now unverified. A new view has no old data.
+3. Add both `id` and `jobKey` to the first record. Require an ambiguity explanation. Correct the first record and check again. Confirm the wrong answer and any old preview are absent.
+
+## Incomplete coverage and corrections
+
+- Use the [maintenance interruption](examples/community-interrupted.json) and [hotel interruption](examples/generated-interrupted.json). Each has three earlier openings and a second unavailable page. The earlier explicit closed status remains visible. A later absence cannot close another posting.
+- In the complete example remove a required field in the second item on page two. The entire second page is withheld and the first page remains available. Also check a final `more`, invalid trailing page, first-page unavailability and malformed JSON. Explain the problem without echoing the original input in an error.
+- With a supplied definition use the [complete empty input](examples/empty-complete.json). Distinguish zero found from inability to check. Test the first-page empty case with generation, which needs at least one example.
+- Native controls exercise every exact size and count boundary and one beyond it, duplicate keys, invalid text, repeated and conflicting positions on one page, different source definitions, incompatible modes, unsupported versions, both directions of status conflict and one exact generated round trip. Test compiled permissions and the ordinary main-window entry.
+
+## Independent comparison
+
+In a mounted view hold replies through editing, switching modes, selecting, scrolling away and back, new activation, Back, window changes and disposal. A late reply cannot restore old data. A later reader keeps their place. Count one operation per deliberate activation and no overlapping replay from a held key. Include a lost reply and an ordinary retry.
+
+On the exact installed Linux ARM64 candidate compare 600 × 480 and 960 × 700, regular and doubled text, both themes, keyboard and pointer, labels and full outlines. Save before and after screens including an initial trial, an incomplete result, a correction and actual return to a goal. Verify selection, ordinary copy, a repeated answer, first Tab and a later reader. Compare the spoken result to the focused text. Exit normally and reopen the same synthetic workspace. Compare goal, selection, registration and original store evidence. Verify no trial was retained, no network was requested and no trial result was added to saved listings.
+
+Run TypeScript, renderer tests, production build, native format, Clippy, workspace and the existing permission checks. Record touched boundaries and any outstanding platform checks in the change review. No store submission or public distribution is part of the exercise.

@@ -1,0 +1,22 @@
+# Tasks for a vacancy source trial
+
+## Requirements and proof
+
+- [ ] T001 Confirm [scope](spec.md), format, examples and [interaction](contracts/reading-the-preview.md) with independent architecture and UX review before implementation.
+- [ ] T002 Record current Settings, Back behavior and saved-work baselines. Pin the two distinct synthetic source examples and expected page-level outcomes.
+
+## Interpret the definition
+
+- [ ] T003 Add failing native tests for externally defined and locally created mappings, one-to-one field recognition, limits, exact values, attribution, malformed pages and terminal states. Include repeat and conflict counts at different positions.
+- [ ] T004 Implement the bounded pure interpreter, generated definition and serialized diagnostics in the native source trial module. Verify complete sample text round trips and an external revision.
+- [ ] T005 Add the single command and local main-window permission with compiled tests for accepted requests and unavailable or unsupported input. No side effects or new dependencies.
+
+## Let a person try it
+
+- [ ] T006 Add failing mounted controls for the Settings route, explicit sample fill, input retention, pending and stale replies, owned and interrupted reading, copying and Back. Test both outcomes and field corrections using the native examples.
+- [ ] T007 Complete the view, exact result projection, route integration and scoped responsive presentation. Document the independent author workflow with portable examples.
+- [ ] T008 Run the [comparison plan](quickstart.md). Preserve independent terminal evidence for native and renderer checks, installed UX, previous behavior, actual audio, clean closing, cold recovery and hosted results.
+
+## Review
+
+- [ ] T009 Reconcile independent implementation, UX, quality and architecture verdicts at the exact proposed tree. Record unsupported cases separately. Keep activation and later collection with the parent.

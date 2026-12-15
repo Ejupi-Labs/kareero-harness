@@ -1,0 +1,46 @@
+# Try a vacancy source before using it
+
+**Branch** `try-a-vacancy-source` · **Tracking** [Preview a new source](https://github.com/Ejupi-Labs/kareero-harness/issues/89) · [Configurable sources](https://github.com/Ejupi-Labs/kareero-harness/issues/62)
+
+## User scenarios and testing
+
+### I received a source definition (P1)
+
+An independent contributor supplied a definition and two pages of sample vacancies. Before considering them for my search, I want to know what the definition reads and where it loses information.
+
+**Independent test.** From Settings, open **Vacancy sources**. Check a supplied definition with the two maintenance pages in the [walkthrough](quickstart.md). Compare the claimed name, publisher, platform, version, fields and allowed use. See one repeated observation, a location conflict and a separately closed vacancy. Inspect both conflicting values. Change the mapping outside the application and check the new version without rebuilding.
+
+### I have examples for an unfamiliar feed (P1)
+
+I can ask Kareero to create a matching definition from a public example without sharing it with a service. I can try the definition again in a fresh view and send the text to a contributor myself.
+
+**Independent test.** Name the example source, try the hospitality sample and read the generated field mapping. Select and copy the proposed definition. Reopen the trial, use the copied text as a supplied definition on a new page and observe the correct new vacancy. Ambiguous columns require correction. No automatic setup, data retention or account requirement.
+
+### I need to know why coverage stopped (P1)
+
+If my second page is missing, unreadable or incomplete, I can still inspect the first page. I can correct the sample and check again. A page failure cannot mark an opening closed.
+
+**Independent test.** In both modes compare a final unavailable page, a wrong field on page two, a final request for more data and a complete empty feed. Keep a distinct result for each. If the whole input cannot be parsed, show a correctable error and keep the input.
+
+## Functional requirements
+
+- **FR-001.** Offer the local trial from Settings and restore the same Settings action on Back. Preserve the existing return to saved work. Explain the scope before input. Opening, editing, correcting, copying and leaving have no account, profile, collection, model, activation or network effect.
+- **FR-002.** Use the [versioned data-only format](contracts/source-trial.md) in both directions. A supplied package is a claim. Only a definition produced during the current creation action is presented as locally generated. Never infer permission or verified authorship from the text.
+- **FR-003.** Use a bounded native interpretation of the supplied pages, retain all distinct observations and page positions, report conflicts, distinguish explicit closure and preserve a checked prefix on a later page error. Never merge by title or infer closure.
+- **FR-004.** Return an inspectable proposal, one readable outcome and a clear next step. Errors preserve the input and explain where to correct it. Input changes invalidate stale outcomes. Do not speak or focus a late result over another reader.
+- **FR-005.** Preserve the [Settings interaction](contracts/reading-the-preview.md) in compact and regular layouts with the keyboard, text selection, assistive technology, both themes and doubled text. Show long strings as wrapping text. Leave native editing shortcuts intact.
+- **FR-006.** Keep all examples and results in this trial only. Closing it clears the form and preview. Preserve the original goal, source entries, browser delivery, local search and return destinations. A preview is never a real posting, active plugin or verified source.
+
+## Success criteria
+
+| Result | Independent observation |
+| --- | --- |
+| SC-001 · A contributor can use the format independently | The two distinct synthetic formats work unchanged in the installed app. A revised definition and a freshly copied proposal each work with new compatible fields or page data. |
+| SC-002 · A reader can reconcile the observations | Each complete five-observation example yields three source-scoped openings, with one repeated observation, one conflicting opening and one unambiguously closed opening. No lost field, site or page attribution. |
+| SC-003 · A failure is understandable | A failed second page preserves the three earlier openings. An empty complete page and an unavailable first page never share a success message. Ambiguity, unsupported access and malformed input have recoverable explanations. |
+| SC-004 · A later interaction wins | Keyboard, reading, copying and leaving remain usable during a held reply. The original owner hears one outcome including a deliberate repeat. A changed input or retired view receives no late answer. |
+| SC-005 · Nothing was connected | An ordinary installed comparison and cold return show the original saved work unchanged. The only new command compares strings. No new dependency, permissions for services, file access or store mutation. |
+
+## Assumptions and next work
+
+The input consists of authorized public examples. This trial covers the first externally authored definition and local generator. A collection grant, scheduled source retrieval, durable inventory, approval or delegation, upgrades and use of the resulting catalog are separate product decisions under the [source parent](https://github.com/Ejupi-Labs/kareero-harness/issues/62).

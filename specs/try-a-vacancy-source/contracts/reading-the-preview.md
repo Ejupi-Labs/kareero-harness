@@ -1,0 +1,17 @@
+# Reading a vacancy source trial
+
+## Open, try and return
+
+Use the existing Settings route and the normal navigation shell. **Vacancy sources** opens a single quiet page with its own focused heading and Back to Settings. Returning places focus on **Vacancy sources**. The second Back preserves the original destination and any existing work. Switching to another area through ordinary navigation retires the trial. A later visit starts empty. Do not retain form text in storage, URLs or an app-wide draft.
+
+Begin with a short explanation, such as “Check how a source reads sample vacancies. Nothing is connected or saved.” Use a labelled choice between **Check a definition** and **Create from a sample**. Show only the relevant controls. Give someone without examples an explicit **Use an example** action when the relevant inputs are empty. It fills the form with synthetic public examples for the selected mode. Never overwrite typed input. This action neither starts a trial nor implies external access.
+
+Use **Source definition** or **Source name**, followed by **Sample pages**. Provide concise, visible format guidance and useful names. Name and link errors to the field that can fix them. **Check sample** is the principal action. Long JSON inputs are native editable controls with visible focus, ordinary paste and selection, a useful minimum height and their own scrolling. Keep the primary action and Back reachable when text is doubled.
+
+## Reading the result
+
+- Run once per deliberate action, including pointer and keyboard. Do not trap keys in a textarea. A busy action cannot submit again. Show progress in place. A later edit invalidates the old answer immediately and permits a fresh trial. Neither a stale success nor a stale error may replace it.
+- Use one short, visible outcome in ordinary reading order. Include how many distinct openings and pages were checked and whether the sample is complete, partial or unusable. Identify an incomplete page and the next step. For an uninterrupted reader give that outcome focus once when it is ready, including an identical new outcome after a repeat. Avoid a concurrent live announcement. A later focus, scroll, selection or reading action, even after returning, retains priority. Respect an inactive or hidden window, changed mode, replacement, Back and teardown. No delayed refocus. A missing reply allows another trial.
+- Keep source name, platform, publisher, version and access easy to compare. Label supplied authorship as unverified. Distinguish the **local** creation from a supplied definition with similar wording. Show the five input field names and allow the reusable proposal to be selected and copied with ordinary keyboard commands. No background clipboard write.
+- Use a readable list of openings in first-observed order. Lead with the exact title, employer and location, then status and page evidence. Give a conflicting identity one clear **Check differences** cue with both versions available. A closed posting has an explicit text label. A repeat carries its additional page positions. Keep incomplete coverage and a conflict separate from closure. Data is inert text.
+- Preserve the existing type, spacing, focus and color conventions. Support compact and regular desktop layouts without horizontal page scroll. Keep long text legible in light and dark themes. Compare real pre-change Settings and post-change Settings, the empty entry, both sample modes, a recoverable error and its successful correction.
