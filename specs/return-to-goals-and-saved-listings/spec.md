@@ -114,3 +114,9 @@ After another explicit goal read fails in exactly the same way, the person waiti
 ## Keep my reading position through a resize
 
 When a goal read fails, I can see which action its explanation belongs to. After I revisit that action, I can select, copy or press there, or move to the part I want to read. Resizing then respects my place. A fresh keyboard visit still shows the action with its explanation. This continues FR-006 and FR-009 on manual listings and Browser inbox, including the session goal where supported.
+
+## Hear the result when I try the saved search again
+
+**US4, FR-007 and SC-004.** A local read failed. I want to try that query again and hear whether my saved opportunities are available. If I wait on **Try again**, the [current result](contracts/desktop-interaction.md#try-the-failed-search-again) is my next reading position. From there I can inspect the first match, edit the terms or use the offered recovery. Keep any later typing, my selected vacancy and the correct originating goal.
+
+**Independent test.** Compare an installed failed read, a further failure and a successful retry. Verify actual speech, focus and [the next deliberate action](quickstart.md#hear-the-retry-after-a-saved-search-fails). Holding one key never performs the next action.

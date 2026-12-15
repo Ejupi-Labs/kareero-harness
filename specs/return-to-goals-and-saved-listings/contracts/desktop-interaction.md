@@ -219,3 +219,20 @@ On keyboard return or an eligible resize use the same reveal as on arrival. If t
 Only a deliberate focus visit to the current named action can start another resize reveal. Keep an untouched fitting result and its whole indicator together. An event reporting the same position after our reveal is harmless. Respect an intentional scroll horizontally or vertically, including a trip away and back. Keep the existing tolerance for rounding. A primary press, copy event or non-collapsed text selection after arrival releases that visit's resize permission even if the press ends, selection clears or no text is copied. Do not infer use of the clipboard from a key alone.
 
 On a failed page with earlier options, keep the explanation below the retained Link and immediately before Retry. All visible text fits or wraps in its row. Preserve focus, visual order, option identity, the earlier selection, original exit, existing announcement ownership, cursor and command counts. Retain the current context and reveal behavior for unrelated controls, inactive or disposed views and later focus elsewhere. An unchanged session goal stays restricted to that one goal.
+
+## Try the failed search again
+
+**Try again** after a definite failed read requests the same failed terms, even if the person has typed new text. Use the existing goal, current session revision and ordinary new local request. Keep the chosen vacancy and newer input. Leave the existing separate unconfirmed procedure, passive check, same-request replay and newer-session handling intact.
+
+Keep the waiting control connected and unavailable while busy. For an uninterrupted waiting reader, follow the same visible result as a directly submitted search. A slow read can first bring the existing loading paragraph into focus. On completion give the actual outcome focus once, without an intermediate move to Search or a simultaneous live copy. An identical new failure after another deliberate attempt must still be heard. Keep the result and continuation together at the reference size. Avoid replacing a paragraph that a person is actively reading with selected text.
+
+| Visible outcome | Next Tab for the waiting person |
+| --- | --- |
+| Matches, including the capped count | The first result with its correct source action |
+| No matches | Edit search terms |
+| A repeatable failure | Try again |
+| An uncertain update or conflict requiring reconciliation | Check saved search |
+
+The former keyboard destination on a fast success was Search. An earlier test also expected a repeated failure to leave focus on Try again. Replace those expectations only for a person waiting for this explicit answer. Preserve their intent to keep the pending action stable, query exact and later input intact.
+
+Later focus, navigation, a changed view, reading, a selection, deliberate scrolling or new typing wins, including after a return trip. Do not steal focus or scroll back for a late reply. When the original action disappears, leave a later reader on their own destination. If a replacement is needed for removed focus, preserve the existing quiet recovery. Never read a result as attributable to a superseded request. Holding the activation across a fast failure must neither repeat the local operation nor activate a newly available action. A fresh activation works normally. Leave ordinary editing and unrelated controls alone.
