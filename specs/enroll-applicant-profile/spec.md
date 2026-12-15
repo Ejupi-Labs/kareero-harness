@@ -2,6 +2,18 @@
 
 **Tracking** [Applicant enrollment](https://github.com/Ejupi-Labs/kareero-harness/issues/59)
 
+## First delivery · Confirm the reviewed local applicant on Linux
+
+In **Career profile**, choose **Set up writing for this workspace**, enter a display name and review a separate new local applicant. When the main-window native owner verifies a supported Linux account, eligible new scope and original physical workspace, the focused **Confirm this applicant** action describes both the frozen applicant and the recognizable workspace cue. One deliberate confirmation creates and selects that exact local binding, with one enrollment generation, one selection transition and one original receipt. The desktop reports completion only after the native owner verifies durable settlement. The first binding starts with an empty writing namespace. Existing materials keep their original identities and access.
+
+Withdrawal stops each next durable step that has yet to win admission, including during creation of missing configuration and control directories. An admitted step can finish on the held original. If the person withdraws after the application configuration directory is synchronized and before the next admission, keep that directory and the original workspace available and start no control directory, reservation or binding.
+
+After a confirmed result or a missed reply, returning through **Career profile** offers **Check enrollment** when the original request is still attributable to the live owning flow. The prompt leaves the outcome open until the person checks. A fresh native verification of that owner, original settled receipt and exact saved scope provides the display name and local workspace cue with the result. Associate both cues programmatically with the result and preserve later deliberate focus. An unproved outcome stays unconfirmed with no original details and zero Check writes. The person can leave through **Continue without writing preferences**. Replacing the owning page retires its recovery authority. A normal restart without independent returning-owner proof shows **This workspace’s applicant could not be verified** and keeps the return to saved materials available.
+
+At the supported 600 × 480 desktop size, the setup heading, proposal, status and actions have enough space for a complete keyboard focus outline clear of neighboring text. Long applicant names and workspace cues remain readable when they wrap, and the same layout supports confirmation, the neutral return prompt, a verified result and the cold hold.
+
+This delivery qualifies the first binding in an isolated new registry under ordinary Linux permissions, warm original receipt recovery and a held cold outcome. The complete feature below still requires positive cold current and historical recovery, existing-applicant selection, a deliberate second enrollment in the same registry, other platform qualification and protected writing consumers.
+
 ## User scenarios and testing
 
 ### User story 1 · Confirm and reopen my applicant profile (P1)

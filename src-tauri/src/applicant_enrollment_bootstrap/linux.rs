@@ -15,10 +15,35 @@ use std::{
 };
 
 pub(crate) mod anchor;
-// The registered command stops at provisional preparation. Only the native
-// tests exercise the unregistered first binding and initialized registry.
-#[cfg(test)]
 mod registry;
+#[cfg(test)]
+pub(crate) mod binding_fault {
+    use private_sqlite::PreparedPairUse;
+    use std::cell::RefCell;
+
+    type Observer = Box<dyn FnMut(PreparedPairUse)>;
+    thread_local! {
+        static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(observer: impl FnMut(PreparedPairUse) + 'static) {
+        OBSERVER.with(|slot| {
+            assert!(slot.replace(Some(Box::new(observer))).is_none());
+        });
+    }
+
+    pub(crate) fn clear() {
+        OBSERVER.with(|slot| slot.replace(None));
+    }
+
+    pub(super) fn observe(point: PreparedPairUse) {
+        OBSERVER.with(|slot| {
+            if let Some(observer) = slot.borrow_mut().as_mut() {
+                observer(point);
+            }
+        });
+    }
+}
 
 const CONTROL: &CStr = c"applicant-preparation.log";
 const REGISTRY: &CStr = c"applicant-registry.sqlite3";
@@ -286,6 +311,11 @@ pub(crate) enum Record {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Cut {
+    ConfigurationDirectoryDurable,
+    BeforeControlDirectory,
+    ControlDirectoryDurable,
+    BeforeBindingAdmission,
+    BindingAdmitted,
     BeforeRegistryEffect,
     BeforeJournalEffect,
     Reserved,

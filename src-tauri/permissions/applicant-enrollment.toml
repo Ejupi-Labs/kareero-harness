@@ -12,3 +12,13 @@ commands.allow = ["prepare_applicant_registry"]
 identifier = "allow-local-applicant-review"
 description = "Review or withdraw a separate applicant proposal in the main window without selecting or enrolling anyone."
 commands.allow = ["review_local_applicant"]
+
+[[permission]]
+identifier = "allow-applicant-enrollment-confirmation"
+description = "Confirm the exact named applicant Review from the local main window."
+commands.allow = ["confirm_local_applicant"]
+
+[[permission]]
+identifier = "allow-check-local-applicant"
+description = "Passively check first-use eligibility or the original live applicant confirmation."
+commands.allow = ["check_local_applicant"]

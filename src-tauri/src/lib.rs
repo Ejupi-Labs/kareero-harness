@@ -515,6 +515,8 @@ pub fn run() {
             start_goal_search,
             get_goal_search,
             applicant_enrollment_commands::check_applicant_enrollment,
+            applicant_enrollment_commands::confirm_local_applicant,
+            applicant_enrollment_commands::check_local_applicant,
             applicant_enrollment_review::review_local_applicant,
             applicant_enrollment_bootstrap::prepare_applicant_registry,
             list_profile_facts,
