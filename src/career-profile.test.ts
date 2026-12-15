@@ -23,6 +23,7 @@ function submit() { root.querySelector<HTMLFormElement>('#profile-form')!.dispat
 function setup(
   reviewApplicant?: Parameters<typeof createCareerProfile>[0]["reviewApplicant"],
   enrollment: Parameters<typeof createCareerProfile>[0]["applicantEnrollment"] = null,
+  returning: Parameters<typeof createCareerProfile>[0]["applicantReturn"] = null,
 ) {
   let records:Fact[]=[]; let cursor=0;
   const list=vi.fn<ProfileAdapter['list']>(async()=>({ok:true,value:[...records]}));
@@ -34,7 +35,7 @@ function setup(
   });
   const check=vi.fn<ProfileAdapter['check']>().mockResolvedValue({outcome:'no_receipt',baseMatches:true,currentFact:null});
   const announce=vi.fn<(message:string)=>void>();
-  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,applicantEnrollment:enrollment,makeId:()=>ids[cursor++],deadlineMs:10,onBack:vi.fn(),announce}); instance.mount(root);
+  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,applicantEnrollment:enrollment,applicantReturn:returning,makeId:()=>ids[cursor++],deadlineMs:10,onBack:vi.fn(),announce}); instance.mount(root);
   return {adapter,list,get,confirm,check,announce,records:()=>records};
 }
 beforeEach(()=>{root=document.createElement('main');document.body.append(root);});
@@ -427,6 +428,106 @@ describe('career profile',()=>{
   it('does not retry after an uncorrelated transport failure or unchanged base alone',async()=>{
     const m=setup();await flush();m.confirm.mockResolvedValueOnce({outcome:'failure',code:'save_outcome_unknown',settled:false});action('add').click();field('contribution','Built a map');field('source','Course');submit();action('confirm').click();await flush();action('check').click();await flush();expect(root.querySelector('[data-profile-action="retry-save"]')).toBeNull();expect(m.confirm).toHaveBeenCalledTimes(1);
     action('back-list').click();await flush();expect(root.textContent).toContain('Resume and check draft');
+  });
+});
+
+describe('return to a previous applicant', () => {
+  const previous = { current: true, displayName: proposedApplicant.displayName, workspaceCode: proposedApplicant.workspaceCode };
+  const native = (current = true) => ({
+    eligible: vi.fn<() => Promise<string | null>>().mockResolvedValue(ids[0]),
+    enter: vi.fn<(entry: string) => Promise<{ choice: string; workspaceCode: string } | null>>()
+      .mockResolvedValue({ choice: ids[1], workspaceCode: previous.workspaceCode }),
+    check: vi.fn<(choice: string) => Promise<typeof previous | null>>()
+      .mockResolvedValue({ ...previous, current }),
+    retire: vi.fn(async (_reference: string) => {}),
+  });
+
+  it.each([
+    [true, 'Enrollment confirmed. This applicant is still selected.'],
+    [false, 'Enrollment confirmed. Your current applicant has not changed.'],
+  ] as const)('announces the exact current or historical outcome after a deliberate Check', async (current, statusText) => {
+    const returning = native(current);
+    setup(undefined, null, returning);
+    await flush();
+    expect(action('return-applicant').parentElement?.hidden).toBe(false);
+    expect(root.textContent).not.toContain(previous.displayName);
+    expect(root.textContent).not.toContain(previous.workspaceCode);
+    expect(returning.enter).not.toHaveBeenCalled();
+    action('return-applicant').click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Check a previous enrollment');
+    expect(root.querySelector('#applicant-return-workspace bdi')?.textContent).toBe(previous.workspaceCode);
+    expect(root.textContent).not.toContain(previous.displayName);
+    expect(returning.check).not.toHaveBeenCalled();
+    const check = action('check-applicant-return');
+    expect(check.getAttribute('aria-describedby')).toBe('applicant-return-workspace');
+    check.focus();
+    check.click();
+    await flush();
+    expect(returning.enter).toHaveBeenCalledExactlyOnceWith(ids[0]);
+    expect(returning.check).toHaveBeenCalledExactlyOnceWith(ids[1]);
+    const status = root.querySelector('[role="status"]');
+    expect(status?.textContent).toBe(statusText);
+    expect(status?.getAttribute('aria-describedby')).toBe('applicant-return-name applicant-return-workspace');
+    expect(root.querySelector('#applicant-return-name bdi')?.textContent).toBe(previous.displayName);
+  });
+
+  it('keeps later keyboard focus and the selected workspace cue through the native reply', async () => {
+    const returning = native();
+    const late = deferred<typeof previous>();
+    returning.check.mockReturnValueOnce(late.promise);
+    setup(undefined, null, returning);
+    await flush();
+    action('return-applicant').click();
+    await flush();
+    action('check-applicant-return').click();
+    const later = action('back-applicant-return');
+    later.focus();
+    const cue = root.querySelector('#applicant-return-workspace bdi')!;
+    const selected = document.createRange();
+    selected.selectNodeContents(cue);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(selected);
+    late.resolve(previous);
+    await flush();
+    expect(document.activeElement).toBe(later);
+    expect(root.querySelector('#applicant-return-workspace bdi')).toBe(cue);
+    expect(document.getSelection()?.toString()).toBe(previous.workspaceCode);
+  });
+
+  it('clears the cues on a held Check and keeps Continue available', async () => {
+    const returning = native();
+    returning.check.mockResolvedValueOnce(null);
+    setup(undefined, null, returning);
+    await flush();
+    action('return-applicant').click();
+    await flush();
+    action('check-applicant-return').click();
+    await flush();
+    expect(root.textContent).not.toContain(previous.workspaceCode);
+    expect(root.textContent).not.toContain(previous.displayName);
+    expect(root.querySelector('[role="status"]')?.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(action('leave-applicant-return').textContent).toBe('Continue without writing preferences');
+    expect(returning.retire).toHaveBeenCalledExactlyOnceWith(ids[1]);
+  });
+
+  it('retires the abandoned view and omits the late genuine result', async () => {
+    const returning = native();
+    const late = deferred<typeof previous>();
+    returning.check.mockReturnValueOnce(late.promise);
+    setup(undefined, null, returning);
+    await flush();
+    action('return-applicant').click();
+    await flush();
+    action('check-applicant-return').click();
+    action('back-applicant-return').click();
+    const heading = document.activeElement;
+    late.resolve(previous);
+    await flush();
+    expect(returning.retire).toHaveBeenCalledWith(ids[1]);
+    expect(document.activeElement).toBe(heading);
+    expect(root.textContent).not.toContain(previous.workspaceCode);
+    expect(root.textContent).not.toContain(previous.displayName);
   });
 });
 

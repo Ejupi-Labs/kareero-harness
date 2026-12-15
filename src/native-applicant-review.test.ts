@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createApplicantEnrollment, createApplicantReview } from './native-applicant-review';
+import { createApplicantEnrollment, createApplicantReturn, createApplicantReview } from './native-applicant-review';
 
 const predecessor = 'b215235c-3df0-42ff-92fd-29ac18855467';
 const requestId = 'c29b8306-b9d2-48b2-b802-175a154ac793';
@@ -57,13 +57,49 @@ describe('native applicant enrollment', () => {
     expect(await enrolled.confirm(reviewId)).toEqual({ status: 'pending', reviewId });
     expect(await enrolled.check(reviewId)).toEqual({ status: 'held' });
     expect(await enrolled.check(reviewId)).toEqual({ status: 'held' });
-    expect(await enrolled.check(reviewId)).toEqual({ status: 'confirmed', reviewId, presentation });
+    expect(await enrolled.check(reviewId)).toEqual({ status: 'confirmed', reviewId, presentation, restartVerified: false });
     expect(call.mock.calls).toEqual([
       ['check_local_applicant', { input: { version: 1, target: { action: 'first_use' } } }],
       ['confirm_local_applicant', { input: { version: 1, reviewId } }],
       ['check_local_applicant', { input: { version: 1, target: { action: 'original', reviewId } } }],
       ['check_local_applicant', { input: { version: 1, target: { action: 'original', reviewId } } }],
       ['check_local_applicant', { input: { version: 1, target: { action: 'original', reviewId } } }],
+    ]);
+  });
+
+  it('only treats an explicit true flag as a verified restart result', async () => {
+    const reviewId = presentation.reviewId;
+    const receipt = { operationId: predecessor, applicantId: requestId, enrollmentGeneration: predecessor, selectionGeneration: requestId };
+    const call = vi.fn()
+      .mockResolvedValueOnce({ status: 'confirmed', reviewId, receipt, presentation, restartVerified: true })
+      .mockResolvedValueOnce({ status: 'confirmed', reviewId, receipt, presentation, restartVerified: 'true' });
+    const enrollment = createApplicantEnrollment(call);
+    expect(await enrollment.confirm(reviewId)).toMatchObject({ status: 'confirmed', restartVerified: true });
+    expect(await enrollment.check(reviewId)).toMatchObject({ status: 'confirmed', restartVerified: false });
+  });
+});
+
+describe('native applicant return', () => {
+  it('leaves identifying details to the exact deliberate Check', async () => {
+    const result = { status: 'returned', choice: requestId, current: false, displayName: presentation.displayName, workspaceCode: presentation.workspaceCode };
+    const call = vi.fn()
+      .mockResolvedValueOnce({ status: 'return_available', entry: predecessor })
+      .mockResolvedValueOnce({ status: 'return_choice', choice: requestId, workspaceCode: presentation.workspaceCode, displayName: 'not an offered cue' })
+      .mockResolvedValueOnce({ ...result, choice: predecessor })
+      .mockResolvedValueOnce(result)
+      .mockResolvedValueOnce({ status: 'held' });
+    const returning = createApplicantReturn(call);
+    expect(await returning.eligible()).toBe(predecessor);
+    expect(await returning.enter(predecessor)).toEqual({ choice: requestId, workspaceCode: presentation.workspaceCode });
+    expect(await returning.check(requestId)).toBeNull();
+    expect(await returning.check(requestId)).toEqual({ current: false, displayName: presentation.displayName, workspaceCode: presentation.workspaceCode });
+    await returning.retire(requestId);
+    expect(call.mock.calls).toEqual([
+      ['check_local_applicant', { input: { version: 2, target: { action: 'return_eligibility' } } }],
+      ['check_local_applicant', { input: { version: 2, target: { action: 'enter_return', entry: predecessor } } }],
+      ['check_local_applicant', { input: { version: 2, target: { action: 'check_return', choice: requestId } } }],
+      ['check_local_applicant', { input: { version: 2, target: { action: 'check_return', choice: requestId } } }],
+      ['check_local_applicant', { input: { version: 2, target: { action: 'leave_return', reference: requestId } } }],
     ]);
   });
 });
