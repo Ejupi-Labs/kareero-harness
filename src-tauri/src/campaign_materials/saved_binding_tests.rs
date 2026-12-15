@@ -562,3 +562,623 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
 
 #[path = "saved_binding_identity_tests.rs"]
 mod identity;
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod controlled_page_evidence {
+    use super::*;
+    use crate::{
+        contract::{
+            AdmissionCheck, AdmissionIntent, AdmissionReadback, AdmissionRequest, AdmissionResult,
+            AttemptStatus, EndReason, Stage,
+        },
+        ordered_content::{ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping},
+        saved_cv_inspection::controlled_render::{Artifacts, Rendering},
+        state::InspectionStore,
+    };
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    pub(super) async fn specimen(root: &Path, long: bool) -> ExportReceipt {
+        let goal = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal, "42").await;
+        let mut facts = vec![
+            fact(root, "Ivana Testović"),
+            fact(root, "ivana.testovic@example.invalid"),
+            fact(
+                root,
+                "Café inventory\nI checked trays, marked boxes and welcomed new colleagues.",
+            ),
+        ];
+        if long {
+            for group in 0..6 {
+                let body = (0..5).map(|row| format!(
+                    "I sorted café supplies for team {group} and wrote clear notes about deliveries in section {row}. I handed the verified totals to the supervisor and returned to the bench to prepare the next day's materials.",
+                )).collect::<Vec<_>>().join("\n");
+                facts.push(fact(root, &body));
+            }
+        }
+        facts.push(fact(root, "I checked trays, marked boxes and welcomed new colleagues.\nI archived the final inventory tally."));
+        let material = material(&adoption, Kind::Cv, facts);
+        let review = Reviews::default().review(root, material).unwrap();
+        save_and_check(root, &selected(root, &review))
+    }
+
+    pub(super) fn lookup<'a>(root: &'a Path, entry: &Value) -> saved_binding::Observation<'a> {
+        saved_binding::Lookup::parse("main", entry)
+            .unwrap()
+            .inspection_observation(root)
+            .unwrap()
+    }
+
+    fn roles(source: &crate::saved_cv_inspection::controlled_render::Input<'_>) -> RoleEvidence {
+        RoleEvidence {
+            review: source.review.key.clone(),
+            authority: RoleAuthority::IdentifiedSource,
+            roles: vec![
+                RoleMapping {
+                    role: Role::ApprovedName,
+                    span: ApprovedSpan::Occurrences(1..2),
+                },
+                RoleMapping {
+                    role: Role::ApprovedContact,
+                    span: ApprovedSpan::Occurrences(2..3),
+                },
+                RoleMapping {
+                    role: Role::EssentialSection("Café inventory".into()),
+                    span: ApprovedSpan::Occurrences(3..5),
+                },
+            ],
+        }
+    }
+
+    fn snapshot_for_visual_review(
+        case: &str,
+        root: &Path,
+        receipt: &ExportReceipt,
+        source: crate::saved_cv_inspection::controlled_render::Input<'_>,
+        attempt: &crate::contract::AttemptReadback,
+        roles: &RoleEvidence,
+        cold_readback: &str,
+    ) {
+        // This review export is available only through the explicit controlled test. Its
+        // destination is the precreated private verifier mount, never a renderer argument.
+        if std::env::var_os("KAREERO_RECORD_CONTROLLED_CV_CORRECTION").is_none() {
+            return;
+        }
+        let output = Path::new("/build/inspection-correction-evidence").join(case);
+        assert!(output.parent().unwrap().is_dir());
+        fs::create_dir(&output).unwrap();
+        let pages = attempt.pages.as_ref().unwrap();
+        let source_root = root.join(format!("saved-cv-render-{}", attempt.attempt_id));
+        assert_eq!(
+            fs::read(source_root.join("saved.docx")).unwrap(),
+            source.bytes
+        );
+        assert_eq!(
+            crate::contract::sha256(source.bytes),
+            source.original.binding().content_digest
+        );
+        fs::write(output.join("original.docx"), source.bytes).unwrap();
+        fs::copy(
+            source_root.join("render/saved.pdf"),
+            output.join("produced.pdf"),
+        )
+        .unwrap();
+        fs::copy(
+            source_root.join("artifacts.json"),
+            output.join("artifact-manifest.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::contract::sha256(&fs::read(output.join("produced.pdf")).unwrap()),
+            pages.key.output_digest
+        );
+        let extracted = output.join("decode");
+        fs::create_dir(&extracted).unwrap();
+        for entry in source_root.join("decode").read_dir().unwrap() {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file());
+            fs::copy(entry.path(), extracted.join(entry.file_name())).unwrap();
+        }
+        let ledger = output.join("native-stores");
+        fs::create_dir(&ledger).unwrap();
+        for (leaf, bytes) in files(root) {
+            fs::write(ledger.join(leaf), bytes).unwrap();
+        }
+        let groups: Vec<_> = source.review.groups.iter().map(|group| {
+            let provenance = match &group.provenance {
+                crate::ordered_content::Provenance::Opportunity => json!({"kind": "opportunity"}),
+                crate::ordered_content::Provenance::Fact { id, revision } => {
+                    json!({"kind": "fact", "id": id, "revision": revision})
+                }
+                crate::ordered_content::Provenance::Narrative { file_version_id, content_digest } => {
+                    json!({"kind": "narrative", "fileVersionId": file_version_id, "digest": content_digest})
+                }
+            };
+            let paragraphs: Vec<_> = group.paragraphs.iter().map(|paragraph| {
+                json!({"style": format!("{:?}", paragraph.style), "text": paragraph.text})
+            }).collect();
+            json!({"provenance": provenance, "paragraphs": paragraphs})
+        }).collect();
+        save_fixture(&output, "native-save-receipt.json", receipt);
+        save_fixture(
+            &output,
+            "verified-saved-binding.json",
+            source.original.binding(),
+        );
+        save_fixture(
+            &output,
+            "retained-ordered-review.json",
+            &json!({"review": source.review.key, "groups": groups}),
+        );
+        save_fixture(&output, "synthetic-role-mapping.json", roles);
+        save_fixture(&output, "cold-attempt.json", attempt);
+        fs::write(output.join("cold-process.txt"), cold_readback).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires pinned offline Linux ARM64 Writer, Poppler and font mounts"]
+    fn saved_cv_writer_and_poppler_publish_exact_pages_and_recover_them_from_history() {
+        const CHILD: &str = "KAREERO_CONTROLLED_SAVED_CV_COLD_ROOT";
+        if let Some(directory) = std::env::var_os(CHILD) {
+            let directory = Path::new(&directory);
+            let root = &directory.join("synthetic-profile");
+            let receipt: ExportReceipt = load_fixture(directory, "saved-file.json");
+            let generation: Uuid = load_fixture(directory, "expected-profile-generation.json");
+            let expected: crate::contract::PageSet =
+                load_fixture(directory, "expected-page-set.json");
+            let position: crate::contract::ResumePosition =
+                load_fixture(directory, "expected-page-position.json");
+            let [_, _, reference] = references(&receipt);
+            let history = lookup(root, &reference);
+            let file = history.inspection_input();
+            let profile = InspectionProfile::open_provisioned(root, generation).unwrap();
+            let anchor = HistoryAnchor {
+                goal_id: Uuid::parse_str(&file.original.binding().opportunity.goal_id).unwrap(),
+                review: receipt.revision.clone(),
+            };
+            let (_, custody) = profile
+                .prepare_saved_draft(SavedCvEntry::History {
+                    anchor: &anchor,
+                    document: &receipt.document,
+                })
+                .unwrap();
+            let store = InspectionStore::new(root, Some(Arc::new(custody)));
+            let artifacts = Artifacts { root };
+            let before = files(root);
+            let AdmissionReadback::Confirmed { attempt } = store.check(
+                file.original,
+                &AdmissionCheck::SavedBinding {
+                    binding: file.original.binding().clone(),
+                },
+                &artifacts,
+            ) else {
+                panic!("cold History must recover the admitted evidence");
+            };
+            assert!(attempt.evidence_current && attempt.text_evidence_current);
+            assert_eq!(attempt.pages.as_ref(), Some(&expected));
+            assert_eq!(attempt.position.as_ref(), Some(&position));
+            assert!(attempt.checks.is_empty() && attempt.decision.is_none());
+            for page in &expected.pages {
+                let (image, text) = artifacts
+                    .page(file.original.binding(), &expected, page.key.ordinal)
+                    .unwrap();
+                assert_eq!(crate::contract::sha256(&image), page.key.image_digest);
+                assert_eq!(
+                    crate::contract::sha256(text.as_bytes()),
+                    page.key.text_digest
+                );
+            }
+            assert_eq!(files(root), before);
+            println!(
+                "Cold History recovered and rehashed all {} page images and texts.",
+                expected.pages.len()
+            );
+            return;
+        }
+        tauri::async_runtime::block_on(async {
+            for long in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let root = &directory.path().join("synthetic-profile");
+                let profile = InspectionProfile::provision_new(root).unwrap();
+                let receipt = specimen(root, long).await;
+                let [immediate, _, history] = references(&receipt);
+                let before = files(root);
+                let observation = lookup(root, &immediate);
+                let source = observation.inspection_input();
+                let original = source.original.clone();
+                let role_evidence = roles(&source);
+                let (_, custody) = profile
+                    .prepare_saved_draft(SavedCvEntry::Receipt(&receipt))
+                    .unwrap();
+                let store = InspectionStore::new(root, Some(Arc::new(custody)));
+                let request = AdmissionRequest {
+                    operation_id: Uuid::new_v4().to_string(),
+                    binding: original.binding().clone(),
+                    intent: AdmissionIntent::Start {},
+                };
+                let artifacts = Artifacts { root };
+                let config = artifacts.configuration().unwrap();
+                let AdmissionResult::Admitted { attempt } =
+                    store.admit(&original, &request, &config, &artifacts)
+                else {
+                    panic!("controlled attempt must be admitted");
+                };
+                let cancel = AtomicBool::new(false);
+                let renderer = Rendering {
+                    store: &store,
+                    artifacts: &artifacts,
+                    request: &request,
+                    attempt: &attempt,
+                    interrupted: &cancel,
+                };
+                let pages = renderer.render(source, Some(&role_evidence), || {
+                    observation
+                        .recheck_inspection_source()
+                        .ok()
+                        .map(|saved| saved.version)
+                });
+                if pages.is_err() {
+                    let root = root.join(format!("saved-cv-render-{}", attempt.attempt_id));
+                    for leaf in [
+                        "decode/writer.stdout",
+                        "decode/writer.stderr",
+                        "decode/boxes.stdout",
+                        "decode/embedded-fonts.stdout",
+                        "decode/run-fonts.stdout",
+                        "decode/ordered-comparison",
+                    ] {
+                        if let Ok(bytes) = fs::read(root.join(leaf)) {
+                            let tail = &bytes[bytes.len().saturating_sub(1700)..];
+                            eprintln!("{leaf}: {}", String::from_utf8_lossy(tail));
+                        }
+                    }
+                }
+                let pages = pages.unwrap();
+                assert!(pages.text_matches);
+                assert!(pages.coverage_complete);
+                assert_eq!(pages.pages.len() > 1, long);
+                let history = lookup(root, &history);
+                let file = history.inspection_input();
+                let reopened =
+                    InspectionProfile::open_provisioned(root, profile.generation()).unwrap();
+                let (_, custody) = reopened
+                    .prepare_saved_draft(SavedCvEntry::Receipt(&receipt))
+                    .unwrap();
+                let cold = InspectionStore::new(root, Some(Arc::new(custody)));
+                let read = |file: &crate::contract::VerifiedSavedVersion| {
+                    cold.check(
+                        file,
+                        &AdmissionCheck::SavedBinding {
+                            binding: file.binding().clone(),
+                        },
+                        &artifacts,
+                    )
+                };
+                let AdmissionReadback::Confirmed { attempt } = read(file.original) else {
+                    panic!("must recover the exact retained pages through History");
+                };
+                assert_eq!(attempt.stage, Stage::PagesReady);
+                assert_eq!(attempt.status, AttemptStatus::Finished {});
+                assert_eq!(attempt.request, request);
+                assert_eq!(attempt.pages.as_ref(), Some(&pages));
+                assert!(attempt.evidence_current && attempt.text_evidence_current);
+                assert!(attempt.checks.is_empty() && attempt.decision.is_none());
+                for page in &pages.pages {
+                    let (pixels, text) = artifacts
+                        .page(file.original.binding(), &pages, page.key.ordinal)
+                        .unwrap();
+                    assert_eq!(crate::contract::sha256(&pixels), page.key.image_digest);
+                    assert_eq!(
+                        crate::contract::sha256(text.as_bytes()),
+                        page.key.text_digest
+                    );
+                }
+                let unchanged = files(root);
+                assert!(matches!(
+                    read(file.original),
+                    AdmissionReadback::Confirmed { .. }
+                ));
+                assert_eq!(unchanged, files(root));
+                for (leaf, value) in before {
+                    if leaf != "saved-cv-inspection-custody.sqlite3" {
+                        assert_eq!(fs::read(root.join(leaf)).unwrap(), value);
+                    }
+                }
+                let result =
+                    renderer.render(observation.inspection_input(), Some(&role_evidence), || {
+                        panic!("duplicate conversion")
+                    });
+                assert_eq!(result.unwrap_err().reason, EndReason::CustodyUnconfirmed);
+                save_fixture(directory.path(), "saved-file.json", &receipt);
+                save_fixture(
+                    directory.path(),
+                    "expected-profile-generation.json",
+                    &profile.generation(),
+                );
+                save_fixture(directory.path(), "expected-page-set.json", &pages);
+                let position = crate::contract::ResumePosition {
+                    evidence: pages.key.clone(),
+                    page: pages.pages.last().unwrap().key.clone(),
+                };
+                let crate::contract::PositionReservation::Reserved { order, .. } = store
+                    .reserve_position(
+                        &original,
+                        position.clone(),
+                        &request.operation_id,
+                        0,
+                        crate::contract::PositionVisit {
+                            id: Uuid::new_v4().to_string(),
+                            predecessor_id: None,
+                        },
+                    )
+                else {
+                    panic!("explicit visit must reserve only this page position");
+                };
+                assert!(matches!(
+                    store.view_page(&original, position.clone(), order, &artifacts),
+                    crate::contract::PositionWrite::Saved { .. }
+                ));
+                save_fixture(directory.path(), "expected-page-position.json", &position);
+                let test = concat!(
+                    module_path!(),
+                    "::saved_cv_writer_and_poppler_publish_exact_pages_and_recover_them_from_history"
+                );
+                let check = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        test.split_once("::").unwrap().1,
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, directory.path())
+                    .output()
+                    .unwrap();
+                assert!(
+                    check.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&check.stderr)
+                );
+                let output = String::from_utf8(check.stdout).unwrap();
+                assert!(
+                    output.contains("Cold History recovered and rehashed all"),
+                    "{output}"
+                );
+                println!("{output}");
+                let AdmissionReadback::Confirmed { attempt } = read(file.original) else {
+                    panic!("snapshot requires a fresh exact attempt and position readback");
+                };
+                assert_eq!(attempt.position.as_ref(), Some(&position));
+                assert!(observation.recheck_inspection_source().is_ok());
+                snapshot_for_visual_review(
+                    if long { "flowing-cv" } else { "short-cv" },
+                    root,
+                    &receipt,
+                    observation.inspection_input(),
+                    &attempt,
+                    &role_evidence,
+                    &output,
+                );
+                let leaf = root.join(format!(
+                    "saved-cv-render-{}/decode/text-1.txt",
+                    attempt.attempt_id
+                ));
+                fs::write(leaf, b"unbound substitute text").unwrap();
+                assert!(artifacts.page(file.original.binding(), &pages, 1).is_none());
+                let AdmissionReadback::Confirmed { attempt } = read(file.original) else {
+                    panic!("artifact damage must preserve exact operation readback");
+                };
+                assert!(!attempt.evidence_current && !attempt.text_evidence_current);
+                assert!(attempt.decision.is_none());
+            }
+        });
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Fault {
+        UnsupportedInput,
+        OriginalReplaced,
+        StagedChanged,
+        RasterChanged,
+        Interrupted,
+        WriterDeadline,
+        DecoderDeadline,
+        EndedBeforeRelease,
+    }
+
+    #[test]
+    #[ignore = "requires pinned offline Linux ARM64 Writer, Poppler and font mounts"]
+    fn saved_cv_writer_and_poppler_hold_changed_interrupted_expired_and_late_results() {
+        use std::{sync::atomic::Ordering, time::Duration};
+        tauri::async_runtime::block_on(async {
+            let limits = [Duration::from_secs(60); 2];
+            for fault in [
+                Fault::UnsupportedInput,
+                Fault::OriginalReplaced,
+                Fault::StagedChanged,
+                Fault::RasterChanged,
+                Fault::Interrupted,
+                Fault::WriterDeadline,
+                Fault::DecoderDeadline,
+                Fault::EndedBeforeRelease,
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let root = &directory.path().join("synthetic-profile");
+                let profile = InspectionProfile::provision_new(root).unwrap();
+                let receipt = specimen(root, false).await;
+                let [immediate, _, _] = references(&receipt);
+                let witness = lookup(root, &immediate);
+                let mut source = witness.inspection_input();
+                let original = source.original.clone();
+                if matches!(fault, Fault::UnsupportedInput) {
+                    source.bytes = b"Unsupported non-DOCX contents";
+                }
+                let (_, custody) = profile
+                    .prepare_saved_draft(SavedCvEntry::Receipt(&receipt))
+                    .unwrap();
+                let store = InspectionStore::new(root, Some(Arc::new(custody)));
+                let artifacts = Artifacts { root };
+                let request = AdmissionRequest {
+                    operation_id: Uuid::new_v4().to_string(),
+                    binding: original.binding().clone(),
+                    intent: AdmissionIntent::Start {},
+                };
+                let config = artifacts.configuration().unwrap();
+                let AdmissionResult::Admitted { attempt } =
+                    store.admit(&original, &request, &config, &artifacts)
+                else {
+                    panic!("controlled attempt must be admitted");
+                };
+                let path = root.join(format!("saved-cv-render-{}", attempt.attempt_id));
+                let cancel = AtomicBool::new(false);
+                let mut stage_limits = limits;
+                match fault {
+                    Fault::Interrupted => cancel.store(true, Ordering::Release),
+                    Fault::WriterDeadline => stage_limits[0] = Duration::from_millis(50),
+                    Fault::DecoderDeadline => stage_limits[1] = Duration::from_millis(5),
+                    _ => {}
+                }
+                let rendering = Rendering {
+                    store: &store,
+                    artifacts: &artifacts,
+                    request: &request,
+                    attempt: &attempt,
+                    interrupted: &cancel,
+                };
+                let result = rendering.render_with_stage_limits(
+                    source,
+                    None,
+                    || {
+                        match fault {
+                            Fault::OriginalReplaced => {
+                                let file = root.join(crate::career_documents::FILE);
+                                let retained = root.join("original-documents.sqlite3");
+                                fs::rename(&file, &retained).unwrap();
+                                fs::copy(&retained, &file).unwrap();
+                            }
+                            Fault::StagedChanged => {
+                                fs::write(path.join("saved.docx"), b"changed only staging")
+                                    .unwrap();
+                            }
+                            Fault::RasterChanged => {
+                                fs::write(path.join("decode/page-1.png"), b"partial raster")
+                                    .unwrap();
+                            }
+                            Fault::EndedBeforeRelease => {
+                                store
+                                    .end_attempt(
+                                        &original,
+                                        &attempt.attempt_id,
+                                        EndReason::Interrupted,
+                                        crate::contract::Cleanup::Exited,
+                                    )
+                                    .unwrap();
+                            }
+                            _ => panic!("a stopped stage reached release"),
+                        }
+                        witness
+                            .recheck_inspection_source()
+                            .ok()
+                            .map(|saved| saved.version)
+                    },
+                    stage_limits,
+                );
+                let expected = match fault {
+                    Fault::UnsupportedInput | Fault::OriginalReplaced | Fault::StagedChanged => {
+                        EndReason::CustodyUnconfirmed
+                    }
+                    Fault::Interrupted => EndReason::Interrupted,
+                    Fault::WriterDeadline | Fault::DecoderDeadline => EndReason::TimedOut,
+                    Fault::RasterChanged | Fault::EndedBeforeRelease => {
+                        EndReason::EvidenceUnavailable
+                    }
+                };
+                assert_eq!(result.unwrap_err().reason, expected, "{fault:?}");
+                let AdmissionReadback::Confirmed { attempt } = store.check(
+                    &original,
+                    &AdmissionCheck::SavedBinding {
+                        binding: original.binding().clone(),
+                    },
+                    &artifacts,
+                ) else {
+                    panic!("must retain the original admitted operation");
+                };
+                assert_ne!(attempt.stage, Stage::PagesReady, "{fault:?}");
+                if matches!(fault, Fault::UnsupportedInput) {
+                    assert_eq!(attempt.stage, Stage::Admitted);
+                    assert!(!path.exists());
+                }
+                assert!(
+                    attempt.pages.is_none()
+                        && attempt.checks.is_empty()
+                        && attempt.decision.is_none()
+                );
+                assert!(matches!(attempt.status, AttemptStatus::Ended { .. }));
+                if matches!(fault, Fault::RasterChanged) {
+                    assert_eq!(attempt.stage, Stage::TextCompared);
+                    assert!(
+                        attempt.text_evidence_current && attempt.text_evidence.unwrap().matches
+                    );
+                }
+                assert_eq!(attempt.request, request);
+                let before = files(root);
+                let _ = store.check(
+                    &original,
+                    &AdmissionCheck::OriginalOperation { request },
+                    &artifacts,
+                );
+                assert_eq!(files(root), before);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "run in an isolated verifier with one pinned component removed or substituted"]
+    fn changed_controlled_render_configuration_keeps_the_native_saved_file_readable() {
+        tauri::async_runtime::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let root = &directory.path().join("synthetic-profile");
+            let profile = InspectionProfile::provision_new(root).unwrap();
+            let receipt = specimen(root, false).await;
+            let [immediate, _, history] = references(&receipt);
+            let current = lookup(root, &immediate);
+            let original = current.inspection_input().original;
+            let (_, custody) = profile
+                .prepare_saved_draft(SavedCvEntry::Receipt(&receipt))
+                .unwrap();
+            let store = InspectionStore::new(root, Some(Arc::new(custody)));
+            let artifacts = Artifacts { root };
+            let before = files(root);
+            let held = artifacts.configuration().unwrap_err();
+            assert_eq!(held.reason, EndReason::EvidenceUnavailable);
+            assert!(matches!(
+                store.check(
+                    original,
+                    &AdmissionCheck::SavedBinding {
+                        binding: original.binding().clone()
+                    },
+                    &artifacts
+                ),
+                AdmissionReadback::Uninspected
+            ));
+            assert_eq!(
+                lookup(root, &history).inspection_input().original.binding(),
+                original.binding()
+            );
+            assert_eq!(before, files(root));
+            assert!(root.read_dir().unwrap().all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("saved-cv-render-")
+            }));
+            println!(
+                "Configuration held before launch. The exact ordinary saved file remained readable and no attempt appeared."
+            );
+        });
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[path = "controlled_render_correction_tests.rs"]
+mod corrections;
