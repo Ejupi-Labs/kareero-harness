@@ -128,7 +128,7 @@ impl Default for ApplicantSetupReviews {
 }
 
 impl ApplicantSetupReviews {
-    #[cfg(test)]
+    #[cfg(all(target_os = "linux", test))]
     pub(crate) fn review(&self, action: ReviewAction, workspace: Option<&Path>) -> ReviewStatus {
         self.review_for_window(action, workspace, None)
     }
