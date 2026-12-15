@@ -20,3 +20,7 @@
 ## Review
 
 - [ ] T009 Reconcile independent implementation, UX, quality and architecture verdicts at the exact proposed tree. Record unsupported cases separately. Keep activation and later collection with the parent.
+
+## Verify the installed preview against the form contract
+
+- [ ] Add failing controls for computed inactive fields, a wrapped, repeated answer, prior result removal, later reading and list semantics. Check the corrected view, actual spoken first and repeated outcomes, both palettes, compiled permissions and the full native build before completing T008.

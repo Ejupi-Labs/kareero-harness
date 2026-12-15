@@ -20,3 +20,7 @@ Register the command once in the application and one named permission on the exi
 ## Constitution check
 
 The unit of delivery is one observable local comparison. All inputs are supplied for this action. Existing durable work must be identical on return. The [verification matrix](quickstart.md) separates deterministic, installed and hosted observations. Keep the independent verdicts tied to the exact candidate and review affected results again when it changes. Use purpose-based names and synthetic fixtures. A successful comparison never approves publication or collection.
+
+## Verify the actual rendered state
+
+Use a CSS rule that keeps inactive fields hidden under the real cascade and retains normal form layout. Test computed visibility as well as native hidden state. Present the entire result using the existing focus path and a semantically named target. Keep the next step accessible without duplicating live information. Distinguish built-in layout changes from user reading while replacing an earlier result. Preserve list navigation and text size. Correct any build diagnostics without changing the source format, native authority or runtime dependencies.

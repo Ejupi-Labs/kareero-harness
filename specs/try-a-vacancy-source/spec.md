@@ -44,3 +44,7 @@ If my second page is missing, unreadable or incomplete, I can still inspect the 
 ## Assumptions and next work
 
 The input consists of authorized public examples. This trial covers the first externally authored definition and local generator. A collection grant, scheduled source retrieval, durable inventory, approval or delegation, upgrades and use of the resulting catalog are separate product decisions under the [source parent](https://github.com/Ejupi-Labs/kareero-harness/issues/62).
+
+## Hear the entire answer on a repeated trial
+
+The visible form, focus order and reader must agree about [which mode is active](contracts/reading-the-preview.md#check-the-active-mode-and-a-wrapped-result). I can repeat the same trial after reviewing the answer, hear the full explanation again, then correct the input or copy the generated definition. Inspect the [installed evidence](quickstart.md#compare-real-field-visibility-and-a-spoken-repeat) separately from the form state.
