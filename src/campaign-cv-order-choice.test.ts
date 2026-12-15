@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { cvControl, flushRestore, openSectionRestoreRoute } from './campaign-cv-restore.test-fixture';
 import { validDraftSaveHistory, type DraftView, type OrderRequest, type OrderSave, type SaveReference } from './campaign-cv-draft';
+import * as workspaceControls from './workspace-controls';
 import { fixture, press, recoveryKey } from './campaign-cv-section-recovery.test-fixture';
 
 afterEach(() => {
@@ -418,7 +419,7 @@ describe.each(['Direct', 'Agent'] as const)('%s ordinary order outcome location'
     if (activity === 'focus') expect(document.activeElement).toBe(cvControl(host, 'back'));
     if (activity !== 'retire') {
       expect(scroll).not.toHaveBeenCalled();
-      expect(host.querySelector(':scope > [role=status]')!.textContent).toBe(prior);
+      expect(host.querySelector(':scope > [role=status]')!.textContent).toBe(action === 'reapply' ? '' : prior);
     } else expect(cvControl(host, 'heading')).toBeNull();
     dispose();
   });
@@ -826,6 +827,152 @@ describe.each(['Direct', 'Agent'] as const)('%s spoken order recovery', entry =>
       expect(f.checks.map(ref => ref.requestId)).toEqual([id, id, id]);
       expect(f.stages).toHaveLength(0); expect(f.writes).toHaveLength(0);
       dispose();
+    },
+  );
+
+  it.each(['waiting', 'later reader', 'newer identical', 'newer identical in web status', 'dispose', 'stage unavailable',
+    'refused', 'pending', 'lost reply', 'unchanged', 'stale parent check'] as const)(
+    'retires only the progress published by Reapply after %s', async mode => {
+      const f = competingOrder(entry, mode === 'unchanged');
+      const createPublisher = workspaceControls.createStatusPublisher;
+      let publish!: ReturnType<typeof createPublisher>;
+      vi.spyOn(workspaceControls, 'createStatusPublisher').mockImplementation(region => {
+        publish = createPublisher(region);
+        return publish;
+      });
+      const { host, dispose } = await f.open();
+      const invoke = desktop();
+      const live = host.querySelector(':scope > [role=status]')!;
+      try {
+        f.set(f.winner);
+        await press(host, 'order-check');
+        invoke.mockClear();
+        let release!: () => void;
+        const delayed = new Promise<void>(resolve => { release = resolve; });
+        if (mode === 'stage unavailable') f.services.stage = async () => { await delayed; throw 'unavailable'; };
+        else if (mode === 'stale parent check') {
+          f.services.save = async () => { throw 'stale_parent'; };
+          f.services.check = async () => { await delayed; throw 'unavailable'; };
+        } else {
+          f.services.save = async () => {
+            await delayed;
+            if (mode === 'lost reply') throw 'write_outcome_unknown';
+            const staged: OrderSave = { request: f.stages[0], payloadDigest: '9'.repeat(64), outcome: { state: 'pending' } };
+            if (mode === 'pending') return staged;
+            if (mode === 'refused') return { ...staged, outcome: { state: 'refused', reason: 'invalid_order' } };
+            return f.commit();
+          };
+        }
+        await press(host, 'reapply');
+        expect.soft(live.textContent).toBe('Saving order…');
+        const later = cvControl(host, 'back');
+        if (mode === 'later reader' || mode === 'newer identical') later.focus();
+        if (mode === 'newer identical in web status') vi.stubGlobal('isTauri', false);
+        const newer = mode.startsWith('newer identical') ? publish('Saving order…') : undefined;
+        if (mode === 'dispose') {
+          dispose();
+          expect.soft(live.textContent).toBe('');
+        }
+        release(); await flushRestore();
+        expect.soft(live.textContent).toBe(newer ? 'Saving order…' : '');
+        if (newer) expect(newer.current()).toBe(true);
+        if (mode === 'later reader' || mode === 'newer identical') expect(document.activeElement).toBe(cvControl(host, 'back'));
+        if (mode !== 'dispose') {
+          const results: Partial<Record<typeof mode, string>> = {
+            'stage unavailable': 'unconfirmed', refused: 'was refused', pending: 'pending', 'lost reply': 'unconfirmed',
+            unchanged: 'Order unchanged.', 'stale parent check': 'could not be read',
+          };
+          const message = results[mode] ?? 'Saved revision 3.';
+          expect(host.textContent).toContain(message);
+        }
+        if (mode === 'waiting') expect(invoke).toHaveBeenCalledExactlyOnceWith('announce_cv_order_outcome',
+          { input: { outcome: 'revision_saved', revision: 3 } }, undefined);
+        if (mode === 'later reader' || mode === 'newer identical' || mode === 'dispose') expect(invoke).not.toHaveBeenCalled();
+        expect(f.stages).toHaveLength(1);
+        expect(f.stages[0].parent).toEqual(f.winner.head.operation);
+        expect(f.stages[0].requestId).not.toBe(f.original.request.requestId);
+        expect(f.writes).toHaveLength(mode === 'stage unavailable' ? 0 : 1);
+        expect(f.checks.map(ref => ref.requestId)).toEqual(mode === 'stale parent check'
+          ? [f.original.request.requestId, f.stages[0].requestId] : [f.original.request.requestId]);
+      } finally { dispose(); }
+    },
+  );
+
+  it.each(['original Check', 'finished Check', 'pending Check', 'automatic Check', 'Back'] as const)(
+    'keeps the same later %s connected while Reapply settles', async target => {
+      const f = competingOrder(entry);
+      const { host, dispose } = await f.open();
+      const invoke = desktop(), listener = new AbortController();
+      let mutations: MutationObserver | undefined;
+      try {
+        f.set(f.winner);
+        await press(host, 'order-check');
+        invoke.mockClear();
+        let release!: () => void;
+        const delayed = new Promise<void>(resolve => { release = resolve; });
+        if (target === 'automatic Check') {
+          f.services.save = async () => { throw 'stale_parent'; };
+          f.services.check = async () => { await delayed; throw 'unavailable'; };
+        } else {
+          f.services.save = async () => {
+            await delayed;
+            if (target === 'pending Check') {
+              return { request: f.stages[0], payloadDigest: '9'.repeat(64), outcome: { state: 'pending' } };
+            }
+            return f.commit();
+          };
+        }
+        await press(host, 'reapply');
+        const key = target === 'original Check' ? recoveryKey(f.original) : target === 'Back' ? 'back' : 'order-check';
+        const later = cvControl(host, key);
+        const from = document.activeElement === later ? cvControl(host, 'back') : document.activeElement as HTMLElement;
+        from.focus();
+        from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+        later.focus();
+        later.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+        expect(document.activeElement).toBe(later);
+        const name = later.getAttribute('aria-label') ?? later.textContent;
+        const ancestors: Node[] = [];
+        for (let node: Node | null = later; node && node !== document.body; node = node.parentNode) ancestors.push(node);
+        const removals: Node[] = [], focus: EventTarget[] = [];
+        mutations = new MutationObserver(records => records.forEach(record => removals.push(...record.removedNodes)));
+        mutations.observe(host, { childList: true, subtree: true });
+        for (const event of ['focusin', 'focusout']) document.addEventListener(event, change => {
+          if (change.target) focus.push(change.target);
+        }, { signal: listener.signal });
+
+        release(); await flushRestore();
+        const message = target === 'pending Check' ? 'This order save is pending.' :
+          target === 'automatic Check' ? 'This save could not be read.' : 'Saved revision 3.';
+        expect(host.textContent).toContain(message);
+        expect(host.querySelector(':scope > [role=status]')!.textContent).toBe('');
+        expect(invoke).not.toHaveBeenCalled();
+        expect.soft(document.activeElement).toBe(later);
+        expect.soft(focus).toEqual([]);
+        expect.soft(ancestors.every(node => node.isConnected)).toBe(true);
+        expect.soft(removals.some(node => ancestors.includes(node))).toBe(false);
+        expect(later.getAttribute('aria-label') ?? later.textContent).toBe(name);
+        expect(f.stages).toHaveLength(1);
+        expect(f.writes).toHaveLength(1);
+        const checks = target === 'automatic Check'
+          ? [f.original.request.requestId, f.stages[0].requestId] : [f.original.request.requestId];
+        expect(f.checks.map(ref => ref.requestId)).toEqual(checks);
+        if (target === 'original Check') {
+          expect(later.getAttribute('aria-disabled')).toBeNull();
+          later.click(); await flushRestore();
+          expect(f.checks.map(ref => ref.requestId)).toEqual([...checks, f.original.request.requestId]);
+        }
+        if (target === 'finished Check') {
+          expect(later.getAttribute('aria-disabled')).toBe('true');
+          expect(later.tabIndex).toBe(-1);
+          later.click(); await flushRestore();
+          expect(f.checks.map(ref => ref.requestId)).toEqual(checks);
+          const back = cvControl(host, 'back');
+          back.focus(); await flushRestore();
+          expect(later.isConnected).toBe(false);
+          expect(document.activeElement).toBe(back);
+        }
+      } finally { listener.abort(); mutations?.disconnect(); dispose(); }
     },
   );
 
