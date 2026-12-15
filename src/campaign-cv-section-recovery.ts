@@ -198,8 +198,8 @@ export function sectionRecovery(view: DraftView, workspace?: CvDraftWorkspace) {
 
 // A read may outlive its initiating control. Keep the actual nodes available
 // for a press that becomes a range, and honor a wheel trip back to the same offset.
-export function watchSaveRead(host: HTMLElement, key: string) {
-  const orderSave = key === 'order-save';
+export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = false) {
+  const keepsOrderReader = key === 'order-save' || reapplyingOrder;
   const origin = watchDocumentRecoveryFocus(host, '[data-cv-focus="' + key + '"]');
   const controller = new AbortController();
   const reading = observeReviewText(host);
@@ -217,11 +217,11 @@ export function watchSaveRead(host: HTMLElement, key: string) {
   };
   const displacement = () => { orderReaderMoved = true; interrupt(); };
   const scroll = watchOrderReading(doc, signal, displacement, () => { if (!arrival?.()) displacement(); });
-  let orderReaderPosition = orderSave ? scroll.afterFocus() : undefined;
+  let orderReaderPosition = keepsOrderReader ? scroll.afterFocus() : undefined;
   for (const event of ['pointerdown', 'keydown', 'wheel', 'compositionstart', 'visibilitychange', 'copy']) {
     doc.addEventListener(event, interrupt, { capture: true, signal });
   }
-  if (orderSave) doc.addEventListener('wheel', () => { orderReaderMoved = true; }, { capture: true, signal });
+  if (keepsOrderReader) doc.addEventListener('wheel', () => { orderReaderMoved = true; }, { capture: true, signal });
   doc.addEventListener('focusout', event => {
     const source = tab;
     interrupt();
@@ -231,23 +231,23 @@ export function watchSaveRead(host: HTMLElement, key: string) {
   doc.addEventListener('selectionchange', () => {
     if (doc.getSelection()?.isCollapsed === false) interrupt();
   }, { signal });
-  if (key === 'keep-saved' || orderSave) {
+  if (key === 'keep-saved' || keepsOrderReader) {
     // Capture the buttons on this original comparison, never a similarly
     // named sibling. A newer Tab can reach a disabled one before it vanishes.
     const keepGroup = key === 'keep-saved' ? host.querySelector('[data-cv-focus="keep-saved"]')?.parentElement : undefined;
     const actions = keepGroup?.querySelectorAll<HTMLButtonElement>(
       '[data-cv-focus="keep-saved"], [data-cv-focus="order-check"], [data-cv-focus="reapply"]');
     doc.addEventListener('keydown', event => {
-      if (plainTab(event) && event.target === doc.activeElement && (orderSave ? host : keepGroup)?.contains(doc.activeElement)) tab = event;
+      if (plainTab(event) && event.target === doc.activeElement && (keepsOrderReader ? host : keepGroup)?.contains(doc.activeElement)) tab = event;
     }, { capture: true, signal });
     doc.addEventListener('focusin', event => {
       const input = tab;
       interrupt();
       chosen = Array.from(actions ?? []).find(button => button === event.target);
-      const source = orderSave && event.target instanceof HTMLElement && host.contains(event.target) ? event.target : chosen;
+      const source = keepsOrderReader && event.target instanceof HTMLElement && host.contains(event.target) ? event.target : chosen;
       if (!source) return;
       position = scroll.afterFocus();
-      if (orderSave) { orderReaderMoved = false; orderReaderPosition = position; }
+      if (keepsOrderReader) { orderReaderMoved = false; orderReaderPosition = position; }
       if (!input || input.defaultPrevented || input.target !== event.relatedTarget) return;
       // WebKit can expose the new button between focusin and Tab release.
       // Accept only that first vertical displacement of a clipped button.
@@ -262,7 +262,7 @@ export function watchSaveRead(host: HTMLElement, key: string) {
         if (doc.activeElement !== source || input.defaultPrevented || page.scrollLeft !== left ||
             Math.abs(before.top - after.top - (page.scrollTop - top)) > 1 || !fullOutline(source, after)) return false;
         position = scroll.afterFocus();
-        if (orderSave) orderReaderPosition = position;
+        if (keepsOrderReader) orderReaderPosition = position;
         return true;
       };
     }, { capture: true, signal });
@@ -272,7 +272,7 @@ export function watchSaveRead(host: HTMLElement, key: string) {
     }, { capture: true, signal });
   }
   return {
-    orderSave,
+    keepsOrderReader,
     keepOrderReaderPosition() {
       arrival?.();
       return !orderReaderMoved && orderReaderPosition?.() === true;

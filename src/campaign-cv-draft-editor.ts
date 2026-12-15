@@ -85,7 +85,7 @@ function validLocalOrder(intent: LocalOrderIntent, view: DraftView) {
 export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument, service = options.service, binding = options.initial.binding;
   let mountedSection: HTMLElement | null = null;
-  const releaseKeys = watchCvDecisionKeys(host, () => mountedSection, () => saveRead?.orderSave === true);
+  const releaseKeys = watchCvDecisionKeys(host, () => mountedSection, () => saveRead?.keepsOrderReader === true);
   const actionsFor = new WeakMap<HTMLButtonElement, { action(): void; disabled: boolean }>();
   const controlIdentity = new WeakMap<HTMLElement, OrderRequest | FactReference | ExportReference>();
   const receiptActions = new WeakMap<HTMLElement, ExportReceipt>();
@@ -1713,7 +1713,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         (receipt && changesMembership(receipt.request.intent)) ||
         receipt?.request.intent.kind === 'reorder' ||
         (pending?.request.intent.kind === 'reorder' && options.verifyRestoreSources))) {
-      saveRead = watchSaveRead(host, origin);
+      saveRead = watchSaveRead(host, origin, reapplyingOrder);
     }
   }
 
@@ -1724,18 +1724,19 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     while (release) {
       await release;
       if (saveRead !== observer) return false;
-      release = observer.orderSave ? observer.wait() : undefined;
+      release = observer.keepsOrderReader ? observer.wait() : undefined;
     }
     const owned = observer.owned();
-    if (observer.orderSave) fitLaterOrderReader = observer.keepOrderReaderPosition();
+    if (observer.keepsOrderReader) fitLaterOrderReader = observer.keepOrderReaderPosition();
     if (!owned || orderProgress && !orderProgress.current()) feedback.retire();
     retireOrderProgress();
     observer.dispose(); saveRead = undefined;
     return owned;
   }
 
-  function renderOrderResult(target: 'result' | 'order-check' | 'comparison', origin: string, request?: OrderRequest) {
-    const orderSettlement = origin === 'order-save' ? request : undefined;
+  function renderOrderResult(target: 'result' | 'order-check' | 'comparison', origin: string, request?: OrderRequest,
+    reapplyingOrder = false) {
+    const orderSettlement = origin === 'order-save' || reapplyingOrder ? request : undefined;
     if (!feedback.current() || orderSettlement && (doc.hidden || !doc.hasFocus())) {
       return render(undefined, undefined, false, 'preserve', orderSettlement);
     }
@@ -1756,13 +1757,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     };
   }
 
-  async function settled(result: OrderSave, origin: string, publish: PublishOrderResult, keepCheck = false) {
+  async function settled(result: OrderSave, origin: string, publish: PublishOrderResult,
+    { keepCheck = false, reapplyingOrder = false } = {}) {
     if (result.outcome.state === 'pending') return;
     const replacement = recovery.reapplied.has(result.request.requestId);
     const paint = () => {
       const target = keepCheck ? 'order-check' : 'result';
       if (replacement) orderDecisionDestination = target;
-      renderOrderResult(target, origin, result.request);
+      renderOrderResult(target, origin, result.request, reapplyingOrder);
     };
     reconcileSave(result);
     recovery.observe(result, view);
@@ -1891,11 +1893,13 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const text = intent.kind === 'restore_section' && !result.ok && ['stale_evidence', 'review_unavailable'].includes(result.reason)
         ? 'Original source could not be verified. Your restoration is retained. Check this save before continuing.'
         : 'The order save is unconfirmed. Check this save before continuing.';
-      reportOrder(text, { outcome: 'save_unconfirmed' }, () => renderOrderResult('order-check', recoveryFocus, request), publish);
+      reportOrder(text, { outcome: 'save_unconfirmed' }, () => renderOrderResult('order-check', recoveryFocus, request, reapplyingOrder), publish);
       return;
     }
     pending.digest = result.value.payloadDigest;
-    if (result.value.outcome.state !== 'pending') { await settled(result.value, recoveryFocus, publish); return; }
+    if (result.value.outcome.state !== 'pending') {
+      await settled(result.value, recoveryFocus, publish, { reapplyingOrder }); return;
+    }
     await submit(request, result.value.payloadDigest, recoveryFocus, publish, reapplyingOrder);
   }
 
@@ -1934,7 +1938,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (disposed) return;
       busy = false; advisory = null;
       reportOrder('Your order is pending. Check the unconfirmed section change first.', { outcome: 'save_pending' },
-        () => renderOrderResult('order-check', origin, request), publish);
+        () => renderOrderResult('order-check', origin, request, reapplyingOrder), publish);
       return;
     }
     const result = await service.save({ binding, requestId: request.requestId, payloadDigest: digest });
@@ -1942,7 +1946,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const receipt = result.ok && validOrderSave(result.value, binding, request, digest) && matchesOrderParent(result.value)
       ? result.value : null;
     if (receipt && receipt.outcome.state !== 'pending') {
-      await settled(receipt, origin, publish); return;
+      await settled(receipt, origin, publish, { reapplyingOrder }); return;
     }
     if (!result.ok && result.reason === 'stale_parent') {
       busy = false; await checkPending(origin, publish, reapplyingOrder); return;
@@ -1953,7 +1957,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const text = receipt ? 'This order save is pending. Check this save before continuing.'
       : !result.ok && result.reason === 'stale_evidence'
         ? 'Source evidence changed. Your intended order is retained.' : 'The order save is unconfirmed. Check this save before continuing.';
-    reportOrder(text, { outcome: receipt ? 'save_pending' : 'save_unconfirmed' }, () => renderOrderResult('order-check', origin, request), publish);
+    reportOrder(text, { outcome: receipt ? 'save_pending' : 'save_unconfirmed' }, () => renderOrderResult('order-check', origin, request, reapplyingOrder), publish);
   }
 
   async function noAdmission(operation: PendingOrder) {
@@ -2184,7 +2188,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (checked?.save && matchesOrderParent(checked.save, checked.advisory?.head)) {
       const observed = checked.save;
       if (observed.outcome.state !== 'pending') {
-        busy = true; await settled(observed, origin, publish, origin === 'order-check'); return;
+        busy = true;
+        await settled(observed, origin, publish, { keepCheck: origin === 'order-check', reapplyingOrder }); return;
       }
       pending.digest = observed.payloadDigest;
       advisory = checked.advisory;
@@ -2241,7 +2246,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       // Even the first unreadable response belongs to the exact original
       // Check. There may be no advisory or previously recorded choice.
       if (request.intent.kind === 'reorder' && outcome === 'save_unconfirmed') orderDecisionDestination = 'order-check';
-      renderOrderResult(origin === 'order-check' || !conflict() ? 'order-check' : 'comparison', origin, request);
+      renderOrderResult(origin === 'order-check' || !conflict() ? 'order-check' : 'comparison', origin, request, reapplyingOrder);
     }, publish);
   }
 
