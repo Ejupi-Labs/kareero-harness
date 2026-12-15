@@ -457,16 +457,15 @@ impl Rendering<'_> {
                 .into_iter()
                 .zip(decoded.font_members)
                 .enumerate()
-                .filter_map(|(index, ((_, name, digest), observed))| {
-                    observed.then(|| EffectiveFont {
-                        face: identity(name, "Liberation Serif 2.1.5", digest),
-                        face_index: 0,
-                        role: if index == 0 {
-                            FontRole::Regular
-                        } else {
-                            FontRole::Bold
-                        },
-                    })
+                .filter(|(_, (_, observed))| *observed)
+                .map(|(index, ((_, name, digest), _))| EffectiveFont {
+                    face: identity(name, "Liberation Serif 2.1.5", digest),
+                    face_index: 0,
+                    role: if index == 0 {
+                        FontRole::Regular
+                    } else {
+                        FontRole::Bold
+                    },
                 })
                 .collect();
             let text = TextEvidence {

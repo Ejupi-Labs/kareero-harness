@@ -449,24 +449,22 @@ impl OrderedPosition {
                 let start = offset;
                 offset += line.len() + 1;
                 let expectation = ordered.occurrences().get(self.occurrence);
-                let before = if self.last.is_none() {
-                    Boundary::Start
-                } else if self.consumed == 0 {
-                    Boundary::Paragraph
-                } else {
-                    let (last_page, previous) =
-                        self.last.as_ref().expect("previous positioned line");
-                    let continues = (position.left - previous.left).abs() <= 0.5
-                        && if *last_page == page {
-                            let space = position.top - previous.bottom;
-                            space >= -1.0 && space <= previous.bottom - previous.top
+                let before = match &self.last {
+                    None => Boundary::Start,
+                    Some(_) if self.consumed == 0 => Boundary::Paragraph,
+                    Some((last_page, previous)) => {
+                        let continues = (position.left - previous.left).abs() <= 0.5
+                            && if *last_page == page {
+                                let space = position.top - previous.bottom;
+                                space >= -1.0 && space <= previous.bottom - previous.top
+                            } else {
+                                page == *last_page + 1 && position.top < previous.top
+                            };
+                        if continues {
+                            Boundary::NaturalSpace
                         } else {
-                            page == *last_page + 1 && position.top < previous.top
-                        };
-                    if continues {
-                        Boundary::NaturalSpace
-                    } else {
-                        Boundary::Unverified
+                            Boundary::Unverified
+                        }
                     }
                 };
                 if let Some(expected) = expectation {
