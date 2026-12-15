@@ -216,7 +216,10 @@ fn provider_action_permission_only_exposes_typed_settings_operations() {
 
 #[test]
 fn cv_order_feedback_has_one_bundled_local_main_command() {
-    assert_local_presentation_command("allow-announce-cv-order-outcome", "announce_cv_order_outcome");
+    assert_local_presentation_command(
+        "allow-announce-cv-order-outcome",
+        "announce_cv_order_outcome",
+    );
 }
 
 #[test]
