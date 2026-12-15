@@ -646,7 +646,10 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   gap: .75rem;
   padding: 8px;
 }
-.campaign-cv-wording-accuracy input { margin: .25em 0 0; }
+.campaign-cv-wording-accuracy input {
+  width: max(24px, 1.25rem); height: max(24px, 1.25rem); margin: .25em 0 0; padding: 0;
+  accent-color: var(--action);
+}
 .campaign-cv-wording-accuracy label { overflow-wrap: anywhere; }
 .campaign-cv-wording-field label { display: block; }
 .campaign-cv-wording-field textarea { box-sizing: border-box; display: block; width: 100%; max-width: 70ch; margin-block: .4rem; overflow-wrap: anywhere; }
