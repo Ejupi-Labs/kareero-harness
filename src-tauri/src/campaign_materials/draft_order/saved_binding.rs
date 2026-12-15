@@ -134,7 +134,7 @@ const SOURCES: [(&str, bool); 4] = [
     ("campaigns.sqlite3", true),
 ];
 
-pub(super) struct Observation<'a> {
+pub(crate) struct Observation<'a> {
     root: &'a Path,
     reference: Reference,
     sources: Vec<StoreFile>,
@@ -170,6 +170,11 @@ impl Lookup {
             Ok(observation) => observation.finish(),
             Err(reason) => Readback::Unconfirmed { reason },
         }
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn inspection_observation(self, root: &Path) -> Result<Observation<'_>, Reason> {
+        self.observe(root)
     }
 
     // Retain path witnesses only. No database lock crosses into another store owner.
@@ -209,6 +214,35 @@ impl Observation<'_> {
         }
         verify_sources(self.root, &self.sources)?;
         Ok(saved.version.binding().clone())
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn inspection_input(
+        &self,
+    ) -> crate::saved_cv_inspection::controlled_render::Input<'_> {
+        crate::saved_cv_inspection::controlled_render::Input {
+            original: &self.saved.version,
+            bytes: &self.saved.inspection_input.0,
+            review: &self.saved.inspection_input.1,
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn recheck_inspection_source(&self) -> Result<HistoricalSavedCv, Reason> {
+        verify_sources(self.root, &self.sources)?;
+        let saved = self.reference.resolve(self.root)?;
+        if saved.token != self.saved.token
+            || saved.version.binding() != self.saved.version.binding()
+            || saved.adoption != self.saved.adoption
+            || saved.inspection_input != self.saved.inspection_input
+        {
+            return Err(Reason::Evidence);
+        }
+        if read_goal(self.root, &self.reference)? != self.goal {
+            return Err(Reason::Workspace);
+        }
+        verify_sources(self.root, &self.sources)?;
+        Ok(saved)
     }
 
     pub(super) fn finish(self) -> Readback {

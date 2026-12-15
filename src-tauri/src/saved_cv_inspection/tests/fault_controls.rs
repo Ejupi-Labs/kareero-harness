@@ -146,6 +146,7 @@ fn page_set_from_comparison(
             coverage_digest: String::new(),
         },
         render: RenderIdentity {
+            artifact_manifest_digest: None,
             configuration_digest: CONFIGURATION.into(),
             output_format: OutputFormat::Pdf,
             renderer: component("Synthetic Writer"),
@@ -245,6 +246,7 @@ impl ArtifactAccess for Artifacts {
 
 pub fn text_evidence(binding: &SavedBinding, pages: &PageSet) -> TextEvidence {
     TextEvidence {
+        artifact_manifest_digest: None,
         attempt_id: pages.key.attempt_id.clone(),
         input_digest: binding.content_digest.clone(),
         output_digest: pages.key.output_digest.clone(),

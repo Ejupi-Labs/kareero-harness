@@ -3,3 +3,6 @@ pub(crate) mod contract;
 #[cfg(test)]
 pub(crate) mod native_custody;
 pub(crate) mod saved_file;
+
+#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+pub(crate) mod controlled_render;
