@@ -685,7 +685,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const viewport = doc.defaultView!;
     const retrying = origin === retrySearch;
     let left = viewport.scrollX, top = viewport.scrollY;
-    const scrolled = () => Math.abs(viewport.scrollX - left) > 1 || Math.abs(viewport.scrollY - top) > 1;
+    const scrolled = () => viewport.scrollX !== left || viewport.scrollY !== top;
     let owner = origin;
     let transferring = false;
     let stayedHere = position.capture();
