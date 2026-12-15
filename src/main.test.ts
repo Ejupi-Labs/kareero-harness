@@ -1443,7 +1443,7 @@ describe('choosing a destination for a browser listing from the desktop', () => 
       if (held) expect(key('keydown', held)).toBe(false);
       else opener.click();
       await flush();
-      expect(document.activeElement?.textContent).toBe('Browser inbox');
+      expect(document.activeElement).toBe(root.querySelector('main > h1'));
     } finally { focusedWindow.mockRestore(); }
     m.listSavedGoals.mockClear(); m.get.mockClear();
     return { ...m, assign, pending, mutate };

@@ -192,7 +192,8 @@ describe('hearing the browser inbox read', () => {
     cleanup.push(dispose);
     const heading = host.querySelector('h1')!;
     const status = host.querySelector<HTMLElement>('.listing-status')!;
-    return { host, heading, status, read, assign, forGoal, back, listSavedGoals, get, dispose };
+    const arrival = heading.querySelector<HTMLElement>('.browser-inbox-arrival-result')!;
+    return { host, heading, status, arrival, read, assign, forGoal, back, listSavedGoals, get, dispose };
   }
 
   const paint = () => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
@@ -201,23 +202,23 @@ describe('hearing the browser inbox read', () => {
     { pending: async () => listing, result: waiting, first: 'Choose a goal' },
     { pending: async () => null, result: empty, first: 'Check again' },
     { pending: async () => { throw Error('Read failed'); }, result: unavailable, first: 'Check again' },
-  ])('associates the visible $first result before the first focus event', async ({ pending, result, first }) => {
-    const focus: { name: string | null; description: string | null | undefined }[] = [];
+  ])('includes one visible $first result before the first heading focus', async ({ pending, result, first }) => {
+    const focus: { name: string | null | undefined; text: string | null; description: string | null }[] = [];
     function beforeFocus(event: FocusEvent) {
       const target = event.target as HTMLElement;
       if (target.tagName !== 'H1') return;
-      focus.push({ name: target.textContent,
-        description: document.getElementById(target.getAttribute('aria-describedby') ?? '')?.textContent });
+      focus.push({ name: document.getElementById(target.getAttribute('aria-labelledby') ?? '')?.textContent,
+        text: target.textContent, description: target.getAttribute('aria-describedby') });
     }
     document.addEventListener('focusin', beforeFocus);
     try {
       const view = open(pending);
       await settle();
-      expect(focus).toEqual([{ name: 'Browser inbox', description: result }]);
+      expect(focus).toEqual([{ name: 'Browser inbox', text: 'Browser inbox' + result, description: null }]);
       expect(document.activeElement).toBe(view.heading);
-      expect(view.heading.getAttribute('aria-describedby')).toBe(view.status.id);
-      expect(view.status.textContent).toBe(result);
-      expect(view.status.hasAttribute('role')).toBe(false);
+      expect(view.arrival.textContent).toBe(result);
+      expect(view.status.textContent).toBe('');
+      expect(view.host.textContent?.split(result)).toHaveLength(2);
       expect(view.host.querySelector('[aria-live], [role="status"]')).toBeNull();
       const next = view.host.querySelector('button')!;
       expect(next.textContent).toBe(first);
@@ -278,7 +279,7 @@ describe('hearing the browser inbox read', () => {
     expect(view.listSavedGoals).not.toHaveBeenCalled();
   });
 
-  it('moves from temporary progress to one described terminal heading', async () => {
+  it('moves from temporary progress to the heading containing the single result line', async () => {
     vi.useFakeTimers();
     const visited: Element[] = [];
     const record = (event: FocusEvent) => visited.push(event.target as Element);
@@ -289,17 +290,18 @@ describe('hearing the browser inbox read', () => {
       expect(document.activeElement).toBe(document.body);
       expect(visited).toEqual([]);
       await vi.advanceTimersByTimeAsync(500);
-      expect(visited).toEqual([view.status]);
-      expect(view.status.tabIndex).toBe(-1);
-      expect(view.status.textContent).toContain('Checking the browser inbox');
+      expect(visited).toEqual([view.arrival]);
+      expect(view.arrival.tabIndex).toBe(-1);
+      expect(view.arrival.textContent).toContain('Checking the browser inbox');
       expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
       reply(listing);
       await vi.advanceTimersByTimeAsync(0);
-      expect(visited).toEqual([view.status, view.heading]);
+      expect(visited).toEqual([view.arrival, view.heading]);
       expect(document.activeElement).toBe(view.heading);
-      expect(view.heading.getAttribute('aria-describedby')).toBe(view.status.id);
-      expect(view.status.textContent).toBe(waiting);
-      expect(view.status.hasAttribute('tabindex')).toBe(false);
+      expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+      expect(view.arrival.textContent).toBe(waiting);
+      expect(view.status.textContent).toBe('');
+      expect(view.arrival.hasAttribute('tabindex')).toBe(false);
       expect(view.host.querySelector('[aria-live], [role="status"]')).toBeNull();
       expect(view.read).toHaveBeenCalledTimes(1);
       expect(view.assign).not.toHaveBeenCalled();
@@ -324,7 +326,7 @@ describe('hearing the browser inbox read', () => {
         const destination = reverse ? previous : back;
         if (progress || reverse) {
           expect(tab.defaultPrevented).toBe(false);
-          expect(document.activeElement).toBe(progress ? view.status : view.heading);
+          expect(document.activeElement).toBe(progress ? view.arrival : view.heading);
           // jsdom does not implement the default Tab action. The layout here
           // puts Previous just before the review and Back immediately after progress.
           destination.focus();
@@ -334,7 +336,8 @@ describe('hearing the browser inbox read', () => {
         await vi.advanceTimersByTimeAsync(500);
         expect(document.activeElement).toBe(destination);
         expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
-        expect(view.status.textContent).toBe(waiting);
+        expect(view.arrival.textContent).toBe(waiting);
+        expect(view.status.textContent).toBe('');
         expect(back.textContent).toBe(reverse ? 'Review later' : 'Back');
         expect(view.read).toHaveBeenCalledTimes(1);
         expect(view.assign).not.toHaveBeenCalled();
@@ -343,12 +346,12 @@ describe('hearing the browser inbox read', () => {
   );
 
   it.each(['focus and return', 'wheel', 'copy', 'exit', 'dispose', 'a newer read', 'goal choice'])(
-    'retires the initial description after %s', async activity => {
+    'keeps one current line until the view is replaced after %s', async activity => {
       const choosing = activity === 'goal choice';
       const view = open(async () => choosing ? listing : null);
       await settle();
-      expect(view.heading.getAttribute('aria-describedby')).toBe(view.status.id);
-      expect(view.status.textContent).toBe(choosing ? waiting : empty);
+      expect(view.arrival.textContent).toBe(choosing ? waiting : empty);
+      expect(view.status.textContent).toBe('');
       const [next, back] = view.host.querySelectorAll('button');
       if (activity === 'focus and return') { back.focus(); view.heading.focus(); }
       if (activity === 'wheel') view.heading.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 20 }));
@@ -358,7 +361,7 @@ describe('hearing the browser inbox read', () => {
       if (activity === 'a newer read' || choosing) { next.focus(); next.click(); }
       await settle();
       expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
-      expect(view.heading.textContent).toBe('Browser inbox');
+      expect(view.heading.contains(view.arrival)).toBe(!choosing && activity !== 'a newer read');
       expect(view.assign).not.toHaveBeenCalled();
       expect(view.back).toHaveBeenCalledTimes(activity === 'exit' ? 1 : 0);
       expect(view.read).toHaveBeenCalledTimes(activity === 'a newer read' ? 2 : 1);
@@ -380,8 +383,8 @@ describe('hearing the browser inbox read', () => {
         const view = open(() => new Promise(resolve => { reply = resolve; }));
         const back = view.host.querySelector('button')!;
         await vi.advanceTimersByTimeAsync(500);
-        expect(document.activeElement).toBe(view.status);
-        if (activity === 'focus and return') { back.focus(); view.status.focus(); }
+        expect(document.activeElement).toBe(view.arrival);
+        if (activity === 'focus and return') { back.focus(); view.heading.focus(); }
         if (activity === 'blur') window.dispatchEvent(new Event('blur'));
         if (activity === 'hidden then visible') {
           hidden.mockReturnValue(true); document.dispatchEvent(new Event('visibilitychange'));
@@ -399,7 +402,7 @@ describe('hearing the browser inbox read', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(document.activeElement).toBe(active);
         expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
-        expect(view.status.textContent).toBe(['departure', 'disposal', 'unmount'].includes(activity)
+        expect(view.arrival.textContent).toBe(['departure', 'disposal', 'unmount'].includes(activity)
           ? 'Checking the browser inbox on this device…' : waiting);
         expect(view.read).toHaveBeenCalledTimes(1);
         expect(view.assign).not.toHaveBeenCalled();
@@ -407,39 +410,46 @@ describe('hearing the browser inbox read', () => {
     },
   );
 
-  it.each(['press', 'selection', 'a pressed exit'])('preserves %s during a delayed Agent inbox read', async activity => {
-    let reply!: (item: BrowserListing) => void;
-    const view = open(() => new Promise(resolve => { reply = resolve; }), true);
-    const back = view.host.querySelector('button')!;
-    const progress = view.status.firstChild!;
-    const selection = document.getSelection()!;
-    const pointer = (kind: string) => (activity === 'a pressed exit' ? back : view.status).dispatchEvent(
-      new PointerEvent(kind, { bubbles: true, button: 0, pointerId: 31 }),
-    );
-    if (activity === 'selection') {
-      selection.setBaseAndExtent(progress, 8, progress, 1);
-      document.dispatchEvent(new Event('selectionchange'));
-    } else pointer('pointerdown');
-    const active = document.activeElement;
-    reply(listing);
-    await paint();
-    expect(view.status.firstChild).toBe(progress);
-    expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
-    if (activity === 'selection') {
-      expect(selection.anchorNode).toBe(progress);
-      expect(selection.anchorOffset).toBe(8);
-      expect(selection.focusOffset).toBe(1);
-      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
-    } else pointer('pointerup');
-    await paint();
-    expect(document.activeElement).toBe(active);
-    expect(view.status.textContent).toBe(waiting);
-    expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
-    expect(back.getAttribute('aria-label')).toBe(activity === 'a pressed exit' ? 'Back to agent session' : null);
-    expect(view.read).toHaveBeenCalledTimes(1);
-    expect(view.assign).not.toHaveBeenCalled();
-    expect(view.get).not.toHaveBeenCalled();
-  });
+  it.each(['press', 'selection', 'a press that becomes a selection', 'a pressed exit'])(
+    'preserves %s during a delayed Agent inbox read', async activity => {
+      let reply!: (item: BrowserListing) => void;
+      const view = open(() => new Promise(resolve => { reply = resolve; }), true);
+      const back = view.host.querySelector('button')!;
+      const progress = view.arrival.firstChild!;
+      const selection = document.getSelection()!;
+      const pointer = (kind: string) => (activity === 'a pressed exit' ? back : view.arrival).dispatchEvent(
+        new PointerEvent(kind, { bubbles: true, button: 0, pointerId: 31 }),
+      );
+      if (activity === 'selection') {
+        selection.setBaseAndExtent(progress, 8, progress, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+      } else pointer('pointerdown');
+      const active = document.activeElement;
+      reply(listing);
+      await paint();
+      expect(view.arrival.firstChild).toBe(progress);
+      expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+      if (activity === 'a press that becomes a selection') {
+        selection.setBaseAndExtent(progress, 8, progress, 1);
+        pointer('pointerup');
+        expect(view.arrival.firstChild).toBe(progress);
+      }
+      if (activity === 'selection' || activity === 'a press that becomes a selection') {
+        expect(selection.anchorNode).toBe(progress);
+        expect(selection.anchorOffset).toBe(8);
+        expect(selection.focusOffset).toBe(1);
+        selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+      } else pointer('pointerup');
+      await paint();
+      expect(document.activeElement).toBe(active);
+      expect(view.arrival.textContent).toBe(waiting);
+      expect(view.status.textContent).toBe('');
+      expect(back.getAttribute('aria-label')).toBe(activity === 'a pressed exit' ? 'Back to agent session' : null);
+      expect(view.read).toHaveBeenCalledTimes(1);
+      expect(view.assign).not.toHaveBeenCalled();
+      expect(view.get).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('saved listings from the browser', () => {
@@ -1125,8 +1135,10 @@ describe('deciding where a browser listing belongs', () => {
       expect(button.compareDocumentPosition(view.host.querySelector('article')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       return block;
     };
-    expect(context('Choose a goal').textContent).toMatch(/on this device/i);
-    expect(document.activeElement).toBe(view.host.querySelector('h1'));
+    const heading = view.host.querySelector('h1')!;
+    expect(heading.textContent).toMatch(/on this device/i);
+    expect(heading.compareDocumentPosition(context('Choose a goal')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(heading);
     await view.click('Choose a goal');
     expect(document.activeElement).toBe(view.host.querySelector('select'));
     view.choose(second);

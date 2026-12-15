@@ -1109,7 +1109,7 @@ describe('agent review through the existing Panta flow', () => {
     try {
       view.button('Open Browser Inbox').click();
       await flush();
-      expect(document.activeElement?.textContent).toBe('Browser inbox');
+      expect(document.activeElement).toBe(view.root.querySelector('main > h1'));
     } finally { focusedWindow.mockRestore(); }
     expect(assign).not.toHaveBeenCalled();
     view.button('Choose a goal').click();

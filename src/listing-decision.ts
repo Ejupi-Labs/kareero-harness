@@ -16,7 +16,7 @@ type Review = {
 export type ManualResult = (title: string, message: string, view: Review, next: HTMLButtonElement) => void;
 
 let assignmentNumber = 0;
-let inboxReadNumber = 0;
+let inboxHeadingNumber = 0;
 const inboxProgressDelay = 250;
 const unavailableControl = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
 
@@ -41,6 +41,14 @@ export function listingDecision(
   const backName = back.getAttribute('aria-label');
   const heading = doc.createElement('h1');
   heading.tabIndex = -1;
+  const headingTitle = kind === 'browser-inbox' ? doc.createElement('span') : heading;
+  const inboxResult = kind === 'browser-inbox' ? doc.createElement('span') : undefined;
+  if (inboxResult) {
+    headingTitle.id = 'browser-inbox-title-' + ++inboxHeadingNumber;
+    heading.setAttribute('aria-labelledby', headingTitle.id);
+    heading.append(headingTitle);
+    inboxResult.className = 'browser-inbox-arrival-result';
+  }
   const section = doc.createElement('section');
   section.className = kind + ' listing-workspace';
   const decision = doc.createElement('div');
@@ -80,7 +88,7 @@ export function listingDecision(
   const window = doc.defaultView!;
   function owns(target: EventTarget | null) {
     return target instanceof HTMLElement && target === doc.activeElement && !doc.hidden && host.isConnected &&
-      section.parentElement === host && (target === heading && heading.parentElement === host || section.contains(target) ||
+      section.parentElement === host && (heading.contains(target) && heading.parentElement === host || section.contains(target) ||
         kind === 'browser-inbox' && readingInbox !== undefined && target === doc.body);
   }
   // WebKit can label the next held Return as a new press on either
@@ -102,7 +110,7 @@ export function listingDecision(
     const target = event.target;
     if (!owns(target)) return;
     const action = target instanceof HTMLButtonElement;
-    if (held && (target === heading || target === status || target === doc.body || action)) {
+    if (held && (target === heading || target === inboxResult || target === status || target === doc.body || action)) {
       event.preventDefault();
       repeats.add(event);
     } else if (action && !event.repeat && !event.defaultPrevented &&
@@ -174,23 +182,18 @@ export function listingDecision(
     if (readingInbox !== read) return;
     readingInbox?.abort();
     readingInbox = undefined;
-    clearInboxDescription();
-  }
-
-  function clearInboxDescription() {
-    const description = heading.getAttribute('aria-describedby');
-    if (!description) return;
-    heading.removeAttribute('aria-describedby');
-    if (status.id === description) status.removeAttribute('id');
   }
 
   function show(label: string, message: string, view: Review, continuation?: HTMLButtonElement, inboxRead = false) {
     ++presentation;
-    if (!inboxRead) stopInboxRead();
+    if (!inboxRead) {
+      stopInboxRead();
+      inboxResult?.remove();
+    }
     readingGoals?.abort();
     readingDestination?.abort();
     if (kind === 'manual-listings') pending?.abort();
-    if (heading.textContent !== label) heading.textContent = label;
+    if (headingTitle.textContent !== label) headingTitle.textContent = label;
     const item = view.item;
     identity.hidden = !item;
     if (title.textContent !== (item?.title ?? '')) title.textContent = item?.title ?? '';
@@ -476,7 +479,16 @@ export function listingDecision(
 
   function beginInboxRead(progress: string, action?: HTMLButtonElement) {
     stopInboxRead();
-    report(progress, undefined, undefined, false);
+    const arrival = action ? undefined : inboxResult;
+    const passage = arrival ?? status;
+    if (arrival) {
+      report('', undefined, undefined, false);
+      heading.append(arrival);
+      arrival.textContent = progress;
+    } else {
+      inboxResult?.remove();
+      report(progress, undefined, undefined, false);
+    }
     const current = currentReview();
     const origin = doc.activeElement;
     let focusOwner = origin;
@@ -488,11 +500,9 @@ export function listingDecision(
     let movingTo: HTMLElement | undefined;
     let interrupted = false;
     let usedExit = false;
-    let terminal = false;
     const leave = (event?: Event) => {
       interrupted = true;
       if (event?.target instanceof Node && back.contains(event.target)) usedExit = true;
-      if (terminal) stopInboxRead(controller);
     };
     function move(target: HTMLElement) {
       movingTo = target;
@@ -511,7 +521,7 @@ export function listingDecision(
     window.addEventListener('focusin', event => { if (event.target !== movingTo) leave(event); }, options);
     window.addEventListener('keydown', event => {
       if (repeats.has(event) || (!action && isListingEnterModifier(event))) return;
-      const earlyTab = !action && focusOwner !== status && !host.contains(focusOwner) && current() && waiting() &&
+      const earlyTab = !action && !host.contains(focusOwner) && current() && waiting() &&
         event.key === 'Tab' && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey;
       leave(event);
       if (!earlyTab) return;
@@ -531,9 +541,9 @@ export function listingDecision(
     doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) leave(); }, options);
     const progressTimer = action ? undefined : window.setTimeout(() => {
       if (!current() || !waiting()) return;
-      status.tabIndex = -1;
-      status.addEventListener('focusout', () => status.removeAttribute('tabindex'), { once: true, signal: lifetime.signal });
-      move(status);
+      passage.tabIndex = -1;
+      passage.addEventListener('focusout', () => passage.removeAttribute('tabindex'), { once: true, signal: lifetime.signal });
+      move(passage);
     }, inboxProgressDelay);
     const render = new AbortController();
     controller.signal.addEventListener('abort', () => {
@@ -549,22 +559,21 @@ export function listingDecision(
         const returning = action && doc.activeElement === action;
         const owned = waiting();
         const next = action && owned ? target : undefined;
-        show(label, result, usedExit || doc.activeElement === back ? { ...view, exit: undefined } : view, next, true);
+        show(label, arrival ? '' : result, usedExit || doc.activeElement === back ? { ...view, exit: undefined } : view, next, true);
         if (action) {
           if (next && !interrupted && target.parentElement === controls &&
             (doc.activeElement === focusOwner || (returning && doc.activeElement === doc.body))) focus(target);
           else if (returning && !action.isConnected && doc.activeElement === doc.body && controls.contains(target)) {
             focusWithoutMovingReadingPosition(target);
           }
-        } else if (owned && !interrupted && doc.activeElement === focusOwner) {
-          status.id = 'browser-inbox-result-' + ++inboxReadNumber;
-          heading.setAttribute('aria-describedby', status.id);
-          move(heading);
-          terminal = true;
-          if (!interrupted && doc.activeElement === heading) return;
+        } else if (arrival) {
+          // Supply the complete text before focus so a reader can present
+          // the heading itself. The visible line also survives later input.
+          arrival.textContent = result;
+          if (owned && !interrupted && doc.activeElement === focusOwner) move(heading);
         }
         stopInboxRead(controller);
-      }, action ? [status, back, action] : [status, back]);
+      }, action ? [status, back, action] : [heading, back]);
     };
   }
 
