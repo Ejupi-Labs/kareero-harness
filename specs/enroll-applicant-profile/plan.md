@@ -22,6 +22,12 @@ Add one main-window native enrollment owner and an explicit desktop route for fi
 4. Wire the neutral Career profile entry and deliberate Check into the native adapter. Guard both native release and view application. Preserve warm Check and original saved-item routes. Verify cue visibility and association, keyboard reachability, wrapping and focus at both ordinary desktop sizes, and independently exercise a held genuine reply.
 5. Apply the [verification commands](quickstart.md#commands-and-gates-for-the-linux-amendment), exact stock and controlled comparisons, both implementation-lead reviews and independent architecture, design and QA verdicts on the exact combined candidate. Report the amended behavior within the observed Linux limits. The whole feature's same-login, platform and consumer acceptance remains open.
 
+### Exercise the last return boundary
+
+Compare the existing path first at each [return boundary](acceptance-matrix.md#queued-return-and-expiring-choice). Capture native admission before the blocking queue and recheck the same generation through result release. Preserve the main-window and strict protocol checks on each action. In the registry's single existing read, verify original and selected enrollment records using their own references. The native root witness and the admitted namespace must agree separately for each. Keep the existing read allowlist, physical custody and refusal semantics.
+
+Use a conservative elapsed-time guard starting before deliberate entry. Enforce expiry on the mounted view and on a reply even if the expiry callback was delayed. Preserve the existing short request timeout for a missing answer. Coordinate cleanup of the visible cues, accessible associations, in-flight work and native reference on each exit. Inspect the active choice again on return to a suspended page. Preserve all first-use and warm interactions and independent focus outside retired detail.
+
 ## Technical context
 
 | Area | Approach |

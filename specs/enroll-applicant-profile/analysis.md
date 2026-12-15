@@ -23,3 +23,7 @@ A matching current enrollment and active selection permits scoped writing. Posit
 For the Linux amendment, the current result establishes the observed original active tuple for the passive interaction only. Even a matching current result carries no protected-writing authority. Known warm settlement and unknown cold proof can coexist without changing any registry rows. A cold hold therefore cannot be treated as absence or grounds for a second Confirm. The format, plan and acceptance controls independently require completed publication for the lost-reply success and preserve the earlier commit-to-publication uncertainty.
 
 Run the structural review checklist for the written package before implementation. At the exact combined candidate, retain the native control and ordinary observations separately, including the last positively observed stage where evidence is incomplete. See the [requirements checklist](checklists/requirements.md) and [ordered tasks](tasks.md).
+
+## Last return boundary
+
+A reply can be valid at native release and become stale before the renderer receives it. An eligibility request can already be stale when a worker begins. A selected enrollment can refer to a different namespace from the original owner. [The additional comparisons](acceptance-matrix.md#queued-return-and-expiring-choice) separate all three boundaries and their positive controls. FR-009–011 and SC-007 remain under T010–T012. Existing first-use and warm protocols, supported platforms and downstream admission are unchanged.
