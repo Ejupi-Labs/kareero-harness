@@ -74,7 +74,7 @@ impl Decoder<'_> {
         if let Some(dest) = dest {
             args.push(OsStr::new(dest));
         }
-        process::run(
+        let bytes = process::run(
             self.work,
             tool,
             &args,
@@ -83,9 +83,6 @@ impl Decoder<'_> {
             self.interrupted,
             Some(self.pdf),
         )?;
-        let bytes = self
-            .work
-            .read(&format!("decode/{label}.stdout"), Limits::DIAGNOSTIC)?;
         self.work.observe(super::Observation::CapturedDecoder {
             label,
             deadline: self.deadline,
@@ -177,7 +174,10 @@ pub(super) fn decode(
             .map(|(index, frame)| {
                 let ordinal = index + 1;
                 let label = format!("{ordinal:0width$}", width = last.len());
-                image_evidence(work, &format!("decode/page-{label}.png"), frame)
+                let leaf = format!("decode/page-{label}.png");
+                let evidence = image_evidence(work, &leaf, frame)?;
+                work.capture(&leaf, &evidence.0);
+                Ok(evidence)
             })
             .collect::<Result<Vec<_>, _>>()
     })();
@@ -262,6 +262,10 @@ pub(super) fn decode(
 
 pub(super) fn is_raster(leaf: &str) -> bool {
     leaf.starts_with("page-") && leaf.ends_with(".png")
+}
+
+pub(super) fn raster_member(leaf: &str) -> bool {
+    is_raster(leaf) || matches!(leaf, "raster.stdout" | "raster.stderr" | "raster.settled")
 }
 
 fn geometry(value: &str, count: usize) -> Result<Vec<Geometry>, Failure> {

@@ -13,6 +13,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Write},
@@ -78,6 +79,13 @@ pub(crate) enum Observation<'a> {
         label: &'a str,
         deadline: Instant,
     },
+    WorkerSettlement {
+        label: &'a str,
+        launched: Instant,
+        detected: Instant,
+        settled: Instant,
+        cleanup: Cleanup,
+    },
     WorkerRunning {
         label: &'a str,
         pid: u32,
@@ -101,6 +109,7 @@ struct Work<'a> {
     path: PathBuf,
     observer: Option<Observer<'a>>,
     cleanup_wait: Duration,
+    captured: RefCell<BTreeMap<String, String>>,
 }
 
 impl<'a> Work<'a> {
@@ -109,6 +118,7 @@ impl<'a> Work<'a> {
             path: root.join(format!("saved-cv-render-{attempt}")),
             observer: None,
             cleanup_wait: Duration::from_secs(2),
+            captured: RefCell::default(),
         })
     }
 
@@ -147,7 +157,17 @@ impl<'a> Work<'a> {
         let mut file = self.file(leaf)?;
         file.write_all(data)?;
         file.sync_all()?;
-        self.budget_remaining().map(|_| ())
+        self.budget_remaining()?;
+        self.capture(leaf, &sha256(data));
+        Ok(())
+    }
+
+    fn capture(&self, path: &str, digest: &str) {
+        if let Some(leaf) = path.strip_prefix("decode/") {
+            self.captured
+                .borrow_mut()
+                .insert(leaf.into(), digest.into());
+        }
     }
 
     fn read(&self, leaf: &str, bound: u64) -> io::Result<Vec<u8>> {
@@ -227,7 +247,7 @@ impl Manifest {
             if !safe_leaf(&leaf) {
                 return Err(Failure::evidence());
             }
-            if include_images || !decode::is_raster(&leaf) {
+            if include_images || !decode::raster_member(&leaf) {
                 files.insert(leaf, process::digest(&entry.path(), Limits::PDF)?);
             }
         }
@@ -293,10 +313,53 @@ impl Manifest {
         Ok(())
     }
 
-    fn seal(mut self, work: &Work) -> Result<String, Failure> {
-        let include_images = !self.pages.is_empty();
-        self.files = Self::observed_files(work, include_images)?;
-        self.validate_members(work, &self.files, include_images)?;
+    fn compare_inventory(&self, work: &Work, include_images: bool) -> Result<(), Failure> {
+        let labels = [
+            "writer",
+            "page-count",
+            "boxes",
+            "raw-text",
+            "positions",
+            "embedded-fonts",
+            "run-fonts",
+        ];
+        let required = labels
+            .into_iter()
+            .chain(include_images.then_some("raster"))
+            .flat_map(|label| {
+                ["stdout", "stderr", "settled"].map(|suffix| format!("{label}.{suffix}"))
+            });
+        if required
+            .chain(
+                [
+                    "frames.json",
+                    "font-use.json",
+                    "ordered-comparison",
+                    "page-evidence.json",
+                ]
+                .map(str::to_owned),
+            )
+            .any(|leaf| !self.files.contains_key(&leaf))
+        {
+            return Err(Failure::evidence());
+        }
+        let observed = Self::observed_files(work, include_images)?;
+        let expected = self
+            .files
+            .iter()
+            .filter(|(leaf, _)| include_images || !decode::raster_member(leaf));
+        if !expected.eq(observed.iter()) || !work.output_within_bound() {
+            return Err(Failure::evidence());
+        }
+        self.validate_members(work, &observed, include_images)?;
+        if !work.output_within_bound() {
+            return Err(Failure::evidence());
+        }
+        Ok(())
+    }
+
+    fn seal(self, work: &Work) -> Result<String, Failure> {
+        self.compare_inventory(work, !self.pages.is_empty())?;
         for leaf in self.files.keys() {
             process::open_bounded(&work.path.join("decode").join(leaf), Limits::PDF)?.sync_all()?;
         }
@@ -336,17 +399,7 @@ impl Manifest {
         {
             return None;
         }
-        let observed = Self::observed_files(&work, include_images).ok()?;
-        record
-            .validate_members(&work, &observed, include_images)
-            .ok()?;
-        let members = record
-            .files
-            .iter()
-            .filter(|(leaf, _)| include_images || !decode::is_raster(leaf));
-        if !members.eq(observed.iter()) || !work.output_within_bound() {
-            return None;
-        }
+        record.compare_inventory(&work, include_images).ok()?;
         Some(record)
     }
 }
@@ -460,6 +513,16 @@ struct Publication<'a> {
 
 impl Publication<'_> {
     fn check(&self, include_images: bool) -> Result<(), UnresolvedReason> {
+        self.work.observe(Observation::BeforeStagePublication {
+            stage: if include_images {
+                Stage::PagesReady
+            } else {
+                Stage::TextCompared
+            },
+            deadline: self.deadline,
+        });
+        check_active(self.deadline, self.interrupted)
+            .map_err(|_| UnresolvedReason::AttemptFenced)?;
         self.pdf
             .check()
             .map_err(|_| UnresolvedReason::EvidenceUnconfirmed)?;
@@ -474,14 +537,6 @@ impl Publication<'_> {
         {
             return Err(UnresolvedReason::EvidenceUnconfirmed);
         }
-        self.work.observe(Observation::BeforeStagePublication {
-            stage: if include_images {
-                Stage::PagesReady
-            } else {
-                Stage::TextCompared
-            },
-            deadline: self.deadline,
-        });
         check_active(self.deadline, self.interrupted).map_err(|_| UnresolvedReason::AttemptFenced)
     }
 
@@ -668,7 +723,13 @@ impl Rendering<'_> {
                     .collect(),
                 comparison: comparison_digest.clone(),
                 pages: decoded.pages.clone(),
-                files: BTreeMap::new(),
+                files: work
+                    .captured
+                    .borrow()
+                    .iter()
+                    .filter(|(leaf, _)| !decoded.pages.is_empty() || !decode::raster_member(leaf))
+                    .map(|(leaf, digest)| (leaf.clone(), digest.clone()))
+                    .collect(),
             }
             .seal(&work)?;
             work.observe(Observation::BeforeRelease(deadline));

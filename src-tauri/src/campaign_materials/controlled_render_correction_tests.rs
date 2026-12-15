@@ -344,6 +344,7 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
             let cancel = AtomicBool::new(false);
             let deadline = std::cell::Cell::new(None);
             let hits = AtomicUsize::new(0);
+            let releases = AtomicUsize::new(0);
             let rendering = Rendering {
                 store: &store,
                 artifacts: &artifacts,
@@ -464,6 +465,7 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
                     witness.inspection_input(),
                     None,
                     || {
+                        releases.fetch_add(1, Ordering::AcqRel);
                         if let Some(expires) = deadline.get() {
                             expire(expires);
                         }
@@ -482,6 +484,11 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
                 WorkerFault::SubstitutePdf
                 | WorkerFault::CopyPdf
                 | WorkerFault::ReplaceDuringRaster => {
+                    assert_eq!(
+                        releases.load(Ordering::Acquire),
+                        0,
+                        "substituted PDF reached release"
+                    );
                     let work = profile
                         .root()
                         .join(format!("saved-cv-render-{}", attempt.attempt_id));
@@ -677,43 +684,70 @@ enum ArtifactAlteration {
     MissingText,
     ChangedText,
     ExtraPage,
+    MissingSupport(&'static str),
+    ChangedSupport(&'static str),
+    ExtraSupport,
 }
 
 impl ArtifactAlteration {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 16] = [
         Self::MissingImage,
         Self::ChangedImage,
         Self::MissingText,
         Self::ChangedText,
         Self::ExtraPage,
+        Self::MissingSupport("positions.stdout"),
+        Self::ChangedSupport("positions.stdout"),
+        Self::MissingSupport("run-fonts.stdout"),
+        Self::ChangedSupport("embedded-fonts.stdout"),
+        Self::ChangedSupport("raw-text.stdout"),
+        Self::MissingSupport("frames.json"),
+        Self::ChangedSupport("font-use.json"),
+        Self::ChangedSupport("ordered-comparison"),
+        Self::MissingSupport("writer.stderr"),
+        Self::ChangedSupport("run-fonts.settled"),
+        Self::ExtraSupport,
     ];
 
     fn alter(self, work: &Path) -> (std::path::PathBuf, Option<Vec<u8>>) {
-        let path = work.join(match self {
-            Self::MissingImage | Self::ChangedImage => "decode/page-1.png",
-            Self::MissingText | Self::ChangedText => "decode/text-1.txt",
-            Self::ExtraPage => "decode/page-2.png",
+        let path = work.join("decode").join(match self {
+            Self::MissingImage | Self::ChangedImage => "page-1.png",
+            Self::MissingText | Self::ChangedText => "text-1.txt",
+            Self::ExtraPage => "page-2.png",
+            Self::MissingSupport(leaf) | Self::ChangedSupport(leaf) => leaf,
+            Self::ExtraSupport => "extra-support.json",
         });
-        let backup = if matches!(self, Self::ExtraPage) {
+        let backup = if matches!(self, Self::ExtraPage | Self::ExtraSupport) {
             assert!(!path.exists());
             None
         } else {
             Some(fs::read(&path).unwrap())
         };
         match self {
-            Self::MissingImage | Self::MissingText => fs::remove_file(&path).unwrap(),
+            Self::MissingImage | Self::MissingText | Self::MissingSupport(_) => {
+                fs::remove_file(&path).unwrap()
+            }
             Self::ChangedImage | Self::ChangedText => {
                 fs::write(&path, b"wrong artifact bytes").unwrap()
+            }
+            Self::ChangedSupport(_) => {
+                let mut plausible = backup.clone().unwrap();
+                plausible.extend_from_slice(b"\n ");
+                fs::write(&path, plausible).unwrap();
             }
             Self::ExtraPage => {
                 fs::copy(work.join("decode/page-1.png"), &path).unwrap();
             }
+            Self::ExtraSupport => fs::write(&path, b"{}").unwrap(),
         }
         (path, backup)
     }
 
     fn text_intact(self) -> bool {
-        !matches!(self, Self::MissingText | Self::ChangedText)
+        matches!(
+            self,
+            Self::MissingImage | Self::ChangedImage | Self::ExtraPage
+        )
     }
 }
 
@@ -727,8 +761,20 @@ fn saved_cv_decoded_inventory_must_match_at_sealing_publication_and_cold_readbac
     };
     tauri::async_runtime::block_on(async {
         let limits = [Duration::from_secs(60); 2];
-        for before_seal in [true, false] {
+        for cut in ["seal", "release", "publication"] {
             for alteration in ArtifactAlteration::ALL {
+                if cut == "release"
+                    && !matches!(
+                        alteration,
+                        ArtifactAlteration::MissingImage
+                            | ArtifactAlteration::ChangedImage
+                            | ArtifactAlteration::MissingText
+                            | ArtifactAlteration::ChangedText
+                            | ArtifactAlteration::ExtraPage
+                    )
+                {
+                    continue;
+                }
                 let (directory, profile, receipt) = new_render_profile().await;
                 let [immediate, _, _] = references(&receipt);
                 let witness = lookup(profile.root(), &immediate);
@@ -748,9 +794,18 @@ fn saved_cv_decoded_inventory_must_match_at_sealing_publication_and_cold_readbac
                 };
                 let hits = AtomicUsize::new(0);
                 let probe = |path: &Path, event: Observation<'_>| {
-                    if (before_seal && matches!(event, Observation::BeforeSeal))
-                        || (!before_seal && matches!(event, Observation::BeforeRelease(_)))
-                    {
+                    if matches!(
+                        (cut, event),
+                        ("seal", Observation::BeforeSeal)
+                            | ("release", Observation::BeforeRelease(_))
+                            | (
+                                "publication",
+                                Observation::BeforeStagePublication {
+                                    stage: Stage::PagesReady,
+                                    ..
+                                }
+                            )
+                    ) {
                         drop(alteration.alter(path));
                         hits.fetch_add(1, Ordering::AcqRel);
                     }
@@ -774,10 +829,10 @@ fn saved_cv_decoded_inventory_must_match_at_sealing_publication_and_cold_readbac
                 assert_eq!(failed.reason, EndReason::EvidenceUnavailable);
                 let held = checked_attempt(&store, original, &request, &artifacts);
                 assert!(held.pages.is_none() && held.decision.is_none());
-                let preserved_text = !before_seal && alteration.text_intact();
+                let preserved_text = cut != "seal" && alteration.text_intact();
                 assert_eq!(
                     held.stage,
-                    if preserved_text {
+                    if cut == "publication" || preserved_text {
                         Stage::TextCompared
                     } else {
                         Stage::Rendering
@@ -937,6 +992,377 @@ fn saved_cv_final_records_enforce_both_sides_of_the_real_output_limit() {
                 }
                 assert!(read.checks.is_empty() && read.decision.is_none());
             }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires pinned offline Linux ARM64 Writer, Poppler and font mounts"]
+fn saved_cv_text_only_comes_from_complete_native_support() {
+    use crate::saved_cv_inspection::controlled_render::Observation;
+    use std::{cell::Cell, time::Duration};
+
+    tauri::async_runtime::block_on(async {
+        for cut in ["healthy", "seal", "publication", "cold"] {
+            for alteration in [
+                ArtifactAlteration::MissingSupport("positions.stdout"),
+                ArtifactAlteration::ChangedSupport("ordered-comparison"),
+            ] {
+                if cut == "healthy" && matches!(alteration, ArtifactAlteration::ChangedSupport(_)) {
+                    continue;
+                }
+                let (directory, profile, receipt) = new_render_profile().await;
+                let [immediate, _, _] = references(&receipt);
+                let witness = lookup(profile.root(), &immediate);
+                let original = witness.inspection_input().original;
+                let artifacts = Artifacts {
+                    root: profile.root(),
+                };
+                let (store, request, attempt) =
+                    admit_render(&profile, &receipt, original, &artifacts);
+                let interrupted = AtomicBool::new(false);
+                let run = Rendering {
+                    store: &store,
+                    artifacts: &artifacts,
+                    request: &request,
+                    attempt: &attempt,
+                    interrupted: &interrupted,
+                };
+                let killed = Cell::new(false);
+                let altered = Cell::new(false);
+                let probe = |path: &Path, event: Observation<'_>| {
+                    if let Observation::WorkerRunning {
+                        label: "raster",
+                        pid,
+                        ..
+                    } = event
+                    {
+                        let _stop = stop_owned_worker(pid);
+                        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+                        killed.set(true);
+                    }
+                    if matches!(
+                        (cut, event),
+                        ("seal", Observation::BeforeSeal)
+                            | (
+                                "publication",
+                                Observation::BeforeStagePublication {
+                                    stage: Stage::TextCompared,
+                                    ..
+                                }
+                            )
+                    ) {
+                        drop(alteration.alter(path));
+                        altered.set(true);
+                    }
+                };
+                let failure = run
+                    .render_observed(
+                        witness.inspection_input(),
+                        None,
+                        || {
+                            witness
+                                .recheck_inspection_source()
+                                .ok()
+                                .map(|saved| saved.version)
+                        },
+                        [Duration::from_secs(60); 2],
+                        Some(&probe),
+                        Duration::from_secs(2),
+                    )
+                    .unwrap_err();
+                assert!(killed.get(), "{cut} missed the real raster worker");
+                let published_text = matches!(cut, "healthy" | "cold");
+                assert_eq!(
+                    failure.reason,
+                    if published_text {
+                        EndReason::RenderFailed
+                    } else {
+                        EndReason::EvidenceUnavailable
+                    }
+                );
+                let work = profile
+                    .root()
+                    .join(format!("saved-cv-render-{}", attempt.attempt_id));
+                if cut == "cold" {
+                    assert!(
+                        checked_attempt(&store, original, &request, &artifacts)
+                            .text_evidence_current
+                    );
+                    drop(alteration.alter(&work));
+                    altered.set(true);
+                }
+                let read = checked_attempt(&store, original, &request, &artifacts);
+                assert_eq!(
+                    read.stage,
+                    if published_text {
+                        Stage::TextCompared
+                    } else {
+                        Stage::Rendering
+                    }
+                );
+                assert_eq!(read.text_evidence_current, cut == "healthy");
+                assert_eq!(altered.get(), cut != "healthy");
+                assert!(read.pages.is_none() && read.decision.is_none());
+                verify_cold_correction(directory.path(), &profile, &receipt, &read);
+                println!(
+                    "Text-only raster failure, cut={cut}, support={alteration:?}, stage={:?}, current={}",
+                    read.stage, read.text_evidence_current
+                );
+            }
+        }
+    });
+}
+
+const COLD_PROVENANCE_ROOT: &str = "KAREERO_CONTROLLED_CV_PROVENANCE_COLD";
+
+#[test]
+#[ignore = "spawned only by the controlled provenance comparison"]
+fn saved_cv_provenance_cold_lookup_probe() {
+    let path = std::env::var_os(COLD_PROVENANCE_ROOT).expect("controlled cold fixture");
+    let directory = Path::new(&path);
+    let receipt: ExportReceipt = load_fixture(directory, "provenance-cold-receipt.json");
+    let root = directory.join("synthetic-profile");
+    let [immediate, _, history] = references(&receipt);
+    let before = files(&root);
+    for entry in [&immediate, &history] {
+        assert!(
+            saved_binding::Lookup::parse("main", entry)
+                .unwrap()
+                .inspection_observation(&root)
+                .is_err()
+        );
+    }
+    assert_eq!(files(&root), before);
+    println!("Cold original receipt and History both withheld lookup");
+}
+
+#[test]
+#[ignore = "requires pinned offline Linux ARM64 Writer, Poppler and font mounts"]
+fn saved_cv_native_provenance_changed_after_conversion_with_intact_bytes() {
+    use crate::{contract::sha256, saved_cv_inspection::controlled_render::Observation};
+    use std::{cell::Cell, os::unix::fs::MetadataExt, time::Duration};
+
+    tauri::async_runtime::block_on(async {
+        let (directory, profile, receipt) = new_render_profile().await;
+        let root = profile.root();
+        let [immediate, _, _] = references(&receipt);
+        let witness = lookup(root, &immediate);
+        let source = witness.inspection_input();
+        let original = source.original;
+        let original_digest = sha256(source.bytes);
+        let artifacts = Artifacts { root };
+        let (store, request, attempt) = admit_render(&profile, &receipt, original, &artifacts);
+        let interrupted = AtomicBool::new(false);
+        let run = Rendering {
+            store: &store,
+            artifacts: &artifacts,
+            request: &request,
+            attempt: &attempt,
+            interrupted: &interrupted,
+        };
+        let altered = Cell::new(false);
+        let docs = root.join(crate::career_documents::FILE);
+        let physical = |path: &Path| {
+            let metadata = fs::metadata(path).unwrap();
+            (
+                metadata.dev(),
+                metadata.ino(),
+                sha256(&fs::read(path).unwrap()),
+            )
+        };
+        let retained = physical(&docs);
+        let probe = |path: &Path, event: Observation<'_>| {
+            if matches!(event, Observation::BeforeRelease(_)) {
+                let staged = path.join("saved.docx");
+                let exact_stage = physical(&staged);
+                assert_eq!(exact_stage.2, original_digest);
+                assert!(path.join("artifacts.json").is_file());
+                assert!(witness.recheck_inspection_source().is_ok());
+                let claims = root.join(crate::campaign_materials::FILE);
+                let prior_claims = physical(&claims);
+                assert_eq!(
+                    Connection::open(&claims)
+                        .unwrap()
+                        .execute("DELETE FROM cv_draft_file_claims", [])
+                        .unwrap(),
+                    1
+                );
+                let changed_claims = physical(&claims);
+                assert_eq!(
+                    (prior_claims.0, prior_claims.1),
+                    (changed_claims.0, changed_claims.1)
+                );
+                assert_ne!(prior_claims.2, changed_claims.2);
+                assert_eq!(physical(&docs), retained);
+                assert_eq!(physical(&staged), exact_stage);
+                println!(
+                    "Changed native claim store digest {} to {}; retained document store {}; exact staged DOCX {}",
+                    prior_claims.2, changed_claims.2, retained.2, exact_stage.2
+                );
+                altered.set(true);
+            }
+        };
+        let failure = run
+            .render_observed(
+                source,
+                None,
+                || {
+                    assert!(altered.get());
+                    assert!(witness.recheck_inspection_source().is_err());
+                    None
+                },
+                [Duration::from_secs(60); 2],
+                Some(&probe),
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+        assert_eq!(failure.reason, EndReason::CustodyUnconfirmed);
+        let read = checked_attempt(&store, original, &request, &artifacts);
+        assert_eq!(read.stage, Stage::Rendering);
+        assert_eq!(read.request, request);
+        assert!(read.text_evidence.is_none() && read.pages.is_none());
+        let child_name = concat!(module_path!(), "::saved_cv_provenance_cold_lookup_probe");
+        save_fixture(directory.path(), "provenance-cold-receipt.json", &receipt);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                child_name.split_once("::").unwrap().1,
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(COLD_PROVENANCE_ROOT, directory.path())
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&child.stdout)
+                .contains("Cold original receipt and History both withheld lookup")
+        );
+    });
+}
+
+#[test]
+#[ignore = "uses both real 60-second stage clocks with pinned offline native workers"]
+fn saved_cv_owned_writer_and_decode_expire_under_real_stage_clocks() {
+    use crate::{contract::Cleanup, saved_cv_inspection::controlled_render::Observation};
+    use std::{
+        cell::{Cell, RefCell},
+        time::{Duration, Instant},
+    };
+
+    tauri::async_runtime::block_on(async {
+        for target in ["writer", "raster"] {
+            let (directory, profile, receipt) = new_render_profile().await;
+            let [immediate, _, _] = references(&receipt);
+            let held = lookup(profile.root(), &immediate);
+            let original = held.inspection_input().original;
+            let artifacts = Artifacts {
+                root: profile.root(),
+            };
+            let (store, request, attempt) = admit_render(&profile, &receipt, original, &artifacts);
+            let interrupted = AtomicBool::new(false);
+            let run = Rendering {
+                store: &store,
+                artifacts: &artifacts,
+                request: &request,
+                attempt: &attempt,
+                interrupted: &interrupted,
+            };
+            let observed = Cell::new(None);
+            let clocks = Cell::new(None);
+            let components = RefCell::new(Vec::new());
+            let probe = |_: &Path, event: Observation<'_>| match event {
+                Observation::WorkerRunning {
+                    label,
+                    pid,
+                    deadline,
+                } if label == target => {
+                    let observation = Instant::now();
+                    assert!(observation < deadline);
+                    assert!(observed.replace(Some((observation, deadline))).is_none());
+                    let _stop = stop_owned_worker(pid);
+                    expire(deadline);
+                }
+                Observation::CapturedDecoder { label, .. } => {
+                    components.borrow_mut().push(label.to_owned())
+                }
+                Observation::WorkerSettlement {
+                    label,
+                    launched,
+                    detected,
+                    settled,
+                    cleanup,
+                } if label == target => {
+                    assert!(
+                        clocks
+                            .replace(Some((launched, detected, settled, cleanup)))
+                            .is_none()
+                    );
+                }
+                _ => {}
+            };
+            let failure = run
+                .render_observed(
+                    held.inspection_input(),
+                    None,
+                    || panic!("an expired worker reached original release"),
+                    [Duration::from_secs(60); 2],
+                    Some(&probe),
+                    Duration::from_secs(2),
+                )
+                .unwrap_err();
+            let (barrier, deadline) = observed.get().expect("real worker ran before expiry");
+            let (launch, detected, settled, cleanup) =
+                clocks.get().expect("clock and cleanup observed");
+            let start = deadline - Duration::from_secs(60);
+            assert!(
+                start <= launch
+                    && launch <= barrier
+                    && barrier <= deadline
+                    && deadline <= detected
+                    && detected <= settled
+            );
+            assert_eq!(failure.reason, EndReason::TimedOut);
+            assert_eq!(
+                (cleanup, failure.cleanup),
+                (Cleanup::Contained, Cleanup::Contained)
+            );
+            if target == "raster" {
+                assert_eq!(
+                    *components.borrow(),
+                    [
+                        "page-count",
+                        "boxes",
+                        "raw-text",
+                        "positions",
+                        "embedded-fonts",
+                        "run-fonts"
+                    ]
+                );
+            } else {
+                assert!(components.borrow().is_empty());
+            }
+            let read = checked_attempt(&store, original, &request, &artifacts);
+            assert_eq!(read.stage, Stage::Rendering);
+            assert_eq!(read.attempt_id, attempt.attempt_id);
+            assert!(
+                read.text_evidence.is_none() && read.pages.is_none() && read.decision.is_none()
+            );
+            verify_cold_correction(directory.path(), &profile, &receipt, &read);
+            println!(
+                "{target} deadline={:?} launch={:?} real-worker barrier={:?} detected={:?} settled={:?} cleanup={cleanup:?} completed={:?}",
+                deadline - start,
+                launch - start,
+                barrier - start,
+                detected - start,
+                settled - start,
+                components.borrow()
+            );
         }
     });
 }

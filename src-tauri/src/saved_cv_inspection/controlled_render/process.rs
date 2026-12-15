@@ -2,7 +2,7 @@ use super::{
     Failure, Limits, Observation, Work,
     pdf::{Pdf, WORKER_PDF},
 };
-use crate::contract::EndReason;
+use crate::contract::{Cleanup, EndReason, sha256};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CString, OsStr},
@@ -318,7 +318,7 @@ pub(super) fn run(
     deadline: Instant,
     interrupted: &AtomicBool,
     pdf: Option<&Pdf>,
-) -> Result<(), Failure> {
+) -> Result<Vec<u8>, Failure> {
     if let Some(pdf) = pdf {
         pdf.check()?;
     }
@@ -484,8 +484,9 @@ pub(super) fn run(
                 if !status.success() {
                     return Err(Failure::exited(EndReason::RenderFailed));
                 }
-                let loader = work.read(&format!("decode/{label}.stderr"), Limits::DIAGNOSTIC)?;
-                let loader = std::str::from_utf8(&loader).map_err(|_| Failure::evidence())?;
+                let stderr_leaf = format!("decode/{label}.stderr");
+                let stderr = work.read(&stderr_leaf, Limits::DIAGNOSTIC)?;
+                let loader = std::str::from_utf8(&stderr).map_err(|_| Failure::evidence())?;
                 let writer = matches!(tool, Tool::Writer);
                 let libraries: &[&str] = if writer {
                     &[TOOLS[5].0, TOOLS[6].0]
@@ -531,7 +532,12 @@ pub(super) fn run(
                 if Instant::now() >= deadline {
                     return Err(Failure::exited(EndReason::TimedOut));
                 }
-                return Ok(());
+                let stdout_leaf = format!("decode/{label}.stdout");
+                let stdout = work.read(&stdout_leaf, Limits::DIAGNOSTIC)?;
+                work.capture(&stderr_leaf, &sha256(&stderr));
+                work.capture(&stdout_leaf, &sha256(&stdout));
+                super::check_active(deadline, interrupted)?;
+                return Ok(stdout);
             }
             Ok(None) if work.observer.is_some() && !worker_observed => {
                 thread::sleep(Duration::from_millis(2));
@@ -542,24 +548,28 @@ pub(super) fn run(
     };
     // Bubblewrap owns a private PID namespace. Reaping its supervisor is the exit witness.
     // Unknown termination stays fenced and does not permit a retry.
+    let detected = Instant::now();
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
-    let cleanup = Instant::now() + work.cleanup_wait;
-    while Instant::now() < cleanup {
+    let cleanup_deadline = Instant::now() + work.cleanup_wait;
+    let cleanup = loop {
+        if Instant::now() >= cleanup_deadline {
+            break Cleanup::Unknown;
+        }
         if matches!(child.try_wait(), Ok(Some(_))) {
-            // The namespace mount excludes retained stores and later attempt directories.
-            return Err(Failure {
-                reason,
-                cleanup: crate::contract::Cleanup::Contained,
-            });
+            break Cleanup::Contained;
         }
         thread::sleep(Duration::from_millis(10));
-    }
-    Err(Failure {
-        reason,
-        cleanup: crate::contract::Cleanup::Unknown,
-    })
+    };
+    work.observe(Observation::WorkerSettlement {
+        label,
+        launched,
+        detected,
+        settled: Instant::now(),
+        cleanup,
+    });
+    Err(Failure { reason, cleanup })
 }
 
 fn active_descendant(supervisor: u32, expected: &str) -> Option<u32> {
