@@ -19,6 +19,10 @@ Chrome 158 and Firefox 161 on Linux ARM64 each delivered the supported synthetic
 
 Safari verification covers only the unsigned Apple Silicon build of the containing app and Web Extension. [Browser companion and supported page](https://github.com/Ejupi-Labs/kareero-browser-extension#kareero-listing-preview)
 
+## First local goal on Linux
+
+Follow the [first local goal guide](docs/first-local-goal.md) to build from a clean checkout and save a synthetic goal and fact in a disposable profile. No account or model is needed for that local journey. [Contributing and reporting](CONTRIBUTING.md)
+
 ## Run from source
 
 Use Node.js 24 and the Rust toolchain from the checks workflow (1.96.0). Install the Tauri 2 prerequisites for your platform, including WebView2 and the C++ build tools on Windows, Xcode tools on macOS, or WebKitGTK 4.1 development libraries on Linux. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) · [Project CI configuration](.github/workflows/check.yml)
