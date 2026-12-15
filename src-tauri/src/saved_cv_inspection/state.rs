@@ -4894,6 +4894,61 @@ mod tests {
         );
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn prelaunch_refusal_requires_the_exact_request_and_can_win_before_launch() {
+        let profile = Profile::new();
+        let store = profile.store();
+        let saved = verified(&binding());
+        let execution = Execution::default();
+        let request = start(saved.binding(), "original-preflight");
+        let attempt = admitted(store.admit(&saved, &request, CONFIGURATION, &ARTIFACTS));
+        let before = snapshot(profile.path());
+        let different = start(saved.binding(), "different-preflight");
+        assert_eq!(
+            store.refuse_unclaimed_launch(
+                &saved,
+                &different,
+                &attempt.attempt_id,
+                EndReason::CustodyUnconfirmed,
+            ),
+            Err(Failure::ChangedIntent)
+        );
+        assert_eq!(snapshot(profile.path()), before);
+        store
+            .refuse_unclaimed_launch(
+                &saved,
+                &request,
+                &attempt.attempt_id,
+                EndReason::CustodyUnconfirmed,
+            )
+            .unwrap();
+        assert_eq!(
+            store.claim_launch(&saved, &request, &attempt.attempt_id),
+            Err(Failure::AttemptFenced)
+        );
+        let cold = profile.store();
+        let held = confirmed(cold.check(&saved, &original_check(&request), &ARTIFACTS));
+        assert_eq!(held.stage, Stage::Admitted);
+        assert_eq!(
+            held.status,
+            AttemptStatus::Ended {
+                reason: EndReason::CustodyUnconfirmed,
+                cleanup: Cleanup::Exited,
+            }
+        );
+        assert!(held.retry_eligible);
+        assert_eq!(counts(&cold, saved.binding(), &execution), (1, 1, 0, 0));
+        let next = retry(
+            saved.binding(),
+            "deliberate-preflight-retry",
+            &attempt.attempt_id,
+        );
+        let admitted = admitted(cold.admit(&saved, &next, CONFIGURATION, &ARTIFACTS));
+        execution.launch(&cold, &saved, &admitted).unwrap();
+        assert_eq!(counts(&cold, saved.binding(), &execution), (2, 2, 1, 1));
+    }
+
     #[test]
     fn definitely_refused_retry_reads_the_exact_eligible_predecessor_without_allocating() {
         let profile = Profile::new();
