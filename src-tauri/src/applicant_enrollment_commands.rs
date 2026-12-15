@@ -176,9 +176,11 @@ pub(crate) async fn confirm_local_applicant<R: Runtime>(
     if input.version != 1 || input.review_id.is_nil() {
         return NamedEnrollmentResult::Held;
     }
-    run_named_action(window, move |reviews, config, workspace| {
-        reviews.confirm_named(config, workspace, input.review_id)
-    })
+    run_named_action(
+        window,
+        move |_| Some(input.review_id),
+        |reviews, config, workspace, review_id| reviews.confirm_named(config, workspace, review_id),
+    )
     .await
 }
 
@@ -190,25 +192,36 @@ pub(crate) async fn check_local_applicant<R: Runtime>(
     if !input.valid() {
         return NamedEnrollmentResult::Held;
     }
-    run_named_action(window, move |reviews, config, workspace| {
-        match input.target {
-            NamedCheckTarget::FirstUse {} => reviews.first_use_status(config, workspace),
-            NamedCheckTarget::Original { review_id } => {
-                reviews.check_named(config, workspace, review_id)
-            }
-            target => reviews.returning(config, workspace, target),
-        }
-    })
+    enum AdmittedCheck {
+        FirstUse,
+        Original(Uuid),
+        Return(Uuid),
+    }
+    run_named_action(
+        window,
+        move |reviews| match input.target {
+            NamedCheckTarget::FirstUse {} => Some(AdmittedCheck::FirstUse),
+            NamedCheckTarget::Original { review_id } => Some(AdmittedCheck::Original(review_id)),
+            target => reviews.admit_return(target).map(AdmittedCheck::Return),
+        },
+        |reviews, config, workspace, check| match check {
+            AdmittedCheck::FirstUse => reviews.first_use_status(config, workspace),
+            AdmittedCheck::Original(review_id) => reviews.check_named(config, workspace, review_id),
+            AdmittedCheck::Return(token) => reviews.returning_admitted(config, workspace, token),
+        },
+    )
     .await
 }
 
 #[cfg(target_os = "linux")]
-async fn run_named_action<R: Runtime>(
+async fn run_named_action<R: Runtime, T: Send + 'static>(
     window: WebviewWindow<R>,
+    admit: impl FnOnce(&crate::applicant_enrollment_review::ApplicantSetupReviews) -> Option<T>,
     action: impl FnOnce(
         &crate::applicant_enrollment_review::ApplicantSetupReviews,
         &Path,
         &Path,
+        T,
     ) -> NamedEnrollmentResult
     + Send
     + 'static,
@@ -227,18 +240,23 @@ async fn run_named_action<R: Runtime>(
         return NamedEnrollmentResult::Held;
     };
     let reviews = reviews.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || action(&reviews, &config, &workspace))
+    let Some(admitted) = admit(&reviews) else {
+        return NamedEnrollmentResult::Held;
+    };
+    tauri::async_runtime::spawn_blocking(move || action(&reviews, &config, &workspace, admitted))
         .await
         .unwrap_or(NamedEnrollmentResult::Held)
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn run_named_action<R: Runtime>(
+async fn run_named_action<R: Runtime, T: Send + 'static>(
     _window: WebviewWindow<R>,
+    _admit: impl FnOnce(&crate::applicant_enrollment_review::ApplicantSetupReviews) -> Option<T>,
     _action: impl FnOnce(
         &crate::applicant_enrollment_review::ApplicantSetupReviews,
         &Path,
         &Path,
+        T,
     ) -> NamedEnrollmentResult
     + Send
     + 'static,

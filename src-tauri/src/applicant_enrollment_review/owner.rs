@@ -190,12 +190,14 @@ impl ApplicantSetupReviews {
 
 #[cfg(not(target_os = "linux"))]
 impl ApplicantSetupReviews {
-    pub(crate) fn returning(
+    pub(crate) fn admit_return(
         &self,
-        _: &Path,
-        _: &Path,
         _: crate::applicant_enrollment_commands::NamedCheckTarget,
-    ) -> NamedEnrollmentResult {
+    ) -> Option<Uuid> {
+        None
+    }
+
+    pub(crate) fn returning_admitted(&self, _: &Path, _: &Path, _: Uuid) -> NamedEnrollmentResult {
         NamedEnrollmentResult::Held
     }
 

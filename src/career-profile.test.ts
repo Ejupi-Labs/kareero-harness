@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { createCareerProfile } from './career-profile';
 import { createProfileAdapter } from './local-profile-facts';
-import { createApplicantReview, type ApplicantReviewPresentation } from './native-applicant-review';
+import { createApplicantReturn, createApplicantReview, type ApplicantReviewPresentation } from './native-applicant-review';
 import type { ConfirmationIntent, ConfirmationResult, Fact, ProfileAdapter } from './local-profile-facts';
 const ids=['123e4567-e89b-42d3-a456-426614174000','123e4567-e89b-42d3-a456-426614174001','123e4567-e89b-42d3-a456-426614174002'];
 const stamp='2026-11-29T13:40:00.123Z';
@@ -24,6 +25,7 @@ function setup(
   reviewApplicant?: Parameters<typeof createCareerProfile>[0]["reviewApplicant"],
   enrollment: Parameters<typeof createCareerProfile>[0]["applicantEnrollment"] = null,
   returning: Parameters<typeof createCareerProfile>[0]["applicantReturn"] = null,
+  deadlineMs = 10,
 ) {
   let records:Fact[]=[]; let cursor=0;
   const list=vi.fn<ProfileAdapter['list']>(async()=>({ok:true,value:[...records]}));
@@ -35,7 +37,7 @@ function setup(
   });
   const check=vi.fn<ProfileAdapter['check']>().mockResolvedValue({outcome:'no_receipt',baseMatches:true,currentFact:null});
   const announce=vi.fn<(message:string)=>void>();
-  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,applicantEnrollment:enrollment,applicantReturn:returning,makeId:()=>ids[cursor++],deadlineMs:10,onBack:vi.fn(),announce}); instance.mount(root);
+  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,applicantEnrollment:enrollment,applicantReturn:returning,makeId:()=>ids[cursor++],deadlineMs,onBack:vi.fn(),announce}); instance.mount(root);
   return {adapter,list,get,confirm,check,announce,records:()=>records};
 }
 beforeEach(()=>{root=document.createElement('main');document.body.append(root);});
@@ -440,6 +442,135 @@ describe('return to a previous applicant', () => {
     check: vi.fn<(choice: string) => Promise<typeof previous | null>>()
       .mockResolvedValue({ ...previous, current }),
     retire: vi.fn(async (_reference: string) => {}),
+  });
+
+  it('withholds a successful reply delivered after the choice deadline but before Check times out', async () => {
+    vi.useFakeTimers();
+    type VerifiedReply = { status: 'returned'; choice: string } & typeof previous;
+    const nativeReplyPath = process.env.KAREERO_VERIFIED_CHOICE_BRIDGE;
+    const bridge: { entry: string; result: VerifiedReply } = nativeReplyPath
+      ? JSON.parse(readFileSync(nativeReplyPath, 'utf8'))
+      : { entry: ids[0], result: { status: 'returned', choice: ids[1], ...previous } };
+    const reply = deferred<VerifiedReply>();
+    const invoke = vi.fn((_command: string, args: Record<string, unknown>) => {
+      const { action } = (args.input as { target: { action: string } }).target;
+      if (action === 'return_eligibility') return Promise.resolve({ status: 'return_available', entry: bridge.entry });
+      if (action === 'enter_return') return Promise.resolve({
+        status: 'return_choice', choice: bridge.result.choice, workspaceCode: bridge.result.workspaceCode,
+      });
+      if (action === 'check_return') return reply.promise;
+      return Promise.resolve({ status: 'held' });
+    });
+    setup(undefined, null, createApplicantReturn(invoke), 10_000);
+    await flush();
+    const entered = Date.now();
+    action('return-applicant').click();
+    await flush();
+    await vi.advanceTimersByTimeAsync(299_000);
+    action('check-applicant-return').click();
+    const later = action('back-applicant-return');
+    later.focus();
+    // The bridge already has a positive native reply. Advance civil time
+    // without pumping the expiry callback, then deliver that reply.
+    vi.setSystemTime(entered + 301_000);
+    reply.resolve(bridge.result);
+    await flush();
+    expect(root.querySelector('[role="status"]')?.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(root.textContent).not.toContain(bridge.result.displayName);
+    expect(root.textContent).not.toContain(bridge.result.workspaceCode);
+    expect(document.activeElement).toBe(later);
+    expect(invoke.mock.calls.filter(([, args]) => (args.input as { target: { action: string } }).target.action === 'leave_return'))
+      .toEqual([['check_local_applicant', { input: { version: 2, target: { action: 'leave_return', reference: bridge.result.choice } } }]]);
+  });
+
+  it('clears already displayed cues at expiry while a second Check is pending', async () => {
+    vi.useFakeTimers();
+    const returning = native();
+    const reply = deferred<typeof previous>();
+    returning.check.mockResolvedValueOnce(previous).mockReturnValueOnce(reply.promise);
+    setup(undefined, null, returning, 10_000);
+    await flush();
+    action('return-applicant').click();
+    await flush();
+    action('check-applicant-return').click();
+    await flush();
+    expect(root.querySelector('#applicant-return-name bdi')?.textContent).toBe(previous.displayName);
+    await vi.advanceTimersByTimeAsync(299_000);
+    action('check-applicant-return').click();
+    const later = action('leave-applicant-return');
+    later.focus();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(root.querySelector('[role="status"]')?.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(root.textContent).not.toContain(previous.displayName);
+    expect(root.textContent).not.toContain(previous.workspaceCode);
+    expect(document.activeElement).toBe(later);
+    reply.resolve(previous);
+    await flush();
+    expect(root.textContent).not.toContain(previous.displayName);
+    expect(returning.retire).toHaveBeenCalledExactlyOnceWith(ids[1]);
+  });
+
+  it('holds expired detail on resumed activity without changing a selection outside the result', async () => {
+    vi.useFakeTimers();
+    const returning = native();
+    setup(undefined, null, returning, 10_000);
+    await flush();
+    const entered = Date.now();
+    action('return-applicant').click();
+    await flush();
+    action('check-applicant-return').click();
+    await flush();
+    const later = action('back-applicant-return');
+    later.focus();
+    const selected = document.createRange();
+    selected.selectNodeContents(later);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(selected);
+    vi.setSystemTime(entered + 301_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('pageshow'));
+    expect(document.getSelection()?.toString()).toBe('Back to Career profile');
+    expect(document.activeElement).toBe(later);
+    expect(root.textContent).not.toContain(previous.displayName);
+    expect(root.textContent).not.toContain(previous.workspaceCode);
+    expect(returning.retire).toHaveBeenCalledExactlyOnceWith(ids[1]);
+    later.click();
+    await flush();
+    action('return-applicant').click();
+    await flush();
+    action('check-applicant-return').click();
+    await flush();
+    expect(root.querySelector('#applicant-return-name bdi')?.textContent).toBe(previous.displayName);
+  });
+
+  it('keeps the newer historical view when an older current result is delivered', async () => {
+    const older = native();
+    const delayed = deferred<typeof previous>();
+    older.check.mockReturnValueOnce(delayed.promise);
+    setup(undefined, null, older);
+    await flush();
+    action('return-applicant').click();
+    await flush();
+    action('check-applicant-return').click();
+    instance.dispose();
+
+    const newer = native(false);
+    newer.enter.mockResolvedValueOnce({ choice: ids[2], workspaceCode: previous.workspaceCode });
+    setup(undefined, null, newer);
+    await flush();
+    action('return-applicant').click();
+    await flush();
+    action('check-applicant-return').click();
+    await flush();
+    const later = action('back-applicant-return');
+    later.focus();
+    delayed.resolve(previous);
+    await flush();
+    expect(older.retire).toHaveBeenCalledExactlyOnceWith(ids[1]);
+    expect(newer.check).toHaveBeenCalledExactlyOnceWith(ids[2]);
+    expect(newer.retire).not.toHaveBeenCalled();
+    expect(root.querySelector('[role="status"]')?.textContent).toBe('Enrollment confirmed. Your current applicant has not changed.');
+    expect(document.activeElement).toBe(later);
   });
 
   it.each([

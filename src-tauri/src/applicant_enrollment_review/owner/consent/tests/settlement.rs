@@ -342,6 +342,365 @@ fn fresh_choice(
     (entry, choice, workspace_code)
 }
 
+// Exercise the worker boundaries in a fixed order without depending on the
+// blocking pool scheduler. Admission uses the registered command's boundary.
+fn queue_eligibility<'a>(
+    reviews: &'a ApplicantSetupReviews,
+    config: &'a Path,
+    location: &'a Path,
+) -> impl FnOnce() -> NamedEnrollmentResult + 'a {
+    let token = reviews
+        .admit_return(NamedCheckTarget::ReturnEligibility {})
+        .unwrap();
+    move || reviews.returning_admitted(config, location, token)
+}
+
+#[test]
+fn older_queued_eligibility_cannot_replace_the_new_pages_choice_in_either_worker_order() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("complete", 86);
+    let reviews = ApplicantSetupReviews::default();
+    let mut observed = Vec::new();
+    for (old_runs_first, page_replaced) in
+        [(true, true), (false, true), (true, false), (false, false)]
+    {
+        let (_, prior_choice, _) = fresh_choice(&reviews, &config, &location);
+        let old_worker = queue_eligibility(&reviews, &config, &location);
+        if page_replaced {
+            reviews.page_replaced();
+        } else {
+            // A departure inside the same document can only retire the last
+            // choice it received. The newer eligibility still wins on admit.
+            reviews.returning(
+                &config,
+                &location,
+                NamedCheckTarget::LeaveReturn {
+                    reference: prior_choice,
+                },
+            );
+        }
+        let new_worker = queue_eligibility(&reviews, &config, &location);
+        let (old, new, choice) = if old_runs_first {
+            let old = old_worker();
+            let new = new_worker();
+            let choice = enter_queued_result(&reviews, &config, &location, &new);
+            (old, new, choice)
+        } else {
+            let new = new_worker();
+            let choice = enter_queued_result(&reviews, &config, &location, &new);
+            (old_worker(), new, choice)
+        };
+        assert!(matches!(new, NamedEnrollmentResult::ReturnAvailable { .. }));
+        reviews.returning(
+            &config,
+            &location,
+            NamedCheckTarget::LeaveReturn {
+                reference: prior_choice,
+            },
+        );
+        let keeps_new = matches!(
+            reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice }),
+            NamedEnrollmentResult::Returned { current: true, .. }
+        );
+        observed.push((matches!(old, NamedEnrollmentResult::Held), keeps_new));
+        reviews.page_replaced();
+    }
+    assert_eq!(observed, [(true, true); 4]);
+}
+
+fn enter_queued_result(
+    reviews: &ApplicantSetupReviews,
+    config: &Path,
+    location: &Path,
+    result: &NamedEnrollmentResult,
+) -> Uuid {
+    let NamedEnrollmentResult::ReturnAvailable { entry } = result else {
+        panic!("new entry must qualify");
+    };
+    let NamedEnrollmentResult::ReturnChoice { choice, .. } = reviews.returning(
+        config,
+        location,
+        NamedCheckTarget::EnterReturn { entry: *entry },
+    ) else {
+        panic!("new choice must qualify");
+    };
+    choice
+}
+
+fn with_selection_fixture(
+    config: &Path,
+    registry: &Path,
+    mutate: impl FnOnce(&rusqlite::Connection),
+) {
+    let account = File::open(config).unwrap();
+    assert_eq!(
+        unsafe {
+            libc::flock(
+                std::os::fd::AsRawFd::as_raw_fd(&account),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        },
+        0,
+    );
+    let journal = registry.join("applicant-registry.sqlite3-journal");
+    let witness = ObjectWitness::original(&File::open(&journal).unwrap(), false).unwrap();
+    let connection =
+        rusqlite::Connection::open(registry.join("applicant-registry.sqlite3")).unwrap();
+    connection
+        .execute_batch("PRAGMA journal_mode=PERSIST; PRAGMA synchronous=FULL;")
+        .unwrap();
+    mutate(&connection);
+    connection.close().unwrap();
+    assert_eq!(
+        ObjectWitness::original(&File::open(journal).unwrap(), false).unwrap(),
+        witness
+    );
+}
+
+#[test]
+fn ordinary_return_rejects_each_contradictory_namespace_binding_under_b() {
+    use rusqlite::params;
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("complete", 86);
+    let a_page = ApplicantSetupReviews::default();
+    let (_, current_a, _) = fresh_choice(&a_page, &config, &location);
+    assert!(matches!(
+        a_page.returning(
+            &config,
+            &location,
+            NamedCheckTarget::CheckReturn { choice: current_a }
+        ),
+        NamedEnrollmentResult::Returned { current: true, .. }
+    ));
+    let registry = reserved_child(&config, &location);
+    let body = completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).unwrap();
+    let original: crate::applicant_enrollment_commands::EnrollmentReceipt =
+        serde_json::from_value(body["enrollment"]["receipt"].clone()).unwrap();
+    let original_child =
+        Uuid::parse_str(body["enrollment"]["writing_child"].as_str().unwrap()).unwrap();
+    let a_witness = serde_json::to_vec(
+        &ObjectWitness::original(
+            &File::open(registry.join(format!("applicant-writing-{}", original_child.simple())))
+                .unwrap(),
+            true,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let [operation, applicant, enrollment, generation, owner, child] =
+        [42, 43, 44, 45, 46, 47].map(|value| [value; 16]);
+    let intent = [60; 32];
+    let sibling_dir = registry.join(format!(
+        "applicant-writing-{}",
+        Uuid::from_bytes(child).simple()
+    ));
+    fs::create_dir(&sibling_dir).unwrap();
+    fs::set_permissions(&sibling_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let b_witness = serde_json::to_vec(
+        &ObjectWitness::original(&File::open(sibling_dir).unwrap(), true).unwrap(),
+    )
+    .unwrap();
+    with_selection_fixture(&config, &registry, |db| {
+        db.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")
+            .unwrap();
+        db.execute(
+            "INSERT INTO applicant_namespace_intents VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,?8,?9)",
+            params![
+                operation,
+                applicant,
+                owner,
+                intent,
+                original.applicant_id.as_bytes().as_slice(),
+                original.enrollment_generation.as_bytes().as_slice(),
+                original.selection_generation.as_bytes().as_slice(),
+                child,
+                &b_witness,
+            ],
+        )
+        .unwrap();
+        db.execute("INSERT INTO applicant_bindings VALUES (?1,?2,?3,?4,'Synthetic applicant','654321-abcdef')",
+            params![applicant, enrollment, operation, &b_witness]).unwrap();
+        db.execute(
+            "INSERT INTO applicant_receipts VALUES (?1,1,'enrollment','selected',?2,?3,?4,?5,?6)",
+            params![operation, owner, intent, applicant, enrollment, generation],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE applicant_selection SET applicant=?1,enrollment=?2,generation=?3 WHERE slot=1",
+            params![applicant, enrollment, generation],
+        )
+        .unwrap();
+        db.execute_batch("COMMIT;").unwrap();
+    });
+
+    let (_, historical_a, a_code) = fresh_choice(&a_page, &config, &location);
+    let b_page = ApplicantSetupReviews::default();
+    let (_, b_visit, _) = fresh_choice(&b_page, &config, &location);
+    assert!(matches!(
+        b_page.returning(
+            &config,
+            &location,
+            NamedCheckTarget::CheckReturn {
+                choice: historical_a
+            }
+        ),
+        NamedEnrollmentResult::Held
+    ));
+    assert_history(&b_page, &config, &location, b_visit, &a_code);
+    assert_history(&a_page, &config, &location, historical_a, &a_code);
+
+    let fold =
+        |query: &str, restore: &str, changed: &[u8], original_bytes: &[u8], target: &[u8]| {
+            with_selection_fixture(&config, &registry, |db| {
+                db.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+                assert_eq!(db.execute(query, params![changed, target]).unwrap(), 1);
+            });
+            let held = matches!(
+                ApplicantSetupReviews::default().returning(
+                    &config,
+                    &location,
+                    NamedCheckTarget::ReturnEligibility {}
+                ),
+                NamedEnrollmentResult::Held
+            );
+            with_selection_fixture(&config, &registry, |db| {
+                db.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+                assert_eq!(
+                    db.execute(restore, params![original_bytes, target])
+                        .unwrap(),
+                    1
+                );
+            });
+            let (_, restored, _) = fresh_choice(&a_page, &config, &location);
+            assert_history(&a_page, &config, &location, restored, &a_code);
+            held
+        };
+    let namespace = "UPDATE applicant_namespace_intents SET child_identity=?1 WHERE operation=?2";
+    let selected_owner = "UPDATE applicant_receipts SET owner=?1 WHERE operation=?2";
+    let selected_intent = "UPDATE applicant_receipts SET intent=?1 WHERE operation=?2";
+    let observation = [
+        fold(
+            namespace,
+            namespace,
+            b"contradictory namespace witness",
+            &a_witness,
+            original.operation_id.as_bytes(),
+        ),
+        fold(
+            selected_owner,
+            selected_owner,
+            &[94; 16],
+            &owner,
+            &operation,
+        ),
+        fold(
+            selected_intent,
+            selected_intent,
+            &[94; 32],
+            &intent,
+            &operation,
+        ),
+    ];
+    assert_eq!(observation, [true; 3]);
+
+    // The independently controlled later selection cannot enter through the
+    // account lock while a real passive snapshot is being projected.
+    let (_, before_transition, _) = fresh_choice(&a_page, &config, &location);
+    let queued = a_page
+        .admit_return(NamedCheckTarget::CheckReturn {
+            choice: before_transition,
+        })
+        .unwrap();
+    crate::applicant_enrollment_bootstrap::linux::anchor::read_returning(
+        &config,
+        &location,
+        |snapshot| {
+            assert_eq!(
+                snapshot.active.selection_generation,
+                Uuid::from_bytes(generation)
+            );
+            let account = File::open(&config).unwrap();
+            let status = unsafe {
+                libc::flock(
+                    std::os::fd::AsRawFd::as_raw_fd(&account),
+                    libc::LOCK_EX | libc::LOCK_NB,
+                )
+            };
+            assert_eq!(status, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        },
+    )
+    .unwrap();
+    let later_generation = [70u8; 16];
+    with_selection_fixture(&config, &registry, |db| {
+        db.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")
+            .unwrap();
+        for (request, outcome) in [([71u8; 16], "selected"), ([72u8; 16], "already_current")] {
+            db.execute(
+                "INSERT INTO applicant_receipts VALUES (?1,1,'selection',?2,?3,?4,?5,?6,?7)",
+                params![
+                    request,
+                    outcome,
+                    [73u8; 16],
+                    [74u8; 32],
+                    original.applicant_id.as_bytes().as_slice(),
+                    original.enrollment_generation.as_bytes().as_slice(),
+                    later_generation
+                ],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "UPDATE applicant_selection SET applicant=?1,enrollment=?2,generation=?3 WHERE slot=1",
+            params![
+                original.applicant_id.as_bytes().as_slice(),
+                original.enrollment_generation.as_bytes().as_slice(),
+                later_generation
+            ],
+        )
+        .unwrap();
+        db.execute_batch("COMMIT;").unwrap();
+    });
+    assert!(matches!(
+        a_page.returning_admitted(&config, &location, queued),
+        NamedEnrollmentResult::Held
+    ));
+    let before = [
+        fs::read(registry.join("applicant-registry.sqlite3")).unwrap(),
+        fs::read(registry.join("applicant-registry.sqlite3-journal")).unwrap(),
+    ];
+    let (_, newer_a, _) = fresh_choice(&a_page, &config, &location);
+    assert_history(&a_page, &config, &location, newer_a, &a_code);
+    let after = [
+        fs::read(registry.join("applicant-registry.sqlite3")).unwrap(),
+        fs::read(registry.join("applicant-registry.sqlite3-journal")).unwrap(),
+    ];
+    assert_eq!(before, after);
+    assert_eq!(original_settlement_counts(&config, &location), [2, 1, 4, 2]);
+}
+
+fn assert_history(
+    reviews: &ApplicantSetupReviews,
+    config: &Path,
+    location: &Path,
+    choice: Uuid,
+    code: &str,
+) {
+    assert!(matches!(
+        reviews.returning(config, location, NamedCheckTarget::CheckReturn { choice }),
+        NamedEnrollmentResult::Returned { current: false, display_name, workspace_code, .. }
+            if display_name == "Synthetic applicant" && workspace_code == code
+    ));
+}
+
 #[test]
 fn fresh_return_checks_only_the_deliberately_chosen_original() {
     let Some((location, config)) = isolated_application_paths() else {
@@ -360,9 +719,20 @@ fn fresh_return_checks_only_the_deliberately_chosen_original() {
     };
     let before = snapshot();
     let reviews = ApplicantSetupReviews::default();
-    let (_, choice, code) = fresh_choice(&reviews, &config, &location);
+    let (entry, choice, code) = fresh_choice(&reviews, &config, &location);
+    let verified = reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice });
+    fs::write(
+        location
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("verified-choice-bridge.json"),
+        serde_json::to_vec(&serde_json::json!({ "entry": entry, "result": &verified })).unwrap(),
+    )
+    .unwrap();
     assert!(matches!(
-        reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice }),
+        verified,
         NamedEnrollmentResult::Returned { choice: same, current: true, display_name, workspace_code }
             if same == choice && display_name == "Synthetic applicant" && workspace_code == code
     ));

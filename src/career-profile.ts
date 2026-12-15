@@ -5,7 +5,15 @@ import { newGoalId } from './local-goals';
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
 type View = 'list' | 'editor' | 'review' | 'applicant-setup' | 'applicant-return';
-type ApplicantReturnAttempt = { reference: string; workspaceCode?: string; awaiting: boolean };
+type ApplicantReturnAttempt = {
+  reference: string;
+  workspaceCode?: string;
+  awaiting: boolean;
+  expiresAt: number;
+  elapsedDeadline: number;
+  expiryTimer?: ReturnType<typeof setTimeout>;
+  actionTimer?: ReturnType<typeof setTimeout>;
+};
 type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; applicantReturn?: ReturnType<typeof createApplicantReturn> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: 'cv-wording'; announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
@@ -13,6 +21,7 @@ const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
 const applicantReviewUnavailable = 'This workspace’s applicant could not be verified.';
 const returnName = 'applicant-return-name';
 const returnWorkspace = 'applicant-return-workspace';
+const returnLifetimeMs = 300_000;
 
 export function createCareerProfile(options: Options) {
   const adapter = options.adapter ?? createProfileAdapter();
@@ -61,6 +70,8 @@ export function createCareerProfile(options: Options) {
 
   function retireReturn() {
     const reference = returnAttempt?.reference ?? returnEntry;
+    clearTimeout(returnAttempt?.expiryTimer);
+    clearTimeout(returnAttempt?.actionTimer);
     returnProbe = null;
     returnEntry = null;
     returnAttempt = null;
@@ -396,6 +407,7 @@ export function createCareerProfile(options: Options) {
     panel.name.hidden = true;
     panel.workspace.hidden = true;
     panel.actions.hidden = true;
+    panel.check.removeAttribute('aria-describedby');
     panel.status.removeAttribute('aria-describedby');
     panel.status.textContent = applicantReviewUnavailable;
     if (ownedFocus) panel.status.focus();
@@ -405,10 +417,37 @@ export function createCareerProfile(options: Options) {
     return !disposed && view === 'applicant-return' && returnAttempt === attempt;
   }
 
+  function remainingChoiceTime(attempt: ApplicantReturnAttempt) {
+    // The elapsed clock prevents a backward system-clock edit from renewing a
+    // choice. Civil time also covers a suspended webview whose clock paused.
+    return Math.min(attempt.elapsedDeadline - performance.now(), attempt.expiresAt - Date.now());
+  }
+
+  function liveReturn(attempt: ApplicantReturnAttempt) {
+    if (!ownsReturn(attempt)) return false;
+    if (remainingChoiceTime(attempt) > 0) return true;
+    holdReturn();
+    return false;
+  }
+
+  function armReturnExpiry(attempt: ApplicantReturnAttempt) {
+    if (!liveReturn(attempt)) return;
+    attempt.expiryTimer = setTimeout(() => armReturnExpiry(attempt), Math.ceil(remainingChoiceTime(attempt)));
+  }
+
+  function resumeReturn() {
+    if (returnAttempt) liveReturn(returnAttempt);
+  }
+
   async function enterReturn() {
     if (!returning || !returnEntry || view !== 'list') return;
     const entry = returnEntry;
-    const attempt: ApplicantReturnAttempt = { reference: entry, awaiting: true };
+    const attempt: ApplicantReturnAttempt = {
+      reference: entry,
+      awaiting: true,
+      expiresAt: Date.now() + returnLifetimeMs,
+      elapsedDeadline: performance.now() + returnLifetimeMs,
+    };
     returnAttempt = attempt;
     returnEntry = null;
     returnProbe = null;
@@ -416,12 +455,14 @@ export function createCareerProfile(options: Options) {
     editLoading = false;
     changeView('applicant-return');
     render('applicant-return-heading');
+    armReturnExpiry(attempt);
     const timeout = setTimeout(() => {
       if (ownsReturn(attempt)) holdReturn();
     }, deadlineMs);
+    attempt.actionTimer = timeout;
     try {
       const offered = await returning.enter(entry).catch(() => null);
-      if (!ownsReturn(attempt)) {
+      if (!liveReturn(attempt)) {
         if (offered) void returning.retire(offered.choice);
         return;
       }
@@ -439,7 +480,7 @@ export function createCareerProfile(options: Options) {
 
   async function checkReturn() {
     const attempt = returnAttempt;
-    if (!returning || view !== 'applicant-return' || !attempt?.workspaceCode || attempt.awaiting) return;
+    if (!returning || !attempt || !liveReturn(attempt) || !attempt.workspaceCode || attempt.awaiting) return;
     const panel = returnPanel();
     if (!panel) return;
     attempt.awaiting = true;
@@ -448,9 +489,10 @@ export function createCareerProfile(options: Options) {
     const timeout = setTimeout(() => {
       if (ownsReturn(attempt)) holdReturn();
     }, deadlineMs);
+    attempt.actionTimer = timeout;
     try {
       const result = await returning.check(attempt.reference).catch(() => null);
-      if (!ownsReturn(attempt) || !container?.contains(panel.status)) return;
+      if (!liveReturn(attempt) || !container?.contains(panel.status)) return;
       if (!result || result.workspaceCode !== attempt.workspaceCode) { holdReturn(); return; }
       attempt.awaiting = false;
       panel.check.removeAttribute('aria-disabled');
@@ -520,8 +562,38 @@ export function createCareerProfile(options: Options) {
   function focusIn() { if (!restoring) focusVersion++; }
   return {
     readFact: adapter.get,
-    mount(el: HTMLElement) { container=el; el.addEventListener('input',onInput); el.addEventListener('change',onInput); el.addEventListener('submit',onSubmit); el.addEventListener('click',onClick); el.ownerDocument.addEventListener('focusin',focusIn,true); render('profile-heading'); void loadList(); void probeReturn(); },
-    unmount() { if (view === 'applicant-setup') withdrawApplicantReview(); if (applicantView()) view = 'list'; retireReturn(); if (!container) return; const el=container; el.removeEventListener('input',onInput); el.removeEventListener('change',onInput); el.removeEventListener('submit',onSubmit); el.removeEventListener('click',onClick); el.ownerDocument.removeEventListener('focusin',focusIn,true); container=null; editLoading=false; ++epoch; },
+    mount(el: HTMLElement) {
+      container = el;
+      el.addEventListener('input', onInput);
+      el.addEventListener('change', onInput);
+      el.addEventListener('submit', onSubmit);
+      el.addEventListener('click', onClick);
+      el.ownerDocument.addEventListener('focusin', focusIn, true);
+      el.ownerDocument.addEventListener('visibilitychange', resumeReturn);
+      el.ownerDocument.defaultView?.addEventListener('pageshow', resumeReturn);
+      el.ownerDocument.defaultView?.addEventListener('focus', resumeReturn);
+      render('profile-heading');
+      void loadList();
+      void probeReturn();
+    },
+    unmount() {
+      if (view === 'applicant-setup') withdrawApplicantReview();
+      if (applicantView()) view = 'list';
+      retireReturn();
+      if (!container) return;
+      const el = container;
+      el.removeEventListener('input', onInput);
+      el.removeEventListener('change', onInput);
+      el.removeEventListener('submit', onSubmit);
+      el.removeEventListener('click', onClick);
+      el.ownerDocument.removeEventListener('focusin', focusIn, true);
+      el.ownerDocument.removeEventListener('visibilitychange', resumeReturn);
+      el.ownerDocument.defaultView?.removeEventListener('pageshow', resumeReturn);
+      el.ownerDocument.defaultView?.removeEventListener('focus', resumeReturn);
+      container = null;
+      editLoading = false;
+      ++epoch;
+    },
     dispose() { this.unmount(); disposed=true; ++listSeq; ++checkSeq; if (attempt?.timer) clearTimeout(attempt.timer); },
     // Synthetic proposal injection is available to tests only; no production control invokes it.
     injectSuggestion(value: { kind: FactKind; contribution: string; source: string }, selected?: Fact) { if (draft || attempt || !validateFact(value.kind,value.contribution,value.source).ok) return false; draft={...value,origin:'suggestion',factId:selected?.id ?? null,expectedRevision:selected?.revision ?? null}; changeView('review'); render('review-heading'); return true; },

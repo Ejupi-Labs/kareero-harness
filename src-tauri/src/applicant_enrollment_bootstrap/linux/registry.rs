@@ -447,11 +447,12 @@ impl OriginalRegistryPair<'_> {
             ObjectWitness::original(self.parent, true).map_err(|_| PrivateStoreUnavailable)?;
         read_prepared_pair(self.prepared(), &writing, |rows| {
             schema::require_original_schema(rows, &scope)?;
-            intent::require_original_intent(
+            intent::require_created_original(
                 rows,
                 operation.owner,
                 reviewed,
                 evidence.writing_child,
+                &witness,
             )?;
             if selection::read_receipt(rows, &operation, &witness)? != evidence.receipt {
                 return Err(PrivateStoreUnavailable);

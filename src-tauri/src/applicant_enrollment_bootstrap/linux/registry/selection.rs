@@ -126,12 +126,22 @@ pub(super) fn read_active(
          JOIN applicant_namespace_intents AS namespace
            ON (namespace.operation, namespace.applicant, namespace.child_identity) =
               (binding.namespace_operation, binding.applicant, binding.writing_root)
+         JOIN applicant_receipts AS enrollment
+           ON (enrollment.operation, enrollment.applicant, enrollment.enrollment,
+               enrollment.owner, enrollment.intent) =
+              (namespace.operation, binding.applicant, binding.enrollment,
+               namespace.owner, namespace.intent)
          JOIN applicant_receipts AS selected
            ON (selected.applicant, selected.enrollment, selected.selection) =
               (active.applicant, active.enrollment, active.generation)
          WHERE active.slot = 1 AND selected.version = 1 AND selected.outcome = 'selected'
+           AND enrollment.version = 1 AND enrollment.kind = 'enrollment' AND enrollment.outcome = 'selected'
            AND selected.owner <> ?1 AND selected.intent <> ?2
-           AND (selected.kind = 'selection' OR selected.operation = binding.namespace_operation)
+           AND enrollment.owner <> ?1 AND enrollment.intent <> ?2
+           AND (
+               (selected.kind = 'enrollment' AND selected.operation = enrollment.operation)
+               OR (selected.kind = 'selection' AND selected.operation <> enrollment.operation)
+           )
            AND 1 = (
                SELECT count(*) FROM applicant_receipts AS original
                WHERE (original.applicant, original.enrollment, original.selection) =

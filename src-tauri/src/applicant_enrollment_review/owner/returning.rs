@@ -101,20 +101,27 @@ impl ReturnFlow {
 }
 
 impl ApplicantSetupReviews {
-    pub(crate) fn returning(
+    pub(crate) fn admit_return(&self, target: NamedCheckTarget) -> Option<Uuid> {
+        let mut owner = self.0.lock().ok()?;
+        ReturnFlow::begin(&mut owner.returning, target)
+    }
+
+    pub(crate) fn returning_admitted(
         &self,
         config: &Path,
         workspace: &Path,
-        target: NamedCheckTarget,
+        token: Uuid,
     ) -> NamedEnrollmentResult {
-        let token = self
-            .0
-            .lock()
-            .ok()
-            .and_then(|mut owner| ReturnFlow::begin(&mut owner.returning, target));
-        let Some(token) = token else {
+        // A replaced page or later admit clears the token before queued
+        // work can touch storage. The passive read also rechecks at release.
+        if !self.0.lock().is_ok_and(|owner| {
+            owner
+                .returning
+                .as_ref()
+                .is_some_and(|flow| flow.token == token && Instant::now() < flow.expires)
+        }) {
             return NamedEnrollmentResult::Held;
-        };
+        }
         let result = read_returning(config, workspace, |snapshot| {
             self.0
                 .lock()
@@ -139,5 +146,18 @@ impl ApplicantSetupReviews {
             }
         }
         NamedEnrollmentResult::Held
+    }
+
+    #[cfg(test)]
+    pub(crate) fn returning(
+        &self,
+        config: &Path,
+        workspace: &Path,
+        target: NamedCheckTarget,
+    ) -> NamedEnrollmentResult {
+        self.admit_return(target)
+            .map_or(NamedEnrollmentResult::Held, |token| {
+                self.returning_admitted(config, workspace, token)
+            })
     }
 }
