@@ -457,8 +457,8 @@ pub(super) fn enroll_named_fresh_pair(
                         presentation: presentation.review_id,
                         preparation_digest,
                         writing_child: writing_id,
-                        writing_original: created.original(),
-                        receipt: &receipt,
+                        writing_original: created.original().clone(),
+                        receipt: receipt.clone(),
                     },
                     || created.original_is_current(&held, pair.workspace),
                     |cut| (observe.borrow_mut())(cut),
@@ -510,6 +510,53 @@ pub(super) fn read_named_receipt(
         .current()
         .then_some((receipt, restart_verified))
         .ok_or(Unconfirmed)
+}
+
+pub(super) fn read_returning<T>(
+    outer: &HeldControl<'_>,
+    settlement: &settlement::HeldSettlement,
+    project: impl FnOnce(ReturningSnapshot) -> T,
+) -> Result<T, Unconfirmed> {
+    let read = PreparedRegistryRead::admit(outer)?;
+    let evidence = settlement.evidence();
+    if preparation_digest(&read.control_log)? != evidence.preparation_digest {
+        return Err(Unconfirmed);
+    }
+    let pair = read.pair()?;
+    let result = pair
+        .read_returning_enrollment(&read, &outer.original.reviewed, evidence, |file| {
+            read.continuity.observe(file, false)
+        })
+        .map_err(|_| Unconfirmed)?;
+    let current = || {
+        let original_root =
+            pair.open_writing_root(evidence.writing_child, &evidence.writing_original);
+        let active_root = pair.open_writing_root(result.active_child, &result.active_root);
+        original_root.is_ok() && active_root.is_ok() && read.current()
+    };
+    if !current() {
+        return Err(Unconfirmed);
+    }
+    let projected = project(ReturningSnapshot::new(
+        result.presentation,
+        evidence.receipt.clone(),
+        result.active,
+        settlement.identity().clone(),
+    ));
+    current().then_some(projected).ok_or(Unconfirmed)
+}
+
+fn preparation_digest(log: &File) -> Result<[u8; 32], Unconfirmed> {
+    let mut original = log.try_clone()?;
+    original.rewind()?;
+    let mut bytes = Vec::new();
+    original
+        .take(MAX_CONTROL_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_CONTROL_BYTES {
+        return Err(Unconfirmed);
+    }
+    Ok(Sha256::digest(bytes).into())
 }
 
 fn committed<T>(result: PreparedPairResult<T>) -> Result<T, Unconfirmed> {
@@ -589,16 +636,8 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
     }
 
     fn preparation_digest(&self) -> Result<[u8; 32], Unconfirmed> {
-        let mut original = self.control_log.try_clone()?;
-        original.rewind()?;
-        let mut bytes = Vec::new();
-        original
-            .take(MAX_CONTROL_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_CONTROL_BYTES || !self.current() {
-            return Err(Unconfirmed);
-        }
-        Ok(Sha256::digest(bytes).into())
+        let digest = preparation_digest(self.control_log)?;
+        self.current().then_some(digest).ok_or(Unconfirmed)
     }
 
     fn current(&self) -> bool {

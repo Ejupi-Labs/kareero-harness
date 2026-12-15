@@ -145,16 +145,31 @@ fn proof<'a>(owner: &'a [u8; 16], original: &'a ReviewedPreparation) -> OwnedOpe
 
 #[test]
 fn same_display_original_receipt_keeps_b_selected_until_deliberate_return_to_a() {
-    let files = OriginalWorkspace::new();
+    let mut files = OriginalWorkspace::new();
     let owner_a = [31; 16];
     let owner_b = [32; 16];
-    let a = reviewed(
+    files.control.owner = owner_a;
+    let mut a = reviewed(
         41,
         51,
         ApplicantContext::DistinctNew {
             proof_generation: [11; 16],
         },
     );
+    let code = "5b5b5b-5b5b5b";
+    let presentation = ApplicantReviewPresentation::from_original(
+        Uuid::from_bytes([91; 16]),
+        "Same".into(),
+        code.into(),
+    )
+    .unwrap();
+    a.intent_digest = presentation
+        .original_intent(
+            &a,
+            files.control.principal,
+            &ObjectWitness::original(&files.parent, true).unwrap(),
+        )
+        .unwrap();
     let journal = files.journal(true);
     let writer = files.pair(&journal);
     confirmed(writer.initialize(&ControlledOriginal));
@@ -188,9 +203,17 @@ fn same_display_original_receipt_keeps_b_selected_until_deliberate_return_to_a()
         &files.journal(false),
         a_reservation,
     ));
-    let a_original = confirmed(writer.commit_enrollment(&ControlledOriginal, &a_root, "Same", "A"));
+    let a_original =
+        confirmed(writer.commit_enrollment(&ControlledOriginal, &a_root, "Same", code));
+    let evidence = OriginalEnrollment {
+        presentation: presentation.review_id,
+        preparation_digest: [0; 32],
+        writing_child: a_child,
+        writing_original: a_root.original().clone(),
+        receipt: a_original.clone(),
+    };
     assert!(matches!(
-        writer.commit_enrollment(&ControlledOriginal, &a_root, "Same", "A"),
+        writer.commit_enrollment(&ControlledOriginal, &a_root, "Same", code),
         PreparedPairResult::RolledBack
     ));
     let b = reviewed(42, 52, active(&a_original));
@@ -207,6 +230,11 @@ fn same_display_original_receipt_keeps_b_selected_until_deliberate_return_to_a()
 
     let journal = files.journal(false);
     let reader = files.pair(&journal);
+    let returning_a = reader
+        .read_returning_enrollment(&ControlledOriginal, &a, &evidence, |_| Ok(()))
+        .unwrap();
+    assert_eq!(returning_a.presentation, presentation);
+    assert_eq!(returning_a.active, b_original);
     let recovered_a = reader
         .read_owned_receipt(
             &ControlledOriginal,
@@ -281,6 +309,17 @@ fn same_display_original_receipt_keeps_b_selected_until_deliberate_return_to_a()
         selected_a.enrollment_generation
     );
     assert_eq!(kept_a.selection_generation, selected_a.selection_generation);
+    drop(journal);
+    let journal = files.journal(false);
+    let returned_a = files
+        .pair(&journal)
+        .read_returning_enrollment(&ControlledOriginal, &a, &evidence, |_| Ok(()))
+        .unwrap();
+    assert_eq!(returned_a.active, selected_a);
+    assert_ne!(
+        returned_a.active.selection_generation,
+        evidence.receipt.selection_generation
+    );
 }
 
 #[test]

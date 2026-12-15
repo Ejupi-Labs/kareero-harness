@@ -52,6 +52,37 @@ struct OriginalWritingRoot {
     settled: Option<SettledNamedEnrollment>,
 }
 
+pub(super) fn frozen_intent(
+    reviewed: &ReviewedPreparation,
+    principal: u32,
+    workspace: &ObjectWitness,
+    presentation: Option<&ApplicantReviewPresentation>,
+) -> Option<[u8; 32]> {
+    let ApplicantContext::DistinctNew { proof_generation } = reviewed.expected else {
+        return None;
+    };
+    let canonical = serde_json::to_vec(&(
+        "review_separate_applicant_v1",
+        Uuid::from_bytes(reviewed.operation),
+        Uuid::from_bytes(reviewed.review),
+        reviewed.applicant,
+        proof_generation,
+        principal,
+        workspace,
+    ))
+    .ok()?;
+    let digest = match presentation {
+        Some(presentation) => {
+            let named =
+                serde_json::to_vec(&("review_named_new_applicant_v1", canonical, presentation))
+                    .ok()?;
+            Sha256::digest(named)
+        }
+        None => Sha256::digest(canonical),
+    };
+    Some(digest.into())
+}
+
 impl SeparateApplicantIntent {
     pub(super) fn withdraw(&self) {
         self.withdrawal_requested.store(true, Ordering::Release);
@@ -74,37 +105,23 @@ impl SeparateApplicantIntent {
     ) -> Option<Self> {
         let applicant = *Uuid::new_v4().as_bytes();
         let proof_generation = *Uuid::new_v4().as_bytes();
-        let principal = workspace.principal();
-        let canonical = serde_json::to_vec(&(
-            "review_separate_applicant_v1",
-            operation,
-            review,
+        let mut original = ReviewedPreparation {
+            operation: *operation.as_bytes(),
+            review: *review.as_bytes(),
             applicant,
-            proof_generation,
-            principal,
+            intent_digest: [0; 32],
+            expected: ApplicantContext::DistinctNew { proof_generation },
+        };
+        original.intent_digest = frozen_intent(
+            &original,
+            workspace.principal(),
             workspace.original_identity(),
-        ))
-        .ok()?;
-        let intent_digest = match presentation {
-            Some(presentation) => {
-                let named =
-                    serde_json::to_vec(&("review_named_new_applicant_v1", canonical, presentation))
-                        .ok()?;
-                Sha256::digest(named)
-            }
-            None => Sha256::digest(canonical),
-        }
-        .into();
+            presentation,
+        )?;
         Some(Self {
             owner: *Uuid::new_v4().as_bytes(),
             recovery: *Uuid::new_v4().as_bytes(),
-            original: ReviewedPreparation {
-                operation: *operation.as_bytes(),
-                review: *review.as_bytes(),
-                applicant,
-                intent_digest,
-                expected: ApplicantContext::DistinctNew { proof_generation },
-            },
+            original,
             live: AtomicBool::new(true),
             withdrawal_requested: AtomicBool::new(false),
             consent: Mutex::new(Consent {

@@ -325,6 +325,7 @@ pub(crate) enum Cut {
     SettlementParentSynced,
     SettlementCompletionAdmitted,
     SettlementCompletionStarted,
+    SettlementCompletionVisible,
     SettlementComplete,
     BeforeRegistryEffect,
     BeforeJournalEffect,

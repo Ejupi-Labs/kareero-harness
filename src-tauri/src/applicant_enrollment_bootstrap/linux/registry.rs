@@ -1,9 +1,11 @@
 //! Registry rows are admitted only through the original prepared pair.
 use super::{
     ApplicantContext, ControlOrigin, ObjectWitness, ReviewedPreparation, Unconfirmed,
-    anchor::ExpectedDirectoryCreation, descriptor_path, open_child,
+    anchor::{ExpectedDirectoryCreation, settlement::OriginalEnrollment},
+    descriptor_path, open_child,
 };
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
+use crate::applicant_enrollment_review::ApplicantReviewPresentation;
 use private_sqlite::{
     PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PrivateStore,
     PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
@@ -23,6 +25,13 @@ mod intent;
 mod schema;
 mod selection;
 pub(super) use selection::OwnedOperation;
+
+pub(super) struct ReturningEnrollment {
+    pub(super) presentation: ApplicantReviewPresentation,
+    pub(super) active: EnrollmentReceipt,
+    pub(super) active_child: Uuid,
+    pub(super) active_root: ObjectWitness,
+}
 
 /// The physical preparation owner provides these already admitted objects.
 /// `main` is an O_PATH handle. The journal is opened in the mode required by
@@ -402,6 +411,95 @@ impl OriginalRegistryPair<'_> {
                 },
             )
         })
+    }
+
+    pub(super) fn read_returning_enrollment(
+        &self,
+        custody: &impl PreparedPairCustody,
+        reviewed: &ReviewedPreparation,
+        evidence: &OriginalEnrollment,
+        watch: impl Fn(&File) -> Result<(), Unconfirmed>,
+    ) -> Result<ReturningEnrollment, PrivateStoreUnavailable> {
+        let scope = self.identity().map_err(|_| PrivateStoreUnavailable)?;
+        let child = self
+            .open_writing_root(evidence.writing_child, &evidence.writing_original)
+            .map_err(|_| PrivateStoreUnavailable)?;
+        watch(&child).map_err(|_| PrivateStoreUnavailable)?;
+        let writing = WritingRootCustody::join(
+            custody,
+            self.workspace,
+            evidence.writing_child,
+            &child,
+            false,
+        )
+        .map_err(|_| PrivateStoreUnavailable)?;
+        if writing.original != evidence.writing_original {
+            return Err(PrivateStoreUnavailable);
+        }
+        let witness = serde_json::to_vec(&writing.original).map_err(|_| PrivateStoreUnavailable)?;
+        let operation = OwnedOperation {
+            operation: Uuid::from_bytes(reviewed.operation),
+            owner: &self.control.owner,
+            intent: &reviewed.intent_digest,
+            applicant: Uuid::from_bytes(reviewed.applicant),
+        };
+        let data_parent =
+            ObjectWitness::original(self.parent, true).map_err(|_| PrivateStoreUnavailable)?;
+        read_prepared_pair(self.prepared(), &writing, |rows| {
+            schema::require_original_schema(rows, &scope)?;
+            intent::require_original_intent(
+                rows,
+                operation.owner,
+                reviewed,
+                evidence.writing_child,
+            )?;
+            if selection::read_receipt(rows, &operation, &witness)? != evidence.receipt {
+                return Err(PrivateStoreUnavailable);
+            }
+            let (name, code) = rows.query_row(
+                "SELECT binding.display_name, binding.local_cue FROM applicant_bindings AS binding
+                 JOIN applicant_receipts AS receipt
+                   ON (receipt.applicant, receipt.enrollment) = (binding.applicant, binding.enrollment)
+                 WHERE receipt.operation = ?1 AND receipt.kind = 'enrollment'
+                   AND receipt.outcome = 'selected' AND binding.namespace_operation = receipt.operation
+                   AND 1 = (SELECT count(*) FROM applicant_bindings WHERE local_cue = binding.local_cue)",
+                [reviewed.operation.as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let presentation =
+                ApplicantReviewPresentation::from_original(evidence.presentation, name, code)
+                    .filter(|p| {
+                        p.original_intent(reviewed, self.control.principal, &data_parent)
+                            == Some(reviewed.intent_digest)
+                    })
+                    .ok_or(PrivateStoreUnavailable)?;
+            let (active, active_child, active_root) = selection::read_active(rows)?;
+            let active_directory = self
+                .open_writing_root(active_child, &active_root)
+                .map_err(|_| PrivateStoreUnavailable)?;
+            watch(&active_directory).map_err(|_| PrivateStoreUnavailable)?;
+            Ok(ReturningEnrollment {
+                presentation,
+                active,
+                active_child,
+                active_root,
+            })
+        })
+    }
+
+    pub(super) fn open_writing_root(
+        &self,
+        child: Uuid,
+        witness: &ObjectWitness,
+    ) -> Result<File, Unconfirmed> {
+        let file = open_child(
+            self.workspace,
+            &writing_child_name(child)?,
+            libc::O_DIRECTORY | libc::O_RDONLY,
+        )?;
+        (ObjectWitness::original(&file, true)? == *witness)
+            .then_some(file)
+            .ok_or(Unconfirmed)
     }
 
     /// Returns only whether all four enrollment record sets are empty. Neither

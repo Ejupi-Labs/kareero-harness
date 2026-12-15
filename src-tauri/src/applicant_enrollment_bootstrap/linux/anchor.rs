@@ -12,11 +12,13 @@ use uuid::Uuid;
 
 mod allocation;
 mod continuity;
-mod settlement;
+mod returning;
+pub(super) mod settlement;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
 pub(super) use continuity::ExpectedDirectoryCreation;
 use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
+pub(crate) use returning::{ReturningSnapshot, read_returning};
 use settlement::PublishedSettlement;
 
 const CONTROL_DIRECTORY: &CStr = c"applicant-enrollment";
@@ -74,6 +76,9 @@ pub(crate) trait HeldApplicantReview {
     /// application data parent for a separately authorized distinct new person.
     fn requires_new_registry_workspace(&self) -> bool {
         false
+    }
+    fn expects_allocated_registry(&self) -> bool {
+        self.requires_new_registry_workspace()
     }
     /// Join the physical originals while native consent authorizes this
     /// individual effect. A subsequent withdrawal holds later effects.
@@ -372,7 +377,7 @@ impl ReviewWorkspace {
     }
 }
 
-#[derive(Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PublishedControl {
     pub(crate) version: u8,
@@ -674,12 +679,28 @@ fn recover(
     path: &HeldPath,
     scope: &dyn HeldApplicantReview,
 ) -> Result<(File, PublishedControl), Unconfirmed> {
+    let receipt = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
+    let (control, original, _) = read_published_control(path, &receipt)?;
+    if scope.expects_allocated_registry() != (original.version == 2)
+        || original.reviewed != *scope.reviewed()
+        || original.recovery_context != scope.recovery_context()
+        || original.origin.owner != scope.owner()
+        || &original.origin.workspace != scope.workspace_witness()
+    {
+        return Err(Unconfirmed);
+    }
+    Ok((control, original))
+}
+
+fn read_published_control(
+    path: &HeldPath,
+    receipt: &File,
+) -> Result<(File, PublishedControl, [u8; 32]), Unconfirmed> {
     let parent = path.last();
     if observed_leaf(parent, PENDING)?.is_some() {
         return Err(Unconfirmed);
     }
-    let receipt = open_child(parent, ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
-    let fingerprint = ObjectWitness::original(&receipt, false)?;
+    let fingerprint = ObjectWitness::original(receipt, false)?;
     let mut bytes = Vec::new();
     receipt
         .take(MAX_ORIGINAL_BYTES + 1)
@@ -688,25 +709,16 @@ fn recover(
         return Err(Unconfirmed);
     }
     let original: PublishedControl = serde_json::from_slice(&bytes).map_err(|_| Unconfirmed)?;
-    if original.version
-        != if scope.requires_new_registry_workspace() {
-            2
-        } else {
-            1
-        }
-        || scope.requires_new_registry_workspace() != original.child_reservation.is_some()
+    if !matches!(original.version, 1 | 2)
+        || (original.version == 2) != original.child_reservation.is_some()
         || original.child_reservation == Some([0; 16])
         || original.account_home
             != ObjectWitness::original(&path.directories[path.private_from], true)?
         || original.application_config
             != ObjectWitness::original(&path.directories[path.directories.len() - 2], true)?
         || original.receipt != fingerprint
-        || original.reviewed != *scope.reviewed()
-        || original.recovery_context != scope.recovery_context()
-        || original.origin.owner != scope.owner()
         || original.origin.principal != unsafe { libc::geteuid() }
         || original.origin.control_parent != ObjectWitness::original(parent, true)?
-        || &original.origin.workspace != scope.workspace_witness()
     {
         return Err(Unconfirmed);
     }
@@ -714,7 +726,7 @@ fn recover(
     if ObjectWitness::original(&control, false)? != original.origin.control {
         return Err(Unconfirmed);
     }
-    Ok((control, original))
+    Ok((control, original, Sha256::digest(bytes).into()))
 }
 
 struct ControlRequest {

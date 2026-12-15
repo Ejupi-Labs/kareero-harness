@@ -9,24 +9,114 @@ const HEADER: &[u8] = b"kareero-applicant-settlement-v1\n";
 const COMPLETION: &[u8] = b"kareero-settlement-complete-v1\n";
 const MAX_BYTES: usize = 8192;
 
-#[derive(Serialize)]
-pub(super) struct OriginalEnrollment<'a> {
-    pub(super) presentation: Uuid,
-    pub(super) preparation_digest: [u8; 32],
-    pub(super) writing_child: Uuid,
-    pub(super) writing_original: &'a ObjectWitness,
-    pub(super) receipt: &'a EnrollmentReceipt,
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in super::super) struct OriginalEnrollment {
+    pub(in super::super) presentation: Uuid,
+    pub(in super::super) preparation_digest: [u8; 32],
+    pub(in super::super) writing_child: Uuid,
+    pub(in super::super) writing_original: ObjectWitness,
+    pub(in super::super) receipt: EnrollmentReceipt,
 }
 
-#[derive(Serialize)]
-struct Body<'a> {
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Enrollment,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Selected,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Body {
     version: u8,
-    kind: &'static str,
-    outcome: &'static str,
+    kind: Kind,
+    outcome: Outcome,
     original_control_digest: [u8; 32],
-    parent: &'a ObjectWitness,
-    file: &'a ObjectWitness,
-    enrollment: OriginalEnrollment<'a>,
+    parent: ObjectWitness,
+    file: ObjectWitness,
+    enrollment: OriginalEnrollment,
+}
+
+pub(super) struct HeldSettlement {
+    body: Body,
+    continuity: OriginalContinuity,
+    file: File,
+}
+
+impl HeldSettlement {
+    pub(super) fn open(parent: &File, origin: &[u8; 32]) -> Result<Self, Unconfirmed> {
+        let file = open_child(parent, PUBLISHED, libc::O_RDONLY | libc::O_NONBLOCK)?;
+        let continuity = OriginalContinuity::new()?;
+        continuity.observe(&file, true)?;
+        let mut bytes = Vec::new();
+        (&file)
+            .take((MAX_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        let payload = bytes.strip_prefix(HEADER).ok_or(Unconfirmed)?;
+        let length = u32::from_le_bytes(
+            payload
+                .get(..4)
+                .ok_or(Unconfirmed)?
+                .try_into()
+                .map_err(|_| Unconfirmed)?,
+        ) as usize;
+        if bytes.len() > MAX_BYTES || length > MAX_BYTES {
+            return Err(Unconfirmed);
+        }
+        let (body_bytes, trailer) = payload[4..].split_at_checked(length).ok_or(Unconfirmed)?;
+        let digest = trailer.strip_prefix(COMPLETION).ok_or(Unconfirmed)?;
+        if digest.len() != 32 || &Sha256::digest(&bytes[..bytes.len() - 32])[..] != digest {
+            return Err(Unconfirmed);
+        }
+        // The trailer follows parent sync. Its visibility proves neither its
+        // own file sync nor this reader's custody or original registry result.
+        let body: Body = serde_json::from_slice(body_bytes).map_err(|_| Unconfirmed)?;
+        if body.version != 1
+            || &body.original_control_digest != origin
+            || serde_json::to_vec(&body).map_err(|_| Unconfirmed)? != body_bytes
+            || body.enrollment.presentation.is_nil()
+            || body.enrollment.writing_child.is_nil()
+            || body.enrollment.receipt.operation_id.is_nil()
+            || body.enrollment.receipt.applicant_id.is_nil()
+            || body.enrollment.receipt.enrollment_generation.is_nil()
+            || body.enrollment.receipt.selection_generation.is_nil()
+        {
+            return Err(Unconfirmed);
+        }
+        let held = Self {
+            body,
+            continuity,
+            file,
+        };
+        held.current(parent).then_some(held).ok_or(Unconfirmed)
+    }
+
+    pub(super) fn current(&self, parent: &File) -> bool {
+        self.continuity.current()
+            && ObjectWitness::original(parent, true)
+                .as_ref()
+                .is_ok_and(|w| w == &self.body.parent)
+            && ObjectWitness::original(&self.file, false)
+                .as_ref()
+                .is_ok_and(|w| w == &self.body.file)
+            && observed_leaf(parent, STAGED).is_ok_and(|found| found.is_none())
+            && observed_leaf(parent, PUBLISHED).ok().flatten().as_ref() == Some(&self.body.file)
+            && self.continuity.current()
+    }
+
+    pub(super) fn evidence(&self) -> &OriginalEnrollment {
+        &self.body.enrollment
+    }
+
+    pub(super) fn identity(&self) -> &ObjectWitness {
+        &self.body.file
+    }
 }
 
 pub(super) struct PublishedSettlement {
@@ -112,7 +202,7 @@ impl PublicationNames {
 
 pub(super) fn publish(
     control: &HeldControl<'_>,
-    enrollment: OriginalEnrollment<'_>,
+    enrollment: OriginalEnrollment,
     originals_current: impl Fn() -> bool,
     mut observe: impl FnMut(Cut),
 ) -> Result<PublishedSettlement, Unconfirmed> {
@@ -137,11 +227,11 @@ pub(super) fn publish(
         let origin = serde_json::to_vec(&control.original).map_err(|_| Unconfirmed)?;
         let body = serde_json::to_vec(&Body {
             version: 1,
-            kind: "enrollment",
-            outcome: "selected",
+            kind: Kind::Enrollment,
+            outcome: Outcome::Selected,
             original_control_digest: Sha256::digest(origin).into(),
-            parent: &control.original.origin.control_parent,
-            file: &original,
+            parent: control.original.origin.control_parent.clone(),
+            file: original.clone(),
             enrollment,
         })
         .map_err(|_| Unconfirmed)?;
@@ -198,6 +288,7 @@ pub(super) fn publish(
         file.write_all(COMPLETION)?;
         observe(Cut::SettlementCompletionStarted);
         file.write_all(&digest)?;
+        observe(Cut::SettlementCompletionVisible);
         file.sync_all()?;
         bytes.extend_from_slice(&digest);
         drop(file);

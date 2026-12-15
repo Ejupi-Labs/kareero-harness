@@ -1,4 +1,5 @@
 use super::*;
+use crate::applicant_enrollment_commands::NamedCheckTarget;
 use serde_json::{Value, to_value};
 use std::io::Read;
 
@@ -260,6 +261,7 @@ fn stop_after_the_requested_settlement_effect() {
         "renamed" => (Cut::SettlementNameVisible, 84),
         "completing" => (Cut::SettlementCompletionStarted, 85),
         "complete" => (Cut::SettlementComplete, 86),
+        "digest-visible" => (Cut::SettlementCompletionVisible, 87),
         _ => panic!("unknown settlement checkpoint"),
     };
     let reviews = ApplicantSetupReviews::default();
@@ -272,10 +274,7 @@ fn stop_after_the_requested_settlement_effect() {
     panic!("settlement did not reach the requested boundary");
 }
 
-fn compare_interruption(checkpoint: &str, code: i32, expected_leaf: Option<&str>, completed: bool) {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+fn interrupt(checkpoint: &str, code: i32) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let status = Command::new(env::current_exe().unwrap())
         .arg(format!(
@@ -286,6 +285,13 @@ fn compare_interruption(checkpoint: &str, code: i32, expected_leaf: Option<&str>
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(code));
+}
+
+fn compare_interruption(checkpoint: &str, code: i32, expected_leaf: Option<&str>, completed: bool) {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt(checkpoint, code);
     let control = config.join("applicant-enrollment");
     assert_eq!(control.join(STAGED).exists(), expected_leaf == Some(STAGED));
     assert_eq!(
@@ -301,6 +307,159 @@ fn compare_interruption(checkpoint: &str, code: i32, expected_leaf: Option<&str>
         fs::read(location.join("old-saved-item")).unwrap(),
         b"synthetic existing saved item"
     );
+}
+
+fn fresh_choice(
+    reviews: &ApplicantSetupReviews,
+    config: &Path,
+    location: &Path,
+) -> (Uuid, Uuid, String) {
+    let available = reviews.returning(config, location, NamedCheckTarget::ReturnEligibility {});
+    assert_eq!(
+        to_value(&available).unwrap().as_object().unwrap().len(),
+        2,
+        "eligibility exposes only status and an opaque entry"
+    );
+    let NamedEnrollmentResult::ReturnAvailable { entry } = available else {
+        panic!("the exact original must qualify");
+    };
+    assert!(matches!(
+        reviews.returning(
+            config,
+            location,
+            NamedCheckTarget::CheckReturn { choice: entry }
+        ),
+        NamedEnrollmentResult::Held
+    ));
+    let NamedEnrollmentResult::ReturnChoice {
+        choice,
+        workspace_code,
+    } = reviews.returning(config, location, NamedCheckTarget::EnterReturn { entry })
+    else {
+        panic!("deliberate entry must recover the original cue");
+    };
+    assert_ne!(entry, choice);
+    (entry, choice, workspace_code)
+}
+
+#[test]
+fn fresh_return_checks_only_the_deliberately_chosen_original() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("complete", 86);
+    let registry = reserved_child(&config, &location);
+    let settled = config.join("applicant-enrollment").join(PUBLISHED);
+    let snapshot = || {
+        (
+            original_bytes(&config),
+            fs::read(&settled).unwrap(),
+            fs::read(registry.join("applicant-registry.sqlite3")).unwrap(),
+            fs::read(registry.join("applicant-registry.sqlite3-journal")).unwrap(),
+        )
+    };
+    let before = snapshot();
+    let reviews = ApplicantSetupReviews::default();
+    let (_, choice, code) = fresh_choice(&reviews, &config, &location);
+    assert!(matches!(
+        reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice }),
+        NamedEnrollmentResult::Returned { choice: same, current: true, display_name, workspace_code }
+            if same == choice && display_name == "Synthetic applicant" && workspace_code == code
+    ));
+    reviews.page_replaced();
+    assert!(matches!(
+        reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice }),
+        NamedEnrollmentResult::Held
+    ));
+    assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn visible_completion_can_attest_parent_sync_with_fresh_custody_after_interruption() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    // Exit before the writer can flush its witness or report a positive result.
+    interrupt("digest-visible", 87);
+    assert!(completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).is_some());
+    let reviews = ApplicantSetupReviews::default();
+    let (_, choice, _) = fresh_choice(&reviews, &config, &location);
+    assert!(matches!(
+        reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice }),
+        NamedEnrollmentResult::Returned { current: true, .. }
+    ));
+}
+
+#[test]
+fn fresh_return_holds_a_committed_predecessor_without_independent_settlement() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("closed", 82);
+    let reviews = ApplicantSetupReviews::default();
+    assert!(matches!(
+        reviews.returning(&config, &location, NamedCheckTarget::ReturnEligibility {}),
+        NamedEnrollmentResult::Held
+    ));
+    assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
+}
+
+#[test]
+fn fresh_return_holds_a_visible_publication_without_completion() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("renamed", 84);
+    let reviews = ApplicantSetupReviews::default();
+    assert!(matches!(
+        reviews.returning(&config, &location, NamedCheckTarget::ReturnEligibility {}),
+        NamedEnrollmentResult::Held
+    ));
+    assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
+}
+
+#[test]
+fn lost_returning_writing_root_retires_the_choice_even_after_restoration() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("complete", 86);
+    let reviews = ApplicantSetupReviews::default();
+    let (_, choice, _) = fresh_choice(&reviews, &config, &location);
+    let body = completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).unwrap();
+    let child = Uuid::parse_str(body["enrollment"]["writing_child"].as_str().unwrap()).unwrap();
+    let registry = reserved_child(&config, &location);
+    let root = registry.join(format!("applicant-writing-{}", child.simple()));
+    let moved = registry.join("held-original-writing-root");
+    fs::rename(&root, &moved).unwrap();
+    assert!(matches!(
+        reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice }),
+        NamedEnrollmentResult::Held
+    ));
+    fs::rename(&moved, &root).unwrap();
+    assert!(matches!(
+        reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice }),
+        NamedEnrollmentResult::Held
+    ));
+    let (entry, fresh, _) = fresh_choice(&reviews, &config, &location);
+    assert!(matches!(
+        reviews.returning(
+            &config,
+            &location,
+            NamedCheckTarget::LeaveReturn { reference: entry }
+        ),
+        NamedEnrollmentResult::Held
+    ));
+    assert!(matches!(
+        reviews.returning(
+            &config,
+            &location,
+            NamedCheckTarget::CheckReturn { choice: fresh }
+        ),
+        NamedEnrollmentResult::Held
+    ));
+    assert_ne!(fresh, choice);
 }
 
 #[test]
