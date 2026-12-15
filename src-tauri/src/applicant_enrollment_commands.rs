@@ -126,6 +126,7 @@ pub(crate) enum NamedEnrollmentResult {
         review_id: Uuid,
         receipt: EnrollmentReceipt,
         presentation: crate::applicant_enrollment_review::ApplicantReviewPresentation,
+        restart_verified: bool,
     },
 }
 

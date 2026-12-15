@@ -65,6 +65,40 @@ impl CreatedWritingNamespace {
     pub(super) fn directory(&self) -> &File {
         &self.directory
     }
+
+    pub(super) fn original(&self) -> &ObjectWitness {
+        &self.original
+    }
+
+    fn custody<'a, C: PreparedPairCustody>(
+        &'a self,
+        caller: &'a C,
+        workspace: &'a File,
+    ) -> Result<CreatedWritingRoot<'a, C>, Unconfirmed> {
+        let writing = WritingRootCustody::join(
+            caller,
+            workspace,
+            self.reservation.child,
+            &self.directory,
+            true,
+        )?;
+        if writing.original != self.original {
+            return Err(Unconfirmed);
+        }
+        Ok(CreatedWritingRoot {
+            writing,
+            creation: &self.creation,
+        })
+    }
+
+    pub(super) fn original_is_current(
+        &self,
+        caller: &impl PreparedPairCustody,
+        workspace: &File,
+    ) -> bool {
+        self.custody(caller, workspace)
+            .is_ok_and(|custody| custody.originals_current(PreparedPairUse::AfterClose))
+    }
 }
 
 impl OriginalRegistryPair<'_> {
@@ -245,21 +279,8 @@ impl OriginalRegistryPair<'_> {
         if reservation.scope != scope {
             return PreparedPairResult::CheckOriginal;
         }
-        let Ok(writing) = WritingRootCustody::join(
-            custody,
-            self.workspace,
-            reservation.child,
-            created.directory(),
-            true,
-        ) else {
+        let Ok(admitted) = created.custody(custody, self.workspace) else {
             return PreparedPairResult::CheckOriginal;
-        };
-        if writing.original != created.original {
-            return PreparedPairResult::CheckOriginal;
-        }
-        let admitted = CreatedWritingRoot {
-            writing,
-            creation: &created.creation,
         };
         if !admitted.originals_current(PreparedPairUse::OriginalObjects) {
             return PreparedPairResult::CheckOriginal;

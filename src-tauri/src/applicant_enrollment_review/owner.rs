@@ -40,9 +40,9 @@ pub(crate) enum ReviewAction {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplicantReviewPresentation {
-    review_id: Uuid,
-    display_name: String,
-    workspace_code: String,
+    pub(crate) review_id: Uuid,
+    pub(crate) display_name: String,
+    pub(crate) workspace_code: String,
 }
 
 #[cfg(target_os = "linux")]

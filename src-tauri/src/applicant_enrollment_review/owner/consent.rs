@@ -8,7 +8,8 @@ use crate::applicant_enrollment_bootstrap::linux::{
 use crate::applicant_enrollment_bootstrap::linux::{
     Cut, Unconfirmed,
     anchor::{
-        PassiveRegistryConsent, PreparedRegistryContent, enroll_named_registry, read_named_receipt,
+        PassiveRegistryConsent, PreparedRegistryContent, SettledNamedEnrollment,
+        enroll_named_registry, read_named_receipt,
     },
 };
 #[cfg(test)]
@@ -18,7 +19,6 @@ use crate::applicant_enrollment_bootstrap::linux::{
 use crate::applicant_enrollment_bootstrap::linux::{
     ProvisionalEffect, ProvisionalEffectCustody, anchor::PublishedControl,
 };
-use crate::applicant_enrollment_commands::EnrollmentReceipt;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::fs::File;
@@ -49,7 +49,7 @@ pub(super) struct SeparateApplicantIntent {
 struct OriginalWritingRoot {
     id: Uuid,
     directory: File,
-    settled: Option<EnrollmentReceipt>,
+    settled: Option<SettledNamedEnrollment>,
 }
 
 impl SeparateApplicantIntent {
@@ -173,6 +173,7 @@ impl<'review> HeldNamedApplicantConfirmation<'review> {
         app_workspace: &Path,
     ) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
         self.enroll_original_registry_observed(app_config, app_workspace, |_| {})
+            .map(|settled| settled.receipt)
     }
 
     fn enroll_original_registry_observed(
@@ -180,7 +181,7 @@ impl<'review> HeldNamedApplicantConfirmation<'review> {
         app_config: &Path,
         app_workspace: &Path,
         observe: impl FnMut(Cut),
-    ) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
+    ) -> Result<SettledNamedEnrollment, Unconfirmed> {
         let content = PreparedRegistryContent::new()?;
         let scope = self.first_use_scope(app_workspace, &content)?;
         enroll_named_registry(app_config, app_workspace, scope, observe, |id, root| {
@@ -309,13 +310,11 @@ pub(crate) struct NamedRegistryPreparation<'a, 'review> {
 impl<'a, 'review> NamedRegistryPreparation<'a, 'review> {
     pub(crate) fn original_enrollment_inputs(
         &self,
-    ) -> (&'a PreparedRegistryContent, &'review str, &'review str) {
-        let presentation = self.confirmation.presentation;
-        (
-            self.content,
-            &presentation.display_name,
-            &presentation.workspace_code,
-        )
+    ) -> (
+        &'a PreparedRegistryContent,
+        &'review ApplicantReviewPresentation,
+    ) {
+        (self.content, self.confirmation.presentation)
     }
 }
 
@@ -650,12 +649,12 @@ impl ApplicantSetupReviews {
         };
         // Only a writer that proved original finalization through close can
         // certify durability. Visible rows alone cannot settle uncertainty.
-        if let Ok(receipt) =
+        if let Ok(settled) =
             confirmation.enroll_original_registry_observed(config, location, observe)
             && let Ok(mut root) = proposal.intent.writing_root.lock()
             && let Some(root) = root.as_mut()
         {
-            root.settled = Some(receipt);
+            root.settled = Some(settled);
         }
         let result = self.check_named(config, location, review_id);
         let still_present = self.0.lock().is_ok_and(|current| {
@@ -721,10 +720,10 @@ impl ApplicantSetupReviews {
                 },
                 root.id,
                 &root.directory,
-                (&presentation.display_name, &presentation.workspace_code),
+                presentation,
+                settled,
             )
             .ok()
-            .filter(|receipt| receipt == settled)
         });
         before_reply();
         if !self.0.lock().is_ok_and(|current| {
@@ -737,10 +736,11 @@ impl ApplicantSetupReviews {
             return NamedEnrollmentResult::Held;
         }
         match result {
-            Some(receipt) => NamedEnrollmentResult::Confirmed {
+            Some((receipt, restart_verified)) => NamedEnrollmentResult::Confirmed {
                 review_id,
                 receipt,
                 presentation: presentation.clone(),
+                restart_verified,
             },
             None => NamedEnrollmentResult::Pending { review_id },
         }

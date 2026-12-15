@@ -12,9 +12,12 @@ use uuid::Uuid;
 
 mod allocation;
 mod continuity;
+mod settlement;
+use crate::applicant_enrollment_commands::EnrollmentReceipt;
 pub(super) use continuity::ExpectedDirectoryCreation;
 use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
+use settlement::PublishedSettlement;
 
 const CONTROL_DIRECTORY: &CStr = c"applicant-enrollment";
 const PENDING: &CStr = c"original.pending";
@@ -988,17 +991,22 @@ pub(crate) fn prepare_named_registry(
     allocation::prepare_named_fresh_pair(&held, observe)
 }
 
+pub(crate) struct SettledNamedEnrollment {
+    pub(crate) receipt: EnrollmentReceipt,
+    publication: Option<PublishedSettlement>,
+}
+
 pub(crate) fn enroll_named_registry(
     app_config: &Path,
     app_workspace: &Path,
     scope: crate::applicant_enrollment_review::NamedRegistryPreparation<'_, '_>,
     mut observe: impl FnMut(Cut),
     retain_root: impl FnOnce(Uuid, File) -> Result<(), Unconfirmed>,
-) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
+) -> Result<SettledNamedEnrollment, Unconfirmed> {
     let ReviewedPreparation {
         operation, review, ..
     } = *scope.reviewed();
-    let (content, display_name, workspace_code) = scope.original_enrollment_inputs();
+    let (content, presentation) = scope.original_enrollment_inputs();
     let held = hold_account_scope(
         app_config,
         app_workspace,
@@ -1013,14 +1021,7 @@ pub(crate) fn enroll_named_registry(
             _ => {}
         },
     )?;
-    allocation::enroll_named_fresh_pair(
-        &held,
-        content,
-        display_name,
-        workspace_code,
-        observe,
-        retain_root,
-    )
+    allocation::enroll_named_fresh_pair(&held, content, presentation, observe, retain_root)
 }
 
 pub(crate) fn read_named_receipt(
@@ -1029,8 +1030,9 @@ pub(crate) fn read_named_receipt(
     scope: impl HeldApplicantReview,
     writing_id: Uuid,
     writing_root: &File,
-    cues: (&str, &str),
-) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
+    presentation: &crate::applicant_enrollment_review::ApplicantReviewPresentation,
+    settled: &SettledNamedEnrollment,
+) -> Result<(EnrollmentReceipt, bool), Unconfirmed> {
     let operation = scope.reviewed().operation;
     let context = scope.recovery_context();
     let held = hold_account_scope(
@@ -1042,7 +1044,7 @@ pub(crate) fn read_named_receipt(
         Action::Check,
         |_| {},
     )?;
-    allocation::read_named_receipt(&held, writing_id, writing_root, cues)
+    allocation::read_named_receipt(&held, writing_id, writing_root, presentation, settled)
 }
 
 impl PreparationOwner for AccountControlOwner {
