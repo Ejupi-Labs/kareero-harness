@@ -11,6 +11,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 mod historical_file;
+#[cfg(all(test, unix))]
+pub(super) use historical_file::row_reads as historical_row_reads;
 pub(crate) mod saved_binding;
 pub(super) mod section_membership;
 #[cfg(test)]
@@ -309,6 +311,8 @@ fn insert_revision(db: &Connection, draft_id: Uuid, revision: &Revision) -> Resu
 }
 
 fn revision_in(db: &Connection, id: Uuid) -> Result<Option<(Uuid, Revision)>, Error> {
+    #[cfg(all(test, unix))]
+    historical_row_reads::revision();
     let row: Option<(Option<String>, u32, Option<String>)> = db
         .query_row(
             "SELECT CASE WHEN length(draft)=36 THEN draft END, ordinal,
@@ -390,24 +394,49 @@ pub(super) fn verify_authored_material(
     let (draft_id, root_operation) = wording.binding();
     let draft = RetainedDraft::by_id(db, draft_id)?.ok_or(Error::StoreUnavailable)?;
     let revision = draft.exact_revision(db, operation)?;
+    check_authored_revision(db, &draft, &revision, stored, wording)?;
+    let root_revision = draft.exact_revision(db, root_operation)?;
+    let root = super::lookup_review_row(db, root_operation)?.ok_or(Error::StoreUnavailable)?;
+    verify_authored_contents(db, &draft, &revision, stored, wording, (&root_revision, &root))
+}
+
+fn check_authored_revision(
+    db: &Connection,
+    draft: &RetainedDraft,
+    revision: &Revision,
+    stored: &Stored,
+    wording: &super::cv_wording::AuthoredWording,
+) -> Result<(), Error> {
+    let (draft_id, root_operation) = wording.binding();
     if revision.ordinal <= 1
         || revision.section_membership_digest.is_some()
-        || section_membership::parent_has_membership(db, &revision)?
+        || section_membership::parent_has_membership(db, revision)?
         || revision.authored_wording_digest.as_ref() != Some(&key(wording)?)
         || order_for(&stored.draft) != revision.order
         || DraftScope::from_material(&stored.draft)? != draft.scope
+        || draft.id != draft_id
         || draft.root != root_operation.operation_id
     {
         return Err(Error::StoreUnavailable);
     }
-    let root_revision = draft.exact_revision(db, root_operation)?;
-    let root = super::lookup_review_row(db, root_operation)?.ok_or(Error::StoreUnavailable)?;
-    if root_revision.authored_wording_digest.is_some()
+    Ok(())
+}
+
+fn verify_authored_contents(
+    db: &Connection,
+    draft: &RetainedDraft,
+    revision: &Revision,
+    stored: &Stored,
+    wording: &super::cv_wording::AuthoredWording,
+    (root_revision, root): (&Revision, &Stored),
+) -> Result<(), Error> {
+    if &root_revision.operation != wording.binding().1
+        || root_revision.authored_wording_digest.is_some()
         || DraftScope::from_material(&root.draft)? != draft.scope
         || order_for(&root.draft) != root_revision.order
         || wording.rebuild(&root.draft, &stored.draft)? != stored.draft
         || super::docx(&stored.draft)? != stored.bytes
-        || has_exact_file_claim(db, draft_id, operation)? != stored.save_attempted
+        || has_exact_file_claim(db, draft.id, &revision.operation)? != stored.save_attempted
     {
         return Err(Error::StoreUnavailable);
     }
@@ -1113,7 +1142,10 @@ fn take_over_at_commit(
     Ok(snapshot.view(root))
 }
 
-fn history_draft(db: &Connection, anchor: &HistoryAnchor) -> Result<Option<RetainedDraft>, Error> {
+fn draft_for_history(
+    db: &Connection,
+    anchor: &HistoryAnchor,
+) -> Result<Option<RetainedDraft>, Error> {
     let Some((id, _)) = revision_in(db, anchor.review.operation_id)? else {
         return Ok(None);
     };
@@ -1121,6 +1153,13 @@ fn history_draft(db: &Connection, anchor: &HistoryAnchor) -> Result<Option<Retai
     if draft.scope.context.selection.goal_id != anchor.goal_id.to_string() {
         return Ok(None);
     }
+    Ok(Some(draft))
+}
+
+fn history_draft(db: &Connection, anchor: &HistoryAnchor) -> Result<Option<RetainedDraft>, Error> {
+    let Some(draft) = draft_for_history(db, anchor)? else {
+        return Ok(None);
+    };
     let revision = draft.exact_revision(db, &anchor.review)?;
     verified_material(db, &draft.scope, &revision)?;
     Ok(Some(draft))
@@ -1722,13 +1761,19 @@ enum FileClaim {
 
 fn claimed_export(db: &Connection, input: &ExportInput) -> Result<Option<Stored>, Error> {
     let (_, stored) = export_material(db, input)?;
-    if !has_exact_file_claim(db, input.draft_id, &input.revision)? {
-        return Ok(None);
-    }
-    if !stored.save_attempted {
+    Ok(confirmed_file_claim(db, input, &stored)?.then_some(stored))
+}
+
+fn confirmed_file_claim(
+    db: &Connection,
+    input: &ExportInput,
+    stored: &Stored,
+) -> Result<bool, Error> {
+    let claimed = has_exact_file_claim(db, input.draft_id, &input.revision)?;
+    if claimed && !stored.save_attempted {
         return Err(Error::StoreUnavailable);
     }
-    Ok(Some(stored))
+    Ok(claimed)
 }
 
 fn file_claim(root: &Path, input: &ExportInput) -> Result<FileClaim, Error> {
