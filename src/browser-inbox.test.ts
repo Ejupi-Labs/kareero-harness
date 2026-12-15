@@ -373,6 +373,26 @@ describe('hearing the browser inbox read', () => {
     },
   );
 
+  it('clears the arrival line before temporary heading focus on goal choice', async () => {
+    const view = open(async () => listing);
+    await settle();
+    const choose = view.host.querySelector<HTMLButtonElement>('button')!;
+    const visits: (string | null)[] = [];
+    const record = (event: FocusEvent) => {
+      if (event.target === view.heading) visits.push(view.heading.textContent);
+    };
+    document.addEventListener('focusin', record);
+    try {
+      choose.focus();
+      choose.click();
+      await settle();
+      expect(visits).toEqual(['Browser inbox']);
+      expect(view.heading.contains(view.arrival)).toBe(false);
+      expect(view.read).toHaveBeenCalledTimes(1);
+      expect(view.assign).not.toHaveBeenCalled();
+    } finally { document.removeEventListener('focusin', record); }
+  });
+
   it.each(['focus and return', 'blur', 'hidden then visible', 'scroll and return', 'departure', 'disposal', 'unmount'])(
     'does not finish a delayed arrival after %s', async activity => {
       vi.useFakeTimers();

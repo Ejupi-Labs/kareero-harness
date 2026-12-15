@@ -228,7 +228,10 @@ export function listingDecision(
   }
 
   function actionOwner(replacing: boolean) {
-    if (replacing && controls.contains(doc.activeElement) && doc.activeElement !== back) focus(heading);
+    if (replacing && controls.contains(doc.activeElement) && doc.activeElement !== back) {
+      inboxResult?.remove();
+      focus(heading);
+    }
     const previous = doc.activeElement;
     const token = generation;
     const samePosition = reading.capture();
