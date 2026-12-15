@@ -2536,6 +2536,67 @@ describe('saved search ownership and assessment context', () => {
     },
   );
 
+  it.each(['scrollX', 'scrollY', 'unchanged'] as const)('uses the actual scroll offset during a retry through %s', async axis => {
+    vi.useFakeTimers();
+    const pending = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce({ code: 'store_unavailable' })
+      .mockReturnValueOnce(pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await flush();
+    const tryAgain = view.button('Try again');
+    tryAgain.focus();
+    tryAgain.click();
+
+    const loading = view.root.querySelector('.agent-search-count')!;
+    const initialTop = window.scrollY;
+    const rect = vi.spyOn(loading, 'getBoundingClientRect').mockImplementation(() => {
+      const top = window.innerHeight + 20 - (window.scrollY - initialTop);
+      return new DOMRect(0, top, 200, 30);
+    });
+    const reveal = vi.spyOn(window, 'scrollTo').mockImplementation((destination: number | ScrollToOptions | undefined, y?: number) => {
+      const top = typeof destination === 'object' ? destination.top : y;
+      if (top !== undefined) vi.stubGlobal('scrollY', top);
+    });
+    const reportScroll = () => window.dispatchEvent(new Event('scroll'));
+    const moved = vi.fn((event: FocusEvent) => event.target);
+    view.root.addEventListener('focusin', moved);
+    try {
+      if (axis !== 'unchanged') {
+        const start = window[axis];
+        vi.stubGlobal(axis, start + 1);
+        reportScroll();
+        vi.stubGlobal(axis, start);
+      }
+      reportScroll();
+      await vi.advanceTimersByTimeAsync(1250);
+      if (axis === 'unchanged') {
+        expect(document.activeElement).toBe(loading);
+        expect(reveal).toHaveBeenCalledTimes(1);
+        // The reveal already set the new checkpoint when its queued event arrives.
+        reportScroll();
+        pending.resolve(changed);
+        await flush();
+        const result = view.root.querySelector('.agent-search-count');
+        expect(document.activeElement).toBe(result);
+        expect(moved.mock.results.map(result => result.value)).toEqual([loading, result]);
+        expect(reveal).toHaveBeenCalledTimes(1);
+      } else {
+        pending.resolve(Promise.reject({ code: 'store_unavailable' }));
+        await flush();
+        expect(document.activeElement).toBe(tryAgain);
+        expect(moved).not.toHaveBeenCalled();
+        expect(reveal).not.toHaveBeenCalled();
+      }
+      expect(native).toHaveBeenCalledTimes(3);
+    } finally {
+      rect.mockRestore();
+      reveal.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['later reply', 'newer check'] as const)('leaves superseded retry results unattributed after a %s', async scenario => {
     const pending = deferred();
     const later = { ...changed, revision: 3, vacancies: [{ ...vacancy, title: 'After a later search' }] };
