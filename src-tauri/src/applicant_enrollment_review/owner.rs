@@ -1,5 +1,6 @@
 //! A person can review a proposed separate applicant in the main window. The
 //! proposal owns no enrollment, selected applicant, writing root or first-use grant.
+use crate::applicant_enrollment_commands::NamedEnrollmentResult;
 use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
@@ -8,8 +9,8 @@ use std::{
 use uuid::Uuid;
 
 #[cfg(target_os = "linux")]
-use crate::applicant_enrollment_bootstrap::linux::anchor::ReviewWorkspace;
-#[cfg(all(target_os = "linux", test))]
+use crate::applicant_enrollment_bootstrap::linux::anchor::{FirstUseAnchor, ReviewWorkspace};
+#[cfg(target_os = "linux")]
 pub(crate) use consent::NamedRegistryPreparation;
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
@@ -36,7 +37,6 @@ pub(crate) enum ReviewAction {
     },
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplicantReviewPresentation {
@@ -102,11 +102,15 @@ struct Proposal {
     workspace: ReviewWorkspace,
     #[cfg(target_os = "linux")]
     intent: consent::SeparateApplicantIntent,
+    #[cfg(target_os = "linux")]
+    control: Option<(std::path::PathBuf, FirstUseAnchor)>,
 }
 
 struct CurrentReview {
     generation: Uuid,
     proposal: Option<Arc<Proposal>>,
+    #[cfg(target_os = "linux")]
+    attempt: Option<Arc<Proposal>>,
 }
 
 #[derive(Clone)]
@@ -117,21 +121,52 @@ impl Default for ApplicantSetupReviews {
         Self(Arc::new(Mutex::new(CurrentReview {
             generation: Uuid::new_v4(),
             proposal: None,
+            #[cfg(target_os = "linux")]
+            attempt: None,
         })))
     }
 }
 
 impl ApplicantSetupReviews {
+    #[cfg(all(target_os = "linux", test))]
     pub(crate) fn review(&self, action: ReviewAction, workspace: Option<&Path>) -> ReviewStatus {
+        self.review_for_window(action, workspace, None)
+    }
+
+    pub(crate) fn review_for_window(
+        &self,
+        action: ReviewAction,
+        workspace: Option<&Path>,
+        config: Option<&Path>,
+    ) -> ReviewStatus {
         let Ok(mut current) = self.0.lock() else {
             return ReviewStatus::Unavailable;
         };
-        current.handle(action, workspace)
+        current.handle_with_config(action, workspace, config)
     }
     pub(crate) fn page_replaced(&self) {
         if let Ok(mut current) = self.0.lock() {
             current.retire();
+            #[cfg(target_os = "linux")]
+            {
+                current.attempt = None;
+            }
         }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl ApplicantSetupReviews {
+    pub(crate) fn first_use_status(&self, _: &Path, _: &Path) -> NamedEnrollmentResult {
+        NamedEnrollmentResult::Held
+    }
+
+    pub(crate) fn confirm_named(&self, _: &Path, _: &Path, _: Uuid) -> NamedEnrollmentResult {
+        NamedEnrollmentResult::Held
+    }
+
+    pub(crate) fn check_named(&self, _: &Path, _: &Path, _: Uuid) -> NamedEnrollmentResult {
+        NamedEnrollmentResult::Held
     }
 }
 
@@ -145,7 +180,17 @@ impl CurrentReview {
         }
         self.generation = Uuid::new_v4();
     }
+    #[cfg(test)]
     fn handle(&mut self, action: ReviewAction, workspace: Option<&Path>) -> ReviewStatus {
+        self.handle_with_config(action, workspace, None)
+    }
+
+    fn handle_with_config(
+        &mut self,
+        action: ReviewAction,
+        workspace: Option<&Path>,
+        config: Option<&Path>,
+    ) -> ReviewStatus {
         let (request, display_name) = match &action {
             ReviewAction::ReadGeneration => {
                 return ReviewStatus::Generation {
@@ -182,6 +227,9 @@ impl CurrentReview {
         }
         #[cfg(target_os = "linux")]
         {
+            if self.attempt.is_some() {
+                return ReviewStatus::Unavailable;
+            }
             if original {
                 let p = self.proposal.as_ref().expect("matched current proposal");
                 if !workspace.is_some_and(|location| p.workspace.is_current(location)) {
@@ -195,6 +243,13 @@ impl CurrentReview {
                 {
                     return ReviewStatus::Unavailable;
                 }
+                if p.control
+                    .as_ref()
+                    .is_some_and(|(_, anchor)| !anchor.available())
+                {
+                    self.retire();
+                    return ReviewStatus::Unavailable;
+                }
                 return p.status(self.generation);
             }
             self.retire();
@@ -202,6 +257,14 @@ impl CurrentReview {
                 workspace.and_then(|location| ReviewWorkspace::open(location).ok())
             else {
                 return ReviewStatus::Unavailable;
+            };
+            let control = if let Some(config) = config.filter(|_| display_name.is_some()) {
+                let Ok(anchor) = FirstUseAnchor::open(config, &workspace) else {
+                    return ReviewStatus::Unavailable;
+                };
+                Some((config.to_owned(), anchor))
+            } else {
+                None
             };
             let operation = Uuid::new_v4();
             let presentation =
@@ -223,6 +286,7 @@ impl CurrentReview {
                 operation,
                 presentation,
                 workspace,
+                control,
             };
             let status = proposal.status(self.generation);
             self.proposal = Some(Arc::new(proposal));
@@ -230,7 +294,7 @@ impl CurrentReview {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (workspace, display_name);
+            let _ = (workspace, config, display_name);
             self.retire();
             ReviewStatus::Unavailable
         }
