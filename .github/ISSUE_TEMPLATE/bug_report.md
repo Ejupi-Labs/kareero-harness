@@ -1,6 +1,6 @@
 ---
 name: Bug report
-description: Report a reproducible problem with synthetic data
+about: Report a reproducible problem with synthetic data
 ---
 
 Use [private vulnerability reporting](https://github.com/Ejupi-Labs/kareero-harness/security/advisories/new) for confidential security reports. Do not include personal documents, addresses, tokens, private paths or other sensitive information.
