@@ -82,6 +82,12 @@ Apply the [assignment feedback rules](contracts/desktop-interaction.md#hear-the-
 
 Limit the extra presentation to an owned outcome from the browser listing. Avoid live and focused announcements of the same result. Preserve unowned feedback and the existing navigation and native boundaries. Do not change the assignment comparison, saved-goal selection, manual flows, durable state, retry eligibility or focus target to make speech work.
 
+## Browser inbox arrival
+
+Reuse the existing visible status, the mounted decision and the current read in [Browser inbox](../../src/browser-inbox.ts). The [decision view](../../src/listing-decision.ts) already owns focus, reading position, pending pointer input and presentation replacement. Keep any extra feedback scoped to this inbox read. Establish the initial accessible object before publishing its outcome. Reuse the owned handoff for a deliberate recheck. Keep status presentation separate from assignment and goal choice. Do not add a competing global announcer, replace the page heading or delay the visible result for speech. No native command, observation, receipt, browser permission, storage format or new timing requirement for user input is involved.
+
+Check [ordinary reader output](quickstart.md#hear-whether-a-listing-is-waiting) separately from controlled renderer checks. Use the tested platform and a known speaking control. An inaccessible or silent comparison remains open.
+
 ## Native goal selector at larger text sizes
 
 Keep the [destination contract](contracts/desktop-interaction.md#keep-the-full-destination-readable) local to the shared listing picker in [the workspace styles](../../src/styles.css). Compare native rendering before choosing a rule. The border width alone can conceal overflow from selected option text. Keep the existing wrapped destination, labels and native menu intact. Avoid clipping the page, the field's focus indicator or any sibling. Do not change goal identities, timestamps or the review and Link sequence.

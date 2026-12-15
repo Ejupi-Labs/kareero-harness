@@ -92,6 +92,16 @@ When a delayed saved search changes groups, keep a forward or backward text sele
 
 Inspection makes no selection. Keep full URL and excerpt outside model summaries. Preserve any existing passive status reads without starting or resuming a turn. Keep reviewed per-action approval bound to the existing exact account, recipient, content and file choices. Preserve valid delegated actions and limits without introducing extra confirmation or extending authority. Preserve explicit permission, withdrawal, stop and check controls. Opening a view, returning to it or finishing a read must never initiate any of those actions.
 
+## Hear the first inbox read
+
+The familiar heading identifies the page. A separate, visible read result tells the person whether a listing was received and is waiting for a goal, nothing is waiting, or the inbox could not be read. Use the existing wording and controls. Keep the listing title and source discoverable in their own reading order. Keep the entry heading, native focus and subsequent Tab destination stable. **Review later** leaves the listing waiting without assigning it.
+
+Give the currently owned terminal result one announcement route. Keep the accessible heading name **Browser inbox**. Preserve the visible state if the user has moved on. Do not combine a live publication with a second focused copy of the same result. A fast read must not leave the older progress message pending. A prolonged read may communicate that work is in progress before the final update. The result must remain available when live announcements are unavailable or the reader interrupts speech.
+
+Retain the existing action owner for a deliberate **Check again**. If the initiating action is replaced while still owned, use the next relevant action and exact result together. Repeating the same outcome belongs to a fresh read. Reusing an old completion or focusing a control again must never start another read. Do not rename a return button already in use.
+
+Retire queued feedback on departure, disposal, a newer presentation or deliberate movement to another control. Preserve reading position, selection and pointer intent. Avoid a later focus transfer or unsolicited announcement after those actions, even if focus has returned to the starting point. Do not erase a newer publication which happens to use the same text. These rules apply to the shared inbox entry from Today, a goal and Agent. Preserve their existing return destinations, the Agent goal restriction, and all later assignment controls.
+
 ## Hear the assignment
 
 A successful local Link or exact readback confirms the visible goal and returns to the existing Back. Keep **Back to agent session** distinguishable on Agent entry. If the assignment remains uncertain, identify the intended destination without claiming success and offer **Check assignment**. Only an exact pending match may offer **Retry linking** for the original destination. Report the still-waiting state beside that control. Never retry on Check.
