@@ -130,6 +130,8 @@ pub struct TextEvidence {
     pub input_digest: Hash,
     pub output_digest: Hash,
     pub ordered_text_digest: Hash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_manifest_digest: Option<Hash>,
     pub comparison_digest: Hash,
     pub matches: bool,
 }
@@ -140,6 +142,10 @@ impl TextEvidence {
             && self.input_digest == input
             && valid_hash(&self.output_digest)
             && valid_hash(&self.ordered_text_digest)
+            && self
+                .artifact_manifest_digest
+                .as_ref()
+                .is_none_or(|digest| valid_hash(digest))
             && valid_hash(&self.comparison_digest)
     }
 }
@@ -220,6 +226,8 @@ pub struct EffectiveFont {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenderIdentity {
     pub configuration_digest: Hash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_manifest_digest: Option<Hash>,
     pub renderer: ComponentIdentity,
     pub decoder: ComponentIdentity,
     pub decoder_library: ComponentIdentity,
@@ -249,6 +257,11 @@ impl PageSet {
     pub fn valid(&self) -> bool {
         self.key.valid()
             && valid_hash(&self.render.configuration_digest)
+            && self
+                .render
+                .artifact_manifest_digest
+                .as_ref()
+                .is_none_or(|digest| valid_hash(digest))
             && self.render.renderer.valid()
             && self.render.decoder.valid()
             && self.render.decoder_library.valid()

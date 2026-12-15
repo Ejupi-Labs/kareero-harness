@@ -1843,6 +1843,7 @@ impl InspectionStore {
                 || text.output_digest != pages.key.output_digest
                 || text.comparison_digest != pages.key.comparison_digest
                 || text.matches != pages.text_matches
+                || text.artifact_manifest_digest != pages.render.artifact_manifest_digest
                 || pages.render.configuration_digest != attempt.requested_configuration
                 || !pages.valid()
                 || !coverage_confirmed
