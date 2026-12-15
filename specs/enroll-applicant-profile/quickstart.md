@@ -2,6 +2,12 @@
 
 Use the reviewed exact candidate and synthetic profiles in disposable workspaces. Record the source, platform, desktop and companion identities, ordinary effective principal proof and held filesystem behavior privately. Expose opaque aliases and minimum outcome, count and digest evidence in the shared report.
 
+## First delivery on ordinary Linux
+
+1. Open a synthetic saved item through its existing route and record its version and bytes. Open **Career profile**, choose **Set up writing for this workspace**, enter a display name and review. Check zero enrollment writes. At the supported narrow size, use Tab to focus **Confirm this applicant** and inspect the programmatic applicant and workspace descriptions. In a separate attempt leave before admission and compare zero effects.
+2. On eligible Confirm, verify the original physical control and registry pair, newly isolated empty writing child, single binding, single selection transition and original receipt against independent evidence. For an interrupted or lost response, use **Check enrollment** on the exact attributable live request. Compare the receipt and generations and show no additional file or selection effects. Exercise Back during submission and warm recovery from Career profile with the original owner. Observe held status and later focus independently.
+3. Exit the original process normally. Reopen the ordinary desktop without returning-owner proof and observe **This workspace’s applicant could not be verified**. Use **Continue without writing preferences** and reopen the saved item, confirming its original version and bytes. The positive restart and second-applicant steps below belong to the full feature. Use the [first-delivery acceptance cases](acceptance-matrix.md#first-delivery--named-confirmation-and-warm-recovery) for the separate fault, eligibility and permission comparisons.
+
 ## Ordinary keyboard flow
 
 1. Start from the regular desktop under ordinary permissions. For a legacy positive, open the exact existing saved item first, freeze the original goal and saved review or History operation, confirmed fact revisions, Provided document version and digest, actual saved bytes and protected store counts. Confirm no enrollment write or preference disclosure.

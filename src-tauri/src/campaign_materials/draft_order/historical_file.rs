@@ -54,6 +54,8 @@ pub(crate) struct HistoricalSavedCv {
     pub version: VerifiedSavedVersion,
     pub adoption: HistoricalSelection,
     pub(super) token: String,
+    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    pub(super) inspection_input: (Vec<u8>, crate::ordered_content::RetainedReview),
 }
 
 struct ClaimedDraft {
@@ -229,11 +231,68 @@ pub(crate) fn read_historical_saved_cv(
         },
     )
     .map_err(Binding)?;
+    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    let inspection_input = (
+        retained_bytes,
+        inspection_review(&claimed.material.draft, review),
+    );
     Ok(HistoricalSavedCv {
         version,
         adoption,
         token: claimed.material.token,
+        #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+        inspection_input,
     })
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+fn inspection_review(
+    draft: &super::super::Draft,
+    review: &Operation,
+) -> crate::ordered_content::RetainedReview {
+    use crate::ordered_content::{Paragraph, Provenance, RetainedReview, ReviewGroup, Style};
+    let mut groups: Vec<ReviewGroup> = Vec::new();
+    for paragraph in &draft.paragraphs {
+        let (provenance, style) = match &paragraph.provenance {
+            super::super::Provenance::Opportunity => (Provenance::Opportunity, Style::Title),
+            super::super::Provenance::Fact { id, revision } => (
+                Provenance::Fact {
+                    id: id.clone(),
+                    revision: revision.clone(),
+                },
+                Style::Body,
+            ),
+            super::super::Provenance::Narrative {
+                file_version_id,
+                content_digest,
+            } => (
+                Provenance::Narrative {
+                    file_version_id: file_version_id.clone(),
+                    content_digest: content_digest.clone(),
+                },
+                Style::Body,
+            ),
+        };
+        let paragraph = Paragraph {
+            style,
+            text: paragraph.text.clone(),
+        };
+        if let Some(group) = groups
+            .last_mut()
+            .filter(|group| group.provenance == provenance)
+        {
+            group.paragraphs.push(paragraph);
+        } else {
+            groups.push(ReviewGroup {
+                provenance,
+                paragraphs: vec![paragraph],
+            });
+        }
+    }
+    RetainedReview {
+        key: review_key(review),
+        groups,
+    }
 }
 
 fn review_key(review: &Operation) -> ReviewKey {
