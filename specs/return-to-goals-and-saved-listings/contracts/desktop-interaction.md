@@ -92,6 +92,20 @@ When a delayed saved search changes groups, keep a forward or backward text sele
 
 Inspection makes no selection. Keep full URL and excerpt outside model summaries. Preserve any existing passive status reads without starting or resuming a turn. Keep reviewed per-action approval bound to the existing exact account, recipient, content and file choices. Preserve valid delegated actions and limits without introducing extra confirmation or extending authority. Preserve explicit permission, withdrawal, stop and check controls. Opening a view, returning to it or finishing a read must never initiate any of those actions.
 
+## Hear the first inbox read
+
+Keep **Browser inbox** as the visible title and accessible name of the level-one heading. On the initial read, show the current terminal sentence on its own body-sized line within that heading’s readable contents. Keep the existing wording for waiting, empty and unavailable results and let the sentence wrap at enlarged text. Keep one visible and selectable instance of the sentence, the title above it, and the listing title and source discoverable in their own reading order. At reference widths and text sizes, keep the full focus outline visible when the heading and result fit. **Review later** leaves the listing waiting without assigning it.
+
+The initial result has one announcement route through the focused heading’s readable contents. The heading carries no second description or live publication of that result. Keep the title in the heading once. A deliberate structural visit to the heading may read all of its current visible text. The result remains available for ordinary reading and selection after an interruption.
+
+On a fast first read, present the result immediately and focus the heading with its complete text in place. A prolonged read may first focus the existing visible progress. That temporary focus adds no tab stop. A waiting reader then reaches the same terminal heading. An immediate forward Tab reaches the next available control in this review. A reverse visit follows ordinary document order before and during the wait. Keep a fresh activation available after release of the opening key.
+
+Only a still-owned arrival may finish that transition. Any later focus choice, visibility loss, deliberate scroll, selection or press wins, including a return to the same point. Keep the surviving control and reading position. Preserve selected or pressed provisional text until the passage can change safely, then make the current result readable without a later focus transfer. A held opening key cannot activate a newly available action. Clear the first-read sentence from the heading as a newer read, goal choice or assignment replaces that presentation.
+
+Retain the existing action owner for a deliberate **Check again**. If the initiating action is replaced while still owned, use the next relevant action and exact result together. Repeating the same outcome belongs to a fresh read. Reusing an old completion or focusing a control again must never start another read. Do not rename a return button already in use.
+
+Retire queued feedback on departure, disposal, a newer presentation or deliberate movement to another control. Preserve reading position, selection and pointer intent. Avoid a later focus transfer or unsolicited announcement after those actions, even if focus has returned to the starting point. Do not erase a newer publication which happens to use the same text. These rules apply to the shared inbox entry from Today, a goal and Agent. Preserve their existing return destinations, the Agent goal restriction, and all later assignment controls.
+
 ## Hear the assignment
 
 A successful local Link or exact readback confirms the visible goal and returns to the existing Back. Keep **Back to agent session** distinguishable on Agent entry. If the assignment remains uncertain, identify the intended destination without claiming success and offer **Check assignment**. Only an exact pending match may offer **Retry linking** for the original destination. Report the still-waiting state beside that control. Never retry on Check.

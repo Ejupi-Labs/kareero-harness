@@ -82,6 +82,14 @@ Apply the [assignment feedback rules](contracts/desktop-interaction.md#hear-the-
 
 Limit the extra presentation to an owned outcome from the browser listing. Avoid live and focused announcements of the same result. Preserve unowned feedback and the existing navigation and native boundaries. Do not change the assignment comparison, saved-goal selection, manual flows, durable state, retry eligibility or focus target to make speech work.
 
+## Browser inbox arrival
+
+Reuse the mounted decision and read ownership in [Browser inbox](../../src/browser-inbox.ts) and [the listing workspace](../../src/listing-decision.ts). Give the existing heading one visible terminal line in its readable content and name the heading by its visible title alone. Use the existing body text and focus styles for the result, including text enlargement and wrapped content. A mounted live region and a preassociated heading description both missed the initial result in installed Orca. An isolated WebKitGTK comparison with Orca read the single visible line within the heading on immediate and delayed entry. A description accompanying that same content repeated the result when the reader knew the prior focus.
+
+Keep the existing longer-wait progress, early tab order, held-key guard and ownership checks. Preserve provisional text until a selection or press permits replacement, and retain later focus and scroll position. Enter goal choice, assignment or a fresh **Check again** through their existing owners and result presentation. Keep the change local to initial Browser inbox entry, including any result styling. This work uses the existing local commands, receipt, browser permission and storage format.
+
+Check [ordinary reader output](quickstart.md#hear-whether-a-listing-is-waiting) separately from controlled renderer checks. Use the tested platform and a known speaking control. An inaccessible or silent comparison remains open.
+
 ## Native goal selector at larger text sizes
 
 Keep the [destination contract](contracts/desktop-interaction.md#keep-the-full-destination-readable) local to the shared listing picker in [the workspace styles](../../src/styles.css). Compare native rendering before choosing a rule. The border width alone can conceal overflow from selected option text. Keep the existing wrapped destination, labels and native menu intact. Avoid clipping the page, the field's focus indicator or any sibling. Do not change goal identities, timestamps or the review and Link sequence.
