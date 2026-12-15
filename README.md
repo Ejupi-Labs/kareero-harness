@@ -62,3 +62,9 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
 cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
 ```
+
+## License
+
+Kareero Harness first-party code is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+
+Artwork is separate from the code license. The [interface artwork notice](src/assets/NOTICE.md) covers the mark and entrance artwork in that directory for the local interface; the desktop icon and other artifact-specific artwork require their own distribution review. The vendored [libsqlite3-sys manifest](src-tauri/vendor/libsqlite3-sys/Cargo.toml) and [license](src-tauri/vendor/libsqlite3-sys/LICENSE) retain their upstream terms. Other dependencies and native build inputs retain their own terms and notices. Review the exact source, bundled components, attribution and distribution rights for each artifact before distribution.
