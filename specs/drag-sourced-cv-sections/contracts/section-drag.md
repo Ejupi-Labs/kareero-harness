@@ -86,6 +86,12 @@ Keep the exact result available beside its owner and accessible on a deliberate 
 
 For [Keep](../../omit-and-restore-cv-section/contracts/section-membership.md#hearing-the-decision), use the existing local presentation with no new native message. For eligible Reapply, distinguish one confirmed successor from an unchanged receipt on the same revision. A lost reply remains unconfirmed. On a later deliberate Check, announce a confirmed revision only from the exact fresh request, including the existing qualification for a newer or unavailable head. Checking the original pending order cannot confirm the replacement.
 
+### Retire order progress
+
+The **Saving order…** publication belongs to the exact pending action in this mounted editor. Keep it through the action’s existing admission, submission and any intermediate stale-parent check while the editor is still waiting. Retire that publication when the action finishes waiting, including a confirmed or unchanged result, a pending or held decision, a refusal, and unconfirmed or unavailable evidence. Retire it also when the editor is disposed or the action is superseded. Apply the same rule to ordinary **Save order** and a deliberate **Reapply to current revision**.
+
+Retire only the progress published by the finishing action. Match its publication identity even if a different order decision, another editor or the surrounding workspace has since published exactly the same text. Preserve the current publication and the local settled explanation. A waiting reader receives the existing single attributable result. A reader who moved on keeps their focus, selection and position without a new announcement. Cleanup grants no write, Check or retry authority.
+
 ### Failed Keep
 
 On the owned return from a failed Keep to its exact Check, the visible failure and next step may temporarily follow the ordinary accessible name. This is the only extension to that name. Keep the complete action and request identity first. Use one local reading, with no competing description, live status or native Save outcome. Preserve the visible text independently. Use no timeout or reader detection.

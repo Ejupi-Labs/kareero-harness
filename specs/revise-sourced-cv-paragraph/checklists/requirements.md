@@ -10,3 +10,4 @@
 - [ ] Does a held Enter stop at the next decision on both routes, including after a failed or delayed reply, while preserving a genuine new press, the exact proposal, compatible moves and later reading?
 - [ ] Can the person scroll, move the caret, form or copy a selection and still release the opening key without changing the proposal, while retaining independent typing and later reading?
 - [ ] Does each paragraph action show the full outline on Tab and Shift+Tab, with clear, selectable wording and source at both widths and text sizes in both themes?
+- [ ] Can a reviewer verify the complete accuracy label, checkbox and painted focus on real forward and reverse keyboard arrival, with explicit confirmation and Save and no delayed reply overriding later reading?

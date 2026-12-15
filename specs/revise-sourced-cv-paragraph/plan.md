@@ -38,3 +38,7 @@ Follow [the keyboard verification sequence](quickstart.md#hold-and-release-enter
 ## Paragraph action layout
 
 Check the direct paragraph action, its grouped form and the following source in `src/campaign-cv-draft-editor.ts`. Scope the [clearance](contracts/sourced-cv-wording.md#space-around-edit-paragraph) to these elements in `src/styles.css`. Check their association on both routes in `src/campaign-cv-wording-editor.test.ts` and measure the painted result with [real keyboard input](quickstart.md#check-paragraph-focus-clearance).
+
+## Accuracy confirmation layout
+
+Reproduce the clipped accuracy checkbox in the real renderer and exercise the shared wording view through both ordinary mounts in `src/campaign-cv-wording-editor.test.ts`. Work within the confirmation controls in `src/campaign-cv-wording-editor.ts` and their scoped styles in `src/styles.css`. Preserve the native checkbox and label, reviewed proposal, tab order and existing interaction ownership. Check visibility of the whole focused group on arrival while letting later user movement stand. Follow the [installed walkthrough](quickstart.md#read-the-entire-accuracy-confirmation-on-tab) independently before acceptance.

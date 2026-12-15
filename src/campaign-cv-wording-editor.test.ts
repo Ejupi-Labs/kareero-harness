@@ -173,6 +173,96 @@ describe('shared CV wording review and exact recovery', () => {
     } finally { editor.dispose(); css.remove(); }
   });
 
+  it.each(['Direct', 'Agent'])('reveals the entire accuracy statement on keyboard arrival in %s', async entry => {
+    const { assessmentId, selection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context), editor = fixture.mount(root);
+    try {
+      await review(root, 'Counted Friday deliveries.');
+      dispatch(root, 'Save CV wording'); await wait();
+      dispatch(root, action);
+      dispatch(root, 'Restore original wording');
+      dispatch(root, 'Review wording'); await wait();
+
+      const accuracy = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      const label = accuracy.labels![0];
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      vi.spyOn(accuracy, 'matches').mockReturnValue(true);
+      vi.spyOn(accuracy, 'getBoundingClientRect').mockReturnValue(new DOMRect(59, window.innerHeight - 33, 18, 18));
+      vi.spyOn(label, 'getBoundingClientRect').mockReturnValue(new DOMRect(88, window.innerHeight - 33, 300, 132));
+      const tab = (from: HTMLElement, reverse = false) => {
+        expect(document.activeElement).toBe(from);
+        from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', shiftKey: reverse, bubbles: true }));
+        accuracy.focus();
+        accuracy.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', shiftKey: reverse, bubbles: true }));
+      };
+      expect(label.textContent).toBe('I confirm this wording accurately reflects the confirmed source.');
+      expect(accuracy.checked).toBe(false);
+      expect(button(root, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+      tab(root.querySelector('#campaign-cv-wording-review')!);
+      expect(document.activeElement).toBe(accuracy);
+      expect.soft(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 109, behavior: 'instant' });
+      expect(accuracy.checked).toBe(false);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+
+      accuracy.click();
+      const save = button(root, 'Save CV wording');
+      expect(save.getAttribute('aria-disabled')).toBe('false');
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      save.focus(); scroll.mockClear();
+      tab(save, true);
+      expect(document.activeElement).toBe(accuracy);
+      expect.soft(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 109, behavior: 'instant' });
+      expect(accuracy.checked).toBe(true);
+
+      scroll.mockClear();
+      document.documentElement.scrollTop = 341;
+      window.dispatchEvent(new Event('scroll')); await wait();
+      expect(scroll).not.toHaveBeenCalled();
+      expect(document.documentElement.scrollTop).toBe(341);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    } finally { editor.dispose(); }
+  });
+
+  it.each(['focus', 'scroll', 'selection', 'disposal'] as const)(
+    'leaves later %s in place when the accuracy review arrives', async activity => {
+      const root = el(), fixture = setup(), editor = fixture.mount(root);
+      try {
+        dispatch(root, action);
+        const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+        change(field, 'Recorded the spring count.');
+        const reviewCall = vi.mocked(fixture.service.wording.review);
+        const submitReview = reviewCall.getMockImplementation()!;
+        let finish!: () => void;
+        const delayed = new Promise<void>(resolve => { finish = resolve; });
+        reviewCall.mockImplementationOnce(async request => { await delayed; return submitReview(request); });
+        dispatch(root, 'Review wording');
+        const text = root.querySelector('.campaign-cv-wording .profile-text')!.firstChild!;
+        const selection = document.getSelection()!;
+        if (activity === 'focus') field.focus();
+        if (activity === 'selection') selection.setBaseAndExtent(text, 8, text, 2);
+        if (activity === 'scroll') document.documentElement.scrollTop = 341;
+        if (activity === 'disposal') editor.dispose();
+        const active = document.activeElement;
+        const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+        finish(); await wait();
+        expect(document.activeElement).toBe(active);
+        expect(document.documentElement.scrollTop).toBe(activity === 'scroll' ? 341 : 0);
+        if (activity === 'selection') {
+          expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, 8, text, 2]);
+        }
+        if (activity !== 'disposal') {
+          const accuracy = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+          expect(accuracy.closest('[hidden]')).toBeNull();
+          expect(accuracy.checked).toBe(false);
+          expect(button(root, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+        }
+        expect(scroll).not.toHaveBeenCalled();
+        expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+      } finally { editor.dispose(); }
+    },
+  );
+
   it('reveals just the edited action and its one attributed Save result after a long paragraph in a moved group', async () => {
     const root = el(), fixture = setup(); fixture.mount(root);
     press(root.querySelector<HTMLButtonElement>(`[data-cv-focus="down-${fixtureId(220)}"]`)!);
