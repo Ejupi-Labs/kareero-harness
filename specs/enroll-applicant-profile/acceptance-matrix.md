@@ -53,6 +53,12 @@ Extend Return 7–9 on the exact candidate. Keep synthetic controlled native, mo
 2. Activate Check, wait without interruption, then activate it again and wait. Listen for one complete result for each action. Compare the visible status, accessible name, description, actual focused object and current native evidence. Check the first Tab and later return, then Back and Continue. No automatic Check, duplicate result, enter-key replay, new binding, receipt or selection. Compare the closed original bytes, row identities, generations and materials.
 3. In the mounted route cover the same current and historical conclusions, changed or absent proof, a lost response and expiry. During a delayed Check compare later focus, a later selection, departure and return, a hidden view, replacement and teardown. No stale speech, approval or cue restoration. Preserve exact request counts. Treat real historical selections, ordinary active reads, mounted controls and actual audio as separate evidence.
 
+### Keep selected progress and show the actual answer
+
+**Return 9.** Hold a genuine Check result in the mounted view and select a backward and a forward range within its pending text. Release the reply while the selection is active. The old implementation collapsed the range. Require the exact selected text, original active endpoint and direction, existing focus, current visible outcome and current cues together. The completed action must not read a second result. The selected earlier message is never presented as work still running.
+
+Collapse or move the selection and confirm the earlier line retires quietly. Compare a selection in the adjacent workspace code and on Back. Repeat without selection, with a different delayed conclusion, and across expiration, proof loss and departure. Count the deliberate actions, preserve later choices, and confirm silence after retirement. Check the real keyboard result with a reader at each supported size independently of this mounted comparison.
+
 ## Full feature cases
 
 | Case and criteria | Fixed evidence and discriminating change | Required result |

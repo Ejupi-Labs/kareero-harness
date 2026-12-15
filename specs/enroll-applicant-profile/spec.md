@@ -24,6 +24,8 @@ The original Confirm keeps one atomic binding, selection and receipt. After veri
 
 After a deliberate **Check enrollment** a person who waits hears the actual [current or historical outcome](contracts/applicant-enrollment.md#hear-the-result-of-check-enrollment) once. A later deliberate Check has its own outcome, even when the words match. Keep the button, identity cues and visible result readable without moving a later reader. Compare the [actual installed speech](acceptance-matrix.md#listen-to-the-first-and-repeated-check) independently of the visible status.
 
+If I am copying the [progress message](contracts/applicant-enrollment.md#keep-a-selection-in-the-check-progress) when the answer arrives, the selection stays intact and I can see the settled answer immediately. The selected words must be distinguishable from the current state.
+
 On loss of proof clear stale cues, announce **This workspace’s applicant could not be verified**, and keep **Continue without writing preferences** available. Back returns to the connected invoker or the Career profile heading. Existing saved goals, facts, documents and saved reviews or History keep their own access paths. No return action initializes storage, resumes Confirm, selects a profile, issues writing access or opens its writing history. Real second enrollment, deliberate selection, later active binding, consumer isolation, other platforms and full issue acceptance remain open.
 
 ## User scenarios and testing

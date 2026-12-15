@@ -53,6 +53,12 @@ For a waiting reader, convey exactly one current outcome per completed Check. Fo
 
 Use one result channel. If Check still owns an uninterrupted keyboard reading, its accessible name may include its own concise visible result after the action label. Clear a temporary association before a later pending read, on departure from that action, on retirement and before a hold. Never change the button name to identifying detail. Keep identifying cues separately described. Avoid a second live announcement or a new focus event. If the person is reading elsewhere, preserve the later control, position and selection without speaking over them. The usual hold clears both cues and keeps the existing exit. Preserve the verified choice lifetime, retirement and native protocol.
 
+### Keep a selection in the Check progress
+
+When a delayed Check settles, a selection in “Checking this enrollment…” can still be active. Preserve the actual text node, logical endpoints, direction and selected words through a verified answer. Keep the final result visible and current without waiting for selection release. Where needed, identify selected progress as an earlier message, visually and for a subsequent read. Never use an earlier message as the action name or as an active status. Retire that earlier line silently when the selection leaves it. Unselected progress retires immediately.
+
+Preserve a later workspace or action selection and a later focused control. Clearing a selection cannot trigger speech, focus, another Check or a late positive result. Do not retain earlier identifying cues or a successful result on hold, expiry, replacement, departure or disposal. The current proof and its deadlines always take precedence.
+
 ### Keep the current choice through delivery
 
 Bind admission to the owning main page before dispatching blocking work. An older queued eligibility must not supersede a later admit, entered view or choice. Replacement, departure and teardown invalidate pending work. Later completion must rejoin the original owner. Reject stale actions without retiring a later choice.

@@ -17,6 +17,8 @@
 
 - [ ] Under T011 first reproduce the [silent Check](acceptance-matrix.md#listen-to-the-first-and-repeated-check) in `src/career-profile.test.ts` with the deployed reader evidence. Use the same visible result and real action to preserve one outcome. Exercise repeated deliberate input, later reading, a historical result, hold and expiry. Include both installed sizes with sound before completing T012.
 
+- [ ] Under T011 reproduce [selected progress collapsing on reply](acceptance-matrix.md#keep-selected-progress-and-show-the-actual-answer) with mounted controls before updating the return panel. Verify the immediate outcome, exact forward and backward selections, cleanup and absence of replay or extra requests.
+
 - [ ] T012 [US1, US3] Run the [Linux return comparisons](acceptance-matrix.md#linux-amendment--passive-return-of-the-exact-first-applicant) and first-delivery regressions on the exact candidate. Bind command results, stock installed fresh process and independent read-only measurements to the candidate. Keep controlled withheld replies, cuts and later selections separately attributable. Obtain both implementation-lead reviews and independent Architecture, Product Design and QA acceptance of the combined candidate. Leave ordinary second enrollment, later active binding, consumer isolation, other platforms and full issue acceptance open. [FR-008, FR-009, FR-010, FR-011, SC-001, SC-003, SC-005, SC-006, SC-007]
 
 T008 gates implementation of this amendment. T009 supplies evidence to T010, T010 supplies the passive route to T011, and T012 requires their joined candidate. Controlled intervening selections verify the passive distinction without supplying the ordinary enrollment or active-binding work below.

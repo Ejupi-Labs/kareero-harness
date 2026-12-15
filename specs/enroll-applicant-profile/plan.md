@@ -32,6 +32,10 @@ Use a conservative elapsed-time guard starting before deliberate entry. Enforce 
 
 In the existing `src/career-profile.ts` return panel, retain the mounted button and recognition descriptions. Compare the existing focused-result pattern in `src/listing-decision.ts` with the [required reading behavior](contracts/applicant-enrollment.md#hear-the-result-of-check-enrollment). Keep the outcome text in the current panel and retire only the temporary relationship owned by that action. Guard delivery against a different attempt, later reading, lost ownership, expiry and disposal. No new IPC, identity storage or native operation. Obtain independent listening evidence on the installed build.
 
+### Protect the reader of a pending Check
+
+Separate transient progress from the verified outcome in the existing panel. Scope any selection listener to that panel and active attempt. Preserve the selected original occurrence until the person leaves it, with a quiet earlier-message cue only when needed. The completed result remains immediately readable. Discard old status ownership on a newer action or retirement. Keep the native command and a single visible Check unchanged.
+
 ## Technical context
 
 | Area | Approach |
