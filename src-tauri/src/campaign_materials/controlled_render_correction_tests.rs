@@ -288,6 +288,8 @@ enum WorkerFault {
     CopyPdf,
     ReplaceDuringRaster,
     RasterExpires,
+    RasterUnknownCleanup,
+    RasterInterrupted,
     CaptureArrivesLate,
     SealArrivesLate,
     TextPublicationLate,
@@ -322,6 +324,8 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
             WorkerFault::CopyPdf,
             WorkerFault::ReplaceDuringRaster,
             WorkerFault::RasterExpires,
+            WorkerFault::RasterUnknownCleanup,
+            WorkerFault::RasterInterrupted,
             WorkerFault::CaptureArrivesLate,
             WorkerFault::SealArrivesLate,
             WorkerFault::TextPublicationLate,
@@ -377,7 +381,7 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
                     substitute(path, false);
                 }
                 (
-                    WorkerFault::RasterExpires,
+                    WorkerFault::RasterExpires | WorkerFault::RasterUnknownCleanup,
                     Observation::WorkerRunning {
                         label: "raster",
                         pid,
@@ -387,6 +391,18 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
                     let _stopped = stop_owned_worker(pid);
                     hits.fetch_add(1, Ordering::AcqRel);
                     expire(expires);
+                }
+                (
+                    WorkerFault::RasterInterrupted,
+                    Observation::WorkerRunning {
+                        label: "raster",
+                        pid,
+                        ..
+                    },
+                ) => {
+                    let _stopped = stop_owned_worker(pid);
+                    hits.fetch_add(1, Ordering::AcqRel);
+                    cancel.store(true, Ordering::Release);
                 }
                 (
                     WorkerFault::CaptureArrivesLate,
@@ -435,7 +451,10 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
                 }
                 _ => {}
             };
-            let cleanup = if matches!(fault, WorkerFault::UnknownWorkerCleanup) {
+            let cleanup = if matches!(
+                fault,
+                WorkerFault::UnknownWorkerCleanup | WorkerFault::RasterUnknownCleanup
+            ) {
                 Duration::ZERO
             } else {
                 Duration::from_secs(2)
@@ -472,13 +491,14 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
                     EndReason::CustodyUnconfirmed
                 }
                 WorkerFault::RasterExpires
+                | WorkerFault::RasterUnknownCleanup
                 | WorkerFault::CaptureArrivesLate
                 | WorkerFault::SealArrivesLate
                 | WorkerFault::TextPublicationLate
                 | WorkerFault::PagePublicationLate => EndReason::TimedOut,
-                WorkerFault::ActiveInterruption | WorkerFault::UnknownWorkerCleanup => {
-                    EndReason::Interrupted
-                }
+                WorkerFault::ActiveInterruption
+                | WorkerFault::UnknownWorkerCleanup
+                | WorkerFault::RasterInterrupted => EndReason::Interrupted,
             };
             assert_eq!(failed.reason, expected, "{fault:?}");
             let confirmed = checked_attempt(&store, original, &request, &artifacts);
@@ -491,10 +511,20 @@ fn saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results() {
             }
             assert!(confirmed.pages.is_none());
             assert!(confirmed.checks.is_empty() && confirmed.decision.is_none());
-            if matches!(fault, WorkerFault::UnknownWorkerCleanup) {
+            if matches!(
+                fault,
+                WorkerFault::UnknownWorkerCleanup | WorkerFault::RasterUnknownCleanup
+            ) {
                 assert_eq!(failed.cleanup, crate::contract::Cleanup::Unknown);
                 assert!(!confirmed.retry_eligible);
             }
+            if matches!(
+                fault,
+                WorkerFault::RasterExpires | WorkerFault::RasterInterrupted
+            ) {
+                assert_eq!(failed.cleanup, crate::contract::Cleanup::Contained);
+            }
+
             verify_cold_correction(directory.path(), &profile, &receipt, &confirmed);
             println!(
                 "{fault:?} held with no stage advancement. Cleanup {:?}",

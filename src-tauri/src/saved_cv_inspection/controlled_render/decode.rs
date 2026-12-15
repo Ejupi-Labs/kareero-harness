@@ -86,8 +86,10 @@ impl Decoder<'_> {
         let bytes = self
             .work
             .read(&format!("decode/{label}.stdout"), Limits::DIAGNOSTIC)?;
-        self.work
-            .observe(super::Observation::CapturedDecoder { label, deadline: self.deadline });
+        self.work.observe(super::Observation::CapturedDecoder {
+            label,
+            deadline: self.deadline,
+        });
         super::check_active(self.deadline, self.interrupted)?;
         String::from_utf8(bytes).map_err(|_| Failure::evidence())
     }
@@ -179,9 +181,11 @@ pub(super) fn decode(
             })
             .collect::<Result<Vec<_>, _>>()
     })();
-    super::check_active(deadline, interrupted)?;
     let (images, raster_failure) = match raster {
-        Ok(images) => (images, None),
+        Ok(images) => {
+            super::check_active(deadline, interrupted)?;
+            (images, None)
+        }
         Err(failure)
             if failure.cleanup != crate::contract::Cleanup::Unknown
                 && matches!(
@@ -189,6 +193,10 @@ pub(super) fn decode(
                     EndReason::RenderFailed | EndReason::EvidenceUnavailable
                 ) =>
         {
+            super::check_active(deadline, interrupted).map_err(|late| Failure {
+                reason: late.reason,
+                cleanup: failure.cleanup,
+            })?;
             (Vec::new(), Some(failure))
         }
         Err(failure) => return Err(failure),
