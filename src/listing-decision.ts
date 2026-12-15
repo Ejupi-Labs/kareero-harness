@@ -43,6 +43,14 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   content.className = 'listing-content';
   decision.append(identity, status, controls);
   section.append(decision, content);
+  const inboxAnnouncement = kind === 'browser-inbox' ? doc.createElement('div') : undefined;
+  if (inboxAnnouncement) {
+    inboxAnnouncement.className = 'visually-hidden';
+    inboxAnnouncement.setAttribute('role', 'status');
+    inboxAnnouncement.setAttribute('aria-live', 'polite');
+    inboxAnnouncement.setAttribute('aria-atomic', 'true');
+    section.append(inboxAnnouncement);
+  }
   host.replaceChildren(heading, section);
 
   const reading = watchReadingPosition(doc);
@@ -111,8 +119,8 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   window.addEventListener('blur', () => { pressed.clear(); presses.clear(); }, { signal: lifetime.signal });
   doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed.clear(); }, input);
 
-  function report(text: string, continuation?: HTMLButtonElement, beside?: HTMLButtonElement) {
-    clearAssignment();
+  function report(text: string, continuation?: HTMLButtonElement, beside?: HTMLButtonElement, liveStatus = true) {
+    clearAssignment(liveStatus && !continuation);
     if (beside) {
       if (beside.previousElementSibling !== status) beside.before(status);
     } else if (status.parentElement === controls) controls.before(status);
@@ -125,15 +133,20 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   let pending: AbortController | undefined;
   let readingGoals: AbortController | undefined;
   let readingDestination: AbortController | undefined;
-  function clearAssignment() {
-    if (!named && status.hasAttribute('role')) return;
-    named?.removeAttribute('aria-labelledby');
-    named?.removeAttribute('id');
-    named = undefined;
-    status.removeAttribute('id');
-    delete status.dataset.focusIdentity;
-    status.setAttribute('role', 'status');
-    status.setAttribute('aria-atomic', 'true');
+  let readingInbox: AbortController | undefined;
+  function clearAssignment(liveStatus = true) {
+    if (named || !status.hasAttribute('role')) {
+      named?.removeAttribute('aria-labelledby');
+      named?.removeAttribute('id');
+      named = undefined;
+      status.removeAttribute('id');
+      delete status.dataset.focusIdentity;
+    }
+    if (!liveStatus) silenceStatus();
+    else if (!status.hasAttribute('role')) {
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-atomic', 'true');
+    }
   }
 
   function silenceStatus() {
@@ -150,8 +163,16 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     named = target;
   }
 
-  function show(label: string, message: string, view: Review, continuation?: HTMLButtonElement) {
+  function stopInboxRead(read = readingInbox) {
+    if (readingInbox !== read) return;
+    readingInbox?.abort();
+    readingInbox = undefined;
+    if (inboxAnnouncement?.textContent) inboxAnnouncement.textContent = '';
+  }
+
+  function show(label: string, message: string, view: Review, continuation?: HTMLButtonElement, inboxRead = false) {
     ++presentation;
+    if (!inboxRead) stopInboxRead();
     readingGoals?.abort();
     readingDestination?.abort();
     if (kind === 'manual-listings') pending?.abort();
@@ -160,7 +181,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     identity.hidden = !item;
     if (title.textContent !== (item?.title ?? '')) title.textContent = item?.title ?? '';
     if (source.textContent !== (item?.source ?? '')) source.textContent = item?.source ?? '';
-    report(message, continuation);
+    report(message, continuation, undefined, !inboxRead);
     if (continuation) status.dataset.focusIdentity = '';
     // Keep the return control and surviving evidence mounted through local reads.
     const children = view.controls ?? [];
@@ -439,6 +460,62 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     };
   }
 
+  function beginInboxRead(progress: string, action?: HTMLButtonElement) {
+    stopInboxRead();
+    report(progress, undefined, undefined, false);
+    const current = currentReview();
+    const origin = doc.activeElement;
+    const owner = actionOwner(false);
+    const controller = new AbortController();
+    readingInbox = controller;
+    const options = { capture: true, signal: controller.signal };
+    const startX = window.scrollX, startY = window.scrollY;
+    let interrupted = false;
+    let usedExit = false;
+    const leave = (event?: Event) => {
+      interrupted = true;
+      if (event?.target instanceof Node && back.contains(event.target)) usedExit = true;
+      if (inboxAnnouncement?.textContent) inboxAnnouncement.textContent = '';
+    };
+    for (const type of ['focusin', 'pointerdown', 'keydown', 'wheel', 'touchmove', 'copy', 'blur']) {
+      window.addEventListener(type, event => { if (!repeats.has(event)) leave(event); }, options);
+    }
+    window.addEventListener('scroll', () => {
+      if (window.scrollX !== startX || window.scrollY !== startY) leave();
+    }, options);
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) leave(); }, options);
+    doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) leave(); }, options);
+    const waiting = () => !interrupted && !doc.hidden && doc.hasFocus() && owner.current() && owner.waiting()
+      && heading.parentElement === host && (origin === heading || origin === action);
+    const render = new AbortController();
+    controller.signal.addEventListener('abort', () => render.abort(), { once: true });
+    const finish = whenStatusFree(render, leave);
+    return (label: string, result: string, view: Review, target: HTMLButtonElement) => finish(() => {
+      if (!current() || (action && action.parentElement !== controls)) { stopInboxRead(controller); return; }
+      const returning = action && doc.activeElement === action;
+      const unavailable = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
+      const owned = waiting() && !controls.closest(unavailable);
+      const next = action && owned ? target : undefined;
+      show(label, result, usedExit || doc.activeElement === back ? { ...view, exit: undefined } : view, next, true);
+      const stillCurrent = currentReview();
+      if (next && stillCurrent() && owner.current() && target.parentElement === controls) focus(target);
+      else if (returning && !action.isConnected && doc.activeElement === doc.body && controls.contains(target)) {
+        focusWithoutMovingReadingPosition(target);
+      }
+      if (action || !owned || !inboxAnnouncement) { stopInboxRead(controller); return; }
+      // Expose the empty region through a rendering opportunity before inserting
+      // its first message. The visible result and keyboard focus are already set.
+      let frame = window.requestAnimationFrame(() => {
+        frame = window.requestAnimationFrame(() => {
+          if (stillCurrent() && waiting() && inboxAnnouncement.parentElement === section) {
+            inboxAnnouncement.textContent = result;
+          }
+        });
+      });
+      controller.signal.addEventListener('abort', () => window.cancelAnimationFrame(frame), { once: true });
+    }, action ? [status, back, action] : [status, back]);
+  }
+
   // Back can show a new review in the same container. An old action
   // belongs to its original review even if the node is reattached.
   function currentReview() {
@@ -447,14 +524,15 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       && decision.parentElement === section && controls.parentElement === decision;
   }
 
-  return { heading, status, controls, content, report, show, focus, afterAction, afterRead,
-    currentReview, afterRowChoice, afterGoalRead, afterChoice, afterAssignment, beginManualDecision, action,
+  return { heading, status, controls, content, report, show, focus, afterAction, afterRead, beginInboxRead,
+    stopInboxRead, currentReview, afterRowChoice, afterGoalRead, afterChoice, afterAssignment, beginManualDecision, action,
     dispose() {
       disposed = true;
       lifetime.abort();
       readingDestination?.abort();
       pressed.clear(); presses.clear();
       pending?.abort(); readingGoals?.abort(); clearAssignment();
+      stopInboxRead();
       reading.dispose();
       doc.removeEventListener('focusin', count, true);
     },

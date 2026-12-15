@@ -176,6 +176,167 @@ describe('reviewing a listing received from the browser', () => {
   });
 });
 
+describe('hearing the browser inbox read', () => {
+  const waiting = 'Received on this device. This listing is waiting for a goal.';
+  const empty = 'No browser listing is waiting for review.';
+  const unavailable = 'Kareero could not read the inbox.';
+
+  function open(pending: () => Promise<BrowserListing | null>, restricted = false) {
+    const host = document.body.appendChild(document.createElement('main'));
+    const assign = vi.fn(), forGoal = vi.fn(), back = vi.fn(), listSavedGoals = vi.fn(), get = vi.fn();
+    const read = vi.fn(pending);
+    const { dispose } = mountBrowserInbox(host, { pending: read, assign, forGoal },
+      restricted ? { sessionGoalId: second.id, get } : { listSavedGoals }, back);
+    cleanup.push(dispose);
+    const heading = host.querySelector('h1')!;
+    const status = host.querySelector<HTMLElement>('.listing-status')!;
+    const announcement = host.querySelector<HTMLElement>('[aria-live="polite"]')!;
+    return { host, heading, status, announcement, read, assign, forGoal, back, listSavedGoals, get, dispose };
+  }
+
+  const paint = () => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+
+  it.each([
+    { pending: async () => listing, result: waiting, first: 'Choose a goal' },
+    { pending: async () => null, result: empty, first: 'Check again' },
+    { pending: async () => { throw Error('Read failed'); }, result: unavailable, first: 'Check again' },
+  ])('publishes the visible $first read after an empty live region is mounted', async ({ pending, result, first }) => {
+    const view = open(pending);
+    expect(view.announcement?.textContent).toBe('');
+    expect(view.status.textContent).toContain('Checking the browser inbox');
+    expect(view.status.hasAttribute('role')).toBe(false);
+    expect(view.heading.textContent).toBe('Browser inbox');
+    expect(document.activeElement).toBe(view.heading);
+    const messages: string[] = [];
+    const observer = new MutationObserver(() => messages.push(view.announcement.textContent!));
+    observer.observe(view.announcement, { childList: true, subtree: true, characterData: true });
+    try {
+      await settle();
+      expect(view.status.textContent).toBe(result);
+      await vi.waitFor(() => expect(messages).toEqual([result]));
+      expect(document.activeElement).toBe(view.heading);
+      const next = view.host.querySelector('button')!;
+      expect(next.textContent).toBe(first);
+      expect(next.hasAttribute('aria-labelledby')).toBe(false);
+      if (result === waiting) {
+        expect(view.host.querySelector('h2')!.textContent).toBe(listing.payload.title);
+        expect(view.host.textContent).toContain('Odoo recruitment · Job 1');
+      }
+      expect(view.read).toHaveBeenCalledTimes(1);
+      expect(view.assign).not.toHaveBeenCalled();
+      expect(view.forGoal).not.toHaveBeenCalled();
+    } finally { observer.disconnect(); }
+  });
+
+  it.each([
+    { state: 'the same empty inbox', response: async () => null, result: empty, action: 'Check again' },
+    { state: 'an unavailable inbox', response: async () => { throw Error('Read failed'); }, result: unavailable, action: 'Check again' },
+    { state: 'the arriving listing', response: async () => listing, result: waiting, action: 'Choose a goal' },
+  ])('gives a fresh Check again its own result for $state', async ({ response, result, action }) => {
+    const view = open(async () => null);
+    await settle();
+    const first = view.host.querySelector('button')!;
+    view.read.mockImplementationOnce(response);
+    const enter = (type: 'keydown' | 'keyup', repeat = false) => {
+      const active = document.activeElement!;
+      const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', repeat });
+      if (active.dispatchEvent(event) && type === 'keydown' && active instanceof HTMLButtonElement) active.click();
+      return event.defaultPrevented;
+    };
+    first.focus();
+    expect(enter('keydown')).toBe(false);
+    await settle();
+    const next = view.host.querySelector('button')!;
+    expect(next).not.toBe(first);
+    expect(document.activeElement).toBe(next);
+    expect(next.textContent).toBe(action);
+    expect(view.status.textContent).toBe(result);
+    expect(next.getAttribute('aria-labelledby')).toBe(`${next.id} ${view.status.id}`);
+    expect(document.getElementById(view.status.id)).toBe(view.status);
+    expect(view.status.hasAttribute('role')).toBe(false);
+    expect(view.announcement.textContent).toBe('');
+    expect(enter('keydown', true)).toBe(true);
+    expect(enter('keyup')).toBe(false);
+    next.blur(); next.focus();
+    expect(view.read).toHaveBeenCalledTimes(2);
+    if (action === 'Check again') {
+      expect(enter('keydown')).toBe(false);
+      await settle();
+      const latest = view.host.querySelector('button')!;
+      expect(latest).not.toBe(next);
+      expect(document.activeElement).toBe(latest);
+      expect(latest.getAttribute('aria-labelledby')).toBe(`${latest.id} ${view.status.id}`);
+      expect(view.status.textContent).toBe(empty);
+      expect(view.read).toHaveBeenCalledTimes(3);
+    }
+    expect(view.assign).not.toHaveBeenCalled();
+    expect(view.back).not.toHaveBeenCalled();
+    expect(view.listSavedGoals).not.toHaveBeenCalled();
+  });
+
+  it.each(['focus and return', 'wheel', 'copy', 'exit', 'dispose', 'unmount', 'a newer read'])(
+    'retires the queued initial answer after %s', async activity => {
+      const view = open(async () => null);
+      await settle();
+      expect(view.status.textContent).toBe(empty);
+      expect(view.announcement.textContent).toBe('');
+      const [check, back] = view.host.querySelectorAll('button');
+      if (activity === 'focus and return') { back.focus(); view.heading.focus(); }
+      if (activity === 'wheel') view.heading.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 20 }));
+      if (activity === 'copy') view.heading.dispatchEvent(new Event('copy', { bubbles: true }));
+      if (activity === 'exit') back.click();
+      if (activity === 'dispose') view.dispose();
+      if (activity === 'unmount') view.host.remove();
+      if (activity === 'a newer read') { check.focus(); check.click(); }
+      await paint();
+      expect(view.announcement.textContent).toBe('');
+      expect(view.status.textContent).toBe(empty);
+      expect(view.heading.textContent).toBe('Browser inbox');
+      expect(view.assign).not.toHaveBeenCalled();
+      expect(view.back).toHaveBeenCalledTimes(activity === 'exit' ? 1 : 0);
+      expect(view.read).toHaveBeenCalledTimes(activity === 'a newer read' ? 2 : 1);
+      if (activity === 'a newer read') {
+        const next = view.host.querySelector('button')!;
+        expect(document.activeElement).toBe(next);
+        expect(next.getAttribute('aria-labelledby')).toBe(`${next.id} ${view.status.id}`);
+      }
+    },
+  );
+
+  it.each(['press', 'selection', 'a pressed exit'])('preserves %s during a delayed Agent inbox read', async activity => {
+    let reply!: (item: BrowserListing) => void;
+    const view = open(() => new Promise(resolve => { reply = resolve; }), true);
+    const back = view.host.querySelector('button')!;
+    const progress = view.status.firstChild!;
+    const selection = document.getSelection()!;
+    const pointer = (kind: string) => (activity === 'a pressed exit' ? back : view.status).dispatchEvent(
+      new PointerEvent(kind, { bubbles: true, button: 0, pointerId: 31 }),
+    );
+    if (activity === 'selection') {
+      selection.setBaseAndExtent(progress, 8, progress, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+    } else pointer('pointerdown');
+    reply(listing);
+    await paint();
+    expect(view.status.firstChild).toBe(progress);
+    expect(view.announcement.textContent).toBe('');
+    if (activity === 'selection') {
+      expect(selection.anchorNode).toBe(progress);
+      expect(selection.anchorOffset).toBe(8);
+      expect(selection.focusOffset).toBe(1);
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    } else pointer('pointerup');
+    await paint();
+    expect(document.activeElement).toBe(view.heading);
+    expect(view.status.textContent).toBe(waiting);
+    expect(view.announcement.textContent).toBe('');
+    expect(back.getAttribute('aria-label')).toBe(activity === 'a pressed exit' ? 'Back to agent session' : null);
+    expect(view.read).toHaveBeenCalledTimes(1);
+    expect(view.assign).not.toHaveBeenCalled();
+    expect(view.get).not.toHaveBeenCalled();
+  });
+});
+
 describe('saved listings from the browser', () => {
   function mount(native: (name: string, args?: Record<string, unknown>) => Promise<unknown>) {
     const host = document.createElement('div');
@@ -1229,7 +1390,7 @@ describe('deciding where a browser listing belongs', () => {
     expect(document.activeElement?.textContent).toBe(outcome === 'listing' ? 'Choose a goal' : 'Check again');
   });
 
-  it('keeps the same return control focused when the waiting item arrives', async () => {
+  it('keeps the same return control and name when the waiting item arrives', async () => {
     const host = document.createElement('main');
     document.body.append(host);
     let release!: (item: BrowserListing) => void;
@@ -1240,7 +1401,7 @@ describe('deciding where a browser listing belongs', () => {
     action.focus();
     release(listing); await settle();
     expect(document.activeElement).toBe(action);
-    expect(action.textContent).toBe('Review later');
+    expect(action.textContent).toBe('Back');
     action.click();
     expect(back).toHaveBeenCalledTimes(1);
   });

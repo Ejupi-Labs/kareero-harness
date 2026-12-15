@@ -57,7 +57,11 @@ function consistentListings(items: BrowserListing[]) {
 
 export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: () => void) {
   const doc = host.ownerDocument;
-  const exit = control(doc, 'Back', () => { if (available(exit)) back(); });
+  const exit = control(doc, 'Back', () => {
+    if (!available(exit)) return;
+    screen.stopInboxRead();
+    back();
+  });
   if ('sessionGoalId' in goals) exit.setAttribute('aria-label', 'Back to agent session');
   const screen = listingDecision(host, 'browser-inbox', exit);
   const title = 'Browser inbox';
@@ -82,7 +86,7 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
     return button;
   }
 
-  function review(item: BrowserListing) {
+  function review(item: BrowserListing, finish: ReturnType<typeof screen.beginInboxRead>) {
     const article = evidence(doc, item);
     const payload = item.payload;
     const origin = payload.source.kind === 'odoo-recruitment' ? 'Odoo recruitment' : payload.source.kind;
@@ -148,28 +152,25 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
       present('', chooser.controls);
       void chooser.load(focus);
     });
-    screen.show(title, 'Received on this device. This listing is waiting for a goal.', {
+    finish(title, 'Received on this device. This listing is waiting for a goal.', {
       item: observation, controls: [choose], exit: { label: 'Review later' },
-    });
-    return choose;
+    }, choose);
   }
 
   async function load(action?: HTMLButtonElement) {
     if (!live || busy) return;
     busy = true;
-    const show = screen.afterRead(action);
-    const empty = (message: string) => show(() => {
+    const finish = screen.beginInboxRead('Checking the browser inbox on this device…', action);
+    const empty = (message: string) => {
       const retry = nextAction('Check again', () => void load(retry));
-      screen.show(title, message, { controls: [retry] });
-      return retry;
-    });
-    screen.report('Checking the browser inbox on this device…');
+      finish(title, message, { controls: [retry] }, retry);
+    };
     try {
       const item = await api.pending();
       if (!live) return;
       if (!item) { empty('No browser listing is waiting for review.'); return; }
       if (!validBrowserListing(item)) throw new Error('Inconsistent listing');
-      show(() => review(item));
+      review(item, finish);
     } catch {
       if (live) empty('Kareero could not read the inbox.');
     } finally { busy = false; }
