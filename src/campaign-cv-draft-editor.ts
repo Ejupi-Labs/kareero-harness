@@ -1622,9 +1622,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (!height || !bounds.height) return;
     const outline = 6; // The shared focus style adds a 3px outline and a 3px offset.
     const top = bounds.top - outline, bottom = bounds.bottom + outline;
-    const adjustment = top < 0 || bottom - top > height ? top : Math.max(0, bottom - height);
-    const next = Math.max(0, Math.min(scroll.scrollHeight - height, scroll.scrollTop + adjustment));
-    if (adjustment && next !== scroll.scrollTop) scroll.scrollTop = next;
+    const position = scroll.scrollTop;
+    // The browser may quantize scroll offsets before painting. Round toward
+    // the clipped edge so the nearest whole CSS pixel clears the whole rail.
+    const desired = top < 0 || bottom - top > height ? Math.floor(position + top)
+      : bottom > height ? Math.ceil(position + bottom - height) : position;
+    if (desired === position) return;
+    const next = Math.max(0, Math.min(scroll.scrollHeight - height, desired));
+    if (next !== position) scroll.scrollTop = next;
   }
 
   // An owned keyboard command can reveal a heading at the far end of a tall row.
