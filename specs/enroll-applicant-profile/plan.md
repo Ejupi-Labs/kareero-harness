@@ -28,6 +28,10 @@ Compare the existing path first at each [return boundary](acceptance-matrix.md#q
 
 Use a conservative elapsed-time guard starting before deliberate entry. Enforce expiry on the mounted view and on a reply even if the expiry callback was delayed. Preserve the existing short request timeout for a missing answer. Coordinate cleanup of the visible cues, accessible associations, in-flight work and native reference on each exit. Inspect the active choice again on return to a suspended page. Preserve all first-use and warm interactions and independent focus outside retired detail.
 
+### Qualify the spoken Check
+
+In the existing `src/career-profile.ts` return panel, retain the mounted button and recognition descriptions. Compare the existing focused-result pattern in `src/listing-decision.ts` with the [required reading behavior](contracts/applicant-enrollment.md#hear-the-result-of-check-enrollment). Keep the outcome text in the current panel and retire only the temporary relationship owned by that action. Guard delivery against a different attempt, later reading, lost ownership, expiry and disposal. No new IPC, identity storage or native operation. Obtain independent listening evidence on the installed build.
+
 ## Technical context
 
 | Area | Approach |

@@ -45,6 +45,14 @@ In the same verified snapshot, reconcile the original namespace intent, owner an
 
 At deliberate entry, focus the heading or the existing neutral entry context. Never focus or invoke the affirmative Check automatically. The focused Check has a programmatic relationship to the exact recognition cues. Its verified result associates both bounded cues and announces one outcome. Preserve later focus and text selection, and return Back to the connected invoker or the Career profile heading. On unavailable proof, clear stale cues and keep **This workspace’s applicant could not be verified** and **Continue without writing preferences** usable. The [same-login and later active binding requirements](../spec.md#user-story-2--keep-two-applicants-separate-on-one-login-p1) still need their own owners, native admission, operations, receipts and ordinary qualification.
 
+### Hear the result of Check enrollment
+
+Only a deliberate Check can reveal a verified display name. Keep the workspace code associated with the action before Check and the exact name and code associated after a verified reply. Preserve the visible **Check enrollment** label, the same actual button and the ordinary next Tab. Do not speak a name or code through a second status channel. The result remains visible and available for rereading.
+
+For a waiting reader, convey exactly one current outcome per completed Check. For the original active selection use “Enrollment confirmed. This applicant is still selected.” For a proved earlier selection use “Enrollment confirmed. Your current applicant has not changed.” A repeat with the same outcome must still be heard once. Pending, timeout, invalidation and an earlier activation cannot supply or replay a positive result.
+
+Use one result channel. If Check still owns an uninterrupted keyboard reading, its accessible name may include its own concise visible result after the action label. Clear a temporary association before a later pending read, on departure from that action, on retirement and before a hold. Never change the button name to identifying detail. Keep identifying cues separately described. Avoid a second live announcement or a new focus event. If the person is reading elsewhere, preserve the later control, position and selection without speaking over them. The usual hold clears both cues and keeps the existing exit. Preserve the verified choice lifetime, retirement and native protocol.
+
 ### Keep the current choice through delivery
 
 Bind admission to the owning main page before dispatching blocking work. An older queued eligibility must not supersede a later admit, entered view or choice. Replacement, departure and teardown invalidate pending work. Later completion must rejoin the original owner. Reject stale actions without retiring a later choice.
