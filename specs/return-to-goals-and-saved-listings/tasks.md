@@ -98,3 +98,7 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 - [ ] Reproduce the [missed spoken count](quickstart.md#hear-the-retry-after-a-saved-search-fails). Add mounted regressions before changing the waiting destination. Keep the existing input and request assertions.
 - [ ] Route only the exact attempted query through the owned search result. Cover held input, different and identical answers, fast and slow completion, interruption, supersession, lost response and fresh activation.
 - [ ] Obtain independent code, visual and installed keyboard and listening comparisons with both records, clean exit and cold return. Keep other operating systems and other recovery actions independently scoped.
+
+## A complete spoken answer across lines
+
+- [ ] Cover the [wrapped failure and empty state](quickstart.md#hear-a-wrapped-failure-and-an-empty-answer) before updating the visible heading and previous-message treatment. Include marked earlier selected text, transition and first Tab checks. Compare real sound, outlines and no duplicate on both installed sizes.

@@ -120,3 +120,7 @@ When a goal read fails, I can see which action its explanation belongs to. After
 **US4, FR-007 and SC-004.** A local read failed. I want to try that query again and hear whether my saved opportunities are available. If I wait on **Try again**, the [current result](contracts/desktop-interaction.md#try-the-failed-search-again) is my next reading position. From there I can inspect the first match, edit the terms or use the offered recovery. Keep any later typing, my selected vacancy and the correct originating goal.
 
 **Independent test.** Compare an installed failed read, a further failure and a successful retry. Verify actual speech, focus and [the next deliberate action](quickstart.md#hear-the-retry-after-a-saved-search-fails). Holding one key never performs the next action.
+
+## Hear a complete wrapped search answer
+
+For a deliberate search or **Try again**, the [whole result](contracts/desktop-interaction.md#read-the-complete-search-answer) should be available on arrival even when my text settings make it wrap. Keep the existing action sequence and the original words. Check actual sound at the compact doubled size separately from visible and programmatic text.
