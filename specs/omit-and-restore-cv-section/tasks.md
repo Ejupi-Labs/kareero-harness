@@ -46,3 +46,9 @@ These are verification and implementation steps within T007. Obtain independent 
 - [ ] T007f [US3] Reproduce the [Keep and renewed Check cases](quickstart.md#check-what-was-kept) before a presentation change. Test exact identity, ownership and zero writes from Check, Keep or feedback first. Then verify one visible and audible decision with the order recovery checks in T008b on both installed Linux routes. Retain the independent review and recovery requirements of T007d and T007e.
 - [ ] T007g [US3] Reproduce lost focus during Keep and verify [the exact recovery destination](quickstart.md#keep-while-reading) with T008c. Compare mounted results and actual installed input separately.
 - [ ] T007h With the [shared key tests](../revise-sourced-cv-paragraph/quickstart.md#hold-and-release-enter), cover both Omit and Restore, their Undo and placement controls, Review against a changed winner, fresh Save, passive Check, verified Keep and pending recovery. Count zero extra operations through a repeat, even if a disabled action becomes available. Verify the exact first deliberate saved order and the separate file path.
+
+## Current feedback for a section change
+
+- [ ] Under T007 and T009 reproduce the installed [missing decision and lingering Save](quickstart.md#listen-to-a-local-section-decision-and-its-save) in mounted controls. Confirm the full local and final messages against actual programmatic statuses.
+- [ ] Extend the existing bounded presentation for the four local changes and the existing publication lifetime to each matching section Save. Keep source validation, reading, Undo and current receipt ownership distinct.
+- [ ] Independently compare actual keyboard, sound, selection, placement and cold file state on both routes. Verify all action counts and the unchanged order, wording, receipt and file paths.

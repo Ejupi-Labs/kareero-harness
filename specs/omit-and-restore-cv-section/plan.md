@@ -49,3 +49,9 @@ Use the existing shared editor and workspace to distinguish the holder of a pend
 Reproduce the missing Keep explanation and repeated comparison with the existing editor before changing presentation. Verify the [decision and its receipt](quickstart.md#check-what-was-kept) separately from the [spoken result](../drag-sourced-cv-sections/quickstart.md#hear-each-order-result-once). Keep these checks on the same candidate. Preserve every admission, comparison, source and membership gate.
 
 Exercise [focus during Keep](contracts/section-membership.md#focus-during-keep) before changing the editor. Measure both the visible decision and what the person hears. Keep these changes local to presentation and preserve all current admission and custody checks.
+
+## Present the local decision and retire its own progress
+
+Reuse [order feedback](../../src/campaign-cv-order-feedback.ts) and its existing native counterpart for the [bounded local change](contracts/section-membership.md#hear-each-deliberate-local-change-once). Extend only the closed presentation vocabulary. Use the existing single publisher and the editor's owned focus restoration. Preserve all detailed section text and Undo semantics. An asynchronous source verification must preserve later input, selection, reading and disposal. Test the actual heading plus the short outcome by ear.
+
+In [the shared editor](../../src/campaign-cv-draft-editor.ts), use the existing status publication handle for [the matching progress](contracts/section-membership.md#retire-the-matching-save-progress). Compare each settlement branch and teardown with a newer publication. An earlier ownership decision cannot take authority from an unrelated later action. Leave native membership persistence, the reviewed binding, request protocol and document generation unchanged.

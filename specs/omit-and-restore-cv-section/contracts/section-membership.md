@@ -130,3 +130,24 @@ Preserve native goal filtering and descending operation order. Select up to 21, 
 - **Exact read.** Check and Find use the existing single-operation read. Require one fully verified same-goal CV membership review, null cursor, identical operation ID, review digest, content digest, root ID and root digest, and successful exact root validation. Apply the same identity comparison on Refresh. Another unavailable item, changed proof, empty or multiple exact results, or equal bytes under another ID cannot establish recovery. Keep the last verified detail and retry action. On success update only the matching row and count, with its normal detail and existing permissions. Announce the result once. Move focus to the recovered detail only if the initiating interaction still owns it. Preserve later selection, focus, scroll and navigation.
 - **Saved drafts and documents.** Validate the unfiltered catalogue first, including a held twentieth item. Apply existing opportunity, publication and source checks to full reviews only. Preserve healthy drafts, sources and the native cursor even when no review on that page is eligible. A goal alone cannot attribute the held identity to the open vacancy.
 - **Strict consumers.** Exact operation and original-letter requests, root and current draft reads, lost-reply recovery, presentation, inspection and file custody require their original complete evidence. Reject the alternative on those paths. A malformed item or failed page keeps the existing unavailable and retry behavior without replacing previously verified rows or advancing their cursor. A failed exact lookup affects only that review. Keep focus on its Check control when it still owns the interaction. Discovery and checking create no presentation capability, write, migration, approval, send or automatic retry.
+
+## Hear each deliberate local change once
+
+Keep the existing source heading, detailed visible explanation, proposed order, placement and next keyboard action. A person waiting at the actual outcome must hear the decision and save state. The adjacent heading alone is insufficient. Use one result channel for each deliberate change.
+
+| Local action | Meaning of the short answer |
+| --- | --- |
+| Omit | The section is omitted from this CV. The change is unsaved. |
+| Undo omission after any placement review | Give the resulting one-based position and total. Distinguish an unsaved order from the original saved order. |
+| Restore a previously omitted section for review | Give the proposed one-based position and total. The change is unsaved. |
+| Undo restoration | The section remains omitted. The saved order is restored. |
+
+These statements describe only local editing. Never turn a placement question, a retained omission, unavailable source or interrupted verification into a completed change. When verification is pending, preserve the current reading rules for a later focus, scroll, selection or exit. Retire only the corresponding checking message when settled. Do not speak a late success over later reading or shift a selection to reveal it.
+
+Use the existing order feedback path. The current window can accept only fixed decision kinds and, where needed, a valid one-based position and count in the supported section range and one of the applicable order states. Keep personal wording, names, source identifiers, action IDs, file paths and free text out of desktop announcements. Preserve the existing active-window, retirement, fallback and uncertain-reply rules. Do not introduce a second command, new dependency or durable change. Make the full visible source and placement independently readable after the short announcement.
+
+## Retire the matching save progress
+
+Each deliberate **Save omission** or **Save restoration** owns only the progress it published. Apply the same rule to an adjusted placement and a deliberately reapplied proposal. Retire that publication when the corresponding action settles or the view retires. Do so even if a later reader has made the final outcome quiet, a response is lost, the source is refused, staging is incomplete or the current head cannot be refreshed. Never erase a later publication, including one with identical text. A stale completion cannot resurrect a message, shift focus or generate another command.
+
+Keep genuine pending work distinct from a settled, refused or unconfirmed answer. The final result remains readable after any legitimate selection hold, with one attributable revision or uncertainty message for a waiting reader. Preserve the actual committed revision and the old request's disposition separately. No extra Save, Check, Retry, reapply, review or file export.

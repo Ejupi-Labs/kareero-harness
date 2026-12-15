@@ -53,3 +53,9 @@ For FR-06, verify [the visible and spoken decision](quickstart.md#check-what-was
 If Keep fails, I can hear what happened and how to check the original again. While verification is underway I can move on. If my newly focused action disappears, I can continue from [the same order’s Check](contracts/section-membership.md#focus-during-keep).
 
 For FR-09, compare the ordered review IDs and cursor with the healthy catalogue before and after the gap. Require every unaffected review once, zero false recoveries, and zero writes or new authority from discovery, Check and Refresh. Verify [native discovery and both consumers](quickstart.md#verify-partial-history) independently.
+
+## Hear the section decision and the end of its Save
+
+When I omit a section or bring it back, the heading I reach can be a different section from the one I changed. I need one concise account of what just happened and whether the change is saved. I can still read the exact source, revision and neighbors. When the separate Save finishes, the reader must no longer report that the same action is in progress.
+
+**Independent test.** On Campaign and retained Panta compare [the local decision and the completed Save](quickstart.md#listen-to-a-local-section-decision-and-its-save). Keep the original focus destination and next Tab. Exercise an immediate and delayed reply, placement changes, Undo, an unrelated later announcement, keyboard movement, text selection and recovery. No added request or file.
