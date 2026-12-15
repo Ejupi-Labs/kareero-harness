@@ -492,11 +492,15 @@ describe('return to a previous applicant', () => {
     await flush();
     action('return-applicant').click();
     await flush();
-    action('check-applicant-return').click();
+    const check = action('check-applicant-return');
+    check.focus();
+    check.click();
     await flush();
     expect(root.querySelector('#applicant-return-name bdi')?.textContent).toBe(previous.displayName);
+    expect(check.hasAttribute('aria-labelledby')).toBe(true);
     await vi.advanceTimersByTimeAsync(299_000);
-    action('check-applicant-return').click();
+    check.click();
+    expect(check.hasAttribute('aria-labelledby')).toBe(false);
     const later = action('leave-applicant-return');
     later.focus();
     await vi.advanceTimersByTimeAsync(1000);
@@ -518,8 +522,11 @@ describe('return to a previous applicant', () => {
     const entered = Date.now();
     action('return-applicant').click();
     await flush();
-    action('check-applicant-return').click();
+    const check = action('check-applicant-return');
+    check.focus();
+    check.click();
     await flush();
+    expect(check.hasAttribute('aria-labelledby')).toBe(true);
     const later = action('back-applicant-return');
     later.focus();
     const selected = document.createRange();
@@ -531,6 +538,7 @@ describe('return to a previous applicant', () => {
     window.dispatchEvent(new Event('pageshow'));
     expect(document.getSelection()?.toString()).toBe('Back to Career profile');
     expect(document.activeElement).toBe(later);
+    expect(check.hasAttribute('aria-labelledby')).toBe(false);
     expect(root.textContent).not.toContain(previous.displayName);
     expect(root.textContent).not.toContain(previous.workspaceCode);
     expect(returning.retire).toHaveBeenCalledExactlyOnceWith(ids[1]);
@@ -609,6 +617,11 @@ describe('return to a previous applicant', () => {
     expect(root.querySelector('[role="status"], [aria-live]')).toBeNull();
     expect(check.getAttribute('aria-describedby')).toBe('applicant-return-name applicant-return-workspace');
     expect(check.textContent).toBe('Check enrollment');
+
+    const heldEnter = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    expect(check.dispatchEvent(heldEnter)).toBe(false);
+    expect(name()).toBe('Check enrollment ' + statusText);
+    expect(returning.check).toHaveBeenCalledTimes(1);
 
     check.click();
     expect(name()).toBeUndefined();
@@ -694,13 +707,19 @@ describe('return to a previous applicant', () => {
 
   it('clears the cues on a held Check and keeps Continue available', async () => {
     const returning = native();
-    returning.check.mockResolvedValueOnce(null);
+    returning.check.mockResolvedValueOnce(previous).mockResolvedValueOnce(null);
     setup(undefined, null, returning);
     await flush();
     action('return-applicant').click();
     await flush();
-    action('check-applicant-return').click();
+    const check = action('check-applicant-return');
+    check.focus();
+    check.click();
     await flush();
+    expect(check.hasAttribute('aria-labelledby')).toBe(true);
+    check.click();
+    await flush();
+    expect(check.hasAttribute('aria-labelledby')).toBe(false);
     expect(root.textContent).not.toContain(previous.workspaceCode);
     expect(root.textContent).not.toContain(previous.displayName);
     expect(root.querySelector('[role="status"]')?.textContent).toBe('This workspace’s applicant could not be verified.');

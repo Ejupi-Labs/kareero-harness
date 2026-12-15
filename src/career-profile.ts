@@ -13,6 +13,7 @@ type ApplicantReturnAttempt = {
   elapsedDeadline: number;
   expiryTimer?: ReturnType<typeof setTimeout>;
   actionTimer?: ReturnType<typeof setTimeout>;
+  reading?: AbortController;
 };
 type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; applicantReturn?: ReturnType<typeof createApplicantReturn> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: 'cv-wording'; announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -21,6 +22,8 @@ const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
 const applicantReviewUnavailable = 'This workspace’s applicant could not be verified.';
 const returnName = 'applicant-return-name';
 const returnWorkspace = 'applicant-return-workspace';
+const returnCheckLabel = 'applicant-return-check-label';
+const returnStatus = 'applicant-return-status';
 const returnLifetimeMs = 300_000;
 
 export function createCareerProfile(options: Options) {
@@ -70,6 +73,7 @@ export function createCareerProfile(options: Options) {
 
   function retireReturn() {
     const reference = returnAttempt?.reference ?? returnEntry;
+    returnAttempt?.reading?.abort();
     clearTimeout(returnAttempt?.expiryTimer);
     clearTimeout(returnAttempt?.actionTimer);
     returnProbe = null;
@@ -108,9 +112,9 @@ export function createCareerProfile(options: Options) {
           <p class="profile-text" id="${returnName}" hidden><strong>Display name</strong> <bdi dir="auto"></bdi></p>
           <p class="profile-text" id="${returnWorkspace}" hidden><strong>Workspace code</strong> <bdi dir="ltr"></bdi></p>
         </div>
-        <p role="status" tabindex="-1" data-focus="applicant-return-status">Checking this enrollment…</p>
+        <p role="status" id="${returnStatus}" tabindex="-1" data-focus="applicant-return-status">Checking this enrollment…</p>
         <div class="actions form-actions">
-          <span data-applicant-return-check hidden><button type="button" class="button button-primary" data-profile-action="check-applicant-return" data-focus="check-applicant-return" aria-describedby="${returnWorkspace}">Check enrollment</button></span>
+          <span data-applicant-return-check hidden><button type="button" class="button button-primary" data-profile-action="check-applicant-return" data-focus="check-applicant-return" aria-describedby="${returnWorkspace}"><span id="${returnCheckLabel}">Check enrollment</span></button></span>
           ${button('Back to Career profile', 'back-applicant-return', true)}
           ${button('Continue without writing preferences', 'leave-applicant-return', true)}
         </div>
@@ -409,6 +413,7 @@ export function createCareerProfile(options: Options) {
     panel.actions.hidden = true;
     panel.check.removeAttribute('aria-describedby');
     panel.status.removeAttribute('aria-describedby');
+    panel.status.setAttribute('role', 'status');
     panel.status.textContent = applicantReviewUnavailable;
     if (ownedFocus) panel.status.focus();
   }
@@ -478,12 +483,52 @@ export function createCareerProfile(options: Options) {
     } finally { clearTimeout(timeout); }
   }
 
+  function watchReturnReading(check: HTMLButtonElement, attempt: ApplicantReturnAttempt) {
+    attempt.reading?.abort();
+    const doc = check.ownerDocument;
+    const controller = new AbortController();
+    attempt.reading = controller;
+    const { signal } = controller;
+    const stop = () => controller.abort();
+    signal.addEventListener('abort', () => {
+      check.removeAttribute('aria-labelledby');
+      attempt.reading = undefined;
+    }, { once: true });
+    const stillReading = () => !signal.aborted && doc.activeElement === check && doc.hasFocus()
+      && !doc.hidden && doc.getSelection()?.isCollapsed !== false;
+    if (!stillReading()) stop();
+    else {
+      const capture = { capture: true, signal };
+      check.addEventListener('focusout', stop, capture);
+      doc.defaultView?.addEventListener('blur', stop, { signal });
+      doc.addEventListener('visibilitychange', () => { if (doc.hidden) stop(); }, capture);
+      doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) stop(); }, capture);
+      doc.addEventListener('keydown', event => { if (!isRepeatedReturnCheck(event)) stop(); }, capture);
+      for (const type of ['pointerdown', 'wheel', 'touchmove', 'copy']) {
+        doc.addEventListener(type, stop, capture);
+      }
+    }
+    return stillReading;
+  }
+
+  function isRepeatedReturnCheck(event: KeyboardEvent) {
+    return event.repeat && event.key === 'Enter' && event.target instanceof Element
+      && container?.contains(event.target)
+      && event.target.closest('[data-profile-action="check-applicant-return"]') !== null;
+  }
+
+  function preventRepeatedReturnCheck(event: KeyboardEvent) {
+    if (isRepeatedReturnCheck(event)) event.preventDefault();
+  }
+
   async function checkReturn() {
     const attempt = returnAttempt;
     if (!returning || !attempt || !liveReturn(attempt) || !attempt.workspaceCode || attempt.awaiting) return;
     const panel = returnPanel();
     if (!panel) return;
+    const stillReading = watchReturnReading(panel.check, attempt);
     attempt.awaiting = true;
+    panel.status.removeAttribute('role');
     panel.check.setAttribute('aria-disabled', 'true');
     panel.status.textContent = 'Checking this enrollment…';
     const timeout = setTimeout(() => {
@@ -503,6 +548,7 @@ export function createCareerProfile(options: Options) {
       panel.status.textContent = result.current
         ? 'Enrollment confirmed. This applicant is still selected.'
         : 'Enrollment confirmed. Your current applicant has not changed.';
+      if (stillReading()) panel.check.setAttribute('aria-labelledby', `${returnCheckLabel} ${returnStatus}`);
     } finally { clearTimeout(timeout); }
   }
 
@@ -568,6 +614,7 @@ export function createCareerProfile(options: Options) {
       el.addEventListener('change', onInput);
       el.addEventListener('submit', onSubmit);
       el.addEventListener('click', onClick);
+      el.addEventListener('keydown', preventRepeatedReturnCheck);
       el.ownerDocument.addEventListener('focusin', focusIn, true);
       el.ownerDocument.addEventListener('visibilitychange', resumeReturn);
       el.ownerDocument.defaultView?.addEventListener('pageshow', resumeReturn);
@@ -586,6 +633,7 @@ export function createCareerProfile(options: Options) {
       el.removeEventListener('change', onInput);
       el.removeEventListener('submit', onSubmit);
       el.removeEventListener('click', onClick);
+      el.removeEventListener('keydown', preventRepeatedReturnCheck);
       el.ownerDocument.removeEventListener('focusin', focusIn, true);
       el.ownerDocument.removeEventListener('visibilitychange', resumeReturn);
       el.ownerDocument.defaultView?.removeEventListener('pageshow', resumeReturn);
