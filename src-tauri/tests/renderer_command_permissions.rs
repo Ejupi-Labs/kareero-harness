@@ -221,7 +221,10 @@ fn cv_order_feedback_has_one_bundled_local_main_command() {
 
 #[test]
 fn applicant_check_feedback_has_one_separate_bundled_local_main_command() {
-    assert_local_presentation_command("allow-announce-applicant-check-outcome", "announce_applicant_check_outcome");
+    assert_local_presentation_command(
+        "allow-announce-applicant-check-outcome",
+        "announce_applicant_check_outcome",
+    );
 }
 
 fn assert_local_presentation_command(permission: &str, command: &str) {

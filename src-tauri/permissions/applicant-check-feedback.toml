@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-announce-applicant-check-outcome"
+description = "Present a fixed applicant Check result on the active local main window."
+commands.allow = ["announce_applicant_check_outcome"]

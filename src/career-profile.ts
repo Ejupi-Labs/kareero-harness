@@ -1,3 +1,5 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { captureDocumentScroll } from './document-recovery-feedback';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
@@ -14,6 +16,7 @@ type ApplicantReturnAttempt = {
   expiryTimer?: ReturnType<typeof setTimeout>;
   actionTimer?: ReturnType<typeof setTimeout>;
   reading?: AbortController;
+  selectedProgress?: AbortController;
 };
 type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; applicantReturn?: ReturnType<typeof createApplicantReturn> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: 'cv-wording'; announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -22,8 +25,10 @@ const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
 const applicantReviewUnavailable = 'This workspace’s applicant could not be verified.';
 const returnName = 'applicant-return-name';
 const returnWorkspace = 'applicant-return-workspace';
-const returnCheckLabel = 'applicant-return-check-label';
-const returnStatus = 'applicant-return-status';
+const returnOutcomeText = {
+  current: 'Enrollment confirmed. This applicant is still selected.',
+  historical: 'Enrollment confirmed. Your current applicant has not changed.',
+};
 const returnLifetimeMs = 300_000;
 
 export function createCareerProfile(options: Options) {
@@ -74,6 +79,7 @@ export function createCareerProfile(options: Options) {
   function retireReturn() {
     const reference = returnAttempt?.reference ?? returnEntry;
     returnAttempt?.reading?.abort();
+    returnAttempt?.selectedProgress?.abort();
     clearTimeout(returnAttempt?.expiryTimer);
     clearTimeout(returnAttempt?.actionTimer);
     returnProbe = null;
@@ -112,9 +118,11 @@ export function createCareerProfile(options: Options) {
           <p class="profile-text" id="${returnName}" hidden><strong>Display name</strong> <bdi dir="auto"></bdi></p>
           <p class="profile-text" id="${returnWorkspace}" hidden><strong>Workspace code</strong> <bdi dir="ltr"></bdi></p>
         </div>
-        <p role="status" id="${returnStatus}" tabindex="-1" data-focus="applicant-return-status">Checking this enrollment…</p>
+        <p class="supporting" data-applicant-return-progress><span data-applicant-earlier-progress hidden>Earlier message: </span><span>Checking this enrollment…</span></p>
+        <p tabindex="-1" data-focus="applicant-return-status" hidden></p>
+        <span class="visually-hidden" role="status" data-applicant-return-announcement></span>
         <div class="actions form-actions">
-          <span data-applicant-return-check hidden><button type="button" class="button button-primary" data-profile-action="check-applicant-return" data-focus="check-applicant-return" aria-describedby="${returnWorkspace}"><span id="${returnCheckLabel}">Check enrollment</span></button></span>
+          <span data-applicant-return-check hidden><button type="button" class="button button-primary" data-profile-action="check-applicant-return" data-focus="check-applicant-return" aria-describedby="${returnWorkspace}">Check enrollment</button></span>
           ${button('Back to Career profile', 'back-applicant-return', true)}
           ${button('Continue without writing preferences', 'leave-applicant-return', true)}
         </div>
@@ -389,14 +397,17 @@ export function createCareerProfile(options: Options) {
 
   function returnPanel() {
     const status = container?.querySelector<HTMLElement>('[data-focus="applicant-return-status"]');
+    const announcement = container?.querySelector<HTMLElement>('[data-applicant-return-announcement]');
+    const progress = container?.querySelector<HTMLElement>('[data-applicant-return-progress]');
+    const earlier = progress?.querySelector<HTMLElement>('[data-applicant-earlier-progress]');
     const workspace = container?.querySelector<HTMLElement>('#' + returnWorkspace);
     const name = container?.querySelector<HTMLElement>('#' + returnName);
     const check = container?.querySelector<HTMLButtonElement>('[data-focus="check-applicant-return"]');
     const actions = container?.querySelector<HTMLElement>('[data-applicant-return-check]');
     const workspaceValue = workspace?.querySelector('bdi');
     const nameValue = name?.querySelector('bdi');
-    if (status && workspace && name && check && actions && workspaceValue && nameValue) {
-      return { status, workspace, name, check, actions, workspaceValue, nameValue };
+    if (status && announcement && progress && earlier && workspace && name && check && actions && workspaceValue && nameValue) {
+      return { status, announcement, progress, earlier, workspace, name, check, actions, workspaceValue, nameValue };
     }
     return null;
   }
@@ -413,8 +424,11 @@ export function createCareerProfile(options: Options) {
     panel.actions.hidden = true;
     panel.check.removeAttribute('aria-describedby');
     panel.status.removeAttribute('aria-describedby');
+    panel.progress.hidden = true;
+    panel.announcement.replaceChildren();
     panel.status.setAttribute('role', 'status');
     panel.status.textContent = applicantReviewUnavailable;
+    panel.status.hidden = false;
     if (ownedFocus) panel.status.focus();
   }
 
@@ -479,8 +493,28 @@ export function createCareerProfile(options: Options) {
       panel.workspaceValue.textContent = offered.workspaceCode;
       panel.workspace.hidden = false;
       panel.actions.hidden = false;
-      panel.status.textContent = '';
+      panel.progress.hidden = true;
     } finally { clearTimeout(timeout); }
+  }
+
+  function settleReturnProgress(attempt: ApplicantReturnAttempt, progress: HTMLElement, earlier: HTMLElement) {
+    const doc = progress.ownerDocument;
+    const selected = () => {
+      const selection = doc.getSelection();
+      return selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(progress);
+    };
+    if (!selected()) { progress.hidden = true; return; }
+    // Leave the selected words and their endpoints on their original nodes.
+    earlier.hidden = false;
+    const cleanup = new AbortController();
+    attempt.selectedProgress = cleanup;
+    doc.addEventListener('selectionchange', () => {
+      if (selected()) return;
+      cleanup.abort();
+      attempt.selectedProgress = undefined;
+      progress.hidden = true;
+      earlier.hidden = true;
+    }, { signal: cleanup.signal });
   }
 
   function watchReturnReading(check: HTMLButtonElement, attempt: ApplicantReturnAttempt) {
@@ -491,24 +525,43 @@ export function createCareerProfile(options: Options) {
     const { signal } = controller;
     const stop = () => controller.abort();
     signal.addEventListener('abort', () => {
-      check.removeAttribute('aria-labelledby');
-      attempt.reading = undefined;
+      if (attempt.reading === controller) attempt.reading = undefined;
     }, { once: true });
+    const position = captureDocumentScroll(doc);
     const stillReading = () => !signal.aborted && doc.activeElement === check && doc.hasFocus()
-      && !doc.hidden && doc.getSelection()?.isCollapsed !== false;
+      && check.isConnected && !check.closest('[hidden], [inert], [aria-hidden="true"]')
+      && !doc.hidden && doc.getSelection()?.isCollapsed !== false && position.unchanged();
     if (!stillReading()) stop();
     else {
       const capture = { capture: true, signal };
       check.addEventListener('focusout', stop, capture);
       doc.defaultView?.addEventListener('blur', stop, { signal });
+      doc.defaultView?.addEventListener('scroll', () => { if (!position.unchanged()) stop(); }, capture);
       doc.addEventListener('visibilitychange', () => { if (doc.hidden) stop(); }, capture);
       doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) stop(); }, capture);
       doc.addEventListener('keydown', event => { if (!isRepeatedReturnCheck(event)) stop(); }, capture);
-      for (const type of ['pointerdown', 'wheel', 'touchmove', 'copy']) {
+      for (const type of ['pointerdown', 'click', 'wheel', 'touchstart', 'touchmove', 'copy']) {
         doc.addEventListener(type, stop, capture);
       }
     }
-    return stillReading;
+    return { stillReading, stop };
+  }
+
+  async function presentReturnOutcome(attempt: ApplicantReturnAttempt, reading: ReturnType<typeof watchReturnReading>,
+    announcement: HTMLElement, outcome: keyof typeof returnOutcomeText) {
+    const current = () => reading.stillReading() && liveReturn(attempt) && container?.contains(announcement);
+    try {
+      if (!current()) return;
+      if (isTauri()) {
+        const response = await invoke<unknown>('announce_applicant_check_outcome', { input: { outcome } });
+        if (response !== 'unsupported' || !current()) return;
+      }
+      announcement.replaceChildren(announcement.ownerDocument.createTextNode(returnOutcomeText[outcome]));
+    } catch {
+      // The desktop may already have dispatched the notice before its reply was lost.
+    } finally {
+      reading.stop();
+    }
   }
 
   function isRepeatedReturnCheck(event: KeyboardEvent) {
@@ -526,11 +579,16 @@ export function createCareerProfile(options: Options) {
     if (!returning || !attempt || !liveReturn(attempt) || !attempt.workspaceCode || attempt.awaiting) return;
     const panel = returnPanel();
     if (!panel) return;
-    const stillReading = watchReturnReading(panel.check, attempt);
+    const reading = watchReturnReading(panel.check, attempt);
+    attempt.selectedProgress?.abort();
+    attempt.selectedProgress = undefined;
     attempt.awaiting = true;
-    panel.status.removeAttribute('role');
+    panel.announcement.replaceChildren();
+    panel.status.hidden = true;
+    panel.status.replaceChildren();
+    panel.earlier.hidden = true;
+    panel.progress.hidden = false;
     panel.check.setAttribute('aria-disabled', 'true');
-    panel.status.textContent = 'Checking this enrollment…';
     const timeout = setTimeout(() => {
       if (ownsReturn(attempt)) holdReturn();
     }, deadlineMs);
@@ -545,10 +603,11 @@ export function createCareerProfile(options: Options) {
       panel.name.hidden = false;
       panel.check.setAttribute('aria-describedby', `${returnName} ${returnWorkspace}`);
       panel.status.setAttribute('aria-describedby', `${returnName} ${returnWorkspace}`);
-      panel.status.textContent = result.current
-        ? 'Enrollment confirmed. This applicant is still selected.'
-        : 'Enrollment confirmed. Your current applicant has not changed.';
-      if (stillReading()) panel.check.setAttribute('aria-labelledby', `${returnCheckLabel} ${returnStatus}`);
+      const outcome = result.current ? 'current' : 'historical';
+      settleReturnProgress(attempt, panel.progress, panel.earlier);
+      panel.status.textContent = returnOutcomeText[outcome];
+      panel.status.hidden = false;
+      void presentReturnOutcome(attempt, reading, panel.announcement, outcome);
     } finally { clearTimeout(timeout); }
   }
 
@@ -625,6 +684,7 @@ export function createCareerProfile(options: Options) {
     },
     unmount() {
       if (view === 'applicant-setup') withdrawApplicantReview();
+      if (view === 'applicant-return') container?.querySelector('[aria-labelledby="applicant-return-heading"]')?.remove();
       if (applicantView()) view = 'list';
       retireReturn();
       if (!container) return;

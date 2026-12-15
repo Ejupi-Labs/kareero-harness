@@ -1,3 +1,4 @@
+mod applicant_check_feedback;
 mod applicant_enrollment_bootstrap;
 mod applicant_enrollment_commands;
 #[cfg(all(test, target_os = "linux", feature = "enrollment-custody-proof"))]
@@ -24,6 +25,7 @@ pub mod career_history_drafts;
 mod companion_delivery_commands;
 mod controlled_portal;
 mod cv_order_feedback;
+mod desktop_accessibility;
 mod direction_comparison;
 mod draft_commands;
 mod employer_exclusion;
@@ -443,6 +445,7 @@ pub fn run() {
             campaign_materials_commands::save_campaign_cv_order,
             campaign_materials_commands::check_campaign_cv_order_save,
             cv_order_feedback::announce_cv_order_outcome,
+            applicant_check_feedback::announce_applicant_check_outcome,
             campaign_materials_commands::campaign_cv_wording,
             campaign_materials_commands::present_campaign_cv_draft_export,
             campaign_materials_commands::save_campaign_cv_draft_export,
