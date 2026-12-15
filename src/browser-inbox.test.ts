@@ -233,6 +233,117 @@ describe('hearing the browser inbox read', () => {
     } finally { document.removeEventListener('focusin', beforeFocus); }
   });
 
+  it.each([false, true].flatMap(restricted => [false, true].map(delayed => ({ restricted, delayed }))))(
+    'inserts a distinct Review later with its final name for delayed=$delayed and Agent=$restricted', async ({ delayed, restricted }) => {
+      vi.useFakeTimers();
+      try {
+        let reply!: (item: BrowserListing) => void;
+        const view = open(delayed ? () => new Promise(resolve => { reply = resolve; }) : async () => listing, restricted);
+        const provisional = view.host.querySelector<HTMLButtonElement>('button')!;
+        const controls = provisional.parentElement!;
+        expect(provisional.textContent).toBe('Back');
+        expect(provisional.getAttribute('aria-label')).toBe(restricted ? 'Back to agent session' : null);
+        const records: MutationRecord[] = [];
+        const observer = new MutationObserver(changes => records.push(...changes));
+        observer.observe(controls, { childList: true, subtree: true, attributes: true, characterData: true });
+        try {
+          if (delayed) {
+            await vi.advanceTimersByTimeAsync(500);
+            expect(document.activeElement).toBe(view.arrival);
+            reply(listing);
+          }
+          await vi.advanceTimersByTimeAsync(0);
+          const [choose, defer] = controls.querySelectorAll('button');
+          expect(defer).not.toBe(provisional);
+          expect(provisional.isConnected).toBe(false);
+          expect([choose.textContent, defer.textContent]).toEqual(['Choose a goal', 'Review later']);
+          expect(defer.hasAttribute('aria-label')).toBe(false);
+          expect(defer.hasAttribute('aria-labelledby')).toBe(false);
+          expect(records.filter(change => change.target === controls).flatMap(change => Array.from(change.addedNodes)))
+            .toEqual([choose, defer]);
+          expect(records.some(change => defer.contains(change.target))).toBe(false);
+          expect(document.activeElement).toBe(view.heading);
+          expect(view.host.querySelector('[aria-live], [role="status"]')).toBeNull();
+          expect(view.read).toHaveBeenCalledTimes(1);
+          expect(view.assign).not.toHaveBeenCalled();
+        } finally { observer.disconnect(); }
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it.each([false, true])('restores the original Back on goal choice and retires Review later for Agent=%s', async restricted => {
+    const view = open(async () => listing, restricted);
+    view.get.mockResolvedValue({ ok: true, value: second });
+    view.listSavedGoals.mockResolvedValue({ ok: true, value: { goals: [first, second], nextGoalId: null } });
+    const provisional = view.host.querySelector<HTMLButtonElement>('button')!;
+    await settle();
+    const [choose, defer] = view.host.querySelectorAll('button');
+    const controls = choose.parentElement!;
+    // Even reattaching a retired Back cannot make it a current exit.
+    controls.append(provisional);
+    provisional.click();
+    expect(view.back).not.toHaveBeenCalled();
+    provisional.remove();
+    choose.focus(); choose.click();
+    await settle();
+    expect(defer.isConnected).toBe(false);
+    expect(controls.lastElementChild).toBe(provisional);
+    expect(provisional.textContent).toBe('Back');
+    expect(provisional.getAttribute('aria-label')).toBe(restricted ? 'Back to agent session' : null);
+    expect(document.activeElement).toBe(view.host.querySelector('select'));
+    controls.append(defer);
+    defer.click();
+    expect(view.back).not.toHaveBeenCalled();
+    expect(view.read).toHaveBeenCalledTimes(1);
+    expect(view.assign).not.toHaveBeenCalled();
+    provisional.click();
+    expect(view.back).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers once through the original route and ignores the disposed invitation', async () => {
+    const view = open(async () => listing);
+    view.back.mockImplementation(view.dispose);
+    await settle();
+    const defer = view.host.querySelectorAll('button')[1];
+    expect(defer.textContent).toBe('Review later');
+    defer.focus(); defer.click(); defer.click();
+    expect(view.back).toHaveBeenCalledTimes(1);
+    expect(view.read).toHaveBeenCalledTimes(1);
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
+  it.each(['earlier focus', 'selected exit text'])('keeps the original Agent Back after %s', async activity => {
+    let reply!: (item: BrowserListing) => void;
+    const view = open(() => new Promise(resolve => { reply = resolve; }), true);
+    const provisional = view.host.querySelector<HTMLButtonElement>('button')!;
+    if (activity === 'earlier focus') {
+      provisional.focus(); view.heading.focus();
+    } else {
+      const text = provisional.firstChild!;
+      document.getSelection()!.setBaseAndExtent(text, 3, text, 1);
+    }
+    const focused = document.activeElement;
+    reply(listing);
+    await settle();
+    if (activity === 'selected exit text') {
+      const selection = document.getSelection()!;
+      expect(selection.anchorNode).toBe(provisional.firstChild);
+      expect(selection.toString()).toBe('ac');
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+      await settle();
+    }
+    const [choose, back] = view.host.querySelectorAll('button');
+    expect(choose.textContent).toBe('Choose a goal');
+    expect(back).toBe(provisional);
+    expect(back.textContent).toBe('Back');
+    expect(back.getAttribute('aria-label')).toBe('Back to agent session');
+    expect(document.activeElement).toBe(focused);
+    back.click();
+    expect(view.back).toHaveBeenCalledTimes(1);
+    expect(view.read).toHaveBeenCalledTimes(1);
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
   it.each([
     { state: 'the same empty inbox', response: async () => null, result: empty, action: 'Check again' },
     { state: 'an unavailable inbox', response: async () => { throw Error('Read failed'); }, result: unavailable, action: 'Check again' },

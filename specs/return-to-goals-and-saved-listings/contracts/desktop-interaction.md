@@ -106,6 +106,12 @@ Retain the existing action owner for a deliberate **Check again**. If the initia
 
 Retire queued feedback on departure, disposal, a newer presentation or deliberate movement to another control. Preserve reading position, selection and pointer intent. Avoid a later focus transfer or unsolicited announcement after those actions, even if focus has returned to the starting point. Do not erase a newer publication which happens to use the same text. These rules apply to the shared inbox entry from Today, a goal and Agent. Preserve their existing return destinations, the Agent goal restriction, and all later assignment controls.
 
+### Give the waiting action its final name
+
+An ordinary waiting listing offers **Choose a goal** followed by **Review later**. A person reading the actions from the source line and a person tabbing onto them must encounter the same labels, including on cold return. When the initial read owns the arrival and the earlier exit remains untouched, expose the waiting exit with its final visible and accessible name from first insertion. Keep the two actions in reading and keyboard order. Do not solve an old spoken label by announcing the controls again.
+
+While a read is pending, **Back** remains usable. A later visit, pointer press, selection or focus on this exit preserves the exact in-use control and its existing exit semantics. Keep the existing rules for leaving, blur, delayed reading, held activation and resumed text. A stale or detached invitation must have no effect. Review later goes back through the same entry route without linking the listing. Choosing a goal restores the ordinary Back action and, in a restricted session, **Back to agent session**. Do not change manual listing entry, assignment feedback or later Check and Retry outcomes.
+
 ## Hear the assignment
 
 A successful local Link or exact readback confirms the visible goal and returns to the existing Back. Keep **Back to agent session** distinguishable on Agent entry. If the assignment remains uncertain, identify the intended destination without claiming success and offer **Check assignment**. Only an exact pending match may offer **Retry linking** for the original destination. Report the still-waiting state beside that control. Never retry on Check.
