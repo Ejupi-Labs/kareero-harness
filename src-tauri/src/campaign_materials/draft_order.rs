@@ -397,7 +397,14 @@ pub(super) fn verify_authored_material(
     check_authored_revision(db, &draft, &revision, stored, wording)?;
     let root_revision = draft.exact_revision(db, root_operation)?;
     let root = super::lookup_review_row(db, root_operation)?.ok_or(Error::StoreUnavailable)?;
-    verify_authored_contents(db, &draft, &revision, stored, wording, (&root_revision, &root))
+    verify_authored_contents(
+        db,
+        &draft,
+        &revision,
+        stored,
+        wording,
+        (&root_revision, &root),
+    )
 }
 
 fn check_authored_revision(

@@ -32,9 +32,11 @@ fn append_prepared_orders(root: &Path, view: &mut DraftView, last: u32) {
                         .draft
                         .paragraphs
                         .iter()
-                        .filter(|paragraph| matches!(&paragraph.provenance,
+                        .filter(|paragraph| {
+                            matches!(&paragraph.provenance,
                             Provenance::Fact { id, revision }
-                                if id == &source.id && revision == &source.revision))
+                                if id == &source.id && revision == &source.revision)
+                        })
                         .cloned(),
                 );
             }
@@ -201,7 +203,11 @@ fn compare_references(root: &Path, files: &[ExportedFile], round: &str) {
                 "{round}: {route} revision {} {kind} => {}, {reads:?}",
                 file.ordinal, actual["state"],
             );
-            assert_eq!(actual, file.expected, "{round}: {route} {} {kind}", file.ordinal);
+            assert_eq!(
+                actual, file.expected,
+                "{round}: {route} {} {kind}",
+                file.ordinal
+            );
             // Count the first read and the independent final recheck.
             assert_eq!(reads.material, 2 * file.ordinal as usize);
             assert!(reads.revisions <= 8 * file.ordinal as usize + 4);
@@ -379,7 +385,10 @@ fn compare_damaged_profiles(root: &Path, export: &ExportedFile) {
         let copy = tempfile::tempdir().unwrap();
         let copy = copy.path();
         copy_profile(root, copy);
-        assert_eq!(measured_lookup(copy, &export.references[2]).0, export.expected);
+        assert_eq!(
+            measured_lookup(copy, &export.references[2]).0,
+            export.expected
+        );
         write(copy, |db| {
             damage.apply(db, &receipt, export.ordinal);
             Ok(())
@@ -463,7 +472,12 @@ fn saved_files_resolve_after_a_long_editing_history() {
             compare_references(root, std::slice::from_ref(&deep), "warm");
             let latest = move_last_section_first(root, &view);
             assert_eq!(latest.head.ordinal, 280);
-            assert!(check_file(root, export(&latest)).unwrap().document.is_none());
+            assert!(
+                check_file(root, export(&latest))
+                    .unwrap()
+                    .document
+                    .is_none()
+            );
             let exports = [at_cutoff, above_cutoff, deep];
             compare_references(root, &exports, "warm after supersession");
             let module = module_path!().split_once("::").unwrap().1;
