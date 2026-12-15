@@ -569,14 +569,14 @@ describe('return to a previous applicant', () => {
     expect(older.retire).toHaveBeenCalledExactlyOnceWith(ids[1]);
     expect(newer.check).toHaveBeenCalledExactlyOnceWith(ids[2]);
     expect(newer.retire).not.toHaveBeenCalled();
-    expect(root.querySelector('[role="status"]')?.textContent).toBe('Enrollment confirmed. Your current applicant has not changed.');
+    expect(root.querySelector('[data-focus="applicant-return-status"]')?.textContent).toBe('Enrollment confirmed. Your current applicant has not changed.');
     expect(document.activeElement).toBe(later);
   });
 
   it.each([
     [true, 'Enrollment confirmed. This applicant is still selected.'],
     [false, 'Enrollment confirmed. Your current applicant has not changed.'],
-  ] as const)('announces the exact current or historical outcome after a deliberate Check', async (current, statusText) => {
+  ] as const)('names the same focused Check with each current or historical result', async (current, statusText) => {
     const returning = native(current);
     setup(undefined, null, returning);
     await flush();
@@ -593,14 +593,38 @@ describe('return to a previous applicant', () => {
     const check = action('check-applicant-return');
     expect(check.getAttribute('aria-describedby')).toBe('applicant-return-workspace');
     check.focus();
+    const focus = vi.fn();
+    check.addEventListener('focus', focus);
     check.click();
     await flush();
     expect(returning.enter).toHaveBeenCalledExactlyOnceWith(ids[0]);
     expect(returning.check).toHaveBeenCalledExactlyOnceWith(ids[1]);
-    const status = root.querySelector('[role="status"]');
+    const status = root.querySelector('[data-focus="applicant-return-status"]');
     expect(status?.textContent).toBe(statusText);
     expect(status?.getAttribute('aria-describedby')).toBe('applicant-return-name applicant-return-workspace');
     expect(root.querySelector('#applicant-return-name bdi')?.textContent).toBe(previous.displayName);
+    const name = () => check.getAttribute('aria-labelledby')?.split(' ')
+      .map(id => document.getElementById(id)?.textContent).join(' ');
+    expect(name()).toBe('Check enrollment ' + statusText);
+    expect(root.querySelector('[role="status"], [aria-live]')).toBeNull();
+    expect(check.getAttribute('aria-describedby')).toBe('applicant-return-name applicant-return-workspace');
+    expect(check.textContent).toBe('Check enrollment');
+
+    check.click();
+    expect(name()).toBeUndefined();
+    await flush();
+    expect(name()).toBe('Check enrollment ' + statusText);
+    expect(returning.check.mock.calls).toEqual([[ids[1]], [ids[1]]]);
+    expect(action('check-applicant-return')).toBe(check);
+    expect(document.activeElement).toBe(check);
+    expect(focus).not.toHaveBeenCalled();
+
+    action('back-applicant-return').focus();
+    expect(name()).toBeUndefined();
+    check.focus();
+    expect(name()).toBeUndefined();
+    expect(status?.textContent).toBe(statusText);
+    expect(returning.check).toHaveBeenCalledTimes(2);
   });
 
   it('keeps later keyboard focus and the selected workspace cue through the native reply', async () => {
@@ -611,7 +635,9 @@ describe('return to a previous applicant', () => {
     await flush();
     action('return-applicant').click();
     await flush();
-    action('check-applicant-return').click();
+    const check = action('check-applicant-return');
+    check.focus();
+    check.click();
     const later = action('back-applicant-return');
     later.focus();
     const cue = root.querySelector('#applicant-return-workspace bdi')!;
@@ -624,7 +650,47 @@ describe('return to a previous applicant', () => {
     expect(document.activeElement).toBe(later);
     expect(root.querySelector('#applicant-return-workspace bdi')).toBe(cue);
     expect(document.getSelection()?.toString()).toBe(previous.workspaceCode);
+    expect(check.hasAttribute('aria-labelledby')).toBe(false);
+    expect(root.querySelector('[role="status"], [aria-live]')).toBeNull();
   });
+
+  it.each(['focus return', 'later selection', 'later input', 'hidden view'] as const)(
+    'does not name the Check after %s interrupts the wait', async interruption => {
+      const returning = native();
+      const late = deferred<typeof previous>();
+      returning.check.mockReturnValueOnce(late.promise);
+      setup(undefined, null, returning);
+      await flush();
+      action('return-applicant').click();
+      await flush();
+      const check = action('check-applicant-return');
+      check.focus();
+      check.click();
+      if (interruption === 'focus return') {
+        action('back-applicant-return').focus();
+        check.focus();
+      } else if (interruption === 'later selection') {
+        const cue = root.querySelector('#applicant-return-workspace bdi')!;
+        document.getSelection()?.selectAllChildren(cue);
+        document.dispatchEvent(new Event('selectionchange'));
+      } else if (interruption === 'later input') {
+        check.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      } else {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange'));
+        hidden.mockRestore();
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+      late.resolve(previous);
+      await flush();
+      expect(check.hasAttribute('aria-labelledby')).toBe(false);
+      expect(root.querySelector('[role="status"], [aria-live]')).toBeNull();
+      expect(document.activeElement).toBe(check);
+      expect(returning.check).toHaveBeenCalledExactlyOnceWith(ids[1]);
+      expect(root.textContent).toContain('Enrollment confirmed. This applicant is still selected.');
+      document.getSelection()?.removeAllRanges();
+    },
+  );
 
   it('clears the cues on a held Check and keeps Continue available', async () => {
     const returning = native();
