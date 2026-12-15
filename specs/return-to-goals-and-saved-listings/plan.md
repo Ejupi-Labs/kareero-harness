@@ -90,6 +90,10 @@ Keep the existing longer-wait progress, early tab order, held-key guard and owne
 
 Check [ordinary reader output](quickstart.md#hear-whether-a-listing-is-waiting) separately from controlled renderer checks. Use the tested platform and a known speaking control. An inaccessible or silent comparison remains open.
 
+### Preserve the waiting exit through a screen reader visit
+
+Reuse the existing inbox owner, controls and route callback. Prepare the waiting invitation with its final name off the live view. Publish it only at an owned initial arrival without an occupied return control. Keep the genuine Back action on its original path when already used. On replacement or goal selection, retire the waiting invitation so a previous node cannot leave a later view. Preserve existing focus, held-key, text selection and result ownership. Limit changes to the browser decision and its mounted tests. No new native operation, permission, delivery, storage or browser protocol is needed. Apply [the installed speech comparison](quickstart.md#hear-the-waiting-exit-after-restart) separately from the mounted controls.
+
 ## Native goal selector at larger text sizes
 
 Keep the [destination contract](contracts/desktop-interaction.md#keep-the-full-destination-readable) local to the shared listing picker in [the workspace styles](../../src/styles.css). Compare native rendering before choosing a rule. The border width alone can conceal overflow from selected option text. Keep the existing wrapped destination, labels and native menu intact. Avoid clipping the page, the field's focus indicator or any sibling. Do not change goal identities, timestamps or the review and Link sequence.
