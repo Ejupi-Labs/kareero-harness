@@ -639,6 +639,15 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-cv-wording-check, .campaign-cv-wording .feedback { scroll-margin-block: .5rem; }
 .campaign-cv-wording .feedback .button:first-of-type { margin-inline-end: .75rem; }
 .campaign-cv-wording-check + section { margin-top: .5rem; }
+.campaign-cv-wording-accuracy {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .75rem;
+  padding: 8px;
+}
+.campaign-cv-wording-accuracy input { margin: .25em 0 0; }
+.campaign-cv-wording-accuracy label { overflow-wrap: anywhere; }
 .campaign-cv-wording-field label { display: block; }
 .campaign-cv-wording-field textarea { box-sizing: border-box; display: block; width: 100%; max-width: 70ch; margin-block: .4rem; overflow-wrap: anywhere; }
 .campaign-cv-wording .campaign-cv-actions { align-items: flex-start; }
