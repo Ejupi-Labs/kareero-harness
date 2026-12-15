@@ -111,3 +111,67 @@ pub(super) fn read_receipt(
         selection_generation: Uuid::from_bytes(selection),
     })
 }
+
+/// Require an exact, attributed transition for the active slot, independently
+/// of the immutable receipt requested by the returning owner.
+pub(super) fn read_active(
+    rows: &PreparedRows<'_>,
+) -> Result<(EnrollmentReceipt, Uuid, super::ObjectWitness), PrivateStoreUnavailable> {
+    let (operation, applicant, enrollment, generation, child, witness) = rows.query_row(
+        "SELECT selected.operation, active.applicant, active.enrollment, active.generation,
+                namespace.child_name, binding.writing_root
+         FROM applicant_selection AS active
+         JOIN applicant_bindings AS binding
+           ON (binding.applicant, binding.enrollment) = (active.applicant, active.enrollment)
+         JOIN applicant_namespace_intents AS namespace
+           ON (namespace.operation, namespace.applicant, namespace.child_identity) =
+              (binding.namespace_operation, binding.applicant, binding.writing_root)
+         JOIN applicant_receipts AS enrollment
+           ON (enrollment.operation, enrollment.applicant, enrollment.enrollment,
+               enrollment.owner, enrollment.intent) =
+              (namespace.operation, binding.applicant, binding.enrollment,
+               namespace.owner, namespace.intent)
+         JOIN applicant_receipts AS selected
+           ON (selected.applicant, selected.enrollment, selected.selection) =
+              (active.applicant, active.enrollment, active.generation)
+         WHERE active.slot = 1 AND selected.version = 1 AND selected.outcome = 'selected'
+           AND enrollment.version = 1 AND enrollment.kind = 'enrollment' AND enrollment.outcome = 'selected'
+           AND selected.owner <> ?1 AND selected.intent <> ?2
+           AND enrollment.owner <> ?1 AND enrollment.intent <> ?2
+           AND (
+               (selected.kind = 'enrollment' AND selected.operation = enrollment.operation)
+               OR (selected.kind = 'selection' AND selected.operation <> enrollment.operation)
+           )
+           AND 1 = (
+               SELECT count(*) FROM applicant_receipts AS original
+               WHERE (original.applicant, original.enrollment, original.selection) =
+                     (active.applicant, active.enrollment, active.generation)
+                 AND original.outcome = 'selected'
+           )",
+        params![[0u8; 16].as_slice(), [0u8; 32].as_slice()],
+        |r| {
+            Ok((
+                r.get::<_, [u8; 16]>(0)?,
+                r.get::<_, [u8; 16]>(1)?,
+                r.get::<_, [u8; 16]>(2)?,
+                r.get::<_, [u8; 16]>(3)?,
+                r.get::<_, [u8; 16]>(4)?,
+                r.get::<_, Vec<u8>>(5)?,
+            ))
+        },
+    )?;
+    if [operation, applicant, enrollment, generation, child].contains(&[0; 16]) {
+        return Err(PrivateStoreUnavailable);
+    }
+    let witness = serde_json::from_slice(&witness).map_err(|_| PrivateStoreUnavailable)?;
+    Ok((
+        EnrollmentReceipt {
+            operation_id: Uuid::from_bytes(operation),
+            applicant_id: Uuid::from_bytes(applicant),
+            enrollment_generation: Uuid::from_bytes(enrollment),
+            selection_generation: Uuid::from_bytes(generation),
+        },
+        Uuid::from_bytes(child),
+        witness,
+    ))
+}

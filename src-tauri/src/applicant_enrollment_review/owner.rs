@@ -40,21 +40,49 @@ pub(crate) enum ReviewAction {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplicantReviewPresentation {
-    review_id: Uuid,
-    display_name: String,
-    workspace_code: String,
+    pub(crate) review_id: Uuid,
+    pub(crate) display_name: String,
+    pub(crate) workspace_code: String,
 }
 
 #[cfg(target_os = "linux")]
 impl ApplicantReviewPresentation {
     fn new(display_name: String) -> Self {
         let review_id = Uuid::new_v4();
-        let code = review_id.simple().to_string();
         Self {
             review_id,
             display_name,
-            workspace_code: format!("{}-{}", &code[..6], &code[6..12]),
+            workspace_code: Self::workspace_code(review_id),
         }
+    }
+
+    fn workspace_code(review_id: Uuid) -> String {
+        let code = review_id.simple().to_string();
+        format!("{}-{}", &code[..6], &code[6..12])
+    }
+
+    pub(crate) fn from_original(
+        review_id: Uuid,
+        display_name: String,
+        workspace_code: String,
+    ) -> Option<Self> {
+        (!review_id.is_nil()
+            && review_display_name(&display_name) == Some(display_name.as_str())
+            && workspace_code == Self::workspace_code(review_id))
+        .then_some(Self {
+            review_id,
+            display_name,
+            workspace_code,
+        })
+    }
+
+    pub(crate) fn original_intent(
+        &self,
+        reviewed: &crate::applicant_enrollment_bootstrap::linux::ReviewedPreparation,
+        principal: u32,
+        workspace: &crate::applicant_enrollment_bootstrap::linux::ObjectWitness,
+    ) -> Option<[u8; 32]> {
+        consent::frozen_intent(reviewed, principal, workspace, Some(self))
     }
 }
 
@@ -111,6 +139,8 @@ struct CurrentReview {
     proposal: Option<Arc<Proposal>>,
     #[cfg(target_os = "linux")]
     attempt: Option<Arc<Proposal>>,
+    #[cfg(target_os = "linux")]
+    returning: Option<returning::ReturnFlow>,
 }
 
 #[derive(Clone)]
@@ -123,6 +153,8 @@ impl Default for ApplicantSetupReviews {
             proposal: None,
             #[cfg(target_os = "linux")]
             attempt: None,
+            #[cfg(target_os = "linux")]
+            returning: None,
         })))
     }
 }
@@ -150,6 +182,7 @@ impl ApplicantSetupReviews {
             #[cfg(target_os = "linux")]
             {
                 current.attempt = None;
+                current.returning = None;
             }
         }
     }
@@ -157,6 +190,17 @@ impl ApplicantSetupReviews {
 
 #[cfg(not(target_os = "linux"))]
 impl ApplicantSetupReviews {
+    pub(crate) fn admit_return(
+        &self,
+        _: crate::applicant_enrollment_commands::NamedCheckTarget,
+    ) -> Option<Uuid> {
+        None
+    }
+
+    pub(crate) fn returning_admitted(&self, _: &Path, _: &Path, _: Uuid) -> NamedEnrollmentResult {
+        NamedEnrollmentResult::Held
+    }
+
     pub(crate) fn first_use_status(&self, _: &Path, _: &Path) -> NamedEnrollmentResult {
         NamedEnrollmentResult::Held
     }
@@ -430,3 +474,5 @@ mod tests {
 
 #[cfg(target_os = "linux")]
 mod consent;
+#[cfg(target_os = "linux")]
+mod returning;

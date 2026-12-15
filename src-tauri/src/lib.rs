@@ -341,6 +341,12 @@ pub fn run() {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
+                if window.label() == "main"
+                    && let Some(reviews) =
+                        window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
+                {
+                    reviews.page_replaced();
+                }
             }
         })
         .manage(goal_agent::LiveOperations::default())

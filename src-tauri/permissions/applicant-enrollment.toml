@@ -20,5 +20,5 @@ commands.allow = ["confirm_local_applicant"]
 
 [[permission]]
 identifier = "allow-check-local-applicant"
-description = "Passively check first-use eligibility or the original live applicant confirmation."
+description = "Passively check local applicant setup or return to an independently verified enrollment."
 commands.allow = ["check_local_applicant"]

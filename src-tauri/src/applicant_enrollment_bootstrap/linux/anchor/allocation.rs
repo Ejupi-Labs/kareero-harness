@@ -3,7 +3,7 @@
 //! child witness across restarts. A directory name can never recover a child.
 use super::super::registry::OriginalRegistryPair;
 use super::*;
-use crate::applicant_enrollment_commands::EnrollmentReceipt;
+use crate::applicant_enrollment_review::ApplicantReviewPresentation;
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -408,11 +408,10 @@ fn verify_fresh_pair(
 pub(super) fn enroll_named_fresh_pair(
     outer: &HeldControl<'_>,
     content: &PreparedRegistryContent,
-    display_name: &str,
-    workspace_code: &str,
+    presentation: &ApplicantReviewPresentation,
     mut observe: impl FnMut(Cut),
     retain_root: impl FnOnce(Uuid, File) -> Result<(), Unconfirmed>,
-) -> Result<EnrollmentReceipt, Unconfirmed> {
+) -> Result<SettledNamedEnrollment, Unconfirmed> {
     let mut enrolled = None;
     let observe = std::cell::RefCell::new(&mut observe);
     prepare_named_with_pair(
@@ -441,14 +440,34 @@ pub(super) fn enroll_named_fresh_pair(
             };
             retain_root(writing_id, created.directory().try_clone()?)?;
             (observe.borrow_mut())(Cut::BeforeBindingAdmission);
-            let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
-            (observe.borrow_mut())(Cut::BindingAdmitted);
-            enrolled = Some(committed(pair.commit_enrollment(
-                &held,
-                &created,
-                display_name,
-                workspace_code,
-            ))?);
+            let receipt = {
+                let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
+                (observe.borrow_mut())(Cut::BindingAdmitted);
+                committed(pair.commit_enrollment(
+                    &held,
+                    &created,
+                    &presentation.display_name,
+                    &presentation.workspace_code,
+                ))?
+            };
+            let publication = held.preparation_digest().and_then(|preparation_digest| {
+                settlement::publish(
+                    outer,
+                    settlement::OriginalEnrollment {
+                        presentation: presentation.review_id,
+                        preparation_digest,
+                        writing_child: writing_id,
+                        writing_original: created.original().clone(),
+                        receipt: receipt.clone(),
+                    },
+                    || created.original_is_current(&held, pair.workspace),
+                    |cut| (observe.borrow_mut())(cut),
+                )
+            });
+            enrolled = Some(SettledNamedEnrollment {
+                receipt,
+                publication: publication.ok(),
+            });
             Ok(())
         },
     )?;
@@ -459,8 +478,9 @@ pub(super) fn read_named_receipt(
     outer: &HeldControl<'_>,
     writing_id: Uuid,
     writing_root: &File,
-    cues: (&str, &str),
-) -> Result<EnrollmentReceipt, Unconfirmed> {
+    presentation: &ApplicantReviewPresentation,
+    settled: &SettledNamedEnrollment,
+) -> Result<(EnrollmentReceipt, bool), Unconfirmed> {
     let original = PreparedRegistryRead::admit(outer)?;
     let reviewed = &outer.original.reviewed;
     let operation = super::super::registry::OwnedOperation {
@@ -469,10 +489,74 @@ pub(super) fn read_named_receipt(
         intent: &reviewed.intent_digest,
         applicant: Uuid::from_bytes(reviewed.applicant),
     };
-    original
+    let receipt = original
         .pair()?
-        .read_first_enrollment(&original, &operation, writing_id, writing_root, cues)
-        .map_err(|_| Unconfirmed)
+        .read_first_enrollment(
+            &original,
+            &operation,
+            writing_id,
+            writing_root,
+            (&presentation.display_name, &presentation.workspace_code),
+        )
+        .map_err(|_| Unconfirmed)?;
+    if receipt != settled.receipt {
+        return Err(Unconfirmed);
+    }
+    let restart_verified = settled
+        .publication
+        .as_ref()
+        .is_some_and(|publication| publication.matches(outer.path.last()));
+    original
+        .current()
+        .then_some((receipt, restart_verified))
+        .ok_or(Unconfirmed)
+}
+
+pub(super) fn read_returning<T>(
+    outer: &HeldControl<'_>,
+    settlement: &settlement::HeldSettlement,
+    project: impl FnOnce(ReturningSnapshot) -> T,
+) -> Result<T, Unconfirmed> {
+    let read = PreparedRegistryRead::admit(outer)?;
+    let evidence = settlement.evidence();
+    if preparation_digest(&read.control_log)? != evidence.preparation_digest {
+        return Err(Unconfirmed);
+    }
+    let pair = read.pair()?;
+    let result = pair
+        .read_returning_enrollment(&read, &outer.original.reviewed, evidence, |file| {
+            read.continuity.observe(file, false)
+        })
+        .map_err(|_| Unconfirmed)?;
+    let current = || {
+        let original_root =
+            pair.open_writing_root(evidence.writing_child, &evidence.writing_original);
+        let active_root = pair.open_writing_root(result.active_child, &result.active_root);
+        original_root.is_ok() && active_root.is_ok() && read.current()
+    };
+    if !current() {
+        return Err(Unconfirmed);
+    }
+    let projected = project(ReturningSnapshot::new(
+        result.presentation,
+        evidence.receipt.clone(),
+        result.active,
+        settlement.identity().clone(),
+    ));
+    current().then_some(projected).ok_or(Unconfirmed)
+}
+
+fn preparation_digest(log: &File) -> Result<[u8; 32], Unconfirmed> {
+    let mut original = log.try_clone()?;
+    original.rewind()?;
+    let mut bytes = Vec::new();
+    original
+        .take(MAX_CONTROL_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_CONTROL_BYTES {
+        return Err(Unconfirmed);
+    }
+    Ok(Sha256::digest(bytes).into())
 }
 
 fn committed<T>(result: PreparedPairResult<T>) -> Result<T, Unconfirmed> {
@@ -549,6 +633,11 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
             main: &self.main,
             journal: &self.journal,
         })
+    }
+
+    fn preparation_digest(&self) -> Result<[u8; 32], Unconfirmed> {
+        let digest = preparation_digest(self.control_log)?;
+        self.current().then_some(digest).ok_or(Unconfirmed)
     }
 
     fn current(&self) -> bool {

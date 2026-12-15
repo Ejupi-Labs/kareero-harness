@@ -1,23 +1,41 @@
-import { createApplicantEnrollment, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
+import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
-type View = 'list' | 'editor' | 'review' | 'applicant-setup';
-type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: 'cv-wording'; announce?: (message: string) => void };
+type View = 'list' | 'editor' | 'review' | 'applicant-setup' | 'applicant-return';
+type ApplicantReturnAttempt = {
+  reference: string;
+  workspaceCode?: string;
+  awaiting: boolean;
+  expiresAt: number;
+  elapsedDeadline: number;
+  expiryTimer?: ReturnType<typeof setTimeout>;
+  actionTimer?: ReturnType<typeof setTimeout>;
+};
+type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; applicantReturn?: ReturnType<typeof createApplicantReturn> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: 'cv-wording'; announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
 const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
 const applicantReviewUnavailable = 'This workspace’s applicant could not be verified.';
+const returnName = 'applicant-return-name';
+const returnWorkspace = 'applicant-return-workspace';
+const returnLifetimeMs = 300_000;
 
 export function createCareerProfile(options: Options) {
   const adapter = options.adapter ?? createProfileAdapter();
   const reviewApplicant = options.reviewApplicant ?? createApplicantReview();
   const enrollment = options.applicantEnrollment === undefined ? createApplicantEnrollment() : options.applicantEnrollment;
+  const returning = options.applicantReturn === undefined
+    ? options.applicantEnrollment === undefined ? createApplicantReturn() : null
+    : options.applicantReturn;
   let applicantReview: AbortController | null = null;
   let enrollmentResponse: object | null = null;
-  let applicantAttempt: { reviewId: string; phase: 'original' | 'saving' | 'pending' | 'checking' | 'confirmed' | 'held' } | null = null;
+  let applicantAttempt: { reviewId: string; phase: 'original' | 'saving' | 'pending' | 'checking' | 'confirmed' | 'held'; restartVerified?: boolean } | null = null;
+  let returnProbe: object | null = null;
+  let returnEntry: string | null = null;
+  let returnAttempt: ApplicantReturnAttempt | null = null;
   let checkingWorkspace = false;
   let workspaceHeld = false;
   let setupPhase: 'choice' | 'reviewing' | 'held' = 'choice';
@@ -47,14 +65,27 @@ export function createCareerProfile(options: Options) {
   let loading = false, unavailable = false, editLoading = false, disposed = false;
   let epoch = 0, listSeq = 0, checkSeq = 0, focusVersion = 0, restoring = false;
   let message = '', error: { field: string; message: string } | null = null;
-  const announce = (text: string) => { if (!disposed && view !== 'applicant-setup') options.announce?.(text); };
+  const applicantView = () => view === 'applicant-setup' || view === 'applicant-return';
+  const announce = (text: string) => { if (!disposed && !applicantView()) options.announce?.(text); };
+
+  function retireReturn() {
+    const reference = returnAttempt?.reference ?? returnEntry;
+    clearTimeout(returnAttempt?.expiryTimer);
+    clearTimeout(returnAttempt?.actionTimer);
+    returnProbe = null;
+    returnEntry = null;
+    returnAttempt = null;
+    if (reference) void returning?.retire(reference);
+  }
 
   function changeView(next: View) {
     if (view === 'applicant-setup' && next !== view) withdrawApplicantReview();
+    if (next !== view && (view === 'list' || view === 'applicant-return') && next !== 'applicant-return') retireReturn();
     view = next;
+    if (next === 'list') void probeReturn();
   }
   function renderFacts(focus?: string) {
-    if (view !== 'applicant-setup') render(focus);
+    if (!applicantView()) render(focus);
   }
   function render(focus?: string) {
     if (!container || disposed) return;
@@ -68,7 +99,22 @@ export function createCareerProfile(options: Options) {
       const verifiedRow = verified ? `<div class="profile-list"><p class="supporting">This fact was confirmed in this session. Other facts have not been refreshed.</p>${factMarkup(verified)}</div>` : '';
       const state = loading ? `<p class="supporting">Refreshing confirmed facts…</p>${verifiedRow}` : unavailable ? `<div class="feedback"><p>Career profile could not be refreshed. Your saved work has not been changed.</p>${button('Try again','retry-list',true)}</div>${verifiedRow}` : facts.length ? `<div class="profile-list">${facts.map(factMarkup).join('')}</div>` : '<p class="supporting">No confirmed facts yet. Add something you have done and where it came from.</p>';
       const pending = draft ? `<div class="feedback"><p id="profile-draft-hint">Your unconfirmed draft is kept while this app is open.${attempt ? ' Its save needs attention.' : ''} Resume it to finish or discard it before editing a saved fact.</p>${button(attempt ? 'Resume and check draft' : 'Resume draft','resume',true)}</div>` : '';
-      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">Keep what you have done alongside its source. You can start before choosing a goal.</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${!draft ? button('Add a fact','add') : ''}${button('Set up writing for this workspace','applicant-setup',true)}${button(options.returnTo === 'cv-wording' ? 'Back to CV wording' : 'Back to Today','back',true)}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+      const returnAction = returning ? `<span data-applicant-return-entry${returnEntry ? '' : ' hidden'}>${button('Check a previous enrollment', 'return-applicant', true)}</span>` : '';
+      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">Keep what you have done alongside its source. You can start before choosing a goal.</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${!draft ? button('Add a fact','add') : ''}${button('Set up writing for this workspace','applicant-setup',true)}${returnAction}${button(options.returnTo === 'cv-wording' ? 'Back to CV wording' : 'Back to Today','back',true)}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+    } else if (view === 'applicant-return') {
+      body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-return-heading">
+        <h1 id="applicant-return-heading" tabindex="-1" data-focus="applicant-return-heading">Check a previous enrollment</h1>
+        <div class="detail-body">
+          <p class="profile-text" id="${returnName}" hidden><strong>Display name</strong> <bdi dir="auto"></bdi></p>
+          <p class="profile-text" id="${returnWorkspace}" hidden><strong>Workspace code</strong> <bdi dir="ltr"></bdi></p>
+        </div>
+        <p role="status" tabindex="-1" data-focus="applicant-return-status">Checking this enrollment…</p>
+        <div class="actions form-actions">
+          <span data-applicant-return-check hidden><button type="button" class="button button-primary" data-profile-action="check-applicant-return" data-focus="check-applicant-return" aria-describedby="${returnWorkspace}">Check enrollment</button></span>
+          ${button('Back to Career profile', 'back-applicant-return', true)}
+          ${button('Continue without writing preferences', 'leave-applicant-return', true)}
+        </div>
+      </section>`;
     } else if (view === 'applicant-setup') {
       const reviewing = setupPhase === 'reviewing';
       const status = reviewing ? 'Checking this workspace…' : setupPhase === 'held' ? applicantReviewUnavailable : '';
@@ -85,7 +131,9 @@ export function createCareerProfile(options: Options) {
         saving: 'Confirming this applicant…',
         checking: 'Checking this enrollment…',
         pending: 'This enrollment could not yet be confirmed. Check the original request.',
-        confirmed: 'Applicant confirmed for this workspace.',
+        confirmed: applicantAttempt.restartVerified
+          ? 'Applicant confirmed for this workspace.'
+          : 'Applicant confirmed for this workspace. Restart verification is unavailable.',
         held: applicantReviewUnavailable,
       }[applicantAttempt.phase] : '';
       const enrollmentStatus = checkingWorkspace ? 'Checking this workspace…' : workspaceHeld ? applicantReviewUnavailable : attemptStatus;
@@ -162,7 +210,7 @@ export function createCareerProfile(options: Options) {
     verified = done.currentFact;
     facts = [done.currentFact, ...facts.filter(f => f.id !== done.currentFact.id)];
     draft = null; attempt = null; message = later ? 'Your confirmation was saved. A newer confirmed revision is shown as current.' : 'Confirmed by you and saved on this device.';
-    if (view === 'applicant-setup') { void loadList(); return; }
+    if (applicantView()) { void loadList(); return; }
     changeView('list'); render(ownsFocus ? 'profile-heading' : undefined); announce(message); void loadList();
   }
   async function dispatch(retry = false) {
@@ -309,7 +357,7 @@ export function createCareerProfile(options: Options) {
         && result.presentation.reviewId === reviewId ? result.presentation : null;
       applicantPresentation = presentation;
       const phase = presentation ? 'confirmed' : result.status === 'held' ? 'held' : 'pending';
-      applicantAttempt = { reviewId, phase };
+      applicantAttempt = { reviewId, phase, restartVerified: result.status === 'confirmed' && result.restartVerified === true };
       render(focusOwned('applicant-enrollment-status', before)
         ? phase === 'pending' ? 'check-applicant' : 'applicant-enrollment-status'
         : undefined);
@@ -320,10 +368,153 @@ export function createCareerProfile(options: Options) {
     finally { clearTimeout(timeout); }
   }
 
+  async function probeReturn() {
+    if (!returning || !container || view !== 'list' || disposed || returnProbe) return;
+    const probe = {};
+    returnProbe = probe;
+    const entry = await returning.eligible().catch(() => null);
+    if (disposed || view !== 'list' || returnProbe !== probe) {
+      if (entry) void returning.retire(entry);
+      return;
+    }
+    returnProbe = null;
+    returnEntry = entry;
+    const action = container?.querySelector<HTMLElement>('[data-applicant-return-entry]');
+    if (action) action.hidden = !entry;
+  }
+
+  function returnPanel() {
+    const status = container?.querySelector<HTMLElement>('[data-focus="applicant-return-status"]');
+    const workspace = container?.querySelector<HTMLElement>('#' + returnWorkspace);
+    const name = container?.querySelector<HTMLElement>('#' + returnName);
+    const check = container?.querySelector<HTMLButtonElement>('[data-focus="check-applicant-return"]');
+    const actions = container?.querySelector<HTMLElement>('[data-applicant-return-check]');
+    const workspaceValue = workspace?.querySelector('bdi');
+    const nameValue = name?.querySelector('bdi');
+    if (status && workspace && name && check && actions && workspaceValue && nameValue) {
+      return { status, workspace, name, check, actions, workspaceValue, nameValue };
+    }
+    return null;
+  }
+
+  function holdReturn() {
+    const panel = returnPanel();
+    retireReturn();
+    if (!panel) return;
+    const ownedFocus = panel.check === container?.ownerDocument.activeElement;
+    panel.nameValue.textContent = '';
+    panel.workspaceValue.textContent = '';
+    panel.name.hidden = true;
+    panel.workspace.hidden = true;
+    panel.actions.hidden = true;
+    panel.check.removeAttribute('aria-describedby');
+    panel.status.removeAttribute('aria-describedby');
+    panel.status.textContent = applicantReviewUnavailable;
+    if (ownedFocus) panel.status.focus();
+  }
+
+  function ownsReturn(attempt: ApplicantReturnAttempt) {
+    return !disposed && view === 'applicant-return' && returnAttempt === attempt;
+  }
+
+  function remainingChoiceTime(attempt: ApplicantReturnAttempt) {
+    // The elapsed clock prevents a backward system-clock edit from renewing a
+    // choice. Civil time also covers a suspended webview whose clock paused.
+    return Math.min(attempt.elapsedDeadline - performance.now(), attempt.expiresAt - Date.now());
+  }
+
+  function liveReturn(attempt: ApplicantReturnAttempt) {
+    if (!ownsReturn(attempt)) return false;
+    if (remainingChoiceTime(attempt) > 0) return true;
+    holdReturn();
+    return false;
+  }
+
+  function armReturnExpiry(attempt: ApplicantReturnAttempt) {
+    if (!liveReturn(attempt)) return;
+    attempt.expiryTimer = setTimeout(() => armReturnExpiry(attempt), Math.ceil(remainingChoiceTime(attempt)));
+  }
+
+  function resumeReturn() {
+    if (returnAttempt) liveReturn(returnAttempt);
+  }
+
+  async function enterReturn() {
+    if (!returning || !returnEntry || view !== 'list') return;
+    const entry = returnEntry;
+    const attempt: ApplicantReturnAttempt = {
+      reference: entry,
+      awaiting: true,
+      expiresAt: Date.now() + returnLifetimeMs,
+      elapsedDeadline: performance.now() + returnLifetimeMs,
+    };
+    returnAttempt = attempt;
+    returnEntry = null;
+    returnProbe = null;
+    ++epoch;
+    editLoading = false;
+    changeView('applicant-return');
+    render('applicant-return-heading');
+    armReturnExpiry(attempt);
+    const timeout = setTimeout(() => {
+      if (ownsReturn(attempt)) holdReturn();
+    }, deadlineMs);
+    attempt.actionTimer = timeout;
+    try {
+      const offered = await returning.enter(entry).catch(() => null);
+      if (!liveReturn(attempt)) {
+        if (offered) void returning.retire(offered.choice);
+        return;
+      }
+      const panel = returnPanel();
+      if (!offered || !panel) { holdReturn(); return; }
+      attempt.reference = offered.choice;
+      attempt.workspaceCode = offered.workspaceCode;
+      attempt.awaiting = false;
+      panel.workspaceValue.textContent = offered.workspaceCode;
+      panel.workspace.hidden = false;
+      panel.actions.hidden = false;
+      panel.status.textContent = '';
+    } finally { clearTimeout(timeout); }
+  }
+
+  async function checkReturn() {
+    const attempt = returnAttempt;
+    if (!returning || !attempt || !liveReturn(attempt) || !attempt.workspaceCode || attempt.awaiting) return;
+    const panel = returnPanel();
+    if (!panel) return;
+    attempt.awaiting = true;
+    panel.check.setAttribute('aria-disabled', 'true');
+    panel.status.textContent = 'Checking this enrollment…';
+    const timeout = setTimeout(() => {
+      if (ownsReturn(attempt)) holdReturn();
+    }, deadlineMs);
+    attempt.actionTimer = timeout;
+    try {
+      const result = await returning.check(attempt.reference).catch(() => null);
+      if (!liveReturn(attempt) || !container?.contains(panel.status)) return;
+      if (!result || result.workspaceCode !== attempt.workspaceCode) { holdReturn(); return; }
+      attempt.awaiting = false;
+      panel.check.removeAttribute('aria-disabled');
+      if (panel.nameValue.textContent !== result.displayName) panel.nameValue.textContent = result.displayName;
+      panel.name.hidden = false;
+      panel.check.setAttribute('aria-describedby', `${returnName} ${returnWorkspace}`);
+      panel.status.setAttribute('aria-describedby', `${returnName} ${returnWorkspace}`);
+      panel.status.textContent = result.current
+        ? 'Enrollment confirmed. This applicant is still selected.'
+        : 'Enrollment confirmed. Your current applicant has not changed.';
+    } finally { clearTimeout(timeout); }
+  }
+
   function onClick(event: Event) {
     const target=event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-profile-action]') : null;
     if (!target || !container?.contains(target)) return;
     const action=target.dataset.profileAction!;
+    if (action === 'return-applicant') { void enterReturn(); return; }
+    if (action === 'check-applicant-return') { void checkReturn(); return; }
+    if ((action === 'back-applicant-return' || action === 'leave-applicant-return') && view === 'applicant-return') {
+      changeView('list'); render('profile-heading'); return;
+    }
     if (action === 'applicant-setup' && view === 'list') {
       ++epoch; editLoading = false; changeView('applicant-setup');
       if (enrollment) void checkApplicantWorkspace();
@@ -371,8 +562,38 @@ export function createCareerProfile(options: Options) {
   function focusIn() { if (!restoring) focusVersion++; }
   return {
     readFact: adapter.get,
-    mount(el: HTMLElement) { container=el; el.addEventListener('input',onInput); el.addEventListener('change',onInput); el.addEventListener('submit',onSubmit); el.addEventListener('click',onClick); el.ownerDocument.addEventListener('focusin',focusIn,true); render('profile-heading'); void loadList(); },
-    unmount() { if (view === 'applicant-setup') changeView('list'); if (!container) return; const el=container; el.removeEventListener('input',onInput); el.removeEventListener('change',onInput); el.removeEventListener('submit',onSubmit); el.removeEventListener('click',onClick); el.ownerDocument.removeEventListener('focusin',focusIn,true); container=null; editLoading=false; ++epoch; },
+    mount(el: HTMLElement) {
+      container = el;
+      el.addEventListener('input', onInput);
+      el.addEventListener('change', onInput);
+      el.addEventListener('submit', onSubmit);
+      el.addEventListener('click', onClick);
+      el.ownerDocument.addEventListener('focusin', focusIn, true);
+      el.ownerDocument.addEventListener('visibilitychange', resumeReturn);
+      el.ownerDocument.defaultView?.addEventListener('pageshow', resumeReturn);
+      el.ownerDocument.defaultView?.addEventListener('focus', resumeReturn);
+      render('profile-heading');
+      void loadList();
+      void probeReturn();
+    },
+    unmount() {
+      if (view === 'applicant-setup') withdrawApplicantReview();
+      if (applicantView()) view = 'list';
+      retireReturn();
+      if (!container) return;
+      const el = container;
+      el.removeEventListener('input', onInput);
+      el.removeEventListener('change', onInput);
+      el.removeEventListener('submit', onSubmit);
+      el.removeEventListener('click', onClick);
+      el.ownerDocument.removeEventListener('focusin', focusIn, true);
+      el.ownerDocument.removeEventListener('visibilitychange', resumeReturn);
+      el.ownerDocument.defaultView?.removeEventListener('pageshow', resumeReturn);
+      el.ownerDocument.defaultView?.removeEventListener('focus', resumeReturn);
+      container = null;
+      editLoading = false;
+      ++epoch;
+    },
     dispose() { this.unmount(); disposed=true; ++listSeq; ++checkSeq; if (attempt?.timer) clearTimeout(attempt.timer); },
     // Synthetic proposal injection is available to tests only; no production control invokes it.
     injectSuggestion(value: { kind: FactKind; contribution: string; source: string }, selected?: Fact) { if (draft || attempt || !validateFact(value.kind,value.contribution,value.source).ok) return false; draft={...value,origin:'suggestion',factId:selected?.id ?? null,expectedRevision:selected?.revision ?? null}; changeView('review'); render('review-heading'); return true; },
