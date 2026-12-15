@@ -1,11 +1,11 @@
-import { createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation } from './native-applicant-review';
+import { createApplicantEnrollment, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
 type View = 'list' | 'editor' | 'review' | 'applicant-setup';
-type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: 'cv-wording'; announce?: (message: string) => void };
+type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: 'cv-wording'; announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
 const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
@@ -14,7 +14,12 @@ const applicantReviewUnavailable = 'This workspace’s applicant could not be ve
 export function createCareerProfile(options: Options) {
   const adapter = options.adapter ?? createProfileAdapter();
   const reviewApplicant = options.reviewApplicant ?? createApplicantReview();
+  const enrollment = options.applicantEnrollment === undefined ? createApplicantEnrollment() : options.applicantEnrollment;
   let applicantReview: AbortController | null = null;
+  let enrollmentResponse: object | null = null;
+  let applicantAttempt: { reviewId: string; phase: 'saving' | 'pending' | 'checking' | 'confirmed' | 'held' } | null = null;
+  let checkingWorkspace = false;
+  let workspaceHeld = false;
   let setupPhase: 'choice' | 'reviewing' | 'held' = 'choice';
   let applicantDisplayName = '';
   let applicantNameError = '';
@@ -22,6 +27,10 @@ export function createCareerProfile(options: Options) {
   const withdrawApplicantReview = () => {
     applicantReview?.abort();
     applicantReview = null;
+    enrollmentResponse = null;
+    applicantAttempt = null;
+    checkingWorkspace = false;
+    workspaceHeld = false;
     setupPhase = 'choice';
     applicantDisplayName = '';
     applicantNameError = '';
@@ -63,15 +72,31 @@ export function createCareerProfile(options: Options) {
     } else if (view === 'applicant-setup') {
       const reviewing = setupPhase === 'reviewing';
       const status = reviewing ? 'Checking this workspace…' : setupPhase === 'held' ? applicantReviewUnavailable : '';
-      const leave = button('Back to Career profile', 'leave-applicant-setup', true);
-      const review = applicantPresentation ? `
+      const leave = button(enrollment ? 'Continue without writing preferences' : 'Back to Career profile', 'leave-applicant-setup', true);
+      const proposalCues = 'applicant-proposal-name applicant-proposal-workspace';
+      const proposal = applicantPresentation ? `
         <div class="detail-body">
-          <h2 tabindex="-1" data-focus="applicant-proposal-heading" aria-describedby="applicant-proposal-name applicant-proposal-workspace">Proposed applicant</h2>
+          <h2 tabindex="-1" data-focus="applicant-proposal-heading" aria-describedby="${proposalCues}">${applicantAttempt?.phase === 'confirmed' ? 'Confirmed applicant' : 'Proposed applicant'}</h2>
           <p class="profile-text" id="applicant-proposal-name"><strong>Display name</strong> <bdi dir="auto">${escape(applicantPresentation.displayName)}</bdi></p>
           <p class="profile-text" id="applicant-proposal-workspace"><strong>New workspace code</strong> <bdi dir="ltr">${escape(applicantPresentation.workspaceCode)}</bdi></p>
-        </div>
-        <p>Confirmation is currently unavailable.</p>
-        <div class="actions form-actions">${leave}</div>` : `
+        </div>` : '';
+      const attemptStatus = applicantAttempt ? {
+        saving: 'Confirming this applicant…',
+        checking: 'Checking this enrollment…',
+        pending: 'This enrollment could not yet be confirmed. Check the original request.',
+        confirmed: 'Applicant confirmed for this workspace.',
+        held: applicantReviewUnavailable,
+      }[applicantAttempt.phase] : '';
+      const enrollmentStatus = checkingWorkspace ? 'Checking this workspace…' : workspaceHeld ? applicantReviewUnavailable : attemptStatus;
+      const check = applicantAttempt?.phase === 'pending' ? button('Check enrollment', 'check-applicant') : '';
+      const confirmApplicant = `<button type="button" class="button button-primary" data-profile-action="confirm-applicant" data-focus="confirm-applicant" aria-describedby="${proposalCues}">Confirm this applicant</button>`;
+      const review = checkingWorkspace || workspaceHeld || applicantAttempt ? `
+        ${proposal}
+        <p role="status" tabindex="-1" data-focus="applicant-enrollment-status">${enrollmentStatus}</p>
+        <div class="actions form-actions">${check}${leave}</div>` : applicantPresentation ? `
+        ${proposal}
+        ${enrollment ? '<p>Confirming creates a separate applicant and selects this workspace for their writing.</p>' : '<p>Confirmation is currently unavailable.</p>'}
+        <div class="actions form-actions">${enrollment ? confirmApplicant + button('Edit display name', 'edit-applicant-name', true) : ''}${leave}</div>` : `
         <p class="intro" id="new-applicant-cue">A separate applicant would have their own writing preferences in this workspace.</p>
         <form id="applicant-review-form" novalidate>
           <div class="field">
@@ -245,16 +270,75 @@ export function createCareerProfile(options: Options) {
     catch { finish(null); }
     finally { clearTimeout(timeout); }
   }
+  async function checkApplicantWorkspace() {
+    if (!enrollment) return;
+    const ownership = {};
+    enrollmentResponse = ownership;
+    checkingWorkspace = true;
+    render('applicant-setup-heading');
+    const before = focusVersion;
+    let result: NamedEnrollmentResult;
+    try { result = await enrollment.firstUse(); }
+    catch { result = { status: 'held' }; }
+    if (disposed || view !== 'applicant-setup' || enrollmentResponse !== ownership) return;
+    checkingWorkspace = false;
+    workspaceHeld = result.status !== 'ready' && result.status !== 'original';
+    if (result.status === 'original') applicantAttempt = { reviewId: result.reviewId, phase: 'pending' };
+    render(focusOwned('applicant-setup-heading', before) && workspaceHeld ? 'applicant-enrollment-status' : undefined);
+  }
+
+  async function settleApplicant(action: 'confirm' | 'check') {
+    if (!enrollment || view !== 'applicant-setup') return;
+    if (action === 'confirm' && (!applicantPresentation || applicantAttempt)) return;
+    if (action === 'check' && applicantAttempt?.phase !== 'pending') return;
+    const reviewId = applicantAttempt?.reviewId ?? applicantPresentation?.reviewId;
+    if (!reviewId) return;
+    const ownership = {};
+    enrollmentResponse = ownership;
+    const actionFocus = action === 'confirm' ? 'confirm-applicant' : 'check-applicant';
+    const owns = container?.ownerDocument.activeElement === container?.querySelector(`[data-focus="${actionFocus}"]`);
+    applicantAttempt = { reviewId, phase: action === 'confirm' ? 'saving' : 'checking' };
+    render(owns ? 'applicant-enrollment-status' : undefined);
+    const before = focusVersion;
+    const finish = (result: NamedEnrollmentResult) => {
+      if (disposed || view !== 'applicant-setup' || enrollmentResponse !== ownership) return;
+      enrollmentResponse = null;
+      const phase = result.status === 'confirmed' && result.reviewId === reviewId ? 'confirmed'
+        : result.status === 'held' ? 'held' : 'pending';
+      applicantAttempt = { reviewId, phase };
+      render(focusOwned('applicant-enrollment-status', before)
+        ? phase === 'pending' ? 'check-applicant' : 'applicant-enrollment-status'
+        : undefined);
+    };
+    const timeout = setTimeout(() => finish({ status: 'unknown' }), deadlineMs);
+    try { finish(await enrollment[action](reviewId)); }
+    catch { finish({ status: 'unknown' }); }
+    finally { clearTimeout(timeout); }
+  }
+
   function onClick(event: Event) {
     const target=event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-profile-action]') : null;
     if (!target || !container?.contains(target)) return;
     const action=target.dataset.profileAction!;
     if (action === 'applicant-setup' && view === 'list') {
-      ++epoch; editLoading = false; changeView('applicant-setup'); render('applicant-setup-heading'); return;
+      ++epoch; editLoading = false; changeView('applicant-setup');
+      if (enrollment) void checkApplicantWorkspace();
+      else render('applicant-setup-heading');
+      return;
     }
     if (action === 'leave-applicant-setup' && view === 'applicant-setup') {
       changeView('list'); render('applicant-setup'); return;
     }
+    if (action === 'edit-applicant-name' && view === 'applicant-setup'
+        && applicantPresentation && !applicantAttempt) {
+      const displayName = applicantPresentation.displayName;
+      withdrawApplicantReview();
+      applicantDisplayName = displayName;
+      render('applicant-display-name');
+      return;
+    }
+    if (action === 'confirm-applicant') { void settleApplicant('confirm'); return; }
+    if (action === 'check-applicant') { void settleApplicant('check'); return; }
     if (action==='back') { options.onBack(); return; }
     if (action==='retry-list') { void loadList(); return; }
     if (action==='add' && !draft) { ++epoch; editLoading=false; draft={kind:'project',contribution:'',source:'',origin:'manual',factId:null,expectedRevision:null}; message=''; changeView('editor'); render('contribution'); return; }

@@ -1,14 +1,10 @@
 //! Reserve one native-chosen directory under the verified application data
 //! parent. The independent account control retains the reservation and original
 //! child witness across restarts. A directory name can never recover a child.
-#[cfg(test)]
 use super::super::registry::OriginalRegistryPair;
 use super::*;
-#[cfg(test)]
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
-#[cfg(test)]
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
-#[cfg(test)]
 use std::os::unix::fs::OpenOptionsExt;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -192,15 +188,11 @@ pub(super) fn prepare_named_fresh_pair(
 }
 
 struct FreshRegistryLeaves {
-    #[cfg(test)]
     main: PreparedLeaf,
-    #[cfg(test)]
     journal: PreparedLeaf,
-    #[cfg(test)]
     records: [Record; 8],
 }
 
-#[cfg(test)]
 fn prepare_named_with_pair(
     outer: &HeldControl<'_>,
     observe: impl FnMut(Cut),
@@ -407,35 +399,44 @@ fn verify_fresh_pair(
         return Err(Unconfirmed);
     }
     Ok(FreshRegistryLeaves {
-        #[cfg(test)]
         main,
-        #[cfg(test)]
         journal,
-        #[cfg(test)]
         records: expected,
     })
 }
 
-#[cfg(test)]
 pub(super) fn enroll_named_fresh_pair(
     outer: &HeldControl<'_>,
     content: &PreparedRegistryContent,
     display_name: &str,
     workspace_code: &str,
     observe: impl FnMut(Cut),
+    retain_root: impl FnOnce(Uuid, File) -> Result<(), Unconfirmed>,
 ) -> Result<EnrollmentReceipt, Unconfirmed> {
     let mut enrolled = None;
     prepare_named_with_pair(outer, observe, |workspace, log, pair| {
         let held = PreparedRegistryWrite::admit(workspace, log, pair, content)?;
         let pair = held.pair()?;
-        committed(pair.initialize(&held))?;
-        let reserved = committed(pair.reserve_writing_namespace(
-            &held,
-            &outer.original.origin.owner,
-            &outer.original.reviewed,
-        ))?;
-        let created =
-            committed(pair.create_writing_namespace(&held, &held.read_journal, reserved))?;
+        let review = outer.review.as_ref();
+        {
+            let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
+            committed(pair.initialize(&held))?;
+        }
+        let reserved = {
+            let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
+            committed(pair.reserve_writing_namespace(
+                &held,
+                &outer.original.origin.owner,
+                &outer.original.reviewed,
+            ))?
+        };
+        let writing_id = reserved.child_id();
+        let created = {
+            let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
+            committed(pair.create_writing_namespace(&held, &held.read_journal, reserved))?
+        };
+        retain_root(writing_id, created.directory().try_clone()?)?;
+        let _admitted = review.hold_named_storage_effect().ok_or(Unconfirmed)?;
         enrolled = Some(committed(pair.commit_enrollment(
             &held,
             &created,
@@ -447,7 +448,25 @@ pub(super) fn enroll_named_fresh_pair(
     enrolled.ok_or(Unconfirmed)
 }
 
-#[cfg(test)]
+pub(super) fn read_named_receipt(
+    outer: &HeldControl<'_>,
+    writing_id: Uuid,
+    writing_root: &File,
+) -> Result<EnrollmentReceipt, Unconfirmed> {
+    let original = PreparedRegistryRead::admit(outer)?;
+    let reviewed = &outer.original.reviewed;
+    let operation = super::super::registry::OwnedOperation {
+        operation: Uuid::from_bytes(reviewed.operation),
+        owner: &outer.original.origin.owner,
+        intent: &reviewed.intent_digest,
+        applicant: Uuid::from_bytes(reviewed.applicant),
+    };
+    original
+        .pair()?
+        .read_first_enrollment(&original, &operation, writing_id, writing_root)
+        .map_err(|_| Unconfirmed)
+}
+
 fn committed<T>(result: PreparedPairResult<T>) -> Result<T, Unconfirmed> {
     match result {
         PreparedPairResult::CommittedCandidate(value) => Ok(value),
@@ -455,7 +474,6 @@ fn committed<T>(result: PreparedPairResult<T>) -> Result<T, Unconfirmed> {
     }
 }
 
-#[cfg(test)]
 struct PreparedRegistryWrite<'a, 'control> {
     workspace: &'a AllocatedWorkspace<'control>,
     control_log: &'a File,
@@ -467,7 +485,6 @@ struct PreparedRegistryWrite<'a, 'control> {
     content: &'a PreparedRegistryContent,
 }
 
-#[cfg(test)]
 impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
     fn admit(
         workspace: &'a AllocatedWorkspace<'control>,
@@ -561,7 +578,6 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
     }
 }
 
-#[cfg(test)]
 impl PreparedPairCustody for PreparedRegistryWrite<'_, '_> {
     fn originals_current(&self, at: PreparedPairUse) -> bool {
         self.current()
@@ -586,7 +602,6 @@ pub(super) fn read_initialized_registry(outer: &HeldControl<'_>) -> Result<bool,
         .map_err(|_| Unconfirmed)
 }
 
-#[cfg(test)]
 struct PreparedRegistryRead<'a> {
     allocated: AllocatedWorkspace<'a>,
     control_log: File,
@@ -597,7 +612,6 @@ struct PreparedRegistryRead<'a> {
     continuity: OriginalContinuity,
 }
 
-#[cfg(test)]
 impl<'a> PreparedRegistryRead<'a> {
     fn admit(outer: &'a HeldControl<'a>) -> Result<Self, Unconfirmed> {
         if outer.original.version != 2 || !outer.still_current() {
@@ -728,7 +742,6 @@ impl<'a> PreparedRegistryRead<'a> {
     }
 }
 
-#[cfg(test)]
 impl private_sqlite::PreparedPairCustody for PreparedRegistryRead<'_> {
     fn originals_current(&self, _: private_sqlite::PreparedPairUse) -> bool {
         self.current()

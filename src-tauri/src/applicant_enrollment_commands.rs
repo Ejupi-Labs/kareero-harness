@@ -55,7 +55,7 @@ pub(crate) enum HeldReason {
     OriginalReceiptUnconfirmed,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EnrollmentReceipt {
     pub(crate) operation_id: Uuid,
@@ -80,6 +80,129 @@ impl EnrollmentReceipt {
 pub(crate) enum EnrollmentCheckResult {
     Held { reason: HeldReason },
     Confirmed { receipt: EnrollmentReceipt },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NamedConfirmationInput {
+    version: u8,
+    review_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum NamedCheckTarget {
+    FirstUse {},
+    Original {
+        #[serde(rename = "reviewId")]
+        review_id: Uuid,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamedCheckInput {
+    version: u8,
+    target: NamedCheckTarget,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum NamedEnrollmentResult {
+    Ready,
+    Held,
+    Original {
+        review_id: Uuid,
+    },
+    Pending {
+        review_id: Uuid,
+    },
+    Confirmed {
+        review_id: Uuid,
+        receipt: EnrollmentReceipt,
+    },
+}
+
+#[tauri::command]
+pub(crate) async fn confirm_local_applicant<R: Runtime>(
+    window: WebviewWindow<R>,
+    input: NamedConfirmationInput,
+) -> NamedEnrollmentResult {
+    if input.version != 1 || input.review_id.is_nil() {
+        return NamedEnrollmentResult::Held;
+    }
+    run_named_action(window, move |reviews, config, workspace| {
+        reviews.confirm_named(config, workspace, input.review_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn check_local_applicant<R: Runtime>(
+    window: WebviewWindow<R>,
+    input: NamedCheckInput,
+) -> NamedEnrollmentResult {
+    if input.version != 1 {
+        return NamedEnrollmentResult::Held;
+    }
+    run_named_action(window, move |reviews, config, workspace| {
+        match input.target {
+            NamedCheckTarget::FirstUse {} => reviews.first_use_status(config, workspace),
+            NamedCheckTarget::Original { review_id } => {
+                reviews.check_named(config, workspace, review_id)
+            }
+        }
+    })
+    .await
+}
+
+#[cfg(target_os = "linux")]
+async fn run_named_action<R: Runtime>(
+    window: WebviewWindow<R>,
+    action: impl FnOnce(
+        &crate::applicant_enrollment_review::ApplicantSetupReviews,
+        &Path,
+        &Path,
+    ) -> NamedEnrollmentResult
+    + Send
+    + 'static,
+) -> NamedEnrollmentResult {
+    use crate::applicant_enrollment_review::ApplicantSetupReviews;
+    if window.label() != "main" {
+        return NamedEnrollmentResult::Held;
+    }
+    let Some(reviews) = window.try_state::<ApplicantSetupReviews>() else {
+        return NamedEnrollmentResult::Held;
+    };
+    let (Ok(config), Ok(workspace)) = (
+        window.path().app_config_dir(),
+        window.path().app_local_data_dir(),
+    ) else {
+        return NamedEnrollmentResult::Held;
+    };
+    let reviews = reviews.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || action(&reviews, &config, &workspace))
+        .await
+        .unwrap_or(NamedEnrollmentResult::Held)
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn run_named_action<R: Runtime>(
+    _window: WebviewWindow<R>,
+    _action: impl FnOnce(
+        &crate::applicant_enrollment_review::ApplicantSetupReviews,
+        &Path,
+        &Path,
+    ) -> NamedEnrollmentResult
+    + Send
+    + 'static,
+) -> NamedEnrollmentResult {
+    NamedEnrollmentResult::Held
 }
 
 type ReadEnrollment =
@@ -135,6 +258,44 @@ pub(crate) async fn check_applicant_enrollment<R: Runtime>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn named_confirmation_requires_only_a_native_review_reference() {
+        let review_id = Uuid::new_v4();
+        let input: NamedConfirmationInput = serde_json::from_value(json!({
+            "version": 1, "reviewId": review_id,
+        }))
+        .unwrap();
+        assert_eq!(input.review_id, review_id);
+        for extra in ["displayName", "workspace", "applicantId", "operationId"] {
+            let mut input = json!({"version": 1, "reviewId": review_id});
+            input[extra] = json!("caller supplied");
+            assert!(serde_json::from_value::<NamedConfirmationInput>(input).is_err());
+        }
+    }
+
+    #[test]
+    fn named_check_accepts_only_first_use_or_an_original_review_reference() {
+        let review_id = Uuid::new_v4();
+        let original: NamedCheckInput = serde_json::from_value(json!({
+            "version": 1, "target": { "action": "original", "reviewId": review_id },
+        }))
+        .unwrap();
+        assert!(
+            matches!(original.target, NamedCheckTarget::Original { review_id: id } if id == review_id)
+        );
+        for target in [
+            json!({"action": "original"}),
+            json!({"action": "original", "reviewId": review_id, "workspace": "/caller"}),
+            json!({"action": "first_use", "reviewId": review_id}),
+            json!({"action": "continue_original_preparation", "reviewId": review_id}),
+        ] {
+            assert!(
+                serde_json::from_value::<NamedCheckInput>(json!({"version": 1, "target": target}))
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn original_enrollment_check_requires_an_operation_and_native_recovery_context() {

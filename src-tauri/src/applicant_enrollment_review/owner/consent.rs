@@ -5,19 +5,21 @@ use crate::applicant_enrollment_bootstrap::linux::{
     Action, ApplicantContext, ObjectWitness, ReviewedPreparation,
     anchor::{ApplicantReviewAuthority, HeldApplicantReview},
 };
+use crate::applicant_enrollment_bootstrap::linux::{
+    Cut, Unconfirmed,
+    anchor::{
+        PassiveRegistryConsent, PreparedRegistryContent, enroll_named_registry, read_named_receipt,
+    },
+};
 #[cfg(test)]
 use crate::applicant_enrollment_bootstrap::linux::{
-    Cut, PreparationStatus, Unconfirmed,
-    anchor::{
-        PassiveRegistryConsent, PreparedRegistryContent, enroll_named_registry,
-        prepare_named_registry,
-    },
+    PreparationStatus, anchor::prepare_named_registry,
 };
 use crate::applicant_enrollment_bootstrap::linux::{
     ProvisionalEffect, ProvisionalEffectCustody, anchor::PublishedControl,
 };
+use crate::applicant_enrollment_commands::EnrollmentReceipt;
 use sha2::{Digest, Sha256};
-#[cfg(test)]
 use std::cell::Cell;
 use std::fs::File;
 
@@ -26,8 +28,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 struct Consent {
-    live: bool,
-    #[cfg(test)]
     named_confirmation_admitted: bool,
 }
 struct PublicationConsent<'a> {
@@ -39,19 +39,33 @@ pub(super) struct SeparateApplicantIntent {
     owner: [u8; 16],
     recovery: [u8; 16],
     original: ReviewedPreparation,
+    live: AtomicBool,
+    withdrawal_requested: AtomicBool,
     consent: Mutex<Consent>,
+    writing_root: Mutex<Option<OriginalWritingRoot>>,
     first_use_spent: AtomicBool,
+}
+
+struct OriginalWritingRoot {
+    id: Uuid,
+    directory: File,
+    settled: Option<EnrollmentReceipt>,
 }
 
 impl SeparateApplicantIntent {
     pub(super) fn withdraw(&self) {
-        if let Ok(mut state) = self.consent.lock() {
-            state.live = false;
+        self.withdrawal_requested.store(true, Ordering::Release);
+        if let Ok(_held) = self.consent.lock() {
+            self.live.store(false, Ordering::Release);
         }
     }
     fn live(&self) -> bool {
-        self.consent.lock().is_ok_and(|state| state.live)
+        self.live.load(Ordering::Acquire)
     }
+    fn permits_new_admission(&self) -> bool {
+        self.live() && !self.withdrawal_requested.load(Ordering::Acquire)
+    }
+
     pub(super) fn new(
         operation: Uuid,
         review: Uuid,
@@ -91,11 +105,12 @@ impl SeparateApplicantIntent {
                 intent_digest,
                 expected: ApplicantContext::DistinctNew { proof_generation },
             },
+            live: AtomicBool::new(true),
+            withdrawal_requested: AtomicBool::new(false),
             consent: Mutex::new(Consent {
-                live: true,
-                #[cfg(test)]
                 named_confirmation_admitted: false,
             }),
+            writing_root: Mutex::new(None),
             first_use_spent: AtomicBool::new(false),
         })
     }
@@ -105,15 +120,15 @@ impl SeparateApplicantIntent {
 /// must use the frozen presentation and original native workspace from here.
 /// Holding it orders withdrawal with the operation. It grants no result or
 /// cold person authority by itself.
-#[cfg(test)]
 pub(crate) struct HeldNamedApplicantConfirmation<'a> {
     proposal: &'a Proposal,
     presentation: &'a ApplicantReviewPresentation,
-    consent: MutexGuard<'a, Consent>,
+    #[cfg(test)]
+    consent: Option<MutexGuard<'a, Consent>>,
 }
 
-#[cfg(test)]
 impl<'review> HeldNamedApplicantConfirmation<'review> {
+    #[cfg(test)]
     pub(crate) fn presentation(&self) -> &ApplicantReviewPresentation {
         self.presentation
     }
@@ -127,9 +142,10 @@ impl<'review> HeldNamedApplicantConfirmation<'review> {
     }
 
     pub(crate) fn is_current(&self) -> bool {
-        self.consent.live && self.workspace().original_route_is_current()
+        self.proposal.intent.live() && self.workspace().original_route_is_current()
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_original_registry(
         &self,
         app_config: &Path,
@@ -138,6 +154,7 @@ impl<'review> HeldNamedApplicantConfirmation<'review> {
         self.prepare_original_registry_observed(app_config, app_workspace, |_| {})
     }
 
+    #[cfg(test)]
     fn prepare_original_registry_observed(
         &self,
         app_config: &Path,
@@ -149,6 +166,7 @@ impl<'review> HeldNamedApplicantConfirmation<'review> {
         prepare_named_registry(app_config, app_workspace, scope, observe)
     }
 
+    #[cfg(test)]
     pub(crate) fn enroll_original_registry(
         &self,
         app_config: &Path,
@@ -165,7 +183,20 @@ impl<'review> HeldNamedApplicantConfirmation<'review> {
     ) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
         let content = PreparedRegistryContent::new()?;
         let scope = self.first_use_scope(app_workspace, &content)?;
-        enroll_named_registry(app_config, app_workspace, scope, observe)
+        enroll_named_registry(app_config, app_workspace, scope, observe, |id, root| {
+            self.workspace().observe_original(&root, false)?;
+            *self
+                .proposal
+                .intent
+                .writing_root
+                .lock()
+                .map_err(|_| Unconfirmed)? = Some(OriginalWritingRoot {
+                id,
+                directory: root,
+                settled: None,
+            });
+            Ok(())
+        })
     }
 
     fn first_use_scope<'a>(
@@ -173,7 +204,7 @@ impl<'review> HeldNamedApplicantConfirmation<'review> {
         app_workspace: &Path,
         content: &'a PreparedRegistryContent,
     ) -> Result<NamedRegistryPreparation<'a, 'review>, Unconfirmed> {
-        if !self.consent.live
+        if !self.proposal.intent.live()
             || !self.workspace().is_current(app_workspace)
             || self
                 .proposal
@@ -214,7 +245,7 @@ impl ApplicantSetupReviews {
         };
         let outcome = {
             let mut consent = proposal.intent.consent.lock().ok()?;
-            if !consent.live
+            if !proposal.intent.live()
                 || consent.named_confirmation_admitted
                 || !proposal.workspace.is_current(location)
             {
@@ -224,7 +255,7 @@ impl ApplicantSetupReviews {
             let held = HeldNamedApplicantConfirmation {
                 proposal: &proposal,
                 presentation: proposal.presentation.as_ref()?,
-                consent,
+                consent: Some(consent),
             };
             let outcome = confirm(&held);
             held.is_current().then_some(outcome)?
@@ -245,6 +276,7 @@ impl ApplicantSetupReviews {
 struct HeldPersonChoice {
     proposal: Arc<Proposal>,
     action: Action,
+    warm_original: bool,
 }
 struct AdmittedPersonEffect<'a> {
     _original: &'a Proposal,
@@ -268,14 +300,12 @@ fn owns_published_effect(
 
 /// File admissions borrow the already-held confirmation. None of these
 /// callbacks reenters the proposal owner or takes the consent mutex again.
-#[cfg(test)]
 pub(crate) struct NamedRegistryPreparation<'a, 'review> {
     confirmation: &'a HeldNamedApplicantConfirmation<'review>,
     initialization_available: Cell<bool>,
     content: &'a PreparedRegistryContent,
 }
 
-#[cfg(test)]
 impl<'a, 'review> NamedRegistryPreparation<'a, 'review> {
     pub(crate) fn original_enrollment_inputs(
         &self,
@@ -289,7 +319,6 @@ impl<'a, 'review> NamedRegistryPreparation<'a, 'review> {
     }
 }
 
-#[cfg(test)]
 impl HeldApplicantReview for NamedRegistryPreparation<'_, '_> {
     fn owner(&self) -> [u8; 16] {
         self.confirmation.proposal.intent.owner
@@ -337,13 +366,22 @@ impl HeldApplicantReview for NamedRegistryPreparation<'_, '_> {
         // content changes still detects a modified and restored empty peer.
         self.watch_registry_changes(file)
     }
-    fn hold_control_publication(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
-        if !self.original_bindings_current() {
-            return None;
+    fn hold_named_storage_effect(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
+        #[cfg(test)]
+        if self.confirmation.consent.is_some() {
+            return self.original_bindings_current().then(|| {
+                Box::new(AdmittedPersonEffect {
+                    _original: self.confirmation.proposal,
+                }) as _
+            });
         }
-        Some(Box::new(AdmittedPersonEffect {
-            _original: self.confirmation.proposal,
-        }))
+        let held = self.confirmation.proposal.intent.consent.lock().ok()?;
+        (self.confirmation.proposal.intent.permits_new_admission()
+            && self.original_bindings_current())
+        .then(|| Box::new(PublicationConsent { _held: held }) as _)
+    }
+    fn hold_control_publication(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
+        self.hold_named_storage_effect()
     }
     fn hold_published_effect(
         &self,
@@ -352,45 +390,47 @@ impl HeldApplicantReview for NamedRegistryPreparation<'_, '_> {
         effect: ProvisionalEffect,
         rejoin: &mut dyn FnMut() -> bool,
     ) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
-        let proposal = self.confirmation.proposal;
-        if !owns_published_effect(proposal, original, bound_child, effect)
-            || !self.original_bindings_current()
+        let admitted = self.hold_named_storage_effect()?;
+        if !owns_published_effect(self.confirmation.proposal, original, bound_child, effect)
             || !rejoin()
             || !self.original_bindings_current()
         {
             return None;
         }
-        Some(Box::new(AdmittedPersonEffect {
-            _original: proposal,
-        }))
+        Some(admitted)
     }
 }
 
-#[cfg(test)]
 struct RegistryReviewLease<'a> {
     original: &'a Proposal,
-    consent: MutexGuard<'a, Consent>,
+    warm_original: bool,
+    _consent: Option<MutexGuard<'a, Consent>>,
 }
 
-#[cfg(test)]
 impl PassiveRegistryConsent for RegistryReviewLease<'_> {
     fn original_review_current(&self) -> bool {
-        self.consent.live && self.original.workspace.original_route_is_current()
+        (self.warm_original || self.original.intent.live())
+            && self.original.workspace.original_route_is_current()
     }
 }
 
 impl HeldApplicantReview for HeldPersonChoice {
     fn current_for_release(&self) -> bool {
-        self.proposal.intent.live() && self.proposal.workspace.original_route_is_current()
+        (self.warm_original || self.proposal.intent.live())
+            && self.proposal.workspace.original_route_is_current()
     }
-    #[cfg(test)]
     fn hold_passive_registry(&self) -> Option<Box<dyn PassiveRegistryConsent + '_>> {
         if self.action != Action::Check {
             return None;
         }
         let lease = RegistryReviewLease {
             original: &self.proposal,
-            consent: self.proposal.intent.consent.lock().ok()?,
+            warm_original: self.warm_original,
+            _consent: if self.warm_original {
+                None
+            } else {
+                Some(self.proposal.intent.consent.lock().ok()?)
+            },
         };
         if !lease.original_review_current() {
             return None;
@@ -421,20 +461,24 @@ impl HeldApplicantReview for HeldPersonChoice {
     ) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
         let proposal = &self.proposal;
         let consent = proposal.intent.consent.lock().ok()?;
-        if !consent.live
+        if !proposal.intent.live()
             || !owns_published_effect(proposal, original, bound_child, effect)
             || !rejoin()
             || !proposal.workspace.original_route_is_current()
         {
             return None;
         }
+        drop(consent);
         Some(Box::new(AdmittedPersonEffect {
             _original: proposal,
         }))
     }
     fn hold_control_publication(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
+        if self.warm_original {
+            return Some(Box::new(()));
+        }
         let held = self.proposal.intent.consent.lock().ok()?;
-        if !held.live {
+        if !self.proposal.intent.live() {
             return None;
         }
         Some(Box::new(PublicationConsent { _held: held }))
@@ -508,7 +552,179 @@ impl ApplicantReviewAuthority for ApplicantSetupReviews {
         Some(Box::new(HeldPersonChoice {
             proposal: Arc::clone(proposal),
             action,
+            warm_original: false,
         }))
+    }
+}
+
+impl ApplicantSetupReviews {
+    pub(crate) fn first_use_status(&self, config: &Path, location: &Path) -> NamedEnrollmentResult {
+        let Ok(current) = self.0.lock() else {
+            return NamedEnrollmentResult::Held;
+        };
+        if let Some(attempt) = &current.attempt {
+            return match &attempt.presentation {
+                Some(presentation)
+                    if attempt.workspace.is_current(location)
+                        && attempt
+                            .control
+                            .as_ref()
+                            .is_some_and(|(reviewed, _)| reviewed == config) =>
+                {
+                    NamedEnrollmentResult::Original {
+                        review_id: presentation.review_id,
+                    }
+                }
+                _ => NamedEnrollmentResult::Held,
+            };
+        }
+        drop(current);
+        if ReviewWorkspace::open(location)
+            .and_then(|workspace| FirstUseAnchor::open(config, &workspace))
+            .is_ok()
+        {
+            NamedEnrollmentResult::Ready
+        } else {
+            NamedEnrollmentResult::Held
+        }
+    }
+
+    pub(crate) fn confirm_named(
+        &self,
+        config: &Path,
+        location: &Path,
+        review_id: Uuid,
+    ) -> NamedEnrollmentResult {
+        self.confirm_named_observed(config, location, review_id, |_| {})
+    }
+
+    fn confirm_named_observed(
+        &self,
+        config: &Path,
+        location: &Path,
+        review_id: Uuid,
+        observe: impl FnMut(Cut),
+    ) -> NamedEnrollmentResult {
+        let proposal = {
+            let Ok(mut current) = self.0.lock() else {
+                return NamedEnrollmentResult::Held;
+            };
+            if current.attempt.is_some() {
+                drop(current);
+                return self.check_named(config, location, review_id);
+            }
+            let Some(proposal) = current.proposal.as_ref().cloned() else {
+                return NamedEnrollmentResult::Held;
+            };
+            let Some((reviewed_config, anchor)) = &proposal.control else {
+                return NamedEnrollmentResult::Held;
+            };
+            let Ok(mut consent) = proposal.intent.consent.lock() else {
+                return NamedEnrollmentResult::Held;
+            };
+            if !proposal
+                .presentation
+                .as_ref()
+                .is_some_and(|p| p.review_id == review_id)
+                || !proposal.intent.permits_new_admission()
+                || consent.named_confirmation_admitted
+                || !proposal.workspace.is_current(location)
+                || reviewed_config != config
+                || !anchor.available()
+            {
+                return NamedEnrollmentResult::Held;
+            }
+            consent.named_confirmation_admitted = true;
+            current.attempt = Some(Arc::clone(&proposal));
+            drop(consent);
+            proposal
+        };
+        let Some(presentation) = proposal.presentation.as_ref() else {
+            return NamedEnrollmentResult::Held;
+        };
+        let confirmation = HeldNamedApplicantConfirmation {
+            proposal: &proposal,
+            presentation,
+            #[cfg(test)]
+            consent: None,
+        };
+        // Only a writer that proved original finalization through close can
+        // certify durability. Visible rows alone cannot settle uncertainty.
+        if let Ok(receipt) =
+            confirmation.enroll_original_registry_observed(config, location, observe)
+            && let Ok(mut root) = proposal.intent.writing_root.lock()
+            && let Some(root) = root.as_mut()
+        {
+            root.settled = Some(receipt);
+        }
+        let result = self.check_named(config, location, review_id);
+        let still_present = self.0.lock().is_ok_and(|current| {
+            current
+                .proposal
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &proposal))
+        });
+        if still_present {
+            result
+        } else {
+            NamedEnrollmentResult::Held
+        }
+    }
+
+    pub(crate) fn check_named(
+        &self,
+        config: &Path,
+        location: &Path,
+        review_id: Uuid,
+    ) -> NamedEnrollmentResult {
+        let original = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|current| current.attempt.clone());
+        let Some(original) = original.filter(|proposal| {
+            proposal
+                .presentation
+                .as_ref()
+                .is_some_and(|p| p.review_id == review_id)
+                && proposal
+                    .control
+                    .as_ref()
+                    .is_some_and(|(reviewed, _)| reviewed == config)
+                && proposal.workspace.is_current(location)
+        }) else {
+            return NamedEnrollmentResult::Held;
+        };
+        let result = original.intent.writing_root.lock().ok().and_then(|root| {
+            let root = root.as_ref()?;
+            let settled = root.settled.as_ref()?;
+            read_named_receipt(
+                config,
+                location,
+                HeldPersonChoice {
+                    proposal: Arc::clone(&original),
+                    action: Action::Check,
+                    warm_original: true,
+                },
+                root.id,
+                &root.directory,
+            )
+            .ok()
+            .filter(|receipt| receipt == settled)
+        });
+        if !self.0.lock().is_ok_and(|current| {
+            current
+                .attempt
+                .as_ref()
+                .is_some_and(|attempt| Arc::ptr_eq(attempt, &original))
+        }) || !original.workspace.is_current(location)
+        {
+            return NamedEnrollmentResult::Held;
+        }
+        match result {
+            Some(receipt) => NamedEnrollmentResult::Confirmed { review_id, receipt },
+            None => NamedEnrollmentResult::Pending { review_id },
+        }
     }
 }
 

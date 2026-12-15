@@ -15,9 +15,6 @@ use std::{
 };
 
 pub(crate) mod anchor;
-// The registered command stops at provisional preparation. Only the native
-// tests exercise the unregistered first binding and initialized registry.
-#[cfg(test)]
 mod registry;
 
 const CONTROL: &CStr = c"applicant-preparation.log";

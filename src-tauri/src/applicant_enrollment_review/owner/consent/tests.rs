@@ -145,6 +145,223 @@ fn assert_original_named_pair(config: &Path, location: &Path) {
 }
 
 #[test]
+fn named_first_use_replays_the_owned_receipt_after_back_and_holds_a_fresh_owner() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let reviews = ApplicantSetupReviews::default();
+    let snapshot = || {
+        let control = original_bytes(&config);
+        let workspace = reserved_child(&config, &location);
+        (
+            control,
+            fs::read(workspace.join("applicant-registry.sqlite3")).unwrap(),
+            fs::read(workspace.join("applicant-registry.sqlite3-journal")).unwrap(),
+        )
+    };
+    assert!(matches!(
+        reviews.first_use_status(&config, &location),
+        NamedEnrollmentResult::Ready
+    ));
+    let ReviewStatus::Generation { generation } =
+        reviews.review(ReviewAction::ReadGeneration, None)
+    else {
+        panic!("review generation")
+    };
+    let request = Request {
+        predecessor: generation,
+        request_id: Uuid::new_v4(),
+    };
+    let ReviewStatus::NamedProposal { presentation } = reviews.review_for_window(
+        ReviewAction::ReviewNamedNew {
+            request,
+            display_name: "Synthetic applicant".into(),
+        },
+        Some(&location),
+        Some(&config),
+    ) else {
+        panic!("eligible original named Review")
+    };
+    assert!(!config.join("applicant-enrollment").exists());
+    assert!(matches!(
+        reviews.confirm_named(&config, &location, Uuid::new_v4()),
+        NamedEnrollmentResult::Held
+    ));
+    assert!(!config.join("applicant-enrollment").exists());
+    let NamedEnrollmentResult::Confirmed { review_id, receipt } =
+        reviews.confirm_named(&config, &location, presentation.review_id)
+    else {
+        panic!("expected verified original settlement")
+    };
+    assert_eq!(review_id, presentation.review_id);
+    let before = snapshot();
+    let database = reserved_child(&config, &location).join("applicant-registry.sqlite3");
+    let opened =
+        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let (name, cue, operation, applicant, enrollment, selection): (
+        String,
+        String,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+    ) = opened
+        .query_row(
+            "SELECT bindings.display_name, bindings.local_cue, receipt.operation,
+                    receipt.applicant, receipt.enrollment, receipt.selection
+             FROM applicant_bindings bindings
+             JOIN applicant_receipts receipt ON receipt.applicant = bindings.applicant
+             JOIN applicant_selection selection ON selection.applicant = receipt.applicant
+                 AND selection.generation = receipt.selection",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (name, cue),
+        (presentation.display_name, presentation.workspace_code)
+    );
+    assert_eq!(operation.as_slice(), receipt.operation_id.as_bytes());
+    assert_eq!(applicant.as_slice(), receipt.applicant_id.as_bytes());
+    assert_eq!(
+        enrollment.as_slice(),
+        receipt.enrollment_generation.as_bytes()
+    );
+    assert_eq!(
+        selection.as_slice(),
+        receipt.selection_generation.as_bytes()
+    );
+    for sql in [
+        "SELECT count(*) FROM applicant_bindings",
+        "SELECT count(*) FROM applicant_selection",
+        "SELECT count(*) FROM applicant_receipts",
+        "SELECT count(*) FROM applicant_namespace_intents",
+    ] {
+        assert_eq!(
+            opened
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+    opened.close().unwrap();
+    let replay = reviews.confirm_named(&config, &location, review_id);
+    assert!(
+        matches!(replay, NamedEnrollmentResult::Confirmed { receipt: same, .. } if same == receipt)
+    );
+    reviews.review(ReviewAction::Withdraw { request }, None);
+    assert!(matches!(
+        reviews.first_use_status(&config, &location),
+        NamedEnrollmentResult::Original { review_id: same } if same == review_id
+    ));
+    assert!(matches!(
+        reviews.check_named(&config, &location, review_id),
+        NamedEnrollmentResult::Confirmed { receipt: same, .. } if same == receipt
+    ));
+    let fresh = ApplicantSetupReviews::default();
+    assert!(matches!(
+        fresh.first_use_status(&config, &location),
+        NamedEnrollmentResult::Held
+    ));
+    assert!(matches!(
+        fresh.check_named(&config, &location, review_id),
+        NamedEnrollmentResult::Held
+    ));
+    assert_eq!(snapshot(), before);
+    assert_eq!(
+        fs::read(location.join("old-saved-item")).unwrap(),
+        b"synthetic existing saved item"
+    );
+}
+
+#[test]
+fn named_first_use_withdrawal_between_leaves_holds_the_original_preparation() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let reviews = ApplicantSetupReviews::default();
+    let ReviewStatus::Generation { generation } =
+        reviews.review(ReviewAction::ReadGeneration, None)
+    else {
+        panic!("review generation")
+    };
+    let request = Request {
+        predecessor: generation,
+        request_id: Uuid::new_v4(),
+    };
+    let ReviewStatus::NamedProposal { presentation } = reviews.review_for_window(
+        ReviewAction::ReviewNamedNew {
+            request,
+            display_name: "Synthetic applicant".into(),
+        },
+        Some(&location),
+        Some(&config),
+    ) else {
+        panic!("eligible original named Review")
+    };
+    let review_id = presentation.review_id;
+    std::thread::scope(|scope| {
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (resume, next) = std::sync::mpsc::channel();
+        let (config_ref, location_ref, reviews_ref) = (&config, &location, &reviews);
+        let confirm = scope.spawn(move || {
+            reviews_ref.confirm_named_observed(config_ref, location_ref, review_id, |cut| {
+                if cut == Cut::BeforeJournalEffect {
+                    entered.send(()).unwrap();
+                    next.recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                }
+            })
+        });
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(matches!(
+            reviews.confirm_named(&config, &location, review_id),
+            NamedEnrollmentResult::Pending { review_id: same } if same == review_id
+        ));
+        assert!(matches!(
+            reviews.confirm_named(&config, &location, Uuid::new_v4()),
+            NamedEnrollmentResult::Held
+        ));
+        reviews.review(ReviewAction::Withdraw { request }, None);
+        resume.send(()).unwrap();
+        assert!(matches!(
+            confirm.join().unwrap(),
+            NamedEnrollmentResult::Held
+        ));
+    });
+    let workspace = reserved_child(&config, &location);
+    assert_eq!(
+        fs::metadata(workspace.join("applicant-registry.sqlite3"))
+            .unwrap()
+            .len(),
+        0
+    );
+    assert!(
+        !workspace
+            .join("applicant-registry.sqlite3-journal")
+            .exists()
+    );
+    let control = original_bytes(&config);
+    assert!(matches!(
+        reviews.check_named(&config, &location, review_id),
+        NamedEnrollmentResult::Pending { review_id: same } if same == review_id
+    ));
+    assert_eq!(original_bytes(&config), control);
+}
+
+#[test]
 fn named_confirmation_prepares_only_its_original_empty_registry_pair() {
     let Some((location, config)) = isolated_application_paths() else {
         return;

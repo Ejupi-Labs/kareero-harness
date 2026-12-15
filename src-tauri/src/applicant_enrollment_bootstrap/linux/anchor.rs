@@ -8,13 +8,12 @@ use std::{
     path::{Component, PathBuf},
     sync::Arc,
 };
+use uuid::Uuid;
 
 mod allocation;
 mod continuity;
-#[cfg(test)]
 pub(super) use continuity::ExpectedDirectoryCreation;
 use continuity::OriginalContinuity;
-#[cfg(test)]
 pub(crate) use continuity::PreparedRegistryContent;
 
 const CONTROL_DIRECTORY: &CStr = c"applicant-enrollment";
@@ -26,7 +25,6 @@ const MAX_ORIGINAL_BYTES: u64 = 8192;
 
 /// A live, held Review lease. Callbacks inspect this lease without reopening
 /// the consent gate or consulting the renderer's current proposal.
-#[cfg(test)]
 pub(crate) trait PassiveRegistryConsent {
     fn original_review_current(&self) -> bool;
 }
@@ -54,8 +52,10 @@ pub(crate) trait HeldApplicantReview {
     fn current_for_release(&self) -> bool {
         true
     }
-    #[cfg(test)]
     fn hold_passive_registry(&self) -> Option<Box<dyn PassiveRegistryConsent + '_>> {
+        None
+    }
+    fn hold_named_storage_effect(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
         None
     }
     fn observe_original(&self, _original: &File, _immutable: bool) -> Result<(), Unconfirmed> {
@@ -851,6 +851,69 @@ impl AccountControlOwner {
     }
 }
 
+fn account_config_path(config: &Path) -> Result<(HeldPath, Vec<CString>), Unconfirmed> {
+    let home = system_home()?;
+    let home_parts = absolute_components(&home)?;
+    let config_parts = absolute_components(config)?;
+    let relative = config_parts
+        .strip_prefix(home_parts.as_slice())
+        .ok_or(Unconfirmed)?;
+    if relative.last().map(|name| name.as_c_str()) != Some(c"com.ejupilabs.kareero") {
+        return Err(Unconfirmed);
+    }
+    Ok((HeldPath::account_home(&home)?, relative.to_vec()))
+}
+
+/// The existing verified parent of the first missing component remains held
+/// across Review. Confirm must see the same route before it can create anything.
+pub(crate) struct FirstUseAnchor {
+    path: HeldPath,
+    missing: CString,
+}
+
+impl FirstUseAnchor {
+    pub(crate) fn open(config: &Path, workspace: &ReviewWorkspace) -> Result<Self, Unconfirmed> {
+        let (mut path, mut parts) = account_config_path(config)?;
+        parts.push(CONTROL_DIRECTORY.to_owned());
+        for part in parts {
+            if contains(workspace.original_directory(), path.last())?
+                || (part.as_c_str() == CONTROL_DIRECTORY
+                    && contains(path.last(), workspace.original_directory())?)
+            {
+                return Err(Unconfirmed);
+            }
+            match open_child(path.last(), &part, DIRECTORY) {
+                Ok(file) => {
+                    require_owner_only(&file, true)?;
+                    workspace.observe_original(&file, false)?;
+                    path.push(part, file);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let anchor = Self {
+                        path,
+                        missing: part,
+                    };
+                    ObjectWitness::original(anchor.path.last(), true)?;
+                    if anchor.available() && workspace.original_route_is_current() {
+                        return Ok(anchor);
+                    }
+                    return Err(Unconfirmed);
+                }
+                Err(_) => return Err(Unconfirmed),
+            }
+        }
+        Err(Unconfirmed)
+    }
+
+    pub(crate) fn available(&self) -> bool {
+        self.path.recheck().is_ok()
+            && matches!(
+                open_child(self.path.last(), &self.missing, DIRECTORY),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+            )
+    }
+}
+
 fn hold_account_scope<'a>(
     app_config: &Path,
     app_workspace: &Path,
@@ -864,19 +927,11 @@ fn hold_account_scope<'a>(
     } else {
         None
     };
-    let home = system_home()?;
-    let home_parts = absolute_components(&home)?;
-    let config_parts = absolute_components(app_config)?;
-    let relative = config_parts
-        .strip_prefix(home_parts.as_slice())
-        .ok_or(Unconfirmed)?;
-    if relative.last().map(|name| name.as_c_str()) != Some(c"com.ejupilabs.kareero") {
-        return Err(Unconfirmed);
-    }
+    let (path, relative) = account_config_path(app_config)?;
     hold_below_home(
         data_parent,
-        HeldPath::account_home(&home)?,
-        relative,
+        path,
+        &relative,
         scope,
         ControlRequest {
             operation,
@@ -910,12 +965,12 @@ pub(crate) fn prepare_named_registry(
     allocation::prepare_named_fresh_pair(&held, observe)
 }
 
-#[cfg(test)]
 pub(crate) fn enroll_named_registry(
     app_config: &Path,
     app_workspace: &Path,
     scope: crate::applicant_enrollment_review::NamedRegistryPreparation<'_, '_>,
     observe: impl FnMut(Cut),
+    retain_root: impl FnOnce(Uuid, File) -> Result<(), Unconfirmed>,
 ) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
     let ReviewedPreparation {
         operation, review, ..
@@ -929,7 +984,34 @@ pub(crate) fn enroll_named_registry(
         review,
         Action::Confirm,
     )?;
-    allocation::enroll_named_fresh_pair(&held, content, display_name, workspace_code, observe)
+    allocation::enroll_named_fresh_pair(
+        &held,
+        content,
+        display_name,
+        workspace_code,
+        observe,
+        retain_root,
+    )
+}
+
+pub(crate) fn read_named_receipt(
+    app_config: &Path,
+    app_workspace: &Path,
+    scope: impl HeldApplicantReview,
+    writing_id: Uuid,
+    writing_root: &File,
+) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
+    let operation = scope.reviewed().operation;
+    let context = scope.recovery_context();
+    let held = hold_account_scope(
+        app_config,
+        app_workspace,
+        Box::new(scope),
+        operation,
+        context,
+        Action::Check,
+    )?;
+    allocation::read_named_receipt(&held, writing_id, writing_root)
 }
 
 impl PreparationOwner for AccountControlOwner {

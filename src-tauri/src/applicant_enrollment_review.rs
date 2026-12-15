@@ -1,6 +1,6 @@
 //! Main-window entry to the native applicant Review.
 mod owner;
-#[cfg(all(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(crate) use owner::NamedRegistryPreparation;
 pub(crate) use owner::{ApplicantSetupReviews, ReviewAction, ReviewStatus};
 use tauri::{Manager, Runtime, WebviewWindow};
@@ -24,5 +24,9 @@ pub(crate) fn review_local_applicant<R: Runtime>(
     } else {
         None
     };
-    reviews.review(input, location.as_deref())
+    let config = window.path().app_config_dir().ok();
+    if matches!(input, ReviewAction::ReviewNamedNew { .. }) && config.is_none() {
+        return ReviewStatus::Unavailable;
+    }
+    reviews.review_for_window(input, location.as_deref(), config.as_deref())
 }

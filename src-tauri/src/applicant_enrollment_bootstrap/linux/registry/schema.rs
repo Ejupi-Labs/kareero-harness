@@ -125,6 +125,7 @@ pub(super) fn require_original_schema(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn has_no_enrollment_records(
     rows: &PreparedRows<'_>,
 ) -> Result<bool, PrivateStoreUnavailable> {

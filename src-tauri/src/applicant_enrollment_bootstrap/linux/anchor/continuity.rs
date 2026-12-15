@@ -2,7 +2,6 @@
 //! move back to the original name between two commands. Failure to observe
 //! continuity with the live kernel queue makes this proposal unusable.
 use super::*;
-#[cfg(test)]
 use std::cell::RefCell;
 use std::sync::Mutex;
 
@@ -122,17 +121,14 @@ impl OriginalContinuity {
 
 /// Observe unexpected content writes separately from the permanent original
 /// route and object watches. Only the pinned pager may open a write interval.
-#[cfg(test)]
 pub(crate) struct PreparedRegistryContent(RefCell<PreparedRegistryContentState>);
 
-#[cfg(test)]
 enum PreparedRegistryContentState {
     Watching(OriginalContinuity),
     PagerWriting,
     Disputed,
 }
 
-#[cfg(test)]
 impl PreparedRegistryContent {
     pub(crate) fn new() -> Result<Self, Unconfirmed> {
         Ok(Self(RefCell::new(PreparedRegistryContentState::Watching(

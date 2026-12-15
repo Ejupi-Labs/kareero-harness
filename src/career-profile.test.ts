@@ -20,7 +20,10 @@ function nameApplicant(value = 'نور <East>') {
   return input;
 }
 function submit() { root.querySelector<HTMLFormElement>('#profile-form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); }
-function setup(reviewApplicant?: Parameters<typeof createCareerProfile>[0]["reviewApplicant"]) {
+function setup(
+  reviewApplicant?: Parameters<typeof createCareerProfile>[0]["reviewApplicant"],
+  enrollment: Parameters<typeof createCareerProfile>[0]["applicantEnrollment"] = null,
+) {
   let records:Fact[]=[]; let cursor=0;
   const list=vi.fn<ProfileAdapter['list']>(async()=>({ok:true,value:[...records]}));
   const get=vi.fn<ProfileAdapter['get']>(async id=>({ok:true,value:records.find(f=>f.id===id)??null}));
@@ -31,13 +34,72 @@ function setup(reviewApplicant?: Parameters<typeof createCareerProfile>[0]["revi
   });
   const check=vi.fn<ProfileAdapter['check']>().mockResolvedValue({outcome:'no_receipt',baseMatches:true,currentFact:null});
   const announce=vi.fn<(message:string)=>void>();
-  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,makeId:()=>ids[cursor++],deadlineMs:10,onBack:vi.fn(),announce}); instance.mount(root);
+  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,applicantEnrollment:enrollment,makeId:()=>ids[cursor++],deadlineMs:10,onBack:vi.fn(),announce}); instance.mount(root);
   return {adapter,list,get,confirm,check,announce,records:()=>records};
 }
 beforeEach(()=>{root=document.createElement('main');document.body.append(root);});
 afterEach(()=>{instance?.dispose();document.body.replaceChildren();vi.useRealTimers();});
 
 describe('career profile',()=>{
+  it('recovers the exact named confirmation after leaving the original view', async () => {
+    const original = deferred<{ status: 'pending'; reviewId: string }>();
+    const confirm = vi.fn(() => original.promise);
+    const check = vi.fn(async () => ({ status: 'confirmed' as const, reviewId: ids[2] }));
+    const firstUse = vi.fn()
+      .mockResolvedValueOnce({ status: 'ready' })
+      .mockResolvedValueOnce({ status: 'original', reviewId: ids[2] });
+    setup(async () => proposedApplicant, { firstUse, confirm, check });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    nameApplicant(); action('review-separate-applicant').click(); await flush();
+    const confirmation = action('confirm-applicant');
+    expect(confirmation.textContent).toBe('Confirm this applicant');
+    expect(confirmation.getAttribute('aria-describedby')).toBe('applicant-proposal-name applicant-proposal-workspace');
+    confirmation.click();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(proposedApplicant.reviewId);
+    action('leave-applicant-setup').click(); action('add').click();
+    original.resolve({ status: 'pending', reviewId: ids[2] });
+    await flush();
+    expect(document.activeElement?.id).toBe('profile-contribution');
+    action('discard-edit').click(); action('applicant-setup').click(); await flush();
+    expect(root.querySelector('#applicant-display-name')).toBeNull();
+    action('check-applicant').click(); await flush();
+    expect(check).toHaveBeenCalledExactlyOnceWith(proposedApplicant.reviewId);
+    expect(root.textContent).toContain('Applicant confirmed for this workspace.');
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('withdraws the obsolete presentation when the display name is edited', async () => {
+    const review = vi.fn<(name: string, signal: AbortSignal) => Promise<ApplicantReviewPresentation>>()
+      .mockResolvedValueOnce(proposedApplicant)
+      .mockResolvedValueOnce({ ...proposedApplicant, reviewId: ids[1], displayName: 'New name' });
+    const confirm = vi.fn(async () => ({ status: 'pending' as const, reviewId: ids[1] }));
+    setup(review, { firstUse: async () => ({ status: 'ready' }), confirm, check: vi.fn() });
+    await flush(); action('applicant-setup').click(); await flush();
+    nameApplicant(); action('review-separate-applicant').click(); await flush();
+    action('edit-applicant-name').click();
+    expect(review.mock.calls[0][1].aborted).toBe(true);
+    expect(document.activeElement?.id).toBe('applicant-display-name');
+    expect(confirm).not.toHaveBeenCalled();
+    nameApplicant('New name'); action('review-separate-applicant').click(); await flush();
+    action('confirm-applicant').click(); await flush();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(ids[1]);
+  });
+
+  it('holds a new desktop without returning owner proof and retains the profile route', async () => {
+    const check = vi.fn();
+    const confirm = vi.fn();
+    setup(vi.fn(), { firstUse: async () => ({ status: 'held' }), confirm, check });
+    await flush(); action('applicant-setup').click(); await flush();
+    expect(root.textContent).toContain('This workspace’s applicant could not be verified.');
+    expect(root.textContent).not.toContain('Confirm this applicant');
+    expect(root.textContent).not.toContain('Check enrollment');
+    action('leave-applicant-setup').click();
+    expect(document.activeElement).toBe(action('applicant-setup'));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
+  });
+
   it('reviews a separate applicant only on deliberate action and keeps later navigation focused', async () => {
     const result = deferred<ApplicantReviewPresentation | null>();
     const review = vi.fn((_name: string, _signal: AbortSignal) => result.promise);
