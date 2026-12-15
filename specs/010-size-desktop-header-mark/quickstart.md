@@ -4,6 +4,12 @@ Use the ordinary installed baseline and candidate on the same supported desktop 
 
 Confirm the shell image loads and decodes as the original 64 × 64 PNG. Verify SHA-256 `7993ea922d81d30207e4cabc1f02d8937a5308b2165f12fc4fbed5b737f56633` from source and the candidate resource used for the header. For an inline resource, decode and hash the bytes backing the image URL. Check that the [artwork notice](../../src/assets/NOTICE.md), entrance assets and system icon inputs retain their identities. The installed Linux ARM64 baseline on the starting revision measured a 40 × 40 CSS px square with a painted extent of 40 × 40 device pixels at 1× and 80 × 80 at 2×.
 
+## Identify the product in the actual header
+
+With AT-SPI active before an ordinary launch, bind the native window and executable to the same process, then read the exposed document and its first header landmark. Locate the Workspace navigation and its Today and Settings actions within that landmark. Count the preceding product text in the header subtree, excluding application, frame and document titles and any content outside the banner. A single visible text object can expose the same text through both its name and text interfaces. Count that object once. Check that the mark contributes no named image, action or focus stop.
+
+At each display density, traverse both controls with Tab and reverse Tab. Compare the returned roles, names, focused states, native client captures and ordinary close. Pair the integrated baseline’s missing text with the corrected header. Keep any WebDriver geometry measurements separate from the ordinary process. Add a mounted regression for the text and decorative mark beside the sizing regression and show that the original markup fails it. A mounted test alone cannot prove text exposure in the installed application.
+
 ## Header matrix
 
 At default page zoom and text scale, pair the baseline and candidate at the same native size in each row. Use both the 960 × 700 wide client and the 600 × 480 minimum logical client on the measured Linux route. For another platform, record its actual supported minimum. The candidate must meet the following sizing targets.
