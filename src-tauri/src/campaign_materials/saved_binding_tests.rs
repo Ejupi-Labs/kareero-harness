@@ -630,6 +630,91 @@ mod controlled_page_evidence {
         }
     }
 
+    fn snapshot_for_visual_review(
+        case: &str,
+        root: &Path,
+        receipt: &ExportReceipt,
+        source: crate::saved_cv_inspection::controlled_render::Input<'_>,
+        attempt: &crate::contract::AttemptReadback,
+        roles: &RoleEvidence,
+        cold_readback: &str,
+    ) {
+        // This review export is available only through the explicit controlled test. Its
+        // destination is the precreated private verifier mount, never a renderer argument.
+        if std::env::var_os("KAREERO_RECORD_CONTROLLED_CV_PAGES").is_none() {
+            return;
+        }
+        let output = Path::new("/build/saved-cv-render-evidence").join(case);
+        assert!(output.parent().unwrap().is_dir());
+        fs::create_dir(&output).unwrap();
+        let pages = attempt.pages.as_ref().unwrap();
+        let source_root = root.join(format!("saved-cv-render-{}", attempt.attempt_id));
+        assert_eq!(
+            fs::read(source_root.join("saved.docx")).unwrap(),
+            source.bytes
+        );
+        assert_eq!(
+            crate::contract::sha256(source.bytes),
+            source.original.binding().content_digest
+        );
+        fs::write(output.join("original.docx"), source.bytes).unwrap();
+        fs::copy(
+            source_root.join("render/saved.pdf"),
+            output.join("produced.pdf"),
+        )
+        .unwrap();
+        fs::copy(
+            source_root.join("artifacts.json"),
+            output.join("artifact-manifest.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::contract::sha256(&fs::read(output.join("produced.pdf")).unwrap()),
+            pages.key.output_digest
+        );
+        let extracted = output.join("decode");
+        fs::create_dir(&extracted).unwrap();
+        for entry in source_root.join("decode").read_dir().unwrap() {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file());
+            fs::copy(entry.path(), extracted.join(entry.file_name())).unwrap();
+        }
+        let ledger = output.join("native-stores");
+        fs::create_dir(&ledger).unwrap();
+        for (leaf, bytes) in files(root) {
+            fs::write(ledger.join(leaf), bytes).unwrap();
+        }
+        let groups: Vec<_> = source.review.groups.iter().map(|group| {
+            let provenance = match &group.provenance {
+                crate::ordered_content::Provenance::Opportunity => json!({"kind": "opportunity"}),
+                crate::ordered_content::Provenance::Fact { id, revision } => {
+                    json!({"kind": "fact", "id": id, "revision": revision})
+                }
+                crate::ordered_content::Provenance::Narrative { file_version_id, content_digest } => {
+                    json!({"kind": "narrative", "fileVersionId": file_version_id, "digest": content_digest})
+                }
+            };
+            let paragraphs: Vec<_> = group.paragraphs.iter().map(|paragraph| {
+                json!({"style": format!("{:?}", paragraph.style), "text": paragraph.text})
+            }).collect();
+            json!({"provenance": provenance, "paragraphs": paragraphs})
+        }).collect();
+        save_fixture(&output, "native-save-receipt.json", receipt);
+        save_fixture(
+            &output,
+            "verified-saved-binding.json",
+            source.original.binding(),
+        );
+        save_fixture(
+            &output,
+            "retained-ordered-review.json",
+            &json!({"review": source.review.key, "groups": groups}),
+        );
+        save_fixture(&output, "synthetic-role-mapping.json", roles);
+        save_fixture(&output, "cold-attempt.json", attempt);
+        fs::write(output.join("cold-process.txt"), cold_readback).unwrap();
+    }
+
     #[test]
     #[ignore = "requires pinned offline Linux ARM64 Writer, Poppler and font mounts"]
     fn saved_cv_writer_and_poppler_publish_exact_pages_and_recover_them_from_history() {
@@ -859,6 +944,20 @@ mod controlled_page_evidence {
                     "{output}"
                 );
                 println!("{output}");
+                let AdmissionReadback::Confirmed { attempt } = read(file.original) else {
+                    panic!("snapshot requires a fresh exact attempt and position readback");
+                };
+                assert_eq!(attempt.position.as_ref(), Some(&position));
+                assert!(observation.recheck_inspection_source().is_ok());
+                snapshot_for_visual_review(
+                    if long { "flowing-cv" } else { "short-cv" },
+                    root,
+                    &receipt,
+                    observation.inspection_input(),
+                    &attempt,
+                    &role_evidence,
+                    &output,
+                );
                 let leaf = root.join(format!(
                     "saved-cv-render-{}/decode/text-1.txt",
                     attempt.attempt_id
@@ -876,6 +975,7 @@ mod controlled_page_evidence {
 
     #[derive(Clone, Copy, Debug)]
     enum Fault {
+        UnsupportedInput,
         OriginalReplaced,
         StagedChanged,
         RasterChanged,
@@ -892,6 +992,7 @@ mod controlled_page_evidence {
         tauri::async_runtime::block_on(async {
             let limits = [Duration::from_secs(60); 2];
             for fault in [
+                Fault::UnsupportedInput,
                 Fault::OriginalReplaced,
                 Fault::StagedChanged,
                 Fault::RasterChanged,
@@ -906,8 +1007,11 @@ mod controlled_page_evidence {
                 let receipt = specimen(root, false).await;
                 let [immediate, _, _] = references(&receipt);
                 let witness = lookup(root, &immediate);
-                let source = witness.inspection_input();
+                let mut source = witness.inspection_input();
                 let original = source.original.clone();
+                if matches!(fault, Fault::UnsupportedInput) {
+                    source.bytes = b"Unsupported non-DOCX contents";
+                }
                 let (_, custody) = profile
                     .prepare_saved_draft(SavedCvEntry::Receipt(&receipt))
                     .unwrap();
@@ -979,7 +1083,9 @@ mod controlled_page_evidence {
                     stage_limits,
                 );
                 let expected = match fault {
-                    Fault::OriginalReplaced | Fault::StagedChanged => EndReason::CustodyUnconfirmed,
+                    Fault::UnsupportedInput | Fault::OriginalReplaced | Fault::StagedChanged => {
+                        EndReason::CustodyUnconfirmed
+                    }
                     Fault::Interrupted => EndReason::Interrupted,
                     Fault::WriterDeadline | Fault::DecoderDeadline => EndReason::TimedOut,
                     Fault::RasterChanged | Fault::EndedBeforeRelease => {
@@ -997,6 +1103,10 @@ mod controlled_page_evidence {
                     panic!("must retain the original admitted operation");
                 };
                 assert_ne!(attempt.stage, Stage::PagesReady, "{fault:?}");
+                if matches!(fault, Fault::UnsupportedInput) {
+                    assert_eq!(attempt.stage, Stage::Admitted);
+                    assert!(!path.exists());
+                }
                 assert!(
                     attempt.pages.is_none()
                         && attempt.checks.is_empty()
@@ -1018,6 +1128,53 @@ mod controlled_page_evidence {
                 );
                 assert_eq!(files(root), before);
             }
+        });
+    }
+
+    #[test]
+    #[ignore = "run in an isolated verifier with one pinned component removed or substituted"]
+    fn changed_controlled_render_configuration_keeps_the_native_saved_file_readable() {
+        tauri::async_runtime::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let root = &directory.path().join("synthetic-profile");
+            let profile = InspectionProfile::provision_new(root).unwrap();
+            let receipt = specimen(root, false).await;
+            let [immediate, _, history] = references(&receipt);
+            let current = lookup(root, &immediate);
+            let original = current.inspection_input().original;
+            let (_, custody) = profile
+                .prepare_saved_draft(SavedCvEntry::Receipt(&receipt))
+                .unwrap();
+            let store = InspectionStore::new(root, Some(Arc::new(custody)));
+            let artifacts = Artifacts { root };
+            let before = files(root);
+            let held = artifacts.configuration().unwrap_err();
+            assert_eq!(held.reason, EndReason::EvidenceUnavailable);
+            assert!(matches!(
+                store.check(
+                    original,
+                    &AdmissionCheck::SavedBinding {
+                        binding: original.binding().clone()
+                    },
+                    &artifacts
+                ),
+                AdmissionReadback::Uninspected
+            ));
+            assert_eq!(
+                lookup(root, &history).inspection_input().original.binding(),
+                original.binding()
+            );
+            assert_eq!(before, files(root));
+            assert!(root.read_dir().unwrap().all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("saved-cv-render-")
+            }));
+            println!(
+                "Configuration held before launch. The exact ordinary saved file remained readable and no attempt appeared."
+            );
         });
     }
 }
