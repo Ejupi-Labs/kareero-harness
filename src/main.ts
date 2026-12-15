@@ -41,6 +41,7 @@ import type { DirectionAdapter } from './local-directions';
 import { savedTime } from './saved-opportunities';
 import { createBrowserInbox, type BrowserInbox } from './browser-listings';
 import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
+import { isListingEnterModifier, listingEnterKey, type ListingEnterPress } from './listing-decision';
 import { createManualListings, type ManualListings } from './local-manual-listings';
 import { mountGoalManualListings, mountManualListings } from './manual-listings';
 import { createGoalSearch } from './goal-search';
@@ -140,6 +141,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let restoringFocus = false;
   let focusVersion = 0;
   let openingKey: string | null = null;
+  let inboxOpeningPress: ListingEnterPress | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
@@ -462,7 +464,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'agent-tool') {
-      if (!agentTool) agentTool = mountAgentTool(route);
+      if (!agentTool) agentTool = mountAgentTool(route,
+        route.tool.kind === 'browser-inbox' ? takeInboxOpeningPress(active) : undefined);
       return;
     }
     if (route.kind === 'portal-passwords') {
@@ -501,7 +504,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'inbox') {
-      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute);
+      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute, takeInboxOpeningPress(active));
       return;
     }
     if (route.kind === 'listings') {
@@ -804,7 +807,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     });
   }
 
-  function mountAgentTool(page: AgentToolRoute): Mounted {
+  function mountAgentTool(page: AgentToolRoute, openingPress?: ListingEnterPress): Mounted {
     const { from, tool } = page;
     function back(action?: AgentAction) {
       if (route !== page) return;
@@ -833,7 +836,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (tool.kind === 'campaign-packet') return mountSessionPacket(content, from, () => back());
     if (tool.kind === 'browser-inbox') return mountBrowserInbox(content, inboxApi, {
       sessionGoalId: from.goal.id, get: id => adapter.get(id),
-    }, () => back());
+    }, () => back(), openingPress);
 
     const panel = doc.createElement('section');
     panel.className = 'detail';
@@ -1201,9 +1204,38 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'confirm-discard': if (draft && !draft.saving) { draft = null; notice = ''; goToday('editor'); } break;
     }
   }
-  root.addEventListener('keydown', onEditorKeyDown, true);
-  doc.addEventListener('keyup', onEditorKeyUp, true);
-  doc.defaultView?.addEventListener('blur', releaseOpeningKey);
+  // The inbox mounts after native Return activation. Carry only the press
+  // that belonged to the outgoing focused opener into its decision view.
+  function takeInboxOpeningPress(active: Element | null) {
+    const press = inboxOpeningPress;
+    inboxOpeningPress = undefined;
+    return press?.start.target === active ? press : undefined;
+  }
+  function onOpeningKeyDown(event: KeyboardEvent) {
+    onEditorKeyDown(event);
+    if (event.defaultPrevented || event.isComposing) return;
+    if (inboxOpeningPress && isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
+    if (event.key !== 'Enter' || event.repeat) return;
+    const target = event.target;
+    inboxOpeningPress = target instanceof HTMLButtonElement && target === doc.activeElement && !target.disabled &&
+      target.matches('[data-action="browser-inbox"], [data-focus="review-inbox"], [data-agent-focus="source-inbox"]')
+      ? { start: event, modifierChanged: false } : undefined;
+  }
+  function onOpeningKeyUp(event: KeyboardEvent) {
+    onEditorKeyUp(event);
+    if (!inboxOpeningPress) return;
+    if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(inboxOpeningPress.start)) inboxOpeningPress = undefined;
+    else if (isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
+  }
+  function releaseOpeningKeys() {
+    releaseOpeningKey();
+    inboxOpeningPress = undefined;
+  }
+  function onOpeningVisibility() { if (doc.hidden) inboxOpeningPress = undefined; }
+  root.addEventListener('keydown', onOpeningKeyDown, true);
+  doc.addEventListener('keyup', onOpeningKeyUp, true);
+  doc.addEventListener('visibilitychange', onOpeningVisibility, true);
+  doc.defaultView?.addEventListener('blur', releaseOpeningKeys);
   root.addEventListener('input', onInput);
   root.addEventListener('submit', onSubmit);
   root.addEventListener('click', onClick);
@@ -1269,10 +1301,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     reading.dispose();
     doc.removeEventListener('focusin', onFocusIn, true);
     stopCaretCorrection?.();
-    releaseOpeningKey();
-    root.removeEventListener('keydown', onEditorKeyDown, true);
-    doc.removeEventListener('keyup', onEditorKeyUp, true);
-    doc.defaultView?.removeEventListener('blur', releaseOpeningKey);
+    releaseOpeningKeys();
+    root.removeEventListener('keydown', onOpeningKeyDown, true);
+    doc.removeEventListener('keyup', onOpeningKeyUp, true);
+    doc.removeEventListener('visibilitychange', onOpeningVisibility, true);
+    doc.defaultView?.removeEventListener('blur', releaseOpeningKeys);
     root.removeEventListener('input', onInput);
     root.removeEventListener('submit', onSubmit);
     root.removeEventListener('click', onClick);
