@@ -106,6 +106,12 @@ Derive the expected page and text leaf inventory from completed native decoding 
 
 Preserve sealed predecessor materials read-only. Reproduce the affected source findings on the reviewed predecessor where feasible, then replay each targeted comparison on the exact corrected candidate. Exercise actual running interruption, unknown cleanup and isolation refusal separately from shortened-clock and portable logic controls. Retain ordinary scope, tool/font attribution and reviewer-authored specimen gates in the [controlled correction comparisons](acceptance.md#controlled-linux-settlement-and-evidence-corrections).
 
+### Bind the rest of the controlled decode before publication
+
+Carry forward the verified physical PDF, exact ordinal membership, launch settlement and aggregate limits. Use the decoder's validated bytes to commit the expected support-member names and hashes before the work directory is enumerated. The manifest records a comparison against those commitments. For an independently valid text-only result use the actual text path's complete support set and verification, with any image failure kept separate. Recheck the relevant exact set at sealing, cold readback and publication after the last barrier that can change the evidence.
+
+Repeat actual provenance loss with exact retained and staged bytes intact. Observe the actual Writer and Poppler processes and the native operation's effect boundaries in the disposable offline test. Keep the isolation control as calibration of the observer. Measure each real 60-second expiration separately from the healthy run and earlier shortened controls. Record actual process identity, start and expiry times, termination disposition and the cold state for the original operation. [Focused verification](acceptance.md#complete-decoder-support-and-runtime-witnesses)
+
 ### Design sequence
 
 1. After the written reviews and approvals and separate implementation assignment, the isolated state, ordered parser and comparison, typed page and decision contracts, and portable synthetic view and fault controls can proceed in disjoint files against the written contract. Use typed substitutes at shared seams and verify discovery and behavior through the [isolated test entry points](#isolated-test-entry-points).
