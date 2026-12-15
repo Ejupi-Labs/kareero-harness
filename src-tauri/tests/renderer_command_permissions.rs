@@ -216,9 +216,19 @@ fn provider_action_permission_only_exposes_typed_settings_operations() {
 
 #[test]
 fn cv_order_feedback_has_one_bundled_local_main_command() {
+    assert_local_presentation_command("allow-announce-cv-order-outcome", "announce_cv_order_outcome");
+}
+
+#[test]
+fn applicant_check_feedback_has_one_separate_bundled_local_main_command() {
+    assert_local_presentation_command(
+        "allow-announce-applicant-check-outcome",
+        "announce_applicant_check_outcome",
+    );
+}
+
+fn assert_local_presentation_command(permission: &str, command: &str) {
     let (capabilities, manifests) = compiled_acl();
-    let permission = "allow-announce-cv-order-outcome";
-    let command = "announce_cv_order_outcome";
     assert!(permission_ids(&capabilities).contains(permission));
     assert!(registered_main_commands().contains(command));
     assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);

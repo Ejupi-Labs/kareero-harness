@@ -363,6 +363,7 @@ fn withheld_committed_response_recovers_scope_until_owning_page_is_replaced() {
     let NamedEnrollmentResult::Confirmed {
         receipt,
         presentation,
+        restart_verified: true,
         ..
     } = reviews.check_named(&config, &location, original.review_id)
     else {
@@ -370,7 +371,7 @@ fn withheld_committed_response_recovers_scope_until_owning_page_is_replaced() {
     };
     assert_eq!(presentation, original);
     assert!(
-        matches!(withheld, NamedEnrollmentResult::Confirmed { receipt: same, presentation: scope, .. }
+        matches!(withheld, NamedEnrollmentResult::Confirmed { receipt: same, presentation: scope, restart_verified: true, .. }
         if same == receipt && scope == original)
     );
     let before = original_bytes(&config);
@@ -1974,3 +1975,4 @@ fn losing_the_real_registry_watch_after_journal_creation_withholds_the_pair_reco
 }
 
 mod fault_cases;
+mod settlement;

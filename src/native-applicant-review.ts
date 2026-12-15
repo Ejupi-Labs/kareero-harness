@@ -3,6 +3,8 @@ import { isGoalId, newGoalId } from './local-goals';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isWorkspaceCode = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-f0-9]{6}-[a-f0-9]{6}$/.test(value);
 
 export type ApplicantReviewPresentation = { reviewId: string; displayName: string; workspaceCode: string };
 
@@ -14,7 +16,7 @@ function readPresentation(value: unknown): ApplicantReviewPresentation | null {
   if (!record(value) || !isGoalId(value.reviewId)
       || typeof value.displayName !== 'string' || [...value.displayName].length > 100
       || !hasRecognizableApplicantName(value.displayName)
-      || typeof value.workspaceCode !== 'string' || !/^[a-f0-9]{6}-[a-f0-9]{6}$/.test(value.workspaceCode)) {
+      || !isWorkspaceCode(value.workspaceCode)) {
     return null;
   }
   return { reviewId: value.reviewId, displayName: value.displayName, workspaceCode: value.workspaceCode };
@@ -53,7 +55,7 @@ export function createApplicantReview(call: Call = invoke, correlation = newGoal
 export type NamedEnrollmentResult =
   | { status: 'ready' | 'held' | 'unknown' }
   | { status: 'original' | 'pending'; reviewId: string }
-  | { status: 'confirmed'; reviewId: string; presentation: ApplicantReviewPresentation };
+  | { status: 'confirmed'; reviewId: string; presentation: ApplicantReviewPresentation; restartVerified?: boolean };
 
 export function createApplicantEnrollment(call: Call = invoke) {
   const request = async (command: string, input: Record<string, unknown>, expected?: string): Promise<NamedEnrollmentResult> => {
@@ -72,7 +74,7 @@ export function createApplicantEnrollment(call: Call = invoke) {
             && isGoalId(result.receipt.enrollmentGeneration) && isGoalId(result.receipt.selectionGeneration)) {
           const presentation = readPresentation(result.presentation);
           if (presentation?.reviewId === expected) {
-            return { status: 'confirmed', reviewId: expected, presentation };
+            return { status: 'confirmed', reviewId: expected, presentation, restartVerified: result.restartVerified === true };
           }
         }
       }
@@ -84,5 +86,37 @@ export function createApplicantEnrollment(call: Call = invoke) {
     firstUse: () => request('check_local_applicant', { target: { action: 'first_use' } }),
     confirm: (reviewId: string) => request('confirm_local_applicant', { reviewId }, reviewId),
     check: (reviewId: string) => request('check_local_applicant', { target: { action: 'original', reviewId } }, reviewId),
+  };
+}
+
+export function createApplicantReturn(call: Call = invoke) {
+  const request = async (target: Record<string, unknown>) => {
+    try {
+      const result = await call('check_local_applicant', { input: { version: 2, target } });
+      return record(result) ? result : null;
+    } catch { return null; }
+  };
+  return {
+    async eligible() {
+      const result = await request({ action: 'return_eligibility' });
+      return result?.status === 'return_available' && isGoalId(result.entry) ? result.entry : null;
+    },
+    async enter(entry: string) {
+      const result = await request({ action: 'enter_return', entry });
+      return result?.status === 'return_choice' && isGoalId(result.choice) && isWorkspaceCode(result.workspaceCode)
+        ? { choice: result.choice, workspaceCode: result.workspaceCode } : null;
+    },
+    async check(choice: string) {
+      const result = await request({ action: 'check_return', choice });
+      if (result?.status !== 'returned' || result.choice !== choice || typeof result.current !== 'boolean'
+          || !isWorkspaceCode(result.workspaceCode) || typeof result.displayName !== 'string'
+          || [...result.displayName].length > 100 || !hasRecognizableApplicantName(result.displayName)) {
+        return null;
+      }
+      return { current: result.current, displayName: result.displayName, workspaceCode: result.workspaceCode };
+    },
+    async retire(reference: string) {
+      await request({ action: 'leave_return', reference });
+    },
   };
 }

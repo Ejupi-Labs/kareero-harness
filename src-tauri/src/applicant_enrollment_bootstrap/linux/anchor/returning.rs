@@ -1,0 +1,141 @@
+//! Existing-only return to a named enrollment with independent settlement.
+use super::{settlement::HeldSettlement, *};
+use crate::applicant_enrollment_review::ApplicantReviewPresentation;
+
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct ReturningSnapshot {
+    pub(crate) presentation: ApplicantReviewPresentation,
+    pub(crate) original: EnrollmentReceipt,
+    pub(crate) active: EnrollmentReceipt,
+    settlement: ObjectWitness,
+}
+
+impl ReturningSnapshot {
+    pub(super) fn new(
+        presentation: ApplicantReviewPresentation,
+        original: EnrollmentReceipt,
+        active: EnrollmentReceipt,
+        settlement: ObjectWitness,
+    ) -> Self {
+        Self {
+            presentation,
+            original,
+            active,
+            settlement,
+        }
+    }
+}
+
+struct ReturnCustody<'a> {
+    workspace: &'a ReviewWorkspace,
+    origin: &'a PublishedControl,
+    settlement: &'a HeldSettlement,
+    parent: File,
+    ancestry: OriginalContinuity,
+}
+
+impl PassiveRegistryConsent for &ReturnCustody<'_> {
+    fn original_review_current(&self) -> bool {
+        self.workspace.original_route_is_current()
+            && self.ancestry.current()
+            && self.settlement.current(&self.parent)
+    }
+}
+
+impl HeldApplicantReview for ReturnCustody<'_> {
+    fn owner(&self) -> [u8; 16] {
+        self.origin.origin.owner
+    }
+    fn reviewed(&self) -> &ReviewedPreparation {
+        &self.origin.reviewed
+    }
+    fn current(&self) -> &ApplicantContext {
+        &self.reviewed().expected
+    }
+    fn recovery_context(&self) -> [u8; 16] {
+        self.origin.recovery_context
+    }
+    fn workspace(&self) -> &File {
+        self.workspace.original_directory()
+    }
+    fn workspace_witness(&self) -> &ObjectWitness {
+        self.workspace.original_identity()
+    }
+    fn take_initialization_grant(&self) -> bool {
+        false
+    }
+    fn hold_control_publication(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
+        None
+    }
+    fn expects_allocated_registry(&self) -> bool {
+        true
+    }
+    fn hold_passive_registry(&self) -> Option<Box<dyn PassiveRegistryConsent + '_>> {
+        (&self)
+            .original_review_current()
+            .then(|| Box::new(self) as _)
+    }
+}
+
+pub(crate) fn read_returning<T>(
+    config: &Path,
+    workspace: &Path,
+    project: impl FnOnce(ReturningSnapshot) -> T,
+) -> Result<T, Unconfirmed> {
+    let data_parent = ReviewWorkspace::open(workspace)?;
+    let (mut path, components) = account_config_path(config)?;
+    for name in components {
+        let next = open_child(path.last(), &name, DIRECTORY)?;
+        require_owner_only(&next, true)?;
+        path.push(name, next);
+    }
+    // The original or any qualified writer using this account route excludes
+    // the reader while changing the control, pair or selection.
+    if unsafe { libc::flock(path.last().as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+        return Err(Unconfirmed);
+    }
+    let directory = open_child(path.last(), CONTROL_DIRECTORY, DIRECTORY)?;
+    require_owner_only(&directory, true)?;
+    path.push(CONTROL_DIRECTORY.to_owned(), directory);
+    path.recheck()?;
+
+    let ancestry = OriginalContinuity::new()?;
+    for ancestor in &path.directories {
+        ancestry.observe(ancestor, false)?;
+    }
+    let receipt_file = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
+    ancestry.observe(&receipt_file, true)?;
+    let (control, origin, digest) = read_published_control(&path, &receipt_file)?;
+    let settlement = HeldSettlement::open(path.last(), &digest)?;
+    let evidence = settlement.evidence();
+    if origin.version != 2
+        || origin.origin.workspace != *data_parent.original_identity()
+        || evidence.receipt.operation_id.as_bytes() != &origin.reviewed.operation
+        || evidence.receipt.applicant_id.as_bytes() != &origin.reviewed.applicant
+    {
+        return Err(Unconfirmed);
+    }
+    let scope = ReturnCustody {
+        workspace: &data_parent,
+        origin: &origin,
+        settlement: &settlement,
+        parent: path.last().try_clone()?,
+        ancestry,
+    };
+    check_scope(
+        &scope,
+        origin.reviewed.operation,
+        origin.recovery_context,
+        Action::Check,
+    )?;
+    let original = HeldControl {
+        data_parent: Some(ReviewWorkspace::open(workspace)?),
+        fresh: false,
+        path,
+        control,
+        original: origin.clone(),
+        review: Box::new(scope),
+        context: origin.recovery_context,
+    };
+    allocation::read_returning(&original, &settlement, project)
+}

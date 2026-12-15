@@ -5,17 +5,17 @@ use super::*;
 use std::cell::RefCell;
 use std::sync::Mutex;
 
-struct EventQueue(File);
+pub(super) struct EventQueue(File);
 
 impl EventQueue {
-    fn open() -> Result<Self, Unconfirmed> {
+    pub(super) fn open() -> Result<Self, Unconfirmed> {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
             return Err(Unconfirmed);
         }
         Ok(Self(unsafe { File::from_raw_fd(fd) }))
     }
-    fn watch(&self, original: &File, mask: u32) -> Result<i32, Unconfirmed> {
+    pub(super) fn watch(&self, original: &File, mask: u32) -> Result<i32, Unconfirmed> {
         let path = CString::new(descriptor_path(original)).map_err(|_| Unconfirmed)?;
         let watch = unsafe {
             libc::inotify_add_watch(self.0.as_raw_fd(), path.as_ptr(), mask | libc::IN_MASK_ADD)
@@ -26,7 +26,7 @@ impl EventQueue {
             Ok(watch)
         }
     }
-    fn drain(
+    pub(super) fn drain(
         &mut self,
         mut inspect: impl FnMut(u32, &[u8]) -> Result<(), Unconfirmed>,
     ) -> Result<(), Unconfirmed> {
