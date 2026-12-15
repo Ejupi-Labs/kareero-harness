@@ -1,0 +1,364 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mountApp } from './main';
+import type { GoalAdapter, Invoke } from './local-goals';
+import { createAgentAdapter } from './local-agent-session';
+import maintenanceDefinition from '../specs/try-a-vacancy-source/examples/maintenance-definition.json?raw';
+import maintenancePages from '../specs/try-a-vacancy-source/examples/community.json?raw';
+import hotelPages from '../specs/try-a-vacancy-source/examples/generated.json?raw';
+import reusePages from '../specs/try-a-vacancy-source/examples/generated-reuse.json?raw';
+
+const maintenance = JSON.parse(maintenanceDefinition);
+const hotel = {
+  schema: 1, name: 'Hotel openings', platform: 'Hotel openings', publisher: 'Kareero', version: 1, capability: 'preview_examples',
+  fields: { id: 'id', title: 'title', employer: 'employer', location: 'location', status: 'status' },
+};
+const proposal = JSON.stringify(hotel, null, 2);
+const result = {
+  mode: 'supplied', state: 'preview', definition: maintenance, coverage: 'partial',
+  counts: { checkedPages: 1, openings: 2, repeats: 1, conflicts: 1, closed: 1 },
+  openings: [{ id: 'MT-101', observations: [{ title: 'Technicien·ne de maintenance', employer: 'Atelier des Cèdres SA', location: 'Renens, VD', status: 'open', positions: [{ page: 1, item: 1 }, { page: 1, item: 2 }] },
+    { title: 'Technicien·ne de maintenance', employer: 'Atelier des Cèdres SA', location: 'Morges, VD', status: 'closed', positions: [{ page: 1, item: 3 }] }] },
+  { id: 'MT-103', observations: [{ title: 'Mécanicien·ne d’entretien — nuit', employer: 'Les Ateliers du Rhône SA', location: 'Sion, VS', status: 'closed', positions: [{ page: 1, item: 4 }] }] }],
+  diagnostic: { target: 'pages', reason: 'page_unavailable', page: 2 },
+};
+const invalid = { mode: 'supplied', state: 'invalid', diagnostic: { target: 'definition', reason: 'unsupported_capability', field: 'capability' } };
+const empty = {
+  mode: 'supplied', state: 'preview', definition: maintenance, coverage: 'complete',
+  counts: { checkedPages: 1, openings: 0, repeats: 0, conflicts: 0, closed: 0 }, openings: [],
+};
+const generated = {
+  ...empty, mode: 'create', definition: hotel, generatedDefinition: proposal,
+  counts: { ...empty.counts, openings: 1 }, openings: [{ id: 'H-204', observations: [{
+    title: 'Breakfast host / hostess', employer: 'Moor & Mallow Lodge', location: 'Dublin, Ireland', status: 'open', positions: [{ page: 1, item: 1 }],
+  }] }],
+};
+const reused = { ...empty, definition: hotel, counts: generated.counts, openings: generated.openings };
+const goal = { id: '123e4567-e89b-42d3-a456-426614174000', title: 'Synthetic maintenance goal', aim: 'Compare sample jobs', createdAt: '2026-11-29T13:40:00.123456Z' };
+const deferred = () => {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+
+let root: HTMLElement;
+let instance: ReturnType<typeof mountApp> | undefined;
+const select = <T extends HTMLElement>(selector: string) => {
+  const element = root.querySelector<T>(selector);
+  if (!element) throw new Error('Missing element ' + selector);
+  return element;
+};
+const action = (name: string) => select<HTMLButtonElement>(`[data-action="${name}"]`);
+const field = (name: string) => select<HTMLInputElement | HTMLTextAreaElement>(`#vacancy-source-${name}`);
+const outcome = () => select<HTMLElement>('[data-vacancy-source-outcome]');
+const trial = () => select<HTMLElement>('.vacancy-source-trial');
+const check = () => action('check-vacancy-source');
+const example = () => action('fill-vacancy-source-example');
+const back = () => action('back-vacancy-source');
+const mode = (value: 'supplied' | 'create') => select<HTMLInputElement>(`input[type="radio"][value="${value}"]`);
+
+function input(name: string, value: string) {
+  const control = field(name);
+  control.value = value;
+  control.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function fromSettings() {
+  action('settings').focus();
+  action('settings').click();
+  action('open-vacancy-sources').click();
+}
+function run() { check().focus(); check().click(); }
+async function mount(call = vi.fn<Invoke>(), saved = false, options: Parameters<typeof mountApp>[1] = {}) {
+  const adapter: GoalAdapter = {
+    today: vi.fn().mockResolvedValue({ ok: true, value: saved ? goal : null }),
+    get: vi.fn().mockResolvedValue({ ok: true, value: goal }),
+    create: vi.fn(), listSavedGoals: vi.fn().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } }),
+  };
+  instance = mountApp(root, { adapter, entrance: false, vacancySourceInvoke: call, ...options });
+  await flush();
+  return { call, adapter };
+}
+
+beforeEach(() => { root = document.createElement('div'); document.body.append(root); });
+afterEach(() => { instance?.dispose(); instance = undefined; document.body.replaceChildren(); vi.useRealTimers(); });
+
+describe('Vacancy sources from Settings', () => {
+  it('starts fresh, offers labelled input and fills only a blank form without checking it', async () => {
+    const { call } = await mount();
+    fromSettings();
+    expect(document.activeElement).toBe(trial().querySelector('h1'));
+    expect(trial().textContent).toContain('Nothing is connected or saved');
+    expect(mode('supplied').checked).toBe(true);
+    expect(field('definition').labels?.[0].textContent).toBe('Source definition');
+    expect(field('pages').labels?.[0].textContent).toBe('Sample pages');
+    expect(field('definition').value).toBe('');
+    example().click();
+    expect(field('definition').value).toBe(maintenanceDefinition);
+    expect(field('pages').value).toBe(maintenancePages);
+    expect(call).not.toHaveBeenCalled();
+    input('definition', 'My typed definition');
+    expect(example().hidden || example().disabled).toBe(true);
+    example().click();
+    expect(field('definition').value).toBe('My typed definition');
+    back().click();
+    expect(document.activeElement).toBe(action('open-vacancy-sources'));
+    action('open-vacancy-sources').click();
+    expect(field('definition').value).toBe('');
+    expect(field('pages').value).toBe('');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('restores the original saved-work destination after both Settings exits', async () => {
+    const { adapter } = await mount(undefined, true);
+    const saved = action('open-recent');
+    saved.focus();
+    saved.click();
+    await flush();
+    expect(root.textContent).toContain(goal.title);
+    fromSettings();
+    back().click();
+    expect(document.activeElement).toBe(action('open-vacancy-sources'));
+    action('back-settings').click();
+    await flush();
+    expect(root.textContent).toContain(goal.aim);
+    expect(document.activeElement).toBe(action('settings'));
+    expect(adapter.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the suspended Agent entry until the second Back returns to it', async () => {
+    const savedEntry = '123e4567-e89b-42d3-a456-426614174001';
+    const agentEntry = '123e4567-e89b-42d3-a456-426614174002';
+    const suspendedEntry = '123e4567-e89b-42d3-a456-426614174003';
+    const returnedEntry = '123e4567-e89b-42d3-a456-426614174004';
+    const session = {
+      goalId: goal.id, revision: 1, context: { note: 'Retained synthetic note', selectedVacancy: null, selectedVacancyId: null },
+      plan: [], events: [], vacancies: [], assessment: null, packet: null, applications: [], turns: [],
+    };
+    const retained = vi.fn<Invoke>(async (command, args) => {
+      if (command === 'open_saved_goal_entry') return { entry: savedEntry, goal };
+      if (command === 'enter_person_agent') {
+        return { entry: (args?.input as { entry: string }).entry === savedEntry ? agentEntry : returnedEntry, session };
+      }
+      if (command === 'suspend_person_agent_view') return suspendedEntry;
+      if (command === 'leave_saved_goal_entry') return null;
+      throw new Error('Unexpected retained command');
+    });
+    const { call } = await mount(undefined, true, {
+      retainedInvoke: retained, readAgentChoices: async () => ({ accounts: [], models: [] }),
+      agentAdapter: createAgentAdapter(async () => session),
+    });
+    action('open-recent').click();
+    await vi.waitFor(() => expect(action('open-agent')).toBeTruthy());
+    action('open-agent').click();
+    await vi.waitFor(() => expect(select('[data-route="agent"]')).toBeTruthy());
+    fromSettings();
+    await flush();
+    expect(retained).toHaveBeenCalledWith('suspend_person_agent_view', { input: { entry: agentEntry } });
+    expect(call).not.toHaveBeenCalled();
+    back().click();
+    expect(document.activeElement).toBe(action('open-vacancy-sources'));
+    expect(retained.mock.calls.filter(([command]) => command === 'enter_person_agent')).toHaveLength(1);
+    action('back-settings').click();
+    await vi.waitFor(() => expect(retained).toHaveBeenCalledWith('enter_person_agent', { input: { entry: suspendedEntry } }));
+    expect(select('[data-route="agent"]')).toBeTruthy();
+    expect(root.textContent).toContain(goal.title);
+    expect(retained.mock.calls.filter(([command]) => command === 'open_saved_goal_entry')).toHaveLength(1);
+  });
+
+  it('projects one owned result, ordered original text, coverage and unresolved conflict', async () => {
+    const { call } = await mount();
+    const held = deferred();
+    call.mockReturnValueOnce(held.promise).mockResolvedValueOnce(result);
+    fromSettings();
+    example().click();
+    run();
+    expect(check().getAttribute('aria-disabled')).toBe('true');
+    expect(trial().textContent).toContain('Checking sample');
+    check().click();
+    expect(call).toHaveBeenCalledExactlyOnceWith('preview_vacancy_source', { input: { mode: 'supplied', definition: maintenanceDefinition, pages: maintenancePages } });
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true });
+    check().dispatchEvent(repeat);
+    expect(repeat.defaultPrevented).toBe(true);
+    held.resolve(result);
+    await flush();
+    const first = outcome();
+    expect(document.activeElement).toBe(first);
+    expect(first.textContent).toMatch(/partial.*2 openings.*1 checked page.*Page 2/i);
+    expect(trial().querySelector('[aria-live], [role="status"]')).toBeNull();
+    expect(trial().textContent).toMatch(/Workshop openings.*Atelier vacancies.*Community feed examples.*unverified.*Version.*1/is);
+    for (const text of ['Pasted examples only', 'workplace', 'MT-101', 'Check differences', 'Renens, VD', 'Morges, VD', 'Page 1, item 2', 'Mécanicien·ne d’entretien — nuit', 'Closed']) {
+      expect(trial().textContent).toContain(text);
+    }
+    run();
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(outcome());
+    expect(outcome()).not.toBe(first);
+    expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+  });
+
+  it('links an actionable error to its field and preserves the same text control for correction', async () => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(invalid).mockResolvedValueOnce(empty);
+    fromSettings();
+    input('definition', 'A definition to correct');
+    input('pages', 'Retained sample pages');
+    const original = field('definition');
+    original.setSelectionRange(2, 9);
+    run();
+    await flush();
+    expect(outcome().textContent).toMatch(/capability.*preview_examples/i);
+    expect(original.getAttribute('aria-invalid')).toBe('true');
+    expect(original.getAttribute('aria-describedby')).toContain(outcome().id);
+    action('correct-vacancy-source').click();
+    expect(document.activeElement).toBe(original);
+    expect(original.selectionStart).toBe(2);
+    expect(original.selectionEnd).toBe(9);
+    input('definition', maintenanceDefinition);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(original.hasAttribute('aria-invalid')).toBe(false);
+    expect(field('pages').value).toBe('Retained sample pages');
+    run();
+    await flush();
+    expect(outcome().textContent).toMatch(/complete.*0 openings.*1 checked page/i);
+  });
+
+  it('selects the exact generated JSON using a native read-only control and reuses it as supplied text', async () => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(generated).mockResolvedValueOnce(reused);
+    fromSettings();
+    mode('create').click();
+    expect(field('definition').closest('[hidden]')).not.toBeNull();
+    expect(field('name').labels?.[0].textContent).toBe('Source name');
+    example().click();
+    expect(field('pages').value).toBe(hotelPages);
+    run();
+    await flush();
+    expect(call).toHaveBeenNthCalledWith(1, 'preview_vacancy_source', { input: { mode: 'create', name: 'Hotel openings', pages: hotelPages } });
+    expect(trial().textContent).toContain('Created by Kareero for this trial');
+    const generatedText = field('proposal');
+    expect(generatedText.readOnly).toBe(true);
+    generatedText.focus();
+    generatedText.select();
+    const copied = generatedText.value.slice(generatedText.selectionStart!, generatedText.selectionEnd!);
+    expect(copied).toBe(proposal);
+    const copy = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, cancelable: true, bubbles: true });
+    generatedText.dispatchEvent(copy);
+    expect(copy.defaultPrevented).toBe(false);
+    back().click();
+    action('open-vacancy-sources').click();
+    expect(field('definition').value).toBe('');
+    input('definition', copied);
+    input('pages', reusePages);
+    run();
+    await flush();
+    expect(call).toHaveBeenNthCalledWith(2, 'preview_vacancy_source', { input: { mode: 'supplied', definition: proposal, pages: reusePages } });
+    expect(trial().textContent).toContain('Unverified');
+    expect(trial().textContent).toContain('Dublin, Ireland');
+    expect(root.querySelector('#vacancy-source-proposal')).toBeNull();
+  });
+
+  it('discards late successes and errors after edits, mode changes, Back or workspace navigation', async () => {
+    const { call } = await mount();
+    const edited = deferred(), switched = deferred(), exited = deferred(), navigated = deferred();
+    call.mockReturnValueOnce(edited.promise).mockReturnValueOnce(switched.promise).mockReturnValueOnce(exited.promise).mockReturnValueOnce(navigated.promise);
+    fromSettings();
+    run();
+    input('pages', 'New draft');
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+    run();
+    edited.resolve(result);
+    await flush();
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(check().getAttribute('aria-disabled')).toBe('true');
+    mode('create').click();
+    switched.resolve(invalid);
+    await flush();
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    run();
+    back().click();
+    exited.resolve(generated);
+    await flush();
+    expect(document.activeElement).toBe(action('open-vacancy-sources'));
+    action('open-vacancy-sources').click();
+    expect(field('pages').value).toBe('');
+    run();
+    action('today').click();
+    navigated.resolve(result);
+    await flush();
+    expect(root.querySelector('.vacancy-source-trial')).toBeNull();
+  });
+
+  it('does not refocus after a later focus round trip, selection, reading scroll, hidden interval or blur', async () => {
+    const { call } = await mount();
+    fromSettings();
+    input('pages', 'Read these sample pages');
+    const interruptions = [
+      () => { field('pages').focus(); check().focus(); },
+      () => {
+        const line = trial().querySelector('.intro')!;
+        document.getSelection()!.selectAllChildren(line);
+        document.dispatchEvent(new Event('selectionchange'));
+      },
+      () => { window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 })); window.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 })); },
+      () => {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange'));
+        hidden.mockRestore();
+        document.dispatchEvent(new Event('visibilitychange'));
+      },
+      () => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); },
+    ];
+    for (const interrupt of interruptions) {
+      const held = deferred();
+      call.mockReturnValueOnce(held.promise);
+      run();
+      interrupt();
+      const originalFocus = document.activeElement;
+      held.resolve(result);
+      await flush();
+      expect(outcome()).not.toBe(document.activeElement);
+      expect(document.activeElement).toBe(originalFocus);
+      document.getSelection()!.removeAllRanges();
+    }
+  });
+
+  it('handles a missing or unrecognized reply and ignores a timed-out reply after retry', async () => {
+    vi.useFakeTimers();
+    const { call } = await mount();
+    const missing = deferred();
+    call.mockReturnValueOnce(missing.promise).mockResolvedValueOnce({ ...result, definition: { ...maintenance, version: 0 } }).mockResolvedValueOnce(empty);
+    fromSettings();
+    run();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(outcome().textContent).toMatch(/could not check.*try again/i);
+    action('retry-vacancy-source').click();
+    await flush();
+    expect(outcome().textContent).toMatch(/could not check.*try again/i);
+    run();
+    await flush();
+    expect(outcome().textContent).toMatch(/sample complete/i);
+    missing.resolve(result);
+    await flush();
+    expect(outcome().textContent).toMatch(/sample complete/i);
+    expect(trial().textContent).not.toContain('MT-101');
+  });
+
+  it('preserves ordinary multiline keyboard input and renders accepted claims as inert text', async () => {
+    const { call } = await mount();
+    const html = '<a href="https://example.test/">Synthetic & joint</a>';
+    call.mockResolvedValueOnce({ ...empty, definition: { ...maintenance, name: html } });
+    fromSettings();
+    const textarea = field('pages');
+    textarea.focus();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });
+    textarea.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+    run();
+    await flush();
+    expect(trial().textContent).toContain(html);
+    expect(trial().querySelector('a[href]')).toBeNull();
+  });
+});

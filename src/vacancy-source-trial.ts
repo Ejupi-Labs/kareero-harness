@@ -1,0 +1,312 @@
+import './vacancy-source-trial.css';
+import maintenanceDefinition from '../specs/try-a-vacancy-source/examples/maintenance-definition.json?raw';
+import maintenancePages from '../specs/try-a-vacancy-source/examples/community.json?raw';
+import hotelPages from '../specs/try-a-vacancy-source/examples/generated.json?raw';
+import { createNativeVacancySourceTrial, sourceFields, type SourceDiagnostic, type SourceInput, type SourceObservation, type SourceResult } from './native-vacancy-source-trial';
+import type { Invoke } from './local-goals';
+import { button } from './workspace-controls';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
+
+const fieldLabels = { id: 'Opening ID', title: 'Title', employer: 'Employer', location: 'Location', status: 'Status' };
+const targetLabels = { definition: 'source definition', name: 'source name', pages: 'sample pages' };
+const editLabels = { definition: 'Edit source definition', name: 'Edit source name', pages: 'Edit sample pages' };
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+function diagnosticText(problem: SourceDiagnostic, mapping?: Record<string, string>) {
+  const field = problem.field;
+  const mapped = field && mapping?.[field];
+  const property = mapped ? `the ${mapped} field (${field})` : `the ${field ?? 'required'} field`;
+  const position = problem.page === undefined ? '' : `Page ${problem.page}${problem.item === undefined ? '' : `, item ${problem.item}`}`;
+  const messages: Record<SourceDiagnostic['reason'], string> = {
+    invalid_json: `The ${targetLabels[problem.target]} must be valid JSON. Check the quotes, commas and brackets.`,
+    duplicate_key: `${position || `The ${targetLabels[problem.target]}`} repeats a key. Keep each key once per object.`,
+    definition_too_large: 'The source definition exceeds 4,096 UTF-8 bytes. Remove extra whitespace or use a shorter definition.',
+    definition_shape: 'The source definition must be one JSON object. Use the example to check its structure.',
+    definition_missing_field: `The source definition needs ${property}. Add it and check the sample again.`,
+    definition_extra_field: `The source definition contains an extra ${field === 'fields' ? 'mapping' : 'key'}. Use only the keys shown in the example.`,
+    definition_value: field === 'version' ? 'Set the version to a whole number from 1 to 65,535.' :
+      `Give ${property} 1 to 80 characters without spaces at either end or control characters.`,
+    unsupported_schema: 'Set schema to the number 1 and use a schema 1 source definition.',
+    unsupported_capability: 'The capability must be preview_examples to read pasted examples.',
+    mapping_shape: 'Set fields to a JSON object with mappings for id, title, employer, location and status.',
+    mapping_value: `Set ${property} to a direct property name. Start with an ASCII letter and use up to 40 letters, digits or underscores.`,
+    repeated_mapping: `Give ${property} a distinct property name. Each mapping must read a different field.`,
+    source_name: 'Enter a source name of 1 to 80 characters without spaces at either end or control characters.',
+    pages_too_large: 'The sample pages exceed 65,536 UTF-8 bytes. Paste a smaller sample.',
+    pages_shape: 'Put the sample in a JSON object with a single pages array.',
+    page_count: 'Include between one and eight sample pages.',
+    page_shape: `${position} needs a state and an items array. Use just those two keys.`,
+    page_state: `${position} needs a state of more, complete or unavailable.`,
+    item_count: `${position} can contain up to 12 items. Shorten that page and check again.`,
+    page_unavailable: `${position} is unavailable. Replace it with a sample page to continue.`,
+    unavailable_items: `${position} is marked unavailable and must have an empty items array.`,
+    terminal_tail: `${position} follows a complete or unavailable page. Remove the extra pages or correct the earlier state.`,
+    more_pages: `${position} is missing. Add the page or set the last state to complete if the sample ends there.`,
+    example_needed: 'Page 1 needs at least one item to create a mapping. Paste a first page with an opening.',
+    item_shape: `${position} must be a JSON object with the five mapped text fields.`,
+    item_missing_field: `${position} is missing ${property}. Add it and check again.`,
+    item_extra_field: `${position} contains an extra field. Keep just the five mapped fields.`,
+    item_value: field === 'status' ? `${position} needs an exact status of open or closed in ${property}.` :
+      `${position} needs 1 to ${field === 'id' ? '80' : '200'} characters in ${property}, without spaces at either end or control characters.`,
+    missing_alias: `${position} needs one recognized property for ${field}. Use the example names or supply an explicit definition.`,
+    ambiguous_field: `${position} has multiple recognized properties for ${field}. Keep one or supply an explicit definition.`,
+  };
+  return messages[problem.reason];
+}
+
+export function mountVacancySourceTrial(host: HTMLElement, options: {
+  back: () => void;
+  call?: Invoke;
+  captureReading: () => () => boolean;
+}) {
+  const doc = host.ownerDocument;
+  const view = doc.defaultView!;
+  const preview = createNativeVacancySourceTrial(options.call);
+  const section = doc.createElement('section');
+  section.className = 'detail vacancy-source-trial';
+  section.dataset.mode = 'supplied';
+  section.innerHTML = `
+    <h1 tabindex="-1" data-focus="vacancy-sources-heading">Vacancy sources</h1>
+    <p class="intro">Check how a source reads sample vacancies. Nothing is connected or saved.</p>
+    <fieldset class="source-trial-modes">
+      <legend>How would you like to try a source?</legend>
+      <label><input type="radio" name="vacancy-source-mode" value="supplied" checked> Check a definition</label>
+      <label><input type="radio" name="vacancy-source-mode" value="create"> Create from a sample</label>
+    </fieldset>
+    <div class="source-trial-fields">
+      <div class="field" data-source-field="definition">
+        <label for="vacancy-source-definition">Source definition</label>
+        <p class="hint" id="vacancy-source-definition-hint">Paste a contributor’s JSON definition (schema 1).</p>
+        <textarea id="vacancy-source-definition" aria-describedby="vacancy-source-definition-hint" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      </div>
+      <div class="field" data-source-field="name" hidden>
+        <label for="vacancy-source-name">Source name</label>
+        <p class="hint" id="vacancy-source-name-hint">Use a short name so you can recognize the proposed definition.</p>
+        <input id="vacancy-source-name" type="text" aria-describedby="vacancy-source-name-hint" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field" data-source-field="pages">
+        <label for="vacancy-source-pages">Sample pages</label>
+        <p class="hint" id="vacancy-source-pages-hint">Paste a JSON object with one to eight pages, in order.</p>
+        <textarea id="vacancy-source-pages" aria-describedby="vacancy-source-pages-hint" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      </div>
+    </div>
+    <div class="actions source-trial-actions">
+      ${button('Check sample', 'check-vacancy-source')}
+      ${button('Use an example', 'fill-vacancy-source-example', { secondary: true })}
+      ${button('Back to Settings', 'back-vacancy-source', { secondary: true })}
+      <p class="supporting source-trial-progress" hidden>Checking sample…</p>
+    </div>
+    <div class="source-trial-result"></div>`;
+  host.replaceChildren(section);
+  const definition = section.querySelector<HTMLTextAreaElement>('#vacancy-source-definition')!;
+  const name = section.querySelector<HTMLInputElement>('#vacancy-source-name')!;
+  const pages = section.querySelector<HTMLTextAreaElement>('#vacancy-source-pages')!;
+  const fields = { definition, name, pages };
+  const output = section.querySelector<HTMLElement>('.source-trial-result')!;
+  const check = section.querySelector<HTMLButtonElement>('[data-action="check-vacancy-source"]')!;
+  const example = section.querySelector<HTMLButtonElement>('[data-action="fill-vacancy-source-example"]')!;
+  const back = section.querySelector<HTMLButtonElement>('[data-action="back-vacancy-source"]')!;
+  const progress = section.querySelector<HTMLElement>('.source-trial-progress')!;
+  const lifecycle = new AbortController();
+  const listeners = { signal: lifecycle.signal };
+  let mode: SourceInput['mode'] = 'supplied';
+  let pending: { controller: AbortController; timeout: number; ownsReading: () => boolean } | undefined;
+  let problemField: keyof typeof fields | undefined;
+
+  function updateExample() {
+    example.hidden = pages.value !== '' || (mode === 'supplied' ? definition.value !== '' : name.value !== '');
+  }
+  function clearResult() {
+    output.replaceChildren();
+    if (!problemField) return;
+    const input = fields[problemField];
+    input.removeAttribute('aria-invalid');
+    input.setAttribute('aria-describedby', `${input.id}-hint`);
+    problemField = undefined;
+  }
+  function clearPending() {
+    if (!pending) return;
+    view.clearTimeout(pending.timeout);
+    pending.controller.abort();
+    pending = undefined;
+    check.removeAttribute('aria-disabled');
+    progress.hidden = true;
+  }
+  function invalidate() {
+    clearPending();
+    clearResult();
+    updateExample();
+  }
+  function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
+    const node = doc.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+  function facts(values: [string, string][], className: string) {
+    const list = element('dl', undefined, className);
+    for (const [label, value] of values) {
+      const pair = element('div');
+      pair.append(element('dt', label), element('dd', value));
+      list.append(pair);
+    }
+    return list;
+  }
+  function observation(entry: SourceObservation, showTitle: boolean) {
+    const row = element('div', undefined, 'source-trial-observation');
+    if (showTitle) row.append(element('p', entry.title, 'source-trial-observation-title'));
+    row.append(facts([
+      ['Employer', entry.employer], ['Location', entry.location], ['Status', entry.status === 'closed' ? 'Closed' : 'Open'],
+      ['Evidence', entry.positions.map(({ page, item }) => `Page ${page}, item ${item}`).join(' · ')],
+    ], 'source-trial-evidence'));
+    return row;
+  }
+  function resultDetails(result: Extract<SourceResult, { state: 'preview' }>) {
+    const source = result.definition;
+    if (source) {
+      const metadata = element('section', undefined, 'source-trial-definition');
+      const attribution = result.mode === 'create' ? 'Created by Kareero for this trial' : 'Unverified publisher claim';
+      metadata.append(element('h2', 'Source definition'), facts([
+        ['Source', source.name], ['Platform', source.platform], ['Publisher', source.publisher], ['Attribution', attribution],
+        ['Version', String(source.version)], ['Access', 'Pasted examples only'],
+      ], 'source-trial-facts'));
+      metadata.append(element('h3', 'Field mapping'), facts(sourceFields.map(field => [fieldLabels[field], source.fields[field]]), 'source-trial-facts source-trial-mapping'));
+      if (result.generatedDefinition !== undefined) {
+        const label = element('label', 'Reusable definition');
+        label.htmlFor = 'vacancy-source-proposal';
+        const hint = element('p', 'Copy this JSON into a new trial under Check a definition.', 'hint');
+        hint.id = 'vacancy-source-proposal-hint';
+        const proposal = element('textarea');
+        proposal.id = 'vacancy-source-proposal';
+        proposal.readOnly = true;
+        proposal.spellcheck = false;
+        proposal.setAttribute('aria-describedby', hint.id);
+        proposal.value = result.generatedDefinition;
+        metadata.append(label, hint, proposal);
+      }
+      output.append(metadata);
+    }
+    if (result.openings.length) {
+      const openings = element('section', undefined, 'source-trial-openings');
+      const counts = result.counts;
+      const list = element('ul', undefined, 'source-trial-opening-list');
+      for (const opening of result.openings) {
+        const item = element('li');
+        const identity = element('p', 'Opening ID ', 'source-trial-opening-id');
+        identity.append(element('bdi', opening.id));
+        item.append(element('h3', opening.observations[0].title), identity);
+        const conflict = opening.observations.length > 1;
+        if (conflict) item.append(element('p', 'Check differences', 'source-trial-conflict'));
+        for (const [index, entry] of opening.observations.entries()) item.append(observation(entry, index > 0));
+        list.append(item);
+      }
+      openings.append(element('h2', 'Sample openings'), element('p',
+        `${plural(counts.repeats, 'repeat')} · ${plural(counts.conflicts, 'conflicting opening')} · ${plural(counts.closed, 'confirmed closure')}`, 'hint'), list);
+      output.append(openings);
+    }
+  }
+  function resultAction(label: string, key: string, action: () => void) {
+    const control = element('button', label, 'button button-secondary');
+    control.type = 'button';
+    control.dataset.action = key;
+    control.onclick = action;
+    output.append(control);
+  }
+  function showResult(result: SourceResult | null, ownsReading: boolean) {
+    const problem = result?.diagnostic;
+    let text = 'Kareero could not check the sample. Try again.';
+    if (result?.state === 'invalid') text = `Sample could not be checked. ${diagnosticText(result.diagnostic)}`;
+    if (result?.state === 'preview') {
+      const coverage = { complete: 'Sample complete.', partial: 'Partial sample.', unavailable: 'Sample unavailable.' };
+      const counts = `${plural(result.counts.openings, 'opening')} across ${plural(result.counts.checkedPages, 'checked page')}.`;
+      const next = problem ? diagnosticText(problem, result.definition?.fields) : result.generatedDefinition ?
+        'Copy the reusable definition to check another sample.' : 'Edit the sample pages to compare another set.';
+      text = `${coverage[result.coverage]} ${counts} ${next}`;
+    }
+    const summary = element('p', text, 'source-trial-outcome');
+    summary.dataset.vacancySourceOutcome = '';
+    summary.id = 'vacancy-source-outcome';
+    summary.tabIndex = -1;
+    output.append(summary);
+    if (problem) {
+      problemField = problem.target;
+      const field = fields[problem.target];
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', `${field.id}-hint ${summary.id}`);
+      resultAction(editLabels[problem.target], 'correct-vacancy-source', () => focusWorkspaceControl(field, field.parentElement));
+    } else if (!result) {
+      resultAction('Try again', 'retry-vacancy-source', () => {
+        focusWithoutMovingReadingPosition(check);
+        start();
+      });
+    } else if (result.mode === 'supplied') {
+      resultAction(editLabels.pages, 'edit-vacancy-source-pages', () => focusWorkspaceControl(pages, pages.parentElement));
+    }
+    if (result?.state === 'preview') resultDetails(result);
+    if (ownsReading) focusWorkspaceControl(summary);
+  }
+  function start() {
+    if (pending || lifecycle.signal.aborted || !section.isConnected) return;
+    clearResult();
+    check.setAttribute('aria-disabled', 'true');
+    progress.hidden = false;
+    const controller = new AbortController();
+    const signal = { signal: controller.signal, capture: true };
+    const readPosition = options.captureReading();
+    let reading = doc.activeElement === check && !doc.hidden && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false;
+    const releaseReading = () => { reading = false; };
+    const ownsReading = () => reading && doc.activeElement === check && !doc.hidden && doc.hasFocus() && readPosition();
+    doc.addEventListener('focusin', releaseReading, signal);
+    doc.addEventListener('pointerdown', event => { if (event.target !== check) releaseReading(); }, signal);
+    doc.addEventListener('keydown', event => {
+      if (event.target !== check || !['Enter', ' '].includes(event.key)) releaseReading();
+    }, signal);
+    doc.addEventListener('selectionchange', () => { if (doc.getSelection()?.isCollapsed === false) releaseReading(); }, signal);
+    doc.addEventListener('scroll', releaseReading, signal);
+    doc.addEventListener('copy', releaseReading, signal);
+    doc.addEventListener('visibilitychange', releaseReading, signal);
+    view.addEventListener('blur', releaseReading, { signal: controller.signal });
+    const finish = (result: SourceResult | null) => {
+      if (pending?.controller !== controller) return;
+      const owns = pending.ownsReading();
+      clearPending();
+      showResult(result, owns);
+    };
+    pending = { controller, timeout: view.setTimeout(() => finish(null), 10_000), ownsReading };
+    const input: SourceInput = mode === 'supplied'
+      ? { mode, definition: definition.value, pages: pages.value }
+      : { mode, name: name.value, pages: pages.value };
+    void preview(input).then(finish);
+  }
+  section.addEventListener('input', event => {
+    if (Object.values(fields).some(field => field === event.target)) invalidate();
+  }, listeners);
+  section.addEventListener('change', event => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement) || target.name !== 'vacancy-source-mode' || !target.checked) return;
+    mode = target.value === 'create' ? 'create' : 'supplied';
+    section.dataset.mode = mode;
+    definition.parentElement!.hidden = mode !== 'supplied';
+    name.parentElement!.hidden = mode !== 'create';
+    invalidate();
+  }, listeners);
+  check.addEventListener('keydown', event => {
+    if ((event.repeat || pending) && ['Enter', ' '].includes(event.key)) event.preventDefault();
+  }, listeners);
+  check.addEventListener('click', event => {
+    if (!pending && event.detail > 0 && doc.activeElement !== check) focusWithoutMovingReadingPosition(check);
+    start();
+  }, listeners);
+  example.addEventListener('click', () => {
+    if (example.hidden) return;
+    if (mode === 'supplied') definition.value = maintenanceDefinition;
+    else name.value = 'Hotel openings';
+    pages.value = mode === 'supplied' ? maintenancePages : hotelPages;
+    invalidate();
+    const first = mode === 'supplied' ? definition : name;
+    focusWorkspaceControl(first, first.parentElement);
+  }, listeners);
+  back.addEventListener('click', options.back, listeners);
+  focusWorkspaceControl(section.querySelector('h1')!);
+  return { dispose() { clearPending(); lifecycle.abort(); section.remove(); } };
+}
