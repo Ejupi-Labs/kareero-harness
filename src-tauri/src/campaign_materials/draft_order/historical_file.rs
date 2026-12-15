@@ -1,4 +1,5 @@
 //! Shared passive lookup for the confirmed saved CV and scoped History entries.
+use super::section_membership::SectionMembership;
 use super::*;
 use crate::{
     campaign::{
@@ -18,8 +19,6 @@ use crate::{
         },
     },
 };
-
-const MAX_SAVED_DRAFT_ANCESTORS: u32 = 128;
 
 #[derive(Clone, Copy)]
 pub(crate) enum SavedCvEntry<'a> {
@@ -92,7 +91,7 @@ pub(crate) fn read_historical_saved_cv(
                 RetainedDraft::exact(db, &receipt.binding.scope, receipt.binding.draft_id)?
             }
             SavedCvEntry::History { anchor, .. } => {
-                history_draft(db, anchor)?.ok_or(Error::ReviewUnavailable)?
+                draft_for_history(db, anchor)?.ok_or(Error::ReviewUnavailable)?
             }
         };
         let input = ExportInput {
@@ -100,10 +99,12 @@ pub(crate) fn read_historical_saved_cv(
             draft_id: draft.id,
             revision: review.clone(),
         };
-        let Some(material) = claimed_export(db, &input)? else {
+        let revision = draft.exact_revision(db, review)?;
+        let material = ancestor_material(db, &revision)?;
+        if !confirmed_file_claim(db, &input, &material)? {
             return Ok(None);
-        };
-        let ancestry = saved_ancestry(db, &draft, review)?;
+        }
+        let ancestry = saved_ancestry(db, &draft, revision, &material)?;
         Ok(Some(ClaimedDraft {
             input,
             ancestry,
@@ -311,25 +312,126 @@ struct Ancestry {
 fn saved_ancestry(
     db: &Connection,
     draft: &RetainedDraft,
-    review: &Operation,
+    mut revision: Revision,
+    exported: &Stored,
 ) -> Result<Ancestry, Error> {
-    let mut revision = draft.exact_revision(db, review)?;
-    if revision.ordinal > MAX_SAVED_DRAFT_ANCESTORS {
-        return Err(Error::ReviewUnavailable);
-    }
+    let root = draft
+        .revision(db, draft.root)?
+        .ok_or(Error::StoreUnavailable)?;
+    let original = (revision.ordinal > 1)
+        .then(|| ancestor_material(db, &root))
+        .transpose()?;
+    let original = original.as_ref().unwrap_or(exported);
+    SectionMembership::verify_original(draft, &root, original)?;
+
+    // Keep the original, exported material and a moving pair in this read snapshot.
+    // Only compact links survive between steps, and no work is sized from an ordinal.
     let mut chain = Vec::new();
-    let facts = loop {
-        let material = verified_material(db, &draft.scope, &revision)?;
-        chain.push(DraftRevision {
-            review: review_key(&revision.operation),
-            parent: revision.parent.as_ref().map(review_key),
-            ordinal: revision.ordinal,
-        });
-        let Some(parent) = revision.parent else {
-            break material.draft.facts;
+    let mut ancestor: Option<Stored> = None;
+    loop {
+        chain.push(ancestry_link(&revision));
+        let Some(parent) = &revision.parent else {
+            break;
         };
-        revision = draft.exact_revision(db, &parent)?;
-    };
+        let material = ancestor.as_ref().unwrap_or(exported);
+        let membership = material.draft.section_membership.as_ref();
+        if let Some(membership) = membership {
+            membership.verify_revision(
+                db,
+                draft,
+                &root.operation,
+                &original.draft,
+                &revision,
+                material,
+            )?;
+        } else if let Some(wording) = &material.draft.authored_wording {
+            check_authored_revision(db, draft, &revision, material, wording)?;
+            verify_authored_contents(db, draft, &revision, material, wording, (&root, original))?;
+        } else {
+            SectionMembership::verify_unauthored_parent(
+                db,
+                draft,
+                (&root.operation, &original.draft),
+                &revision,
+                material,
+            )?;
+        }
+
+        let previous = draft.exact_revision(db, parent)?;
+        let previous_material = (previous.ordinal > 1)
+            .then(|| ancestor_material(db, &previous))
+            .transpose()?;
+        if let Some(membership) = membership {
+            membership.verify_predecessor(
+                db,
+                draft,
+                (&root.operation, &original.draft),
+                (&revision, material),
+                (&previous, previous_material.as_ref().unwrap_or(original)),
+            )?;
+        }
+        let Some(previous_material) = previous_material else {
+            chain.push(ancestry_link(&root));
+            break;
+        };
+        revision = previous;
+        ancestor = Some(previous_material);
+    }
     chain.reverse();
-    Ok(Ancestry { chain, facts })
+    Ok(Ancestry {
+        chain,
+        facts: original.draft.facts.clone(),
+    })
+}
+
+fn ancestor_material(db: &Connection, revision: &Revision) -> Result<Stored, Error> {
+    super::super::lookup_review_row(db, &revision.operation)?.ok_or(Error::StoreUnavailable)
+}
+
+fn ancestry_link(revision: &Revision) -> DraftRevision {
+    DraftRevision {
+        review: review_key(&revision.operation),
+        parent: revision.parent.as_ref().map(review_key),
+        ordinal: revision.ordinal,
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(in crate::campaign_materials) mod row_reads {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(crate) struct Counts {
+        pub(crate) material: usize,
+        pub(crate) revisions: usize,
+    }
+
+    thread_local! {
+        static READS: Cell<Option<Counts>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn material() {
+        READS.with(|reads| {
+            if let Some(mut count) = reads.get() {
+                count.material += 1;
+                reads.set(Some(count));
+            }
+        });
+    }
+
+    pub(crate) fn revision() {
+        READS.with(|reads| {
+            if let Some(mut count) = reads.get() {
+                count.revisions += 1;
+                reads.set(Some(count));
+            }
+        });
+    }
+
+    pub(crate) fn measure<T>(read: impl FnOnce() -> T) -> (T, Counts) {
+        READS.with(|reads| assert!(reads.replace(Some(Counts::default())).is_none()));
+        let output = read();
+        let counts = READS.with(|reads| reads.take().unwrap());
+        (output, counts)
+    }
 }

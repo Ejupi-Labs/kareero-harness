@@ -31,3 +31,4 @@ Review the [specification](../spec.md) before implementation. The checklist cove
 - [ ] CHK021 Does the [modifier comparison](../quickstart.md#change-shift-with-return-still-held) distinguish an inherited event from a new action without interfering with an ordinary control?
 - [ ] CHK022 Can a waiting person [hear the reason for an empty or failed choice](../quickstart.md#hear-why-there-is-no-choice) with the right action, without disturbing another reader or widening their session?
 - [ ] CHK023 Can I [read and hear the reason on each deliberate retry](../quickstart.md#check-an-identical-reply-and-an-earlier-choice), retain current choices and leave a later reader undisturbed?
+- [ ] CHK024 Do the [two waiting actions](../quickstart.md#hear-the-waiting-exit-after-restart) agree with actual speech under structural navigation and Tab, including a cold return while earlier Back use and a restricted route keep their original behavior?

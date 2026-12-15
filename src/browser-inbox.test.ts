@@ -176,6 +176,413 @@ describe('reviewing a listing received from the browser', () => {
   });
 });
 
+describe('hearing the browser inbox read', () => {
+  const waiting = 'Received on this device. This listing is waiting for a goal.';
+  const empty = 'No browser listing is waiting for review.';
+  const unavailable = 'Kareero could not read the inbox.';
+
+  function open(pending: () => Promise<BrowserListing | null>, restricted = false) {
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    cleanup.push(() => focus.mockRestore());
+    const host = document.body.appendChild(document.createElement('main'));
+    const assign = vi.fn(), forGoal = vi.fn(), back = vi.fn(), listSavedGoals = vi.fn(), get = vi.fn();
+    const read = vi.fn(pending);
+    const { dispose } = mountBrowserInbox(host, { pending: read, assign, forGoal },
+      restricted ? { sessionGoalId: second.id, get } : { listSavedGoals }, back);
+    cleanup.push(dispose);
+    const heading = host.querySelector('h1')!;
+    const status = host.querySelector<HTMLElement>('.listing-status')!;
+    const arrival = heading.querySelector<HTMLElement>('.browser-inbox-arrival-result')!;
+    return { host, heading, status, arrival, read, assign, forGoal, back, listSavedGoals, get, dispose };
+  }
+
+  const paint = () => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+
+  it.each([
+    { pending: async () => listing, result: waiting, first: 'Choose a goal' },
+    { pending: async () => null, result: empty, first: 'Check again' },
+    { pending: async () => { throw Error('Read failed'); }, result: unavailable, first: 'Check again' },
+  ])('includes one visible $first result before the first heading focus', async ({ pending, result, first }) => {
+    const focus: { name: string | null | undefined; text: string | null; description: string | null }[] = [];
+    function beforeFocus(event: FocusEvent) {
+      const target = event.target as HTMLElement;
+      if (target.tagName !== 'H1') return;
+      focus.push({ name: document.getElementById(target.getAttribute('aria-labelledby') ?? '')?.textContent,
+        text: target.textContent, description: target.getAttribute('aria-describedby') });
+    }
+    document.addEventListener('focusin', beforeFocus);
+    try {
+      const view = open(pending);
+      await settle();
+      expect(focus).toEqual([{ name: 'Browser inbox', text: 'Browser inbox' + result, description: null }]);
+      expect(document.activeElement).toBe(view.heading);
+      expect(view.arrival.textContent).toBe(result);
+      expect(view.status.textContent).toBe('');
+      expect(view.host.textContent?.split(result)).toHaveLength(2);
+      expect(view.host.querySelector('[aria-live], [role="status"]')).toBeNull();
+      const next = view.host.querySelector('button')!;
+      expect(next.textContent).toBe(first);
+      expect(next.hasAttribute('aria-labelledby')).toBe(false);
+      if (result === waiting) {
+        expect(view.host.querySelector('h2')!.textContent).toBe(listing.payload.title);
+        expect(view.host.textContent).toContain('Odoo recruitment · Job 1');
+      }
+      expect(view.read).toHaveBeenCalledTimes(1);
+      expect(view.assign).not.toHaveBeenCalled();
+      expect(view.forGoal).not.toHaveBeenCalled();
+    } finally { document.removeEventListener('focusin', beforeFocus); }
+  });
+
+  it.each([false, true].flatMap(restricted => [false, true].map(delayed => ({ restricted, delayed }))))(
+    'inserts a distinct Review later with its final name for delayed=$delayed and Agent=$restricted', async ({ delayed, restricted }) => {
+      vi.useFakeTimers();
+      try {
+        let reply!: (item: BrowserListing) => void;
+        const view = open(delayed ? () => new Promise(resolve => { reply = resolve; }) : async () => listing, restricted);
+        const provisional = view.host.querySelector<HTMLButtonElement>('button')!;
+        const controls = provisional.parentElement!;
+        expect(provisional.textContent).toBe('Back');
+        expect(provisional.getAttribute('aria-label')).toBe(restricted ? 'Back to agent session' : null);
+        const records: MutationRecord[] = [];
+        const observer = new MutationObserver(changes => records.push(...changes));
+        observer.observe(controls, { childList: true, subtree: true, attributes: true, characterData: true });
+        try {
+          if (delayed) {
+            await vi.advanceTimersByTimeAsync(500);
+            expect(document.activeElement).toBe(view.arrival);
+            reply(listing);
+          }
+          await vi.advanceTimersByTimeAsync(0);
+          const [choose, defer] = controls.querySelectorAll('button');
+          expect(defer).not.toBe(provisional);
+          expect(provisional.isConnected).toBe(false);
+          expect([choose.textContent, defer.textContent]).toEqual(['Choose a goal', 'Review later']);
+          expect(defer.hasAttribute('aria-label')).toBe(false);
+          expect(defer.hasAttribute('aria-labelledby')).toBe(false);
+          expect(records.filter(change => change.target === controls).flatMap(change => Array.from(change.addedNodes)))
+            .toEqual([choose, defer]);
+          expect(records.some(change => defer.contains(change.target))).toBe(false);
+          expect(document.activeElement).toBe(view.heading);
+          expect(view.host.querySelector('[aria-live], [role="status"]')).toBeNull();
+          expect(view.read).toHaveBeenCalledTimes(1);
+          expect(view.assign).not.toHaveBeenCalled();
+        } finally { observer.disconnect(); }
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it.each([false, true])('restores the original Back on goal choice and retires Review later for Agent=%s', async restricted => {
+    const view = open(async () => listing, restricted);
+    view.get.mockResolvedValue({ ok: true, value: second });
+    view.listSavedGoals.mockResolvedValue({ ok: true, value: { goals: [first, second], nextGoalId: null } });
+    const provisional = view.host.querySelector<HTMLButtonElement>('button')!;
+    await settle();
+    const [choose, defer] = view.host.querySelectorAll('button');
+    const controls = choose.parentElement!;
+    // Even reattaching a retired Back cannot make it a current exit.
+    controls.append(provisional);
+    provisional.click();
+    expect(view.back).not.toHaveBeenCalled();
+    provisional.remove();
+    choose.focus(); choose.click();
+    await settle();
+    expect(defer.isConnected).toBe(false);
+    expect(controls.lastElementChild).toBe(provisional);
+    expect(provisional.textContent).toBe('Back');
+    expect(provisional.getAttribute('aria-label')).toBe(restricted ? 'Back to agent session' : null);
+    expect(document.activeElement).toBe(view.host.querySelector('select'));
+    controls.append(defer);
+    defer.click();
+    expect(view.back).not.toHaveBeenCalled();
+    expect(view.read).toHaveBeenCalledTimes(1);
+    expect(view.assign).not.toHaveBeenCalled();
+    provisional.click();
+    expect(view.back).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers once through the original route and ignores the disposed invitation', async () => {
+    const view = open(async () => listing);
+    view.back.mockImplementation(view.dispose);
+    await settle();
+    const defer = view.host.querySelectorAll('button')[1];
+    expect(defer.textContent).toBe('Review later');
+    defer.focus(); defer.click(); defer.click();
+    expect(view.back).toHaveBeenCalledTimes(1);
+    expect(view.read).toHaveBeenCalledTimes(1);
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
+  it.each(['earlier focus', 'selected exit text'])('keeps the original Agent Back after %s', async activity => {
+    let reply!: (item: BrowserListing) => void;
+    const view = open(() => new Promise(resolve => { reply = resolve; }), true);
+    const provisional = view.host.querySelector<HTMLButtonElement>('button')!;
+    if (activity === 'earlier focus') {
+      provisional.focus(); view.heading.focus();
+    } else {
+      const text = provisional.firstChild!;
+      document.getSelection()!.setBaseAndExtent(text, 3, text, 1);
+    }
+    const focused = document.activeElement;
+    reply(listing);
+    await settle();
+    if (activity === 'selected exit text') {
+      const selection = document.getSelection()!;
+      expect(selection.anchorNode).toBe(provisional.firstChild);
+      expect(selection.toString()).toBe('ac');
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+      await settle();
+    }
+    const [choose, back] = view.host.querySelectorAll('button');
+    expect(choose.textContent).toBe('Choose a goal');
+    expect(back).toBe(provisional);
+    expect(back.textContent).toBe('Back');
+    expect(back.getAttribute('aria-label')).toBe('Back to agent session');
+    expect(document.activeElement).toBe(focused);
+    back.click();
+    expect(view.back).toHaveBeenCalledTimes(1);
+    expect(view.read).toHaveBeenCalledTimes(1);
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { state: 'the same empty inbox', response: async () => null, result: empty, action: 'Check again' },
+    { state: 'an unavailable inbox', response: async () => { throw Error('Read failed'); }, result: unavailable, action: 'Check again' },
+    { state: 'the arriving listing', response: async () => listing, result: waiting, action: 'Choose a goal' },
+  ])('gives a fresh Check again its own result for $state', async ({ response, result, action }) => {
+    const view = open(async () => null);
+    await settle();
+    const first = view.host.querySelector('button')!;
+    view.read.mockImplementationOnce(response);
+    const enter = (type: 'keydown' | 'keyup', repeat = false) => {
+      const active = document.activeElement!;
+      const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', repeat });
+      if (active.dispatchEvent(event) && type === 'keydown' && active instanceof HTMLButtonElement) active.click();
+      return event.defaultPrevented;
+    };
+    first.focus();
+    expect(enter('keydown')).toBe(false);
+    await settle();
+    const next = view.host.querySelector('button')!;
+    expect(next).not.toBe(first);
+    expect(document.activeElement).toBe(next);
+    expect(next.textContent).toBe(action);
+    expect(view.status.textContent).toBe(result);
+    expect(next.getAttribute('aria-labelledby')).toBe(`${next.id} ${view.status.id}`);
+    expect(document.getElementById(view.status.id)).toBe(view.status);
+    expect(view.status.hasAttribute('role')).toBe(false);
+    expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+    expect(enter('keydown', true)).toBe(true);
+    expect(enter('keyup')).toBe(false);
+    next.blur(); next.focus();
+    expect(view.read).toHaveBeenCalledTimes(2);
+    if (action === 'Check again') {
+      expect(enter('keydown')).toBe(false);
+      await settle();
+      const latest = view.host.querySelector('button')!;
+      expect(latest).not.toBe(next);
+      expect(document.activeElement).toBe(latest);
+      expect(latest.getAttribute('aria-labelledby')).toBe(`${latest.id} ${view.status.id}`);
+      expect(view.status.textContent).toBe(empty);
+      expect(view.read).toHaveBeenCalledTimes(3);
+    }
+    expect(view.assign).not.toHaveBeenCalled();
+    expect(view.back).not.toHaveBeenCalled();
+    expect(view.listSavedGoals).not.toHaveBeenCalled();
+  });
+
+  it('moves from temporary progress to the heading containing the single result line', async () => {
+    vi.useFakeTimers();
+    const visited: Element[] = [];
+    const record = (event: FocusEvent) => visited.push(event.target as Element);
+    document.addEventListener('focusin', record);
+    try {
+      let reply!: (item: BrowserListing) => void;
+      const view = open(() => new Promise(resolve => { reply = resolve; }), true);
+      expect(document.activeElement).toBe(document.body);
+      expect(visited).toEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(visited).toEqual([view.arrival]);
+      expect(view.arrival.tabIndex).toBe(-1);
+      expect(view.arrival.textContent).toContain('Checking the browser inbox');
+      expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+      reply(listing);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(visited).toEqual([view.arrival, view.heading]);
+      expect(document.activeElement).toBe(view.heading);
+      expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+      expect(view.arrival.textContent).toBe(waiting);
+      expect(view.status.textContent).toBe('');
+      expect(view.arrival.hasAttribute('tabindex')).toBe(false);
+      expect(view.host.querySelector('[aria-live], [role="status"]')).toBeNull();
+      expect(view.read).toHaveBeenCalledTimes(1);
+      expect(view.assign).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('focusin', record);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true].flatMap(progress => [false, true].map(reverse => ({ progress, reverse }))))(
+    'preserves Tab order while progress has focus=$progress and reverse=$reverse', async ({ progress, reverse }) => {
+      vi.useFakeTimers();
+      try {
+        const previous = document.body.appendChild(document.createElement('button'));
+        let reply!: (item: BrowserListing) => void;
+        const view = open(() => new Promise(resolve => { reply = resolve; }));
+        const back = view.host.querySelector('button')!;
+        if (progress) await vi.advanceTimersByTimeAsync(500);
+        if (reverse) document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Shift' }));
+        const tab = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab', shiftKey: reverse });
+        document.activeElement!.dispatchEvent(tab);
+        const destination = reverse ? previous : back;
+        if (progress || reverse) {
+          expect(tab.defaultPrevented).toBe(false);
+          expect(document.activeElement).toBe(progress ? view.arrival : view.heading);
+          // jsdom does not implement the default Tab action. The layout here
+          // puts Previous just before the review and Back immediately after progress.
+          destination.focus();
+        } else expect(tab.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(destination);
+        reply(listing);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(document.activeElement).toBe(destination);
+        expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+        expect(view.arrival.textContent).toBe(waiting);
+        expect(view.status.textContent).toBe('');
+        expect(back.textContent).toBe(reverse ? 'Review later' : 'Back');
+        expect(view.read).toHaveBeenCalledTimes(1);
+        expect(view.assign).not.toHaveBeenCalled();
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it.each(['focus and return', 'wheel', 'copy', 'exit', 'dispose', 'a newer read', 'goal choice'])(
+    'keeps one current line until the view is replaced after %s', async activity => {
+      const choosing = activity === 'goal choice';
+      const view = open(async () => choosing ? listing : null);
+      await settle();
+      expect(view.arrival.textContent).toBe(choosing ? waiting : empty);
+      expect(view.status.textContent).toBe('');
+      const [next, back] = view.host.querySelectorAll('button');
+      if (activity === 'focus and return') { back.focus(); view.heading.focus(); }
+      if (activity === 'wheel') view.heading.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 20 }));
+      if (activity === 'copy') view.heading.dispatchEvent(new Event('copy', { bubbles: true }));
+      if (activity === 'exit') back.click();
+      if (activity === 'dispose') view.dispose();
+      if (activity === 'a newer read' || choosing) { next.focus(); next.click(); }
+      await settle();
+      expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+      expect(view.heading.contains(view.arrival)).toBe(!choosing && activity !== 'a newer read');
+      expect(view.assign).not.toHaveBeenCalled();
+      expect(view.back).toHaveBeenCalledTimes(activity === 'exit' ? 1 : 0);
+      expect(view.read).toHaveBeenCalledTimes(activity === 'a newer read' ? 2 : 1);
+      if (activity === 'a newer read') {
+        const retry = view.host.querySelector('button')!;
+        expect(document.activeElement).toBe(retry);
+        expect(retry.getAttribute('aria-labelledby')).toBe(`${retry.id} ${view.status.id}`);
+      }
+    },
+  );
+
+  it('clears the arrival line before temporary heading focus on goal choice', async () => {
+    const view = open(async () => listing);
+    await settle();
+    const choose = view.host.querySelector<HTMLButtonElement>('button')!;
+    const visits: (string | null)[] = [];
+    const record = (event: FocusEvent) => {
+      if (event.target === view.heading) visits.push(view.heading.textContent);
+    };
+    document.addEventListener('focusin', record);
+    try {
+      choose.focus();
+      choose.click();
+      await settle();
+      expect(visits).toEqual(['Browser inbox']);
+      expect(view.heading.contains(view.arrival)).toBe(false);
+      expect(view.read).toHaveBeenCalledTimes(1);
+      expect(view.assign).not.toHaveBeenCalled();
+    } finally { document.removeEventListener('focusin', record); }
+  });
+
+  it.each(['focus and return', 'blur', 'hidden then visible', 'scroll and return', 'departure', 'disposal', 'unmount'])(
+    'does not finish a delayed arrival after %s', async activity => {
+      vi.useFakeTimers();
+      const hidden = vi.spyOn(document, 'hidden', 'get');
+      const scrollX = vi.spyOn(window, 'scrollX', 'get');
+      try {
+        let reply!: (item: BrowserListing) => void;
+        const view = open(() => new Promise(resolve => { reply = resolve; }));
+        const back = view.host.querySelector('button')!;
+        await vi.advanceTimersByTimeAsync(500);
+        expect(document.activeElement).toBe(view.arrival);
+        if (activity === 'focus and return') { back.focus(); view.heading.focus(); }
+        if (activity === 'blur') window.dispatchEvent(new Event('blur'));
+        if (activity === 'hidden then visible') {
+          hidden.mockReturnValue(true); document.dispatchEvent(new Event('visibilitychange'));
+          hidden.mockReturnValue(false); document.dispatchEvent(new Event('visibilitychange'));
+        }
+        if (activity === 'scroll and return') {
+          scrollX.mockReturnValue(30); window.dispatchEvent(new Event('scroll'));
+          scrollX.mockReturnValue(0); window.dispatchEvent(new Event('scroll'));
+        }
+        if (activity === 'departure') back.click();
+        if (activity === 'disposal') view.dispose();
+        if (activity === 'unmount') view.host.remove();
+        const active = document.activeElement;
+        reply(listing);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(document.activeElement).toBe(active);
+        expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+        expect(view.arrival.textContent).toBe(['departure', 'disposal', 'unmount'].includes(activity)
+          ? 'Checking the browser inbox on this device…' : waiting);
+        expect(view.read).toHaveBeenCalledTimes(1);
+        expect(view.assign).not.toHaveBeenCalled();
+      } finally { hidden.mockRestore(); scrollX.mockRestore(); vi.useRealTimers(); }
+    },
+  );
+
+  it.each(['press', 'selection', 'a press that becomes a selection', 'a pressed exit'])(
+    'preserves %s during a delayed Agent inbox read', async activity => {
+      let reply!: (item: BrowserListing) => void;
+      const view = open(() => new Promise(resolve => { reply = resolve; }), true);
+      const back = view.host.querySelector('button')!;
+      const progress = view.arrival.firstChild!;
+      const selection = document.getSelection()!;
+      const pointer = (kind: string) => (activity === 'a pressed exit' ? back : view.arrival).dispatchEvent(
+        new PointerEvent(kind, { bubbles: true, button: 0, pointerId: 31 }),
+      );
+      if (activity === 'selection') {
+        selection.setBaseAndExtent(progress, 8, progress, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+      } else pointer('pointerdown');
+      const active = document.activeElement;
+      reply(listing);
+      await paint();
+      expect(view.arrival.firstChild).toBe(progress);
+      expect(view.heading.hasAttribute('aria-describedby')).toBe(false);
+      if (activity === 'a press that becomes a selection') {
+        selection.setBaseAndExtent(progress, 8, progress, 1);
+        pointer('pointerup');
+        expect(view.arrival.firstChild).toBe(progress);
+      }
+      if (activity === 'selection' || activity === 'a press that becomes a selection') {
+        expect(selection.anchorNode).toBe(progress);
+        expect(selection.anchorOffset).toBe(8);
+        expect(selection.focusOffset).toBe(1);
+        selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+      } else pointer('pointerup');
+      await paint();
+      expect(document.activeElement).toBe(active);
+      expect(view.arrival.textContent).toBe(waiting);
+      expect(view.status.textContent).toBe('');
+      expect(back.getAttribute('aria-label')).toBe(activity === 'a pressed exit' ? 'Back to agent session' : null);
+      expect(view.read).toHaveBeenCalledTimes(1);
+      expect(view.assign).not.toHaveBeenCalled();
+      expect(view.get).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('saved listings from the browser', () => {
   function mount(native: (name: string, args?: Record<string, unknown>) => Promise<unknown>) {
     const host = document.createElement('div');
@@ -847,6 +1254,8 @@ describe('deciding where a browser listing belongs', () => {
     });
 
   it('keeps the result, origin and active control together before the long evidence', async () => {
+    const focusedWindow = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    cleanup.push(() => focusedWindow.mockRestore());
     const view = open(); await settle();
     const context = (label: string) => {
       const button = view.action(label);
@@ -857,8 +1266,10 @@ describe('deciding where a browser listing belongs', () => {
       expect(button.compareDocumentPosition(view.host.querySelector('article')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       return block;
     };
-    expect(context('Choose a goal').textContent).toMatch(/on this device/i);
-    expect(document.activeElement).toBe(view.host.querySelector('h1'));
+    const heading = view.host.querySelector('h1')!;
+    expect(heading.textContent).toMatch(/on this device/i);
+    expect(heading.compareDocumentPosition(context('Choose a goal')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(heading);
     await view.click('Choose a goal');
     expect(document.activeElement).toBe(view.host.querySelector('select'));
     view.choose(second);
@@ -1229,7 +1640,7 @@ describe('deciding where a browser listing belongs', () => {
     expect(document.activeElement?.textContent).toBe(outcome === 'listing' ? 'Choose a goal' : 'Check again');
   });
 
-  it('keeps the same return control focused when the waiting item arrives', async () => {
+  it('keeps the same return control and name when the waiting item arrives', async () => {
     const host = document.createElement('main');
     document.body.append(host);
     let release!: (item: BrowserListing) => void;
@@ -1240,7 +1651,7 @@ describe('deciding where a browser listing belongs', () => {
     action.focus();
     release(listing); await settle();
     expect(document.activeElement).toBe(action);
-    expect(action.textContent).toBe('Review later');
+    expect(action.textContent).toBe('Back');
     action.click();
     expect(back).toHaveBeenCalledTimes(1);
   });

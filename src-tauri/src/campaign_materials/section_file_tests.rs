@@ -11,6 +11,10 @@ mod historical_campaign;
 #[path = "saved_binding_tests.rs"]
 mod saved_binding_tests;
 
+#[path = "long_saved_history_tests.rs"]
+#[cfg(unix)]
+mod long_saved_history;
+
 fn read_saved_bytes(root: &Path, receipt: &ExportReceipt) -> Vec<u8> {
     let file = &receipt.document;
     let version = DocumentStore::new(root)
