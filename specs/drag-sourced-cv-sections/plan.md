@@ -67,3 +67,7 @@ In `src/campaign-cv-draft-editor.ts`, distinguish the original result's publicat
 ## Retire the progress from a stale order reapplication
 
 Reproduce via the ordinary reviewed-material adapter in `src/campaign-cv-order-feedback.test.ts` and compare the actual shared status publication on both routes. In `src/campaign-cv-draft-editor.ts` use the existing ordinary order progress publication and retirement for the Reapply path. Verify all branches that finish waiting and the existing disposal path. Preserve publication identity checks in the shared status owner, current outcome delivery, and the native operation and lookup sequence. Follow the [installed and controlled checks](quickstart.md#retire-progress-after-reapply).
+
+## Show the keyboard destination after a drop
+
+First demonstrate the clipped fallback and passing controls in the shared editor. Preserve the existing release validation, stopped scroll and logical selection. In `src/campaign-cv-draft-editor.ts`, qualify only the existing handoff to a heading and use its actual bounds after restoration. Keep selection ownership from before the reorder. Make any required adjustment synchronously, inside the existing result lifetime. Avoid a queued second move. Recheck the window, editor and focus. Reuse an existing viewport helper where it meets the [contract](contracts/section-drag.md#see-the-heading-after-a-drop). Keep file and order commands, history, speech, keyboard movement, schemas and platform bridges unchanged.

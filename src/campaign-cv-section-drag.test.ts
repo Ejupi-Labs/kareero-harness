@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
 import { dragGrip, dragSurface, measureCue, moveMarker, sectionSequence } from './campaign-cv-section-drag.test-fixture';
-import { verifyDropDirectionFocus } from './campaign-cv-section-drag-route.test-fixture';
+import { dropHeadingScenarios, verifyDropDirectionFocus, verifyDropHeading } from './campaign-cv-section-drag-route.test-fixture';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
 
 const [a, b, c] = draftFixture().head.order.map(ref => ref.id);
@@ -186,6 +186,8 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry =>
   'keeps $entry focus unless the direction becomes unavailable on drop ($state, Restore $restore, later focus $late)',
   async ({ entry, restore, state, late }) => verifyDropDirectionFocus(entry, restore, state, late),
 );
+
+it.each(dropHeadingScenarios)('settles the $entry drop heading ($mode, first=$first)', verifyDropHeading);
 
 it.each(['press only', 'same slot', 'outside', 'Escape', 'pointercancel', 'lostpointercapture',
   'other pointer', 'shifted row', 'missing marker', 'hidden marker', 'displaced marker'])(
