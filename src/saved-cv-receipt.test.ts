@@ -2970,6 +2970,16 @@ it.each(contexts.flatMap(source => (['order', 'wording'] as const).flatMap(kind 
       const page = document.documentElement;
       page.scrollTop = 470;
       drag.shift(470);
+      const fileAction = owner === 'review' || owner === 'occupied' || owner === 'save';
+      if (fileAction) {
+        const height = window.innerHeight;
+        vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(height);
+        vi.spyOn(page, 'scrollHeight', 'get').mockReturnValue(height + 1500);
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+          if (this.dataset.cvFocus !== 'section-' + middle) return new DOMRect();
+          return new DOMRect(45, (drop === 'first' ? 3 : height - 31) + 470 - page.scrollTop, 330, 30);
+        });
+      }
       const y = drop === 'first' ? 65 : drop === 'same' ? 202 : 355;
       drag.start(); drag.move(y);
       if (owner === 'later Back') action('back').focus();
@@ -2980,7 +2990,7 @@ it.each(contexts.flatMap(source => (['order', 'wording'] as const).flatMap(kind 
       drag.finish(y); await flush();
       expect(sectionSequence(host)).toEqual(drop === 'first' ? [middle, first, last]
         : drop === 'last' ? [first, last, middle] : [first, middle, last]);
-      expect(page.scrollTop).toBe(470);
+      expect(page.scrollTop).toBe(changed && fileAction ? (drop === 'first' ? 467 : 475) : 470);
       if (owner === 'selected') {
         expect(selection.toString()).toBe(selected);
         expect([selection.anchorOffset, selection.focusOffset]).toEqual([6, 1]);

@@ -121,6 +121,130 @@ export async function verifyDropDirectionFocus(entry: Entry, restore: boolean, s
   } finally { view.dispose(); }
 }
 
+const dropHeadingCases = {
+  above: { top: -80, height: 33, adjustment: -86 },
+  below: { top: 475, height: 33, adjustment: 34 },
+  'upper outline': { top: 4, height: 33, adjustment: -2 },
+  'lower outline': { top: 445, height: 33, adjustment: 4 },
+  visible: { top: 6, height: 468, adjustment: 0 },
+  oversized: { top: -30, height: 485, adjustment: -36 },
+  'lower range limit': { top: 475, height: 33, adjustment: 5, scrollLimit: 475 },
+  'upper range limit': { top: -500, height: 33, adjustment: -470 },
+  'another direction owner': { top: -80, height: 33, adjustment: -86 },
+  'already unavailable': { top: -80, height: 33, adjustment: 0 },
+  'surviving direction': { top: -80, height: 33, adjustment: 0 },
+  'unrelated control': { top: -80, height: 33, adjustment: 0 },
+  'outside editor': { top: -80, height: 33, adjustment: 0 },
+  'retained selection': { top: -80, height: 33, adjustment: 0 },
+  'split selection': { top: -80, height: 33, adjustment: 0 },
+  'focus during redraw': { top: -80, height: 33, adjustment: 0 },
+  'inactive window': { top: -80, height: 33, adjustment: 0 },
+  'hidden document': { top: -80, height: 33, adjustment: 0 },
+  'same slot': { top: -80, height: 33, adjustment: 0 },
+  canceled: { top: -80, height: 33, adjustment: 0 },
+} satisfies Record<string, { top: number; height: number; adjustment: number; scrollLimit?: number }>;
+
+export const dropHeadingScenarios = (['Direct', 'Agent'] as const).flatMap(entry =>
+  ([true, false] as const).flatMap(first =>
+    (Object.keys(dropHeadingCases) as Array<keyof typeof dropHeadingCases>).map(mode => ({ entry, first, mode }))));
+
+export async function verifyDropHeading({ entry, first, mode }: typeof dropHeadingScenarios[number]) {
+  const { root, before, included } = mountedDraft(entry);
+  const app = await openSectionRestoreRoute(entry, root, () => before, async operation => {
+    if (operation === 'list_profile_facts') return { facts: root.draft.facts };
+    throw Error(operation);
+  });
+  const { host } = app;
+  const incoming = first ? included[3] : included[0];
+  const moved = incoming;
+  const row = mode === 'another direction owner' ? included[first ? 2 : 1]
+    : mode === 'surviving direction' ? included[first ? 1 : 2] : moved;
+  const direction = (mode === 'another direction owner' || mode === 'already unavailable' || mode === 'surviving direction'
+    ? (first ? 'down-' : 'up-') : (first ? 'up-' : 'down-')) + row.id;
+  const heading = 'section-' + row.id;
+  const external = document.body.appendChild(document.createElement('button'));
+  const selection = document.getSelection()!;
+  const page = document.documentElement, stopped = 470;
+  const events = new AbortController();
+  const geometry: { top: number; height: number; adjustment: number; scrollLimit?: number } = dropHeadingCases[mode];
+  const action = (key: string) => cvControl(host, key);
+  const drag = dragSurface(host, moved.id);
+  try {
+    vi.stubGlobal('innerHeight', 480);
+    vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(480);
+    vi.spyOn(page, 'scrollHeight', 'get').mockReturnValue(480 + (geometry.scrollLimit ?? 1500));
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.cvFocus === heading
+        ? new DOMRect(45, geometry.top + stopped - page.scrollTop, 330, geometry.height) : new DOMRect();
+    });
+    const earlier = action(direction);
+    expect(earlier.getAttribute('aria-disabled') === 'true').toBe(mode === 'already unavailable');
+    earlier.focus();
+    page.scrollTop = stopped; page.scrollLeft = 19; drag.shift(stopped);
+    const y = mode === 'same slot' ? (first ? 452 : 65) : (first ? 65 : 452);
+    drag.start(); drag.move(y);
+    expect(moveMarker(host)?.textContent).toContain('Move here');
+    if (mode === 'unrelated control') action('back').focus();
+    if (mode === 'outside editor') external.focus();
+    const [opening, following] = drag.rows.slice(first ? 2 : 0, first ? 4 : 2).map(row => row.querySelector('p')!);
+    if (mode === 'retained selection') selection.setBaseAndExtent(opening.firstChild!, 7, opening.firstChild!, 2);
+    if (mode === 'split selection') selection.setBaseAndExtent(following.firstChild!, 7, opening.firstChild!, 2);
+    const selected = selection.toString();
+    const endpoint = opening.dataset.cvParagraph;
+    if (mode === 'focus during redraw') {
+      document.addEventListener('focusin', event => {
+        if ((event.target as HTMLElement).dataset.cvFocus === heading) external.focus();
+      }, { signal: events.signal });
+    }
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    const vertical = vi.spyOn(page, 'scrollTop', 'set');
+    if (mode === 'inactive window') vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    if (mode === 'hidden document') vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    app.call.mockClear();
+    if (mode === 'canceled') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    drag.finish(y);
+    const changed = mode !== 'same slot' && mode !== 'canceled';
+    const original = included.map(ref => ref.id), next = original.filter(id => id !== moved.id);
+    if (first) next.unshift(moved.id); else next.push(moved.id);
+    expect(renderedSections(host)).toEqual(changed ? next : original);
+    const target = mode === 'unrelated control' ? action('back')
+      : mode === 'outside editor' || mode === 'focus during redraw' ? external
+      : mode === 'inactive window' ? document.body
+      : changed && mode !== 'already unavailable' && mode !== 'surviving direction' ? action(heading) : action(direction);
+    expect(document.activeElement).toBe(target);
+    expect(focus.mock.contexts.filter(element => element === action(heading))).toHaveLength(
+      Number(changed && !['already unavailable', 'surviving direction', 'unrelated control', 'outside editor', 'inactive window'].includes(mode)));
+    expect(page.scrollLeft).toBe(19);
+    expect(page.scrollTop).toBe(stopped + geometry.adjustment);
+    expect(vertical.mock.calls).toEqual(geometry.adjustment ? [[stopped + geometry.adjustment]] : []);
+    if (mode === 'retained selection' || mode === 'split selection') {
+      expect(selection.focusNode).toBe(host.querySelector(`[data-cv-paragraph="${endpoint}"]`)?.firstChild);
+      expect(selection.focusOffset).toBe(2);
+      expect(selection.toString()).toBe(mode === 'retained selection' ? selected : '');
+    }
+    const result = () => [...host.querySelectorAll('[role="status"]')].filter(node =>
+      node.textContent?.includes('moved to position'));
+    const quiet = ['focus during redraw', 'inactive window', 'hidden document'].includes(mode);
+    expect(result()).toHaveLength(Number(changed && !quiet));
+    const publication = result()[0]?.firstChild;
+    page.scrollTop = 317;
+    dispatchEvent(new Event('scroll'));
+    drag.paint(); await flushRestore();
+    expect(page.scrollTop).toBe(317);
+    expect(document.activeElement).toBe(target);
+    expect(result()[0]?.firstChild).toBe(publication);
+    if (changed) activateCv(host, 'undo');
+    expect(renderedSections(host)).toEqual(original);
+    expect(action('undo').getAttribute('aria-disabled')).toBe('true');
+    expect(app.call).not.toHaveBeenCalled();
+  } finally {
+    events.abort(); external.remove();
+    drag.dispose(); app.dispose();
+    vi.unstubAllGlobals();
+    page.scrollLeft = 0;
+  }
+}
+
 export async function verifySectionDrag(entry: Entry, restore: boolean) {
   const f = mountedDraft(entry);
   const { root, before, after, target, chosen, included } = f;
