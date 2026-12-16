@@ -192,7 +192,7 @@ describe('Vacancy sources from Settings', () => {
     } finally { scroll.mockRestore(); }
   });
 
-  it('includes the field label on reverse Tab and leaves an oversized editor to the browser caret', async () => {
+  it.each(['Tab', 'Unidentified'])('reveals the label on reverse Tab (%s) and leaves an oversized editor to the caret', async key => {
     const { call } = await mount();
     fromSettings();
     const pages = field('pages');
@@ -203,9 +203,9 @@ describe('Vacancy sources from Settings', () => {
       const bounds = vi.spyOn(definition, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 75, 500, 240));
       vi.spyOn(definition.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -55, 500, 370));
       const reverse = () => {
-        pages.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+        pages.dispatchEvent(new KeyboardEvent('keydown', { key, code: 'Tab', shiftKey: true, bubbles: true }));
         definition.focus();
-        definition.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', shiftKey: true, bubbles: true }));
+        definition.dispatchEvent(new KeyboardEvent('keyup', { key, code: 'Tab', shiftKey: true, bubbles: true }));
       };
       reverse();
       expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY - 65, behavior: 'instant' });
@@ -213,6 +213,26 @@ describe('Vacancy sources from Settings', () => {
       bounds.mockReturnValue(new DOMRect(30, -55, 500, innerHeight + 20));
       reverse();
       expect(scroll).toHaveBeenCalledTimes(1);
+      expect(call).not.toHaveBeenCalled();
+    } finally { scroll.mockRestore(); }
+  });
+
+  it('leaves non-navigation keys, modified shortcuts and released reverse Tab alone', async () => {
+    const { call } = await mount();
+    fromSettings();
+    const pages = field('pages');
+    const definition = field('definition');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      vi.spyOn(definition, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -40, 500, 240));
+      for (const change of [{ code: 'KeyP' }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { released: true }]) {
+        pages.focus();
+        const key = { key: 'Unidentified', code: 'Tab', shiftKey: true, bubbles: true, ...change };
+        pages.dispatchEvent(new KeyboardEvent('keydown', key));
+        if ('released' in change) pages.dispatchEvent(new KeyboardEvent('keyup', key));
+        definition.focus();
+      }
+      expect(scroll).not.toHaveBeenCalled();
       expect(call).not.toHaveBeenCalled();
     } finally { scroll.mockRestore(); }
   });
@@ -334,6 +354,32 @@ describe('Vacancy sources from Settings', () => {
     run();
     await flush();
     expect(outcome().textContent).toMatch(/complete.*0 openings.*1 checked page/i);
+  });
+
+  it('reveals the reusable definition when Shift+Tab returns from below it without changing a selection', async () => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(generated);
+    fromSettings();
+    mode('create').click();
+    example().click();
+    run();
+    await flush();
+    const definition = field('proposal');
+    definition.setSelectionRange(2, 13, 'backward');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      vi.spyOn(definition, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -427, 500, 153));
+      vi.spyOn(definition.labels![0], 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -490, 500, 24));
+      const key = { code: 'Tab', key: 'Unidentified', shiftKey: true, bubbles: true };
+      document.dispatchEvent(new KeyboardEvent('keydown', key));
+      definition.focus();
+      definition.dispatchEvent(new KeyboardEvent('keyup', key));
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY - 500, behavior: 'instant' });
+      expect(document.activeElement).toBe(definition);
+      expect([definition.selectionStart, definition.selectionEnd, definition.selectionDirection]).toEqual([2, 13, 'backward']);
+      expect(definition.value).toBe(proposal);
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally { scroll.mockRestore(); }
   });
 
   it('selects the exact generated JSON using a native read-only control and reuses it as supplied text', async () => {

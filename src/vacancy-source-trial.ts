@@ -339,8 +339,12 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   }
   // WebKit can reveal only the first line of a textarea on Tab. Adjust the
   // page once on arrival, leaving caret placement and later scrolling alone.
+  // WebKitGTK reports Shift+Tab with the physical Tab code and an
+  // unidentified key. Keep the same arrival rules in both directions.
+  const isTab = (event: KeyboardEvent) => event.key === 'Tab' ||
+    (event.shiftKey && event.code === 'Tab' && event.key === 'Unidentified');
   doc.addEventListener('keydown', event => {
-    tabbing = event.key === 'Tab' && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey;
+    tabbing = isTab(event) && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey;
   }, listeners);
   doc.addEventListener('pointerdown', () => { tabbing = false; }, listeners);
   doc.addEventListener('focusin', event => {
@@ -377,7 +381,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     if (!event.defaultPrevented) pressed = { control, key };
   }, listeners);
   doc.addEventListener('keyup', event => {
-    if (event.key === 'Tab') tabbing = false;
+    if (isTab(event)) tabbing = false;
     if (!pressed || pressed.key !== activationKey(event)) return;
     const released = pressed;
     pressed = undefined;
