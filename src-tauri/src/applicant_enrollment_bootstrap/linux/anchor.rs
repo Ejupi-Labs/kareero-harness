@@ -12,9 +12,14 @@ use uuid::Uuid;
 
 mod allocation;
 mod continuity;
+mod returning;
+pub(super) mod settlement;
+use crate::applicant_enrollment_commands::EnrollmentReceipt;
 pub(super) use continuity::ExpectedDirectoryCreation;
 use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
+pub(crate) use returning::{ReturningSnapshot, read_returning};
+use settlement::PublishedSettlement;
 
 const CONTROL_DIRECTORY: &CStr = c"applicant-enrollment";
 const PENDING: &CStr = c"original.pending";
@@ -71,6 +76,9 @@ pub(crate) trait HeldApplicantReview {
     /// application data parent for a separately authorized distinct new person.
     fn requires_new_registry_workspace(&self) -> bool {
         false
+    }
+    fn expects_allocated_registry(&self) -> bool {
+        self.requires_new_registry_workspace()
     }
     /// Join the physical originals while native consent authorizes this
     /// individual effect. A subsequent withdrawal holds later effects.
@@ -369,7 +377,7 @@ impl ReviewWorkspace {
     }
 }
 
-#[derive(Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PublishedControl {
     pub(crate) version: u8,
@@ -671,12 +679,28 @@ fn recover(
     path: &HeldPath,
     scope: &dyn HeldApplicantReview,
 ) -> Result<(File, PublishedControl), Unconfirmed> {
+    let receipt = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
+    let (control, original, _) = read_published_control(path, &receipt)?;
+    if scope.expects_allocated_registry() != (original.version == 2)
+        || original.reviewed != *scope.reviewed()
+        || original.recovery_context != scope.recovery_context()
+        || original.origin.owner != scope.owner()
+        || &original.origin.workspace != scope.workspace_witness()
+    {
+        return Err(Unconfirmed);
+    }
+    Ok((control, original))
+}
+
+fn read_published_control(
+    path: &HeldPath,
+    receipt: &File,
+) -> Result<(File, PublishedControl, [u8; 32]), Unconfirmed> {
     let parent = path.last();
     if observed_leaf(parent, PENDING)?.is_some() {
         return Err(Unconfirmed);
     }
-    let receipt = open_child(parent, ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
-    let fingerprint = ObjectWitness::original(&receipt, false)?;
+    let fingerprint = ObjectWitness::original(receipt, false)?;
     let mut bytes = Vec::new();
     receipt
         .take(MAX_ORIGINAL_BYTES + 1)
@@ -685,25 +709,16 @@ fn recover(
         return Err(Unconfirmed);
     }
     let original: PublishedControl = serde_json::from_slice(&bytes).map_err(|_| Unconfirmed)?;
-    if original.version
-        != if scope.requires_new_registry_workspace() {
-            2
-        } else {
-            1
-        }
-        || scope.requires_new_registry_workspace() != original.child_reservation.is_some()
+    if !matches!(original.version, 1 | 2)
+        || (original.version == 2) != original.child_reservation.is_some()
         || original.child_reservation == Some([0; 16])
         || original.account_home
             != ObjectWitness::original(&path.directories[path.private_from], true)?
         || original.application_config
             != ObjectWitness::original(&path.directories[path.directories.len() - 2], true)?
         || original.receipt != fingerprint
-        || original.reviewed != *scope.reviewed()
-        || original.recovery_context != scope.recovery_context()
-        || original.origin.owner != scope.owner()
         || original.origin.principal != unsafe { libc::geteuid() }
         || original.origin.control_parent != ObjectWitness::original(parent, true)?
-        || &original.origin.workspace != scope.workspace_witness()
     {
         return Err(Unconfirmed);
     }
@@ -711,7 +726,7 @@ fn recover(
     if ObjectWitness::original(&control, false)? != original.origin.control {
         return Err(Unconfirmed);
     }
-    Ok((control, original))
+    Ok((control, original, Sha256::digest(bytes).into()))
 }
 
 struct ControlRequest {
@@ -988,17 +1003,22 @@ pub(crate) fn prepare_named_registry(
     allocation::prepare_named_fresh_pair(&held, observe)
 }
 
+pub(crate) struct SettledNamedEnrollment {
+    pub(crate) receipt: EnrollmentReceipt,
+    publication: Option<PublishedSettlement>,
+}
+
 pub(crate) fn enroll_named_registry(
     app_config: &Path,
     app_workspace: &Path,
     scope: crate::applicant_enrollment_review::NamedRegistryPreparation<'_, '_>,
     mut observe: impl FnMut(Cut),
     retain_root: impl FnOnce(Uuid, File) -> Result<(), Unconfirmed>,
-) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
+) -> Result<SettledNamedEnrollment, Unconfirmed> {
     let ReviewedPreparation {
         operation, review, ..
     } = *scope.reviewed();
-    let (content, display_name, workspace_code) = scope.original_enrollment_inputs();
+    let (content, presentation) = scope.original_enrollment_inputs();
     let held = hold_account_scope(
         app_config,
         app_workspace,
@@ -1013,14 +1033,7 @@ pub(crate) fn enroll_named_registry(
             _ => {}
         },
     )?;
-    allocation::enroll_named_fresh_pair(
-        &held,
-        content,
-        display_name,
-        workspace_code,
-        observe,
-        retain_root,
-    )
+    allocation::enroll_named_fresh_pair(&held, content, presentation, observe, retain_root)
 }
 
 pub(crate) fn read_named_receipt(
@@ -1029,8 +1042,9 @@ pub(crate) fn read_named_receipt(
     scope: impl HeldApplicantReview,
     writing_id: Uuid,
     writing_root: &File,
-    cues: (&str, &str),
-) -> Result<crate::applicant_enrollment_commands::EnrollmentReceipt, Unconfirmed> {
+    presentation: &crate::applicant_enrollment_review::ApplicantReviewPresentation,
+    settled: &SettledNamedEnrollment,
+) -> Result<(EnrollmentReceipt, bool), Unconfirmed> {
     let operation = scope.reviewed().operation;
     let context = scope.recovery_context();
     let held = hold_account_scope(
@@ -1042,7 +1056,7 @@ pub(crate) fn read_named_receipt(
         Action::Check,
         |_| {},
     )?;
-    allocation::read_named_receipt(&held, writing_id, writing_root, cues)
+    allocation::read_named_receipt(&held, writing_id, writing_root, presentation, settled)
 }
 
 impl PreparationOwner for AccountControlOwner {
