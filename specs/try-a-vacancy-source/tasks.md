@@ -42,3 +42,8 @@
 
 - [ ] Preserve the fourteen local interpretation cases in the library. Exercise the real registered command in a separate integration test on both hosted desktops and attach the existing Windows desktop resource only to MSVC integration tests.
 - [ ] Compare the Windows failure before startup with the named passing test, locked suite, capability and ordinary packaging results. Record any remaining loader failure separately.
+
+## Keep the long sample readable on repeat
+
+- [ ] Separate the earlier labeled list from fresh answers. Cover identical and differing evidence, ordinary focus, selection, scrolling, removal on editing and long-result speech in both palettes.
+- [ ] Confirm retained positions in an intentionally enlarged editor, and cancel a pending restoration on a later action. Repeat locked build, mounted, installed and hosted comparisons.

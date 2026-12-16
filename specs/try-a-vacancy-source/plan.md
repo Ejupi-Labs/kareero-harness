@@ -40,3 +40,9 @@ On the hosted Windows ARM64 job the shared desktop test feature fixed compilatio
 Keep the interpreter checks in the library. Move the mock and its unchanged assertions to one Cargo integration test for all desktops. Follow the saved file test's direct source inclusion pattern for the actual command, with the same generated handler and application context. Keep the whole registration and capability checks. Route in-process interpreter tests through the same borrowed input and label dispatch, without exporting a public application API.
 
 On the MSVC Windows target only, attach the existing compiled desktop resource to the integration test executables through Cargo's test-only linker instruction. The pinned build currently emits the resource in its output directory. Fail clearly if that input is absent. Do not generate a second manifest, change application resource linking or request different permissions. This is a hypothesis to verify on the actual runner.
+
+## Retain unchanged evidence across a deliberate repeat
+
+The compact dark desktop sometimes exposed the correct focused heading while the reader dropped both focus events. Two consecutive 24-opening replies produced the Return echo alone. Avoid tearing down and rebuilding the entire accessible list when its evidence is unchanged. Keep one screen-local representation of the current list and its exact values, separate from the new summary and actions. Resolve currency from the actual fresh response. Do not cache a decision or skip a command.
+
+Keep ordinary WebKit keyboard arrival and native selection behavior except where an existing multiline editing position was demonstrably reset. Cancel any pending adjustment before newer input or navigation. Preserve the controls intended for supplied and created definitions.
