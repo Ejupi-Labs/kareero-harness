@@ -37,3 +37,8 @@
 ## Build the trial test on Windows too
 
 - [ ] Reproduce the missing desktop test module on the Windows workspace lint. Share the existing pinned development feature and verify locked native tests and ordinary package builds without changing runtime dependencies.
+
+## Verify the host runtime in an integration test
+
+- [ ] Preserve the fourteen local interpretation cases in the library. Exercise the real registered command in a separate integration test on both hosted desktops and attach the existing Windows desktop resource only to MSVC integration tests.
+- [ ] Compare the Windows failure before startup with the named passing test, locked suite, capability and ordinary packaging results. Record any remaining loader failure separately.

@@ -32,3 +32,11 @@ Use the shared workspace focus geometry within the source screen. Bound the init
 ## Compile the same trial test on supported desktops
 
 The source trial's mock desktop check uses the framework's test utilities on every desktop. The existing pinned test feature was declared only for Linux. Windows passed the multiline form tests and then could not compile the test import. Move the same already pinned development feature into the desktop package's shared development dependencies. Keep the product dependency, capability, invocation contract and lockfile unchanged. Keep the full test enabled on each desktop rather than skipping coverage for a target.
+
+## Run the registered command in a desktop integration target
+
+On the hosted Windows ARM64 job the shared desktop test feature fixed compilation, but the library test process then stopped before the first case with status 0xc0000139. That status alone cannot name the missing entry point. The pinned Windows packaging chain links the desktop resource to application binaries. The new command test is the first Windows library test to construct the desktop mock and its associated menu runtime.
+
+Keep the interpreter checks in the library. Move the mock and its unchanged assertions to one Cargo integration test for all desktops. Follow the saved file test's direct source inclusion pattern for the actual command, with the same generated handler and application context. Keep the whole registration and capability checks. Route in-process interpreter tests through the same borrowed input and label dispatch, without exporting a public application API.
+
+On the MSVC Windows target only, attach the existing compiled desktop resource to the integration test executables through Cargo's test-only linker instruction. The pinned build currently emits the resource in its output directory. Fail clearly if that input is absent. Do not generate a second manifest, change application resource linking or request different permissions. This is a hypothesis to verify on the actual runner.

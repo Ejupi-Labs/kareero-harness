@@ -47,3 +47,9 @@ Compare both palettes, the original and copied proposal, and the first result an
 ## Verify the desktop test configuration
 
 Check the locked build, full workspace lint with all targets and the existing registered source preview test on both hosted desktop jobs. Confirm that the test utilities are enabled only by development dependencies and absent from ordinary package builds. The check must exercise each platform's local application origin. Compare the lockfile and ordinary dependency declaration to the earlier revision.
+
+## Verify the test executable starts and exercises the command
+
+Compare the earlier Windows library process failure with the locked desktop workspace run. Check the library cases and the explicit integration test for the registered preview by name. Require real execution on both hosted platforms, including the complete empty preview, unexpected envelope, raw input, other window and remote origin. Confirm that the real local URL for each desktop is used. Do not treat compilation, an ignored case or a filtered zero-case run as a pass.
+
+Check that all-target lint, the complete renderer registration and permission suite, other integration tests, controlled application restart and the ordinary desktop build still pass. Confirm with a small Cargo target comparison that test-only link arguments reach integration tests without changing library unit tests or distribution binaries. Revisit the resource filename on changes to the pinned Windows resource compiler.
