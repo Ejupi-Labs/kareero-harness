@@ -262,21 +262,32 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const focused = () => doc.activeElement instanceof HTMLElement && mountedSection?.contains(doc.activeElement)
     ? doc.activeElement.dataset.cvFocus : undefined;
   const normalizeLabel = (label: string) => label.normalize().trim().replace(/\s+/g, ' ');
+  const shortLabel = (text: string, limit: number) => {
+    const characters = Array.from(text);
+    return characters.length <= limit ? text : `${characters.slice(0, limit - 1).join('').trimEnd()}…`;
+  };
   const facts = (view.membershipRoot ?? view.review).draft.facts.map(fact => {
-    const first = fact.contribution.split('\n').map(normalizeLabel).find(Boolean) ?? 'Confirmed fact';
-    const characters = Array.from(first);
-    const primary = characters.length <= 48 ? first : `${characters.slice(0, 47).join('').trimEnd()}…`;
-    return { ...fact, primary, shortSource: normalizeLabel(fact.source) };
+    const [first, ...later] = fact.contribution.split('\n').map(normalizeLabel).filter(Boolean);
+    return { ...fact, primary: shortLabel(first ?? 'Confirmed fact', 48),
+      passages: later.map(line => shortLabel(line, 32)), shortSource: normalizeLabel(fact.source) };
   });
   const stableIds = facts.map(fact => fact.id).sort();
   const labels = facts.map(fact => {
     const source = fact.shortSource;
-    const distinct = Array.from(source).length <= 28 && facts.every(other => other === fact ||
+    const distinct = source.length > 0 && Array.from(source).length <= 28 && facts.every(other => other === fact ||
       other.primary.toLowerCase() !== fact.primary.toLowerCase() || other.shortSource.toLowerCase() !== source.toLowerCase());
-    return { ...fact, cue: distinct ? source : `Section ${stableIds.indexOf(fact.id) + 1}` };
+    return { ...fact, bySource: distinct, cue: distinct ? source : `Section ${stableIds.indexOf(fact.id) + 1}` };
   });
-  const composed = labels.map(fact => labels.some(other => other !== fact && other.primary.toLowerCase() === fact.primary.toLowerCase())
-    ? `${fact.primary} · ${fact.cue}` : fact.primary);
+  const composed = labels.map(fact => {
+    const siblings = labels.filter(other => other !== fact && other.primary.toLowerCase() === fact.primary.toLowerCase());
+    if (!siblings.length) return fact.primary;
+    // Prefer a recognizable passage. Compare the actual short forms so a
+    // common prefix never makes two different sections sound identical.
+    const passage = fact.passages.find(line => line.toLowerCase() !== fact.primary.toLowerCase() && siblings.every(other =>
+      other.passages.every(wording => wording.toLowerCase() !== line.toLowerCase())));
+    if (passage) return `${fact.primary} · ${passage}`;
+    return fact.bySource ? `${fact.primary} · ${fact.cue}` : `${fact.cue} · ${fact.primary}`;
+  });
   const collide = new Set(composed.map(label => label.toLowerCase())).size !== composed.length;
   const labelFor = ({ id, revision }: FactReference) => {
     const index = labels.findIndex(fact => fact.id === id && fact.revision === revision);

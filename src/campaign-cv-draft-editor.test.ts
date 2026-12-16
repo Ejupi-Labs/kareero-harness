@@ -447,6 +447,30 @@ describe('shared campaign CV order editor', () => {
     expect(focus()).toBe(`section-${fixtureId(220)}`);
   });
 
+  it('compares shortened passages before choosing a distinguishing line for a section', () => {
+    const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
+    const first = 'Completed a shift.';
+    const common = 'Recorded the temperature at the end of the';
+    const words = ['Check-in', 'Handover', 'Restocking'];
+    view.review.draft.facts.forEach((fact, i) => {
+      fact.contribution = [first, `${common} ${words[i]}.`, words[i]].join('\n');
+      fact.source = 'Shift report';
+    });
+    fixture.mount(root, view);
+    const checkLabels = () => view.review.draft.facts.forEach((fact, i) => {
+      const expected = `${first} · ${words[i]}`;
+      expect(control(root, `section-${fact.id}`).textContent).toBe(expected);
+      expect(control(root, `down-${fact.id}`).getAttribute('aria-label')).toBe(`Move down ${expected}`);
+      const omit = control(root, `omit-${fact.id}`);
+      expect(omit.getAttribute('aria-label')).toContain(expected);
+      expect(omit.closest('.profile-fact')?.querySelector('small')?.textContent).toContain(fact.revision);
+    });
+    checkLabels();
+    activate(root, `down-${view.head.order[0].id}`);
+    checkLabels();
+    expect(fixture.service.stage).not.toHaveBeenCalled();
+  });
+
   it('gives composed delimiter collisions unique labels across directions and both orders', async () => {
     const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
     const words = ['Warehouse intake.\nNight audit.', 'Warehouse intake.\nDay audit.', 'Warehouse intake. · Night audit.'];
