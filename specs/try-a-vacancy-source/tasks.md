@@ -33,3 +33,7 @@
 
 - [ ] Reproduce the clipped ordinary Tab destination in supplied and generated mode. Check compact editor sizing, full focus, keyboard direction, deliberate scrolling and a later reader before and after the change.
 - [ ] Repeat the installed [field comparison](quickstart.md#measure-the-field-after-ordinary-tab) including long results, ordinary corrections and cold return, plus mounted, build and hosted verification.
+
+## Build the trial test on Windows too
+
+- [ ] Reproduce the missing desktop test module on the Windows workspace lint. Share the existing pinned development feature and verify locked native tests and ordinary package builds without changing runtime dependencies.

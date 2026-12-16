@@ -28,3 +28,7 @@ Use a CSS rule that keeps inactive fields hidden under the real cascade and reta
 ## Field visibility on keyboard entry
 
 Use the shared workspace focus geometry within the source screen. Bound the initial height of a multiline control by the available compact viewport and preserve the ordinary wide form. Avoid global changes to control styles or keyboard handling. Keep pointer input, selection, editing and pending reply ownership independent of viewport adjustment.
+
+## Compile the same trial test on supported desktops
+
+The source trial's mock desktop check uses the framework's test utilities on every desktop. The existing pinned test feature was declared only for Linux. Windows passed the multiline form tests and then could not compile the test import. Move the same already pinned development feature into the desktop package's shared development dependencies. Keep the product dependency, capability, invocation contract and lockfile unchanged. Keep the full test enabled on each desktop rather than skipping coverage for a target.
