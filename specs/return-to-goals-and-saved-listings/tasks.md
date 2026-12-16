@@ -92,3 +92,13 @@
 ## Dependencies and delivery strategy
 
 T001 precedes source work. Establish T002 and shared behavior through T005 first. Deliver US1 as the smallest usable increment. US2 builds the goal layout, US3 updates its source groups and US4 reuses the same readers. Use prepared synthetic inputs for independent story checks. Integrate changes to shared files in that order. Parallel test pairs within each story are T006/T007, T010/T011, T015/T016 and T020/T021. Complete each pair before its implementation. T025–T027 cover the combined candidate. A story comparison does not replace final integrated evidence.
+
+## Retry after a definite saved-search failure
+
+- [ ] Reproduce the [missed spoken count](quickstart.md#hear-the-retry-after-a-saved-search-fails). Add mounted regressions before changing the waiting destination. Keep the existing input and request assertions.
+- [ ] Route only the exact attempted query through the owned search result. Cover held input, different and identical answers, fast and slow completion, interruption, supersession, lost response and fresh activation.
+- [ ] Obtain independent code, visual and installed keyboard and listening comparisons with both records, clean exit and cold return. Keep other operating systems and other recovery actions independently scoped.
+
+## A complete spoken answer across lines
+
+- [ ] Cover the [wrapped failure and empty state](quickstart.md#hear-a-wrapped-failure-and-an-empty-answer) before updating the visible heading and previous-message treatment. Include marked earlier selected text, transition and first Tab checks. Compare real sound, outlines and no duplicate on both installed sizes.

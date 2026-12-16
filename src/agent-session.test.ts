@@ -2319,15 +2319,16 @@ describe('saved search ownership and assessment context', () => {
     await view.open();
     submit(view);
     expect(document.activeElement).toBe(view.button(search));
-    expect(view.root.querySelector('.agent-search-count')?.textContent).toContain('Searching saved vacancies');
+    expect(view.root.querySelector('p.agent-search-count')?.textContent).toBe('Searching saved vacancies…');
     await flush();
-    const message = view.root.querySelector<HTMLParagraphElement>('.agent-search-count')!;
+    const message = view.root.querySelector<HTMLHeadingElement>('h4.agent-search-count')!;
     expect(document.activeElement).toBe(message);
     expect(message.hidden).toBe(false);
     expect(message.getAttribute('tabindex')).toBe('-1');
     expect(message.closest('[role=status], [aria-live]')).toBeNull();
     expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(message.textContent);
-    expect(view.root.querySelector('#agent-saved-results')?.textContent).toBe('Saved results');
+    expect(message.previousElementSibling).toBe(view.root.querySelector('h3#agent-saved-results'));
+    expect(message.previousElementSibling?.textContent).toBe('Saved results');
     const next = result === 'empty' ? 'Edit search terms' : result === 'match' ? 'View saved listing'
       : result === 'failure' ? 'Try again' : 'Check saved search';
     expect(message.compareDocumentPosition(view.button(next)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -2384,6 +2385,7 @@ describe('saved search ownership and assessment context', () => {
     await vi.advanceTimersByTimeAsync(1650);
     const loading = document.activeElement;
     expect(loading?.textContent).toBe('Searching saved vacancies…');
+    expect(loading?.localName).toBe('p');
     expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(loading?.textContent);
     if (scenario === 'move') view.button('Choose a source').focus();
     if (scenario === 'scroll') window.dispatchEvent(new Event('wheel'));
@@ -2398,12 +2400,310 @@ describe('saved search ownership and assessment context', () => {
     if (scenario === 'wait') {
       expect(document.activeElement).not.toBe(loading);
       expect(document.activeElement?.textContent).toBe('1 saved vacancy matched.');
+      expect(document.activeElement?.localName).toBe('h4');
       expect(view.root.querySelector('[role=status]')?.textContent).not.toBe('1 saved vacancy matched.');
     } else {
       expect(document.activeElement).toBe(before);
       if (scenario === 'move') expect(view.root.querySelector('[role=status]')?.textContent).toBe('1 saved vacancy matched.');
+      if (scenario === 'scroll') {
+        expect(loading?.matches('p.agent-earlier-status')).toBe(true);
+        const later = view.button('Choose a source');
+        later.focus();
+        await flush();
+        expect(loading?.isConnected).toBe(false);
+        expect(document.activeElement).toBe(later);
+      }
     }
     expect(native).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['matches', 'empty', 'lost response', 'conflict'] as const)(
+    'focuses the visible retry result once and offers the next action after %s', async scenario => {
+      const browser = { ...manualVacancy, id: 'browser:' + requestId + ':' + operationId + ':' + 'c'.repeat(64), provider: 'Browser' };
+      const context = { note: '', selectedVacancy: browser, selectedVacancyId: browser.id };
+      const prior = { ...results, context, vacancies: [browser, manualVacancy] };
+      const settled = { ...prior, revision: 2, vacancies: scenario === 'empty' ? [] : prior.vacancies };
+      const pending = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(prior).mockRejectedValueOnce({ code: 'store_unavailable' })
+        .mockReturnValueOnce(pending.promise);
+      const view = setup(native, offline);
+      await view.open();
+      submit(view);
+      await flush();
+      const tryAgain = view.button('Try again');
+      // Some platforms leave the earlier paragraph focused on a pointer click.
+      if (scenario === 'matches') tryAgain.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      else { tryAgain.focus(); tryAgain.click(); }
+      expect(document.activeElement).toBe(tryAgain);
+      expect(tryAgain.getAttribute('aria-disabled')).toBe('true');
+      expect(view.root.querySelector('.agent-search-prior')?.textContent).toBe('Previous search results');
+      const moved = vi.fn((event: FocusEvent) => event.target);
+      view.root.addEventListener('focusin', moved);
+      pending.resolve(scenario === 'lost response' ? null : scenario === 'conflict'
+        ? Promise.reject({ code: 'request_conflict' }) : settled);
+      await flush();
+      const outcome = view.root.querySelector('h4.agent-search-count')!;
+      const messages = {
+        matches: '2 saved vacancies matched.', empty: 'No saved vacancies match this search.',
+        'lost response': 'Kareero could not confirm this action. Check the saved session before continuing.',
+        conflict: 'This request conflicts with work already recorded. Check the current session.',
+      };
+      expect(outcome.textContent).toBe(messages[scenario]);
+      expect(document.activeElement).toBe(outcome);
+      expect(moved.mock.results.map(result => result.value)).toEqual([outcome]);
+      expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(outcome.textContent);
+      const next = Array.from(view.root.querySelectorAll('button')).find(control =>
+        !control.closest('[hidden], [inert]') && !!(outcome.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING));
+      expect(next).toBe(view.button(scenario === 'matches' ? 'View browser listing' : scenario === 'empty' ? 'Edit search terms' : check));
+      if (scenario === 'matches') {
+        expect(next?.getAttribute('aria-label')).toContain('from your browser');
+        expect(view.button('View saved listing').getAttribute('aria-label')).toContain('entered manually');
+        native.mockResolvedValueOnce(settled);
+        view.button('Check session').click();
+        await flush();
+        expect(moved.mock.results.map(result => result.value)).toEqual([outcome]);
+      }
+      if (scenario === 'lost response') {
+        expect(view.button(retry).getAttribute('aria-disabled')).toBe('true');
+        expect(view.button(search).getAttribute('aria-disabled')).toBe('true');
+      }
+      const chosen = view.root.querySelector('.agent-vacancy .agent-state')!;
+      expect(chosen.textContent).toBe('Selected for this session');
+      expect(chosen.closest('article')?.querySelector('button')?.getAttribute('aria-label')).toContain('from your browser');
+      expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(2);
+    },
+  );
+
+  it('keeps selected result words outside the current result headings during a retry', async () => {
+    const pending = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce({ code: 'store_unavailable' })
+      .mockReturnValueOnce(pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await flush();
+    const response = view.root.querySelector('.agent-search-response')!;
+    const earlier = response.querySelector('.agent-search-count')!.firstChild!;
+    const reader = view.button('Check session');
+    reader.focus();
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(earlier, 14, earlier, 3);
+    const words = selection.toString();
+    const moved = vi.fn();
+    view.root.addEventListener('focusin', moved);
+    view.button('Try again').click();
+    const previous = response.querySelector('p.agent-earlier-status');
+    expect(previous?.textContent).toBe('Earlier status · Could not read saved vacancies for this goal.');
+    expect(previous?.contains(earlier)).toBe(true);
+    expect(response.querySelectorAll('h4')).toHaveLength(0);
+    expect(response.querySelector('p.agent-search-count')?.textContent).toBe('Searching saved vacancies…');
+    pending.resolve({ ...changed, vacancies: [] });
+    await flush();
+    expect(document.activeElement).toBe(reader);
+    expect(moved).not.toHaveBeenCalled();
+    expect(response.querySelectorAll('h4')).toHaveLength(1);
+    expect(response.querySelector('h4')?.textContent).toBe('No saved vacancies match this search.');
+    expect(selection.anchorNode).toBe(earlier);
+    expect(selection.focusNode).toBe(earlier);
+    expect([selection.anchorOffset, selection.focusOffset, selection.toString()]).toEqual([14, 3, words]);
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(previous?.isConnected).toBe(false);
+    expect(document.activeElement).toBe(reader);
+    expect(native).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['wait', 'read selection', 'return focus', 'later reader', 'return text', 'vertical scroll', 'horizontal scroll', 'exit'] as const)(
+    'settles a delayed retry after %s without moving a later reader', async scenario => {
+      vi.useFakeTimers();
+      const pending = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce({ code: 'store_unavailable' })
+        .mockReturnValueOnce(pending.promise);
+      const view = setup(native, offline);
+      await view.open();
+      submit(view);
+      await flush();
+      const retry = view.button('Try again');
+      retry.focus();
+      retry.click();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(document.activeElement).toBe(retry);
+      expect(retry.isConnected).toBe(true);
+      expect(retry.getAttribute('aria-disabled')).toBe('true');
+      if (scenario === 'return focus') { view.button(search).focus(); retry.focus(); }
+      if (scenario === 'later reader') view.button('Check session').focus();
+      if (scenario === 'return text') {
+        edit(view.root, 'agent-saved-terms', 'Later');
+        edit(view.root, 'agent-saved-terms', 'Coastal');
+      }
+      if (scenario === 'vertical scroll' || scenario === 'horizontal scroll') {
+        const axis = scenario === 'vertical scroll' ? 'scrollY' : 'scrollX';
+        const start = window[axis];
+        vi.stubGlobal(axis, start + 40);
+        try { window.dispatchEvent(new Event('scroll')); }
+        finally { vi.unstubAllGlobals(); }
+        window.dispatchEvent(new Event('scroll'));
+      }
+      await vi.advanceTimersByTimeAsync(1250);
+      const waiting = scenario === 'wait' || scenario === 'read selection' || scenario === 'exit';
+      const loading = view.root.querySelector('.agent-search-count')!;
+      expect(loading.textContent).toBe('Searching saved vacancies…');
+      expect(document.activeElement).toBe(waiting ? loading : scenario === 'later reader' ? view.button('Check session') : retry);
+      if (waiting) expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(loading.textContent);
+      const selectedText = loading.firstChild!;
+      const selection = document.getSelection()!;
+      if (scenario === 'read selection') {
+        selection.setBaseAndExtent(selectedText, 6, selectedText, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+      }
+      if (scenario === 'exit') { view.button('Back to goal').click(); await flush(); }
+      const moved = vi.fn((event: FocusEvent) => event.target);
+      view.root.addEventListener('focusin', moved);
+      pending.resolve(['wait', 'later reader', 'exit'].includes(scenario) ? changed : Promise.reject({ code: 'store_unavailable' }));
+      await flush();
+      if (scenario === 'exit') {
+        expect(document.activeElement).toBe(view.button('Open agent session'));
+        expect(moved).not.toHaveBeenCalled();
+      } else if (scenario === 'wait') {
+        const result = view.root.querySelector('h4.agent-search-count');
+        expect(document.activeElement).toBe(result);
+        expect(result).not.toBe(loading);
+        expect(result?.textContent).toBe('1 saved vacancy matched.');
+        expect(moved.mock.results.map(result => result.value)).toEqual([result]);
+        expect(loading.isConnected).toBe(false);
+      } else if (scenario === 'read selection') {
+        expect(document.activeElement).toBe(loading);
+        expect(selection.anchorNode).toBe(selectedText);
+        expect([selection.anchorOffset, selection.focusOffset]).toEqual([6, 1]);
+        expect(moved).not.toHaveBeenCalled();
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      } else {
+        expect(document.activeElement).toBe(scenario === 'later reader' ? view.button('Check session') : retry);
+        expect(moved).not.toHaveBeenCalled();
+      }
+      expect(native).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(['scrollX', 'scrollY', 'unchanged'] as const)('uses the actual scroll offset during a retry through %s', async axis => {
+    vi.useFakeTimers();
+    const pending = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce({ code: 'store_unavailable' })
+      .mockReturnValueOnce(pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await flush();
+    const tryAgain = view.button('Try again');
+    tryAgain.focus();
+    tryAgain.click();
+
+    const loading = view.root.querySelector('.agent-search-count')!;
+    const initialTop = window.scrollY;
+    const rect = vi.spyOn(loading, 'getBoundingClientRect').mockImplementation(() => {
+      const top = window.innerHeight + 20 - (window.scrollY - initialTop);
+      return new DOMRect(0, top, 200, 30);
+    });
+    const reveal = vi.spyOn(window, 'scrollTo').mockImplementation((destination: number | ScrollToOptions | undefined, y?: number) => {
+      const top = typeof destination === 'object' ? destination.top : y;
+      if (top !== undefined) vi.stubGlobal('scrollY', top);
+    });
+    const reportScroll = () => window.dispatchEvent(new Event('scroll'));
+    const moved = vi.fn((event: FocusEvent) => event.target);
+    view.root.addEventListener('focusin', moved);
+    try {
+      if (axis !== 'unchanged') {
+        const start = window[axis];
+        vi.stubGlobal(axis, start + 1);
+        reportScroll();
+        vi.stubGlobal(axis, start);
+      }
+      reportScroll();
+      await vi.advanceTimersByTimeAsync(1250);
+      if (axis === 'unchanged') {
+        expect(document.activeElement).toBe(loading);
+        expect(reveal).toHaveBeenCalledTimes(1);
+        // The reveal already set the new checkpoint when its queued event arrives.
+        reportScroll();
+        pending.resolve(changed);
+        await flush();
+        const result = view.root.querySelector('.agent-search-count');
+        expect(document.activeElement).toBe(result);
+        expect(moved.mock.results.map(result => result.value)).toEqual([loading, result]);
+        expect(reveal).toHaveBeenCalledTimes(1);
+      } else {
+        pending.resolve(Promise.reject({ code: 'store_unavailable' }));
+        await flush();
+        expect(document.activeElement).toBe(tryAgain);
+        expect(moved).not.toHaveBeenCalled();
+        expect(reveal).not.toHaveBeenCalled();
+      }
+      expect(native).toHaveBeenCalledTimes(3);
+    } finally {
+      rect.mockRestore();
+      reveal.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['later reply', 'newer check'] as const)('leaves superseded retry results unattributed after a %s', async scenario => {
+    const pending = deferred();
+    const later = { ...changed, revision: 3, vacancies: [{ ...vacancy, title: 'After a later search' }] };
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce({ code: 'store_unavailable' })
+      .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(later);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await flush();
+    view.button('Try again').focus();
+    view.button('Try again').click();
+    if (scenario === 'newer check') { view.button('Check session').click(); await flush(); }
+    const moved = vi.fn((event: FocusEvent) => event.target);
+    view.root.addEventListener('focusin', moved);
+    pending.resolve(scenario === 'later reply' ? later : changed);
+    await flush();
+    expect(view.root.querySelector('.agent-search-description')?.textContent).not.toContain('Coastal');
+    expect(view.root.querySelector('.agent-saved-results')?.textContent).toContain('After a later search');
+    expect(moved.mock.results.map(result => result.value)).toEqual([view.button(search)]);
+    expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(2);
+  });
+
+  it.each(['Enter', 'NumpadEnter'] as const)('blocks a held %s across the retry and a newly focused action', async code => {
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce({ code: 'store_unavailable' })
+      .mockRejectedValueOnce({ code: 'store_unavailable' }).mockResolvedValueOnce({ ...changed, vacancies: [] });
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await flush();
+    function key(control: Element, repeat: boolean, type = 'keydown') {
+      const event = new KeyboardEvent(type, { key: 'Enter', code, repeat, bubbles: true, cancelable: true });
+      if (control.dispatchEvent(event) && type === 'keydown' && control instanceof HTMLButtonElement) control.click();
+      return event;
+    }
+    const retry = view.button('Try again');
+    retry.focus();
+    key(retry, false);
+    expect(key(retry, true).defaultPrevented).toBe(true);
+    await flush();
+    const failed = view.root.querySelector('.agent-search-count')!;
+    expect(document.activeElement).toBe(failed);
+    expect(key(failed, true).defaultPrevented).toBe(true);
+    retry.focus();
+    expect(key(retry, true).defaultPrevented).toBe(true);
+    expect(native).toHaveBeenCalledTimes(3);
+    key(retry, false, 'keyup');
+    key(retry, false);
+    await flush();
+    expect(native).toHaveBeenCalledTimes(4);
+    const edit = view.button('Edit search terms');
+    edit.focus();
+    expect(key(edit, true).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(edit);
+    key(edit, false, 'keyup');
+    key(edit, false);
+    expect(document.activeElement?.id).toBe('agent-saved-terms');
+    expect(native).toHaveBeenCalledTimes(4);
   });
 
   it.each(['current', 'later', 'unadvanced', 'older'] as const)('attributes an exact retry only to its own first saved result when the receipt is %s', async scenario => {
@@ -2795,13 +3095,14 @@ describe('saved manual listings in goal search', () => {
   });
 
   it('retains the query and earlier results after a known failure and retries the failed query', async () => {
-    let writes = 0;
+    let attempts = 0;
     const native = vi.fn<Call>(async name => {
       if (name === 'get_goal_agent_session') return { ...empty(), revision: 1, vacancies: [manualVacancy] };
-      if (++writes <= 2) throw { code: 'store_unavailable' };
+      if (++attempts <= 2) throw { code: 'store_unavailable' };
       return { ...empty(), revision: 2, vacancies: Array.from({ length: 20 }, (_, i) => ({ ...vacancy, id: 'provider-' + i })) };
     });
-    const view = setup(native, offline);
+    const makeId = vi.fn().mockReturnValueOnce(requestId).mockReturnValueOnce(operationId).mockReturnValueOnce(applicationId);
+    const view = setup(native, offline, { makeId });
     await view.open();
     edit(view.root, 'agent-saved-terms', 'old search');
     view.button('Search saved vacancies').click();
@@ -2810,19 +3111,36 @@ describe('saved manual listings in goal search', () => {
     expect(view.root.textContent).toContain('Previous search results');
     expect(view.button('View saved listing')).toBeTruthy();
     edit(view.root, 'agent-saved-terms', 'new typing');
-    view.button('Try again').focus();
-    view.button('Try again').click();
-    expect(document.activeElement).toBe(view.button('Try again'));
-    expect(view.button('Try again').getAttribute('aria-disabled')).toBe('true');
+    const retry = view.button('Try again');
+    retry.focus();
+    retry.click();
+    expect(document.activeElement).toBe(retry);
+    expect(retry.isConnected).toBe(true);
+    expect(retry.getAttribute('aria-disabled')).toBe('true');
+    const moved = vi.fn((event: FocusEvent) => event.target);
+    view.root.addEventListener('focusin', moved);
     await flush();
-    expect(document.activeElement).toBe(view.button('Try again'));
-    expect(view.button('Try again').hasAttribute('aria-disabled')).toBe(false);
-    view.button('Try again').click();
+    const repeated = view.root.querySelector('.agent-search-count');
+    expect(document.activeElement).toBe(repeated);
+    expect(repeated?.textContent).toBe('Could not read saved vacancies for this goal.');
+    expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(repeated?.textContent);
+    expect(view.button('Try again')).toBe(retry);
+    expect(retry.hasAttribute('aria-disabled')).toBe(false);
+    expect(moved.mock.results.map(result => result.value)).toEqual([repeated]);
+    retry.focus();
+    moved.mockClear();
+    retry.click();
     await flush();
-    expect(document.activeElement).toBe(view.button('Search saved vacancies'));
-    expect(view.root.querySelector('[role=status]')?.textContent).toBe('20 saved results shown.');
+    const capped = view.root.querySelector('.agent-search-count');
+    expect(document.activeElement).toBe(capped);
+    expect(capped?.textContent).toBe('20 saved results shown.');
+    expect(moved.mock.results.map(result => result.value)).toEqual([capped]);
+    expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(capped?.textContent);
     expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('new typing');
-    expect(native.mock.calls.at(-1)?.[1]?.input).toMatchObject({ goalId, action: { terms: 'old search' } });
+    const writes = native.mock.calls.filter(([name]) => name === 'update_goal_agent_session');
+    expect(writes.map(([, args]) => args?.input)).toEqual([requestId, operationId, applicationId].map(requestId => ({
+      goalId, requestId, expectedRevision: 1, action: { kind: 'search_saved_vacancies', terms: 'old search' },
+    })));
   });
 
   it('checks and replays the original request when a saved search is unconfirmed', async () => {

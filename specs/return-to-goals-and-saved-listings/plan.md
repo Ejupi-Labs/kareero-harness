@@ -127,3 +127,13 @@ Use the existing chooser handoff in `src/listing-decision.ts`. Preserve the exac
 Use the existing focus lifetime in `src/workspace-focus.ts`. Restrict this change to a listing action named by its current local result. Track both scroll coordinates at the settled reveal. Release its resize ownership independently of the capture used to decide a pending response. Use ordinary document and window events, removed on disposal. Keep existing wheel, navigation, touch, scroll, focus and exit rules. No other workspace, new request, asynchronous correction, storage change or new authority.
 
 In `src/styles.css`, let the direct result inside the listing actions occupy its own full row. Preserve wrapping, legibility, control order and the normal measure of text outside those actions. Reuse the current action and result nodes, names and status rules.
+
+## Follow a deliberate retry through its local outcome
+
+Reuse the saved-search path in [the session view](../../src/agent-session.ts) for the [failed-query action](contracts/desktop-interaction.md#try-the-failed-search-again). Bind focus ownership to the actual initiating control and request. Keep failure terms separate from the current input. Coordinate the pending control, ordinary slow-read transition and final paragraph with row reconciliation so a removed retry never briefly speaks Search before the answer. Preserve the existing fallback for an interrupted read. Keep input handling local to its activation. No new operation, permission, persistent state, source, model call or transport.
+
+Use [mounted tests](../../src/agent-session.test.ts) for timing, repeated failure, later readers, exact local requests, near-identical results and held input. Keep the previous pending action and query checks when revising focus expectations. Compare real keyboard and audio on the installed build separately.
+
+## Give the visible outcome its own structure
+
+Use the existing result builder and styles in [the session view](../../src/agent-session.ts) for the [complete outcome](contracts/desktop-interaction.md#read-the-complete-search-answer). Retain the list heading, item structure, original strings and direct and retry ownership rules. Keep previous selected message nodes identifiable and out of the active heading sequence. Verify one answer, the next control, position, busy transitions and the computed CSS in the actual desktop.
