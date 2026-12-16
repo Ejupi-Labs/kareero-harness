@@ -3964,6 +3964,50 @@ it.each(['Enter', 'NumpadEnter', 'Space'] as const)('consumes repeated %s during
   send(outcome, 'keyup', ' ', 'Space');
 });
 
+it.each(contexts.flatMap(source => ['digest', 'lineage with offscreen focus', 'digest after a wheel over the gap'].map(reading => ({ source, reading }))))(
+  'keeps the visible $reading in place when the $source comparison adds the saved paragraphs', async ({ source, reading }) => {
+    const reply = delayed();
+    const entry = await setup({ source, kind: 'history' }, 'restored', 'saved', () => reply.response);
+    await entry.open();
+    await click(button(entry.host, inspect));
+    await click(button(entry.host, 'Compare saved text'));
+    const rows = entry.host.querySelectorAll<HTMLElement>('.saved-cv-supporting-details dd');
+    const detail = rows[reading.startsWith('digest') ? 1 : 2];
+    expect(detail.previousElementSibling?.textContent).toBe(reading.startsWith('digest') ? 'SHA-256' : 'Save-time lineage');
+    const scroll = document.documentElement;
+    if (reading.startsWith('lineage')) {
+      const field = entry.host.querySelector('input')!;
+      field.focus();
+      vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -220, 360, 48));
+    }
+    const focus = document.activeElement;
+    scroll.scrollTop = 700;
+    document.dispatchEvent(new Event('scroll'));
+    const prior = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    const gap = reading.endsWith('gap');
+    const panel = detail.closest<HTMLElement>('[data-saved-cv-receipt]')!;
+    const evidence = detail.closest<HTMLElement>('.saved-cv-supporting-details')!;
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => gap ? panel : detail });
+    const displaced = () => (entry.host.querySelector('.saved-cv-text') ? 850 : 0) + 700 - scroll.scrollTop;
+    const origin = gap ? 88 : 4;
+    vi.spyOn(evidence, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(25, origin - 70 + displaced(), 470, 370));
+    vi.spyOn(detail, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(25, origin + displaced(), 470, 36));
+    try {
+      expect(detail.getBoundingClientRect().top).toBe(origin);
+      reply.deliver(matchingText(entry.row, entry.result(entry.row, entry.after).binding));
+      await flush();
+      expect(entry.host.querySelector('.saved-cv-text')).not.toBeNull();
+      expect(document.activeElement).toBe(focus);
+      expect(detail.isConnected).toBe(true);
+      expect(detail.getBoundingClientRect().top).toBe(origin);
+    } finally {
+      if (prior) Object.defineProperty(document, 'elementFromPoint', prior);
+      else Reflect.deleteProperty(document, 'elementFromPoint');
+    }
+  });
+
 it('does not move the later History reader when a delayed comparison settles', async () => {
   const reply = delayed();
   const entry = await setup({ source: 'Campaign', kind: 'history' }, 'restored', 'saved', () => reply.response);

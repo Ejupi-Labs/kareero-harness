@@ -295,21 +295,31 @@ function comparisonMessage(result: TextComparison) {
 }
 
 // Keep a later visible reader anchored across the insertion of the text.
-function preserveOtherReader(doc: Document, panel: HTMLElement) {
+function preserveOtherReader(doc: Document, panel: HTMLElement, details?: HTMLElement) {
   const position = captureDocumentScroll(doc);
   const selected = doc.getSelection();
   const current = selected && !selected.isCollapsed ? selected.focusNode?.parentElement : doc.activeElement;
-  const externalAnchor = (anchor: Element | null | undefined) =>
-    anchor && !anchor.contains(panel) && !panel.contains(anchor) ? anchor : null;
-  const width = doc.defaultView?.innerWidth ?? 0;
-  const external = externalAnchor(current) ?? externalAnchor(doc.elementFromPoint?.(width / 2, 12));
-  const before = external?.getBoundingClientRect();
+  const viewport = doc.defaultView?.visualViewport;
+  const top = viewport?.offsetTop ?? 0;
+  const height = viewport?.height ?? doc.defaultView?.innerHeight ?? 0;
+  const middle = (viewport?.offsetLeft ?? 0) + (viewport?.width ?? doc.defaultView?.innerWidth ?? 0) / 2;
+  function visibleAnchor(element: Element | null | undefined) {
+    // The file details survive insertion of the comparison above them.
+    // The changing outcome and its own controls are not reading anchors.
+    if (!element || element.contains(panel) || (panel.contains(element) && !details?.contains(element))) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.height && rect.bottom > top && rect.top < top + height) return { element, top: rect.top };
+  }
+  // A wheel may stop with the gap above the file details at the top
+  // edge. Keep those details when they occupy the reading area.
+  const evidence = visibleAnchor(details);
+  const anchor = visibleAnchor(current) ?? visibleAnchor(doc.elementFromPoint?.(middle, top + 12)) ??
+    (evidence && evidence.top < top + height / 2 ? evidence : undefined);
   return () => {
     position.restore();
-    if (!external?.isConnected || !before?.height || before.bottom <= 0 ||
-        before.top >= (doc.defaultView?.innerHeight ?? 0)) return;
+    if (!anchor?.element.isConnected) return;
     const scroll = doc.scrollingElement ?? doc.documentElement;
-    scroll.scrollTop += external.getBoundingClientRect().top - before.top;
+    scroll.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
   };
 }
 
@@ -436,7 +446,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     request.signal.removeEventListener('abort', reading.dispose);
     if (!active()) return;
 
-    const restoreReader = preserveOtherReader(doc, panel);
+    const restoreReader = preserveOtherReader(doc, panel, details);
     if (!selection.canCompare()) {
       status.textContent = unconfirmed('The comparison could not recheck the original save.');
       details?.remove();
