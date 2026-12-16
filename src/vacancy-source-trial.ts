@@ -6,7 +6,7 @@ import { createNativeVacancySourceTrial, sourceFields, type SourceDiagnostic, ty
 import type { Invoke } from './local-goals';
 import { button } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
-import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 const fieldLabels = { id: 'Opening ID', title: 'Title', employer: 'Employer', location: 'Location', status: 'Status' };
 const targetLabels = { definition: 'source definition', name: 'source name', pages: 'sample pages' };
@@ -116,6 +116,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   const progress = section.querySelector<HTMLElement>('.source-trial-progress')!;
   const lifecycle = new AbortController();
   const listeners = { signal: lifecycle.signal };
+  let tabbing = false;
   let mode: SourceInput['mode'] = 'supplied';
   let pressed: CheckPress | undefined;
   let pending: { controller: AbortController; timeout: number; release: (press: CheckPress) => void } | undefined;
@@ -336,6 +337,22 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       : { mode, name: name.value, pages: pages.value };
     void preview(input).then(receive);
   }
+  // WebKit can reveal only the first line of a textarea on Tab. Adjust the
+  // page once on arrival, leaving caret placement and later scrolling alone.
+  doc.addEventListener('keydown', event => {
+    tabbing = event.key === 'Tab' && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey;
+  }, listeners);
+  doc.addEventListener('pointerdown', () => { tabbing = false; }, listeners);
+  doc.addEventListener('focusin', event => {
+    if (!tabbing) return;
+    tabbing = false;
+    const field = event.target;
+    if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement && field === name) ||
+        !section.contains(field)) return;
+    if (field.getBoundingClientRect().height + 20 <= (view.visualViewport?.height ?? view.innerHeight)) {
+      revealWorkspaceControl(field, field.closest<HTMLElement>('.field') ?? field.labels?.item(0));
+    }
+  }, listeners);
   section.addEventListener('input', event => {
     if (Object.values(fields).some(field => field === event.target)) invalidate();
   }, listeners);
@@ -360,13 +377,16 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     if (!event.defaultPrevented) pressed = { control, key };
   }, listeners);
   doc.addEventListener('keyup', event => {
+    if (event.key === 'Tab') tabbing = false;
     if (!pressed || pressed.key !== activationKey(event)) return;
     const released = pressed;
     pressed = undefined;
     pending?.release(released);
   }, { ...listeners, capture: true });
-  doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed = undefined; }, listeners);
-  view.addEventListener('blur', () => { pressed = undefined; }, listeners);
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.hidden) { pressed = undefined; tabbing = false; }
+  }, listeners);
+  view.addEventListener('blur', () => { pressed = undefined; tabbing = false; }, listeners);
   check.addEventListener('click', event => {
     if (!pending && event.detail > 0 && doc.activeElement !== check) focusWithoutMovingReadingPosition(check);
     start(clickPress(event));
