@@ -28,3 +28,8 @@
 ## Verify the field values on both platforms
 
 - [ ] Reproduce the three Windows sample failures with paired physical line endings. Check the complete value and exact submitted envelope on the supplied, generated and reuse cases. Add mixed-ending pasted text as an independent control. Rerun both line-ending copies and ordinary hosted verification.
+
+## Fit an editing field on the compact desktop
+
+- [ ] Reproduce the clipped ordinary Tab destination in supplied and generated mode. Check compact editor sizing, full focus, keyboard direction, deliberate scrolling and a later reader before and after the change.
+- [ ] Repeat the installed [field comparison](quickstart.md#measure-the-field-after-ordinary-tab) including long results, ordinary corrections and cold return, plus mounted, build and hosted verification.

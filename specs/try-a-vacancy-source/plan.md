@@ -24,3 +24,7 @@ The unit of delivery is one observable local comparison. All inputs are supplied
 ## Verify the actual rendered state
 
 Use a CSS rule that keeps inactive fields hidden under the real cascade and retains normal form layout. Test computed visibility as well as native hidden state. Present the entire result using the existing focus path and a semantically named target. Keep the next step accessible without duplicating live information. Distinguish built-in layout changes from user reading while replacing an earlier result. Preserve list navigation and text size. Correct any build diagnostics without changing the source format, native authority or runtime dependencies.
+
+## Field visibility on keyboard entry
+
+Use the shared workspace focus geometry within the source screen. Bound the initial height of a multiline control by the available compact viewport and preserve the ordinary wide form. Avoid global changes to control styles or keyboard handling. Keep pointer input, selection, editing and pending reply ownership independent of viewport adjustment.

@@ -27,3 +27,9 @@ On a repeated submission, measuring the removal of the earlier result cannot inc
 ## Sample pages across desktop checkouts
 
 A multiline field exposes physical CRLF and CR line breaks as LF when read through the form. Whether the checked-in sample was obtained with Windows or Unix endings, fill the same definition and pages and pass the exact field values to the local trial. Preserve blank lines, indentation, terminal whitespace, accents, punctuation, escaped characters inside JSON and all other characters. Do not trim, reformat the JSON, change proposal copy or adjust file checkout policy. Compare the whole typed input. The same rule applies to pasted material and reuse of a generated mapping.
+
+## Reach the whole editing field
+
+During ordinary keyboard navigation, show the full focused source field and the whole focus outline when they fit in the viewport. Include its own label and help text when there is room. At 600 × 480 doubled, keep **Sample pages** large enough to read multiple lines while leaving room for its essential context. Apply the same rule to the other source fields and selectable definition, including reverse travel and deliberate correction. Do not reduce type or disable manual resizing.
+
+Respond to the current keyboard arrival. Do not refocus for a late reply, reset internal scroll or the caret, change the text or start a trial. Keep later navigation, pointer placement, selection and intentional manual scrolling. If an enlarged field cannot fit, keep the point of editing available. A hidden wrapper stays out of the layout and keyboard order. The existing waiting and repeated-result rules still apply.

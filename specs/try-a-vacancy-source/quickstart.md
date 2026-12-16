@@ -37,3 +37,9 @@ The first supplied preview exposed an enabled Source name field. At 960 × 700 t
 ## Check sample inputs from Windows and Unix
 
 Run the mounted preview tests on separate copies with the example JSON files checked out with CRLF and with LF. Earlier, the first-fill, explicit supplied Check and generated reuse cases compared a multiline control with raw CRLF file bytes and failed on Windows. Verify the form and command arguments against exact text after only physical line breaks follow the [field rule](contracts/reading-the-preview.md#sample-pages-across-desktop-checkouts). Include a mixed pasted value with spaces, a blank line and an escaped newline in a JSON string. Preserve copied proposal text literally. Check both desktop test jobs.
+
+## Measure the field after ordinary Tab
+
+On both supplied and generated modes compare first and reverse Tab through the real controls at 600 × 480 doubled and 960 × 700 normal. Before correction, the settled **Sample pages** editor began near the lower edge and three wheel notches were needed to see the rest. Measure all four outline sides and label visibility after settling, and the absence of an inactive field. Check the generated definition, selection, direct correction, typing, an ordinary scroll away and leaving.
+
+Compare both palettes, the original and copied proposal, and the first result and two separate repeats on 24 openings with the installed reader. A past run dropped focus events during a long repeat. Verify actual device sound separately from the heading and list roles. Keep the distinction between ordinary key echo and an uninterrupted final answer. Check the appropriate next Tab and no extra trial on focus or scroll.
