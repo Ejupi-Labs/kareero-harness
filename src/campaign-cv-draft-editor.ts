@@ -128,6 +128,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
   let restoration = pending ? pendingRestoration(pending.request) : undefined;
   let checkingRestoreSources = false;
+  let restoreSourceRead: ReturnType<typeof watchSaveRead> | undefined;
   let deferredRestore: AbortController | undefined;
   let previewOmissionUndo = false;
   const retainedOrder = options.workspace?.orderIntent(binding);
@@ -240,13 +241,20 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     orderProgress = undefined;
     progress?.retire();
   }
-  const reportOrder = (text: string, input: CvOrderOutcome, paint: () => void, publish = feedback.begin()) => {
-    record(text);
+  function finishOrderProgress() {
+    const current = orderProgress?.current() !== false;
+    if (!current) feedback.retire();
+    retireOrderProgress();
+    return current;
+  }
+  const reportOrder = (text: string, input: CvOrderOutcome, paint: () => void, publish = feedback.begin(),
+    local?: { announcement: string; summary?: string }) => {
+    record(text, local?.summary);
     orderMessage = true;
-    checkFeedback = !['moved', 'undone', 'canceled', 'unchanged'].includes(input.outcome);
+    checkFeedback = !local && !['moved', 'undone', 'canceled', 'unchanged'].includes(input.outcome);
     const generation = operationMessage;
     paint();
-    if (mountedSection && operationMessage === generation) publish(mountedSection, input, text);
+    if (mountedSection && operationMessage === generation) publish(mountedSection, input, local?.announcement ?? text);
   };
   const sayFile = (text: string) => { fileFeedback = text; return say(text); };
   const focused = () => doc.activeElement instanceof HTMLElement && mountedSection?.contains(doc.activeElement)
@@ -1483,7 +1491,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     deferredRestore = wait;
     const notice = index < 0 ? 'Clear the selection to review the source check.'
       : 'Source verified. Clear the selection to review the placement.';
-    say(notice);
+    if (orderProgress?.current() !== false) orderProgress = say(notice);
+    else record(notice);
     if (status && !readingStatus) status.textContent = notice;
     else {
       const note = doc.createElement('p');
@@ -1523,35 +1532,47 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const expected = structuredClone(identity());
     const applicable = () => !pending && !membershipHeld() && !dirty() && sameValue(expected, identity());
     const origin = `restore-section-${target.id}`;
-    const scroll = captureDocumentScroll(doc);
-    say('Checking original CV sources…'); render(undefined, undefined, false, 'preserve');
+    const publish = feedback.begin();
+    orderProgress = say('Checking original CV sources…'); render(undefined, undefined, false, 'preserve');
+    const reader = restoreSourceRead = watchSaveRead(host, origin);
     const verified = await options.verifyRestoreSources(original).catch(() => false);
-    if (disposed || mountedSection?.parentElement !== host) return;
+    if (disposed || mountedSection?.parentElement !== host) {
+      reader.dispose(); restoreSourceRead = undefined;
+      retireOrderProgress();
+      return;
+    }
     const proposed = verified && applicable() ? suggestedOrder(target) : undefined;
     const index = proposed?.findIndex(ref => sameSection(ref, target)) ?? -1;
     const release = waitForSelectedSection(index);
     if (release) {
       await release;
       deferredRestore = undefined;
-      if (disposed || mountedSection?.parentElement !== host) return;
     }
+    // Measure before retiring the observer or changing the rendered nodes.
+    const reveal = !release && feedback.current() && reader.owned() && doc.getSelection()?.isCollapsed !== false;
+    reader.dispose(); restoreSourceRead = undefined;
+    const current = finishOrderProgress();
+    if (disposed || mountedSection?.parentElement !== host) return;
     checkingRestoreSources = false;
-    // Keep the reading position when the original action has lost ownership. The placement review
-    // beside Save and the announcement retain the exact source, revision and neighbors.
-    const reveal = !release && focused() === origin && scroll.unchanged() && doc.getSelection()?.isCollapsed !== false;
+    if (!reveal) feedback.retire();
     if (!proposed || !applicable()) {
+      feedback.retire();
       fileReview = null;
-      say('Original source could not be verified. The section remains omitted. Check again or return to document preparation.',
+      const report = current ? say : record;
+      report('Original source could not be verified. The section remains omitted. Check again or return to document preparation.',
         reveal ? undefined : 'Original source could not be verified. Try again or go back.');
       render(undefined, undefined, false, 'preserve'); return;
     }
     const keepFocus = release && keepVisibleFocus();
     order = proposed;
     restoration = target;
-    say(`${sourceCue(target)} restored to ${placement(order, index)}. Unsaved change.`,
-      reveal ? undefined : `Section restored to position ${index + 1} of ${order.length}. Unsaved change.`);
-    render(`section-${target.id}`, origin, false, reveal ? undefined : 'preserve');
-    keepFocus?.();
+    const position = index + 1, count = order.length;
+    const announcement = `Section restored to position ${position} of ${count}. Unsaved change.`;
+    reportOrder(`${sourceCue(target)} restored to ${placement(order, index)}. Unsaved change.`,
+      { outcome: 'section_restored', position, count }, () => {
+        render(`section-${target.id}`, origin, false, reveal ? undefined : 'preserve');
+        keepFocus?.();
+      }, publish, { announcement, summary: reveal ? undefined : announcement });
   }
   function undoRestoration() {
     if (!restoration) return;
@@ -1559,8 +1580,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     order = [...view.head.order];
     moves = moves.filter(move => sameGroups(move.order, order));
     restoration = undefined;
-    say(`${sourceCue(target)} remains omitted. Saved order restored.`);
-    render(`restore-section-${target.id}`, 'undo-restoration');
+    reportOrder(`${sourceCue(target)} remains omitted. Saved order restored.`, { outcome: 'section_restoration_undone' },
+      () => render(`restore-section-${target.id}`, 'undo-restoration'), undefined,
+      { announcement: 'Section remains omitted. Saved order restored.' });
   }
 
   function omitSection(target: FactReference) {
@@ -1570,8 +1592,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     omission = { target, orderAtOmission: [...order] };
     order = withoutSection(order, target);
     const neighbor = order[index] ?? order[index - 1];
-    say(`${sourceCue(target)} omitted from this CV. Unsaved change.`);
-    render(neighbor ? `section-${neighbor.id}` : 'omitted-sections', `omit-${target.id}`);
+    reportOrder(`${sourceCue(target)} omitted from this CV. Unsaved change.`, { outcome: 'section_omitted' },
+      () => render(neighbor ? `section-${neighbor.id}` : 'omitted-sections', `omit-${target.id}`), undefined,
+      { announcement: 'Section omitted from this CV. Unsaved change.' });
   }
 
   function undoOmission() {
@@ -1596,9 +1619,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     omission = undefined;
     const origin = previewOmissionUndo ? 'confirm-undo-omission' : 'undo-omission';
     previewOmissionUndo = false;
-    const position = order.findIndex(ref => sameSection(ref, original.target)) + 1;
-    say(`${sourceCue(original.target)} returned to position ${position} of ${order.length}. ${dirty() ? 'Unsaved order.' : 'Saved order restored.'}`);
-    render(`section-${original.target.id}`, origin);
+    const position = order.findIndex(ref => sameSection(ref, original.target)) + 1, count = order.length;
+    const orderState = dirty() ? 'unsaved' : 'saved_order_restored';
+    const result = `returned to position ${position} of ${count}. ${orderState === 'unsaved' ? 'Unsaved order.' : 'Saved order restored.'}`;
+    reportOrder(`${sourceCue(original.target)} ${result}`, { outcome: 'section_omission_undone', position, count, order: orderState },
+      () => render(`section-${original.target.id}`, origin), undefined, { announcement: `Section ${result}` });
   }
 
   function applyMove(reference: FactReference, next: FactReference[]) {
@@ -1744,7 +1769,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   async function finishSectionRead() {
     const observer = saveRead;
-    if (!observer) return true;
+    if (!observer) return finishOrderProgress();
     let release = observer.wait();
     while (release) {
       await release;
@@ -1753,10 +1778,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     const owned = observer.owned();
     if (observer.keepsOrderReader) fitLaterOrderReader = observer.keepOrderReaderPosition();
-    if (!owned || orderProgress && !orderProgress.current()) feedback.retire();
-    retireOrderProgress();
+    if (!owned) feedback.retire();
+    const current = finishOrderProgress();
     observer.dispose(); saveRead = undefined;
-    return owned;
+    return owned && current;
   }
 
   function renderOrderResult(target: 'result' | 'order-check' | 'comparison', origin: string, request?: OrderRequest,
@@ -1800,7 +1825,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         refusedProposal = result.request;
         refreshRequired = !await reload();
       }
-      if (saveRead) await finishSectionRead();
+      await finishSectionRead();
       if (disposed) return;
       pending = null; advisory = null; busy = false;
       checkedReceipt = keepCheck ? result : null;
@@ -1813,7 +1838,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     // Keep Check mounted until the exact receipt and then the active head have been read.
     const loaded = await reload(outcome.revision);
     const release = loaded ? await confirmedReplacement(result, view) : undefined;
-    if (saveRead) await finishSectionRead();
+    await finishSectionRead();
     if (disposed) return;
     release?.();
     busy = false; refreshRequired = !loaded; advisory = null;
@@ -1853,7 +1878,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   async function checkTerminal(save: OrderSave) {
     if (busy) return;
     const publish = save.request.intent.kind === 'reorder' ? feedback.begin() : undefined;
-    busy = true; sayCheck('Checking the saved order…'); render();
+    busy = true; orderProgress = sayCheck('Checking the saved order…'); render();
     watchSectionSave('order-check', save);
     const response = await service.check({ binding, requestId: save.request.requestId });
     if (disposed) return;
@@ -1864,7 +1889,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const exact = !!publish && sameValue(result?.save, save) && matchesOrderParent(save);
     const current = replacement && exact ? await readHead(view) : null;
     const release = current ? await confirmedReplacement(save, current) : undefined;
-    const owned = !saveRead || await finishSectionRead();
+    const owned = await finishSectionRead();
     if (disposed) return;
     release?.();
     busy = false;
@@ -1903,16 +1928,15 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     advisory = null; orderComparison = undefined; order = [...next]; checkedReceipt = null; busy = true;
     const recoveryFocus = intent.kind === 'omit_section' || intent.kind === 'restore_section' || origin === 'confirm-restore' || origin === 'reapply' ? 'order-check' : origin;
     const publish = feedback.begin();
-    const progress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…' : 'Saving order…');
+    orderProgress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…' : 'Saving order…');
     const reapplyingOrder = origin === 'reapply';
-    if (origin === 'order-save' || reapplyingOrder) orderProgress = progress;
     render(recoveryFocus, origin);
     watchSectionSave(recoveryFocus, undefined, reapplyingOrder);
     const result = await service.stage(request);
     if (disposed) return;
     if (!result.ok || !validOrderSave(result.value, binding, request) || !matchesOrderParent(result.value)) {
       if (!result.ok && result.reason === 'stale_evidence' && changesMembership(intent)) pending.declined = true;
-      if (saveRead) await finishSectionRead();
+      await finishSectionRead();
       if (disposed) return;
       busy = false;
       const text = intent.kind === 'restore_section' && !result.ok && ['stale_evidence', 'review_unavailable'].includes(result.reason)
@@ -1959,7 +1983,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     // A user-requested older page can reveal a section change while the
     // order is being admitted. Keep both IDs without issuing the next write.
     if (!pending || !maySubmit(pending) || pending.digest !== digest || !sameValue(pending.request, request)) {
-      if (saveRead) await finishSectionRead();
+      await finishSectionRead();
       if (disposed) return;
       busy = false; advisory = null;
       reportOrder('Your order is pending. Check the unconfirmed section change first.', { outcome: 'save_pending' },
@@ -1976,7 +2000,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (!result.ok && result.reason === 'stale_parent') {
       busy = false; await checkPending(origin, publish, reapplyingOrder); return;
     }
-    if (saveRead) await finishSectionRead();
+    await finishSectionRead();
     if (disposed) return;
     busy = false; advisory = null;
     const text = receipt ? 'This order save is pending. Check this save before continuing.'
@@ -2198,8 +2222,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     busy = true; advisory = null; sectionComparison = undefined; orderComparison = undefined; checkingFromContinue = origin === 'continue';
     // A stale parent continues the same order decision. Keep its progress
     // publication and the control that owns the reading checkpoint.
-    if (origin !== 'order-save' && !reapplyingOrder && feedback.current()) {
-      sayCheck('Checking the saved order…'); render();
+    if (origin !== 'order-save' && !reapplyingOrder && feedback.current() && orderProgress?.current() !== false) {
+      orderProgress = sayCheck('Checking the saved order…'); render();
     }
     watchSectionSave(origin);
     const result = await service.check({ binding, requestId: operation.request.requestId });
@@ -2263,7 +2287,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       message = changesMembership(operation.request.intent) ? await noAdmission(operation)
         : 'No record was found for this exact save. Your intended order is retained. Check again.';
     } else message = 'This save could not be read. Your intended order is retained. Check again.';
-    if (saveRead) await finishSectionRead();
+    await finishSectionRead();
     if (disposed) return;
     if (orderComparison?.ready && pending === operation) renew?.();
     busy = false;
@@ -2279,7 +2303,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (!pending?.digest || !maySubmit(pending) || busy || advisory?.evidence !== 'current' || !advisory.head ||
         !exactOperation(advisory.head.operation, pending.request.parent)) return;
     const publish = feedback.begin();
-    busy = true; say('Continuing this save…'); render();
+    busy = true; orderProgress = say('Continuing this save…'); render();
     watchSectionSave('continue');
     await submit(pending.request, pending.digest, 'continue', publish);
   }
@@ -2459,6 +2483,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       releaseKeys();
       feedback.retire();
       retireOrderProgress();
+      restoreSourceRead?.dispose(); restoreSourceRead = undefined;
       fileProgress?.retire?.(); fileProgress = undefined;
       retireDrag?.(); retireDrag = undefined;
       removeFinishedCheck?.();

@@ -6,6 +6,9 @@ export type CvOrderOutcome =
   | { outcome: 'moved' | 'undone'; from: number; position: number; count: number;
       order: 'unsaved' | 'saved_order_restored' | 'unsaved_restoration' }
   | { outcome: 'unchanged'; position: number; count: number }
+  | { outcome: 'section_omitted' | 'section_restoration_undone' }
+  | { outcome: 'section_omission_undone'; position: number; count: number; order: 'unsaved' | 'saved_order_restored' }
+  | { outcome: 'section_restored'; position: number; count: number }
   | { outcome: 'revision_saved' | 'revision_superseded' | 'revision_head_unavailable'; revision: number }
   | { outcome: 'canceled' | 'save_unchanged' | 'save_refused' | 'save_pending' | 'save_superseded' | 'save_unconfirmed' };
 

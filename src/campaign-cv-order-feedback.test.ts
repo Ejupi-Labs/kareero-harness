@@ -146,6 +146,147 @@ it.each(['Direct', 'Agent'] as const)('reports the restored section even when sw
   } finally { dispose(); }
 });
 
+it.each(['Direct', 'Agent'] as const)('presents one bounded result for each local section decision in %s', async entry => {
+  const f = fixture(entry);
+  const { host, call, dispose } = await f.open();
+  const owners: string[] = [];
+  invoke.mockClear().mockImplementation(async () => {
+    owners.push((document.activeElement as HTMLElement).dataset.cvFocus!);
+    return 'dispatched';
+  });
+  try {
+    const activate = (key: string) => activateCv(host, key);
+    activate('omit-' + f.inventory.id);
+    expect(visible(host)).toContain('Checked stock.');
+    expect(visible(host)).toContain('omitted from this CV. Unsaved change.');
+    activate('undo-omission');
+    expect(visible(host)).toContain('returned to position 1 of 2. Saved order restored.');
+    activate('restore-section-' + f.target.id);
+    await flushRestore();
+    expect(visible(host)).toContain('restored to position 2 of 3');
+    expect(visible(host)).toContain('Unsaved change.');
+    activate('undo-restoration');
+    expect(visible(host)).toContain('remains omitted. Saved order restored.');
+    expect(owners).toEqual(['section-' + f.training.id, 'section-' + f.inventory.id,
+      'section-' + f.target.id, 'restore-section-' + f.target.id]);
+    expect(invoke.mock.calls).toEqual([
+      { outcome: 'section_omitted' },
+      { outcome: 'section_omission_undone', position: 1, count: 2, order: 'saved_order_restored' },
+      { outcome: 'section_restored', position: 2, count: 3 },
+      { outcome: 'section_restoration_undone' },
+    ].map(input => [command, { input }]));
+    expect(web(host)).not.toContain('Checking original CV sources…');
+    expect(call.mock.calls.map(([name]) => name)).not.toContain('stage_campaign_cv_order_save');
+    expect(f.writes).toEqual([]);
+  } finally { dispose(); }
+});
+
+it('gives the position and unsaved order only after confirming Undo omission placement', async () => {
+  const { host, click, service, editor } = mount();
+  try {
+    click('omit-' + b);
+    click('down-' + a);
+    invoke.mockClear();
+    click('undo-omission');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(sectionSequence(host)).toEqual([c, a]);
+    click('confirm-undo-omission');
+    await flushRestore();
+    expect(sectionSequence(host)).toEqual([c, a, b]);
+    only({ outcome: 'section_omission_undone', position: 3, count: 3, order: 'unsaved' });
+    expect(service.stage).not.toHaveBeenCalled();
+    expect(service.save).not.toHaveBeenCalled();
+  } finally { editor.dispose(); }
+});
+
+it.each(['unsupported', 'retired', 'uncertain'])('uses at most one bounded result for Omit when desktop delivery is %s', async mode => {
+  const { host, click, announce, editor } = mount(undefined, false);
+  if (mode === 'uncertain') invoke.mockRejectedValueOnce(new Error('Delivery not acknowledged'));
+  else invoke.mockResolvedValueOnce(mode);
+  try {
+    click('omit-' + b);
+    await flushRestore();
+    only({ outcome: 'section_omitted' });
+    expect(web(host)).toEqual(mode === 'unsupported' ? ['Section omitted from this CV. Unsaved change.'] : []);
+    expect(announce).not.toHaveBeenCalled();
+    expect(visible(host)).toContain('omitted from this CV. Unsaved change.');
+  } finally { editor.dispose(); }
+});
+
+it.each(['later reader', 'return-trip scroll', 'refusal', 'dispose'])('retires only its source progress after Restore with %s', async mode => {
+  const { root, before, target } = sectionRestoreFixture();
+  const host = document.body.appendChild(document.createElement('main'));
+  const region = document.body.appendChild(document.createElement('div'));
+  const publish = createStatusPublisher(region);
+  const unexpected = vi.fn(async () => unavailable);
+  const service: CvDraftService = { read: unexpected, takeover: unexpected, history: unexpected, stage: unexpected,
+    save: unexpected, check: unexpected, presentFile: unexpected, saveFile: unexpected, checkFile: unexpected };
+  let release!: (ok: boolean) => void;
+  const editor = mountCampaignCvDraft(host, { initial: { ...before, membershipRoot: root }, service,
+    makeId: () => fixtureId(983), reviewIsValid: () => true, documentIsValid: () => true, onBack: vi.fn(),
+    verifyRestoreSources: () => new Promise(resolve => { release = resolve; }), announce: publish });
+  try {
+    activateCv(host, 'restore-section-' + target.id);
+    expect(region.textContent).toBe('Checking original CV sources…');
+    if (mode === 'later reader') cvControl(host, 'back').focus();
+    if (mode === 'return-trip scroll') {
+      document.documentElement.scrollTop = 20; window.dispatchEvent(new Event('scroll'));
+      document.documentElement.scrollTop = 0; window.dispatchEvent(new Event('scroll'));
+    }
+    if (mode === 'dispose') editor.dispose();
+    release(mode !== 'refusal'); await flushRestore();
+    expect(invoke).not.toHaveBeenCalled();
+    if (mode === 'refusal') expect(visible(host)).toContain('Original source could not be verified.');
+    else expect(region.textContent).toBe('');
+    if (mode === 'later reader') expect(document.activeElement).toBe(cvControl(host, 'back'));
+    if (mode === 'return-trip scroll') {
+      expect(document.activeElement).toBe(cvControl(host, 'section-' + target.id));
+      expect(document.documentElement.scrollTop).toBe(0);
+    }
+    expect(unexpected).not.toHaveBeenCalled();
+  } finally { editor.dispose(); }
+});
+
+it.each(['Direct', 'Agent'] as const)('retires progress for a quiet historical Check and a successful restoration Save in %s', async entry => {
+  const f = fixture(entry);
+  f.before.requests.saves = [f.committed];
+  const { host, dispose } = await f.open();
+  const region = host.querySelector(':scope > [role=status]')!;
+  let release!: () => void;
+  const delay = () => new Promise<void>(resolve => { release = resolve; });
+  f.services.check = async () => { await delay(); return f.observed(f.committed); };
+  f.services.save = async () => {
+    await delay();
+    const receipt: OrderSave = { request: f.stages[0], payloadDigest: 'a'.repeat(64),
+      outcome: { state: 'committed', revision: f.after.head } };
+    f.after.requests.saves = [receipt, f.committed];
+    f.load(f.after);
+    return receipt;
+  };
+  try {
+    const activate = (key: string) => activateCv(host, key);
+    activate('show-saves'); activate('select-' + f.committed.request.requestId);
+    activate('order-check'); await flushRestore();
+    expect(region.textContent).toBe('Checking the saved order…');
+    cvControl(host, 'back').focus();
+    release(); await flushRestore();
+    expect.soft(region.textContent).toBe('');
+    expect(document.activeElement).toBe(cvControl(host, 'back'));
+    activate('restore-section-' + f.target.id); await flushRestore();
+    activate('up-' + f.training.id); await flushRestore();
+    activate('save-restoration'); await flushRestore();
+    expect(region.textContent).toBe('Saving restoration…');
+    invoke.mockClear();
+    release(); await flushRestore();
+    expect(region.textContent).toBe('');
+    only({ outcome: 'revision_saved', revision: f.after.head.ordinal });
+    expect(visible(host)).toContain('Saved revision 4.');
+    expect(f.checks).toEqual([{ binding: f.binding, requestId: f.committed.request.requestId }]);
+    expect(f.stages).toHaveLength(1);
+    expect(f.writes).toHaveLength(1);
+  } finally { dispose(); }
+});
+
 it.each(['dispatched', 'retired', 'unsupported', 'invalid', 'reject', 'lost'])(
   'uses at most one announcement path when native delivery returns %s', async reply => {
     const { host, click, announce, service } = mount();
@@ -937,6 +1078,34 @@ function olderSave(head: number) {
   initial.requests.saves.push(pending);
   return { ...mount(initial), first, initial, pending, versions };
 }
+
+it.each(['unobserved', 'lost', 'pending', 'newer identical', 'dispose'])('retires an order Check with no reader observer after %s', async mode => {
+  const { host, click, service, announce, editor, initial, pending } = olderSave(1);
+  const region = document.body.appendChild(document.createElement('div'));
+  const publish = createStatusPublisher(region);
+  announce.mockImplementation(publish);
+  let release!: () => void;
+  vi.mocked(service.check).mockImplementationOnce(async reference => {
+    await new Promise<void>(resolve => { release = resolve; });
+    if (mode === 'lost') return unavailable;
+    if (mode === 'unobserved') return ready({ ...reference, observation: 'unobserved', save: null, advisory: null });
+    return ready({ ...reference, observation: 'observed', save: pending, advisory: { head: initial.head, evidence: 'current' } });
+  });
+  try {
+    click('order-check');
+    expect(region.textContent).toBe('Checking the saved order…');
+    const later = mode === 'newer identical' ? publish('Checking the saved order…') : undefined;
+    if (mode === 'dispose') editor.dispose();
+    release(); await flushRestore();
+    expect(region.textContent).toBe(later ? 'Checking the saved order…' : '');
+    if (later) expect(later.current()).toBe(true);
+    if (mode === 'dispose' || later) expect(invoke).not.toHaveBeenCalled();
+    else only({ outcome: mode === 'pending' ? 'save_pending' : 'save_unconfirmed' });
+    expect(service.check).toHaveBeenCalledExactlyOnceWith({ binding: initial.binding, requestId: pending.request.requestId });
+    expect(service.stage).not.toHaveBeenCalled();
+    expect(service.save).not.toHaveBeenCalled();
+  } finally { editor.dispose(); }
+});
 
 it.each([2, 3, 4].flatMap(ordinal => ['exact', 'other id', 'other digest', 'later timestamp',
   'skipped ordinal', 'added wording', 'added membership'].map(change => ({ ordinal, change }))))(

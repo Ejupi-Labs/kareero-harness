@@ -11,6 +11,16 @@ afterEach(() => {
   document.body.replaceChildren(); localStorage.clear();
 });
 
+function desktop(reply: 'dispatched' | 'unsupported' | 'uncertain' = 'dispatched') {
+  const invoke = vi.fn(async () => {
+    if (reply === 'uncertain') throw new Error('Missing acknowledgement');
+    return reply;
+  });
+  vi.stubGlobal('isTauri', true);
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+  return invoke;
+}
+
 function competingOrder(entry: 'Direct' | 'Agent', unchanged = false) {
   const { context, publication } = fixture(entry).binding.scope;
   const root = draftFixture(context, publication.identity);
@@ -260,6 +270,42 @@ describe.each(['Direct', 'Agent'] as const)('%s Keep applies to exactly one orde
     expect(f.canOmit(host)).toBe(true);
     expect(f.writes).toHaveLength(0); expect(f.stages).toHaveLength(0);
     dispose();
+  });
+
+  it('retires each Check through failed Keep, renewed Check and deliberate Keep', async () => {
+    const f = competingOrder(entry);
+    const second = { ...f.original, request: { ...f.original.request, requestId: fixtureId(857), order: f.winner.head.order } };
+    f.root.requests.saves.push(second); f.winner.requests.saves.push(second);
+    const { host, dispose } = await f.open();
+    const invoke = desktop();
+    const progress = host.querySelector(':scope > [role=status]')!;
+    const originalId = f.original.request.requestId;
+    try {
+      f.set(f.winner);
+      const check = () => press(host, 'order-check');
+      const keep = () => press(host, 'keep-saved');
+      await check();
+      expect(progress.textContent).toBe('');
+      invoke.mockClear();
+      f.services.check = async () => null;
+      await keep();
+      expect(document.activeElement).toBe(cvControl(host, 'order-check'));
+      expect(host.textContent).toContain('The saved order could not be verified.');
+      expect(progress.textContent).toBe('');
+      expect(invoke).not.toHaveBeenCalled();
+      f.services.check = async id => f.exact(id);
+      await check();
+      expect(progress.textContent).toBe('');
+      invoke.mockClear();
+      await keep();
+      expect(host.textContent).toContain('Kept saved revision 2. Your earlier order stays pending in CV saves.');
+      expect(progress.textContent).toBe('');
+      expect(invoke).not.toHaveBeenCalled();
+      expect(cvControl(host, recoveryKey(second)).getAttribute('aria-label')).toContain(second.request.requestId);
+      expect(f.checks.map(ref => ref.requestId)).toEqual([originalId, originalId, originalId, originalId]);
+      expect(f.stages).toHaveLength(0);
+      expect(f.writes).toHaveLength(0);
+    } finally { dispose(); }
   });
 
   it.each(['Back focus', 'selection', 'wheel', 'retired'] as const)(
@@ -553,7 +599,8 @@ describe.each(['Direct', 'Agent'] as const)('%s rechecking an earlier choice', e
         return new DOMRect(38, offset - window.scrollY, 500, feedback ? 210 : 96);
       });
       await press(host, recoveryKey(f.original));
-      const live = host.querySelector(':scope > [role=status]')!, earlier = live.textContent;
+      const live = host.querySelector(':scope > [role=status]')!;
+      expect(live.textContent).toBe('Checking the saved order…');
       const read = document.getSelection()!;
       const heading = cvControl(host, 'heading');
       scroll.mockClear();
@@ -587,7 +634,7 @@ describe.each(['Direct', 'Agent'] as const)('%s rechecking an earlier choice', e
         expect(other.getAttribute('aria-label')).toContain(second.request.requestId);
       }
       if (['focus', 'wheel', 'range'].includes(result)) {
-        expect(scroll).not.toHaveBeenCalled(); expect(live.textContent).toBe(earlier);
+        expect(scroll).not.toHaveBeenCalled(); expect(live.textContent).toBe('');
         if (result === 'focus') {
           const back = cvControl(host, 'back');
           expect(document.activeElement).toBe(back);
@@ -683,16 +730,6 @@ describe.each(['Direct', 'Agent'] as const)('%s proven parent admissions', entry
 });
 
 describe.each(['Direct', 'Agent'] as const)('%s spoken order recovery', entry => {
-  function desktop(reply: 'dispatched' | 'unsupported' | 'uncertain' = 'dispatched') {
-    const invoke = vi.fn(async () => {
-      if (reply === 'uncertain') throw new Error('Missing acknowledgement');
-      return reply;
-    });
-    vi.stubGlobal('isTauri', true);
-    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
-    return invoke;
-  }
-
   function description(control: HTMLElement) {
     return document.getElementById(control.getAttribute('aria-describedby') ?? '')?.textContent;
   }
@@ -1057,7 +1094,7 @@ describe.each(['Direct', 'Agent'] as const)('%s spoken order recovery', entry =>
       if (mode === 'unavailable') f.set(f.root);
       await press(host, 'order-check');
       const owner = cvControl(host, 'order-check'), live = host.querySelector(':scope > [role=status]')!;
-      const before = live.textContent;
+      expect(live.textContent).toBe('Checking the saved order…');
       if (mode === 'away' || mode === 'return') cvControl(host, 'back').focus();
       if (mode === 'return') owner.focus();
       if (mode === 'wheel') host.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
@@ -1073,7 +1110,7 @@ describe.each(['Direct', 'Agent'] as const)('%s spoken order recovery', entry =>
       const note = host.querySelector('.campaign-cv-draft .feedback:not([hidden])')!;
       expect(note.nextElementSibling).toBe(check);
       expect(check.getAttribute('aria-label')).toContain(id);
-      expect(live.textContent).toBe(before);
+      expect(live.textContent).toBe('');
       const retired = ['away', 'return', 'wheel'].includes(mode);
       if (retired) {
         expect(invoke).not.toHaveBeenCalled();

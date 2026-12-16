@@ -59,7 +59,7 @@ it.each(entries.flatMap(entry => ['source', 'included heading', 'result heading'
       expect(cvControl(host, 'save-restoration')).toBeNull();
     } else {
       expect(feedback.textContent).toBe('Section restored to position 2 of 3. Unsaved change.');
-      expect(announcement.textContent).toContain(`${target.revision} restored to position 2 of 3, after`);
+      expect(announcement.textContent).toBe('');
       const save = cvControl(host, 'save-restoration');
       expect(save.getAttribute('aria-disabled')).toBeNull();
       expect(save.previousElementSibling?.textContent).toContain(`${target.revision} · position 2 of 3, after`);
