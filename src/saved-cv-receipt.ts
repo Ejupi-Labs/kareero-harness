@@ -1,9 +1,10 @@
 import { distinctGeneratedVersion, validDocument } from './campaign-material-document';
 import { exactOperation, validDraftContext, validOperation, type DraftView, type ExportReceipt } from './campaign-cv-draft';
-import type { MaterialReview, MaterialOperation } from './campaign-reviewed-material';
+import type { MaterialReview, MaterialOperation, Paragraph } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
 import { isGoalId, type Invoke } from './local-goals';
 import type { SavedBinding, SavedOpportunity } from './saved-cv-inspection-contract';
+import { trimUnicodeWhitespace } from './unicode-whitespace';
 
 type DocumentProof = SavedDocument & { duplicateOf: string | null };
 type Original = {
@@ -11,9 +12,17 @@ type Original = {
   opportunity: SavedOpportunity;
   publication: MaterialReview['draft']['eligibility']['observationRevision'];
   document: DocumentProof;
+  retained: RetainedText;
   source: { root: MaterialOperation; draftId: string } | null;
 };
-type RecordOfSave = Original & { held: boolean; lineage?: SavedBinding['lineage'] };
+type RecordOfSave = Original & { held: boolean; revision: number; lineage?: SavedBinding['lineage'] };
+type RetainedText = { language: string; paragraphs: Paragraph[] };
+type ComparedParagraph = { style: 'title' | 'body'; text: string; source: Paragraph['provenance']; equivalent: boolean };
+type Difference = 'missing' | 'unexpected' | 'changed';
+export type TextComparison =
+  | { state: 'matches'; paragraphs: ComparedParagraph[] }
+  | { state: 'different'; issue: Difference; paragraph: number }
+  | { state: 'unavailable'; reason: Unavailable | 'unsupported_document' };
 export type Entry = 'history' | 'material_receipt' | { receipt: ExportReceipt; view: DraftView };
 type Reference = { kind: 'draft_receipt'; goalId: string; receipt: ExportReceipt }
   | { kind: 'history' | 'material_receipt'; goalId: string; operation: MaterialOperation; document: DocumentProof };
@@ -21,6 +30,11 @@ type Unavailable = 'reference_unavailable' | 'evidence_unavailable' | 'workspace
 export type FileRead = { state: 'confirmed'; binding: SavedBinding }
   | { state: 'unconfirmed'; reason: Unavailable };
 const unavailable: FileRead = { state: 'unconfirmed', reason: 'evidence_unavailable' };
+const textUnavailable: TextComparison = { state: 'unavailable', reason: 'evidence_unavailable' };
+const encoder = new TextEncoder();
+const paragraphLimit = 64;
+const paragraphBytes = 8192;
+const responseBytes = 1024 * 1024;
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const keys = (value: unknown, ...fields: string[]): value is Record<string, unknown> =>
@@ -30,6 +44,10 @@ const keys = (value: unknown, ...fields: string[]): value is Record<string, unkn
 // member is still an extra key and cannot be silently stripped by JSON.
 function exact(value: unknown, original: unknown): boolean {
   if (value === original) return true;
+  if (Array.isArray(original)) {
+    return Array.isArray(value) && value.length === original.length && Object.keys(value).length === original.length &&
+      original.every((item, index) => Object.hasOwn(value, index) && exact(value[index], item));
+  }
   if (!object(original) || !keys(value, ...Object.keys(original))) return false;
   return Object.keys(original).every(key => exact(value[key], original[key]));
 }
@@ -57,7 +75,8 @@ function originalOf(review: MaterialReview, goalId: string): Original | null {
   };
   const draftSource = sectionMembership ?? authoredWording;
   const source = draftSource ? { root: draftSource.root, draftId: draftSource.draftId } : null;
-  return { operation, opportunity, publication, document, source };
+  return { operation, opportunity, publication, document, source,
+    retained: { language: request.language, paragraphs: draft.paragraphs } };
 }
 
 function validPublication(value: unknown) {
@@ -106,8 +125,7 @@ function agreesWithSource(lineage: unknown, original: Original): lineage is Save
 
 function readResult(response: unknown, original: RecordOfSave): FileRead {
   if (keys(response, 'state', 'reason') && response.state === 'unconfirmed' &&
-      (response.reason === 'reference_unavailable' || response.reason === 'evidence_unavailable' ||
-       response.reason === 'workspace_unavailable')) return { state: 'unconfirmed', reason: response.reason };
+      evidenceUnavailable(response.reason)) return { state: 'unconfirmed', reason: response.reason };
   if (!keys(response, 'state', 'binding') || response.state !== 'confirmed' || !object(response.binding)) return unavailable;
   const { lineage } = response.binding;
   if (!agreesWithSource(lineage, original) || (original.lineage && !exact(lineage, original.lineage))) return unavailable;
@@ -119,8 +137,50 @@ function readResult(response: unknown, original: RecordOfSave): FileRead {
   return { state: 'confirmed', binding: structuredClone(binding) };
 }
 
-// One owner per mounted material workspace or goal History. No document bytes,
-// draft text, current eligibility or inspection status are cached here.
+function evidenceUnavailable(reason: unknown): reason is Unavailable {
+  return reason === 'reference_unavailable' || reason === 'evidence_unavailable' || reason === 'workspace_unavailable';
+}
+
+function comparisonResult(response: unknown, binding: SavedBinding, retained: RetainedText): TextComparison {
+  if (keys(response, 'state', 'reason') && response.state === 'unavailable' &&
+      (evidenceUnavailable(response.reason) || response.reason === 'unsupported_document')) {
+    return { state: 'unavailable', reason: response.reason };
+  }
+  if (!object(response) || !exact(response.binding, binding)) return textUnavailable;
+  const count = retained.paragraphs.length;
+  if (count < 1 || count > paragraphLimit) return textUnavailable;
+  if (keys(response, 'state', 'binding', 'issue', 'paragraph') && response.state === 'different') {
+    const { issue, paragraph } = response;
+    if (typeof paragraph === 'number' && Number.isInteger(paragraph) && paragraph >= 1 && paragraph <= paragraphLimit &&
+        ((issue === 'unexpected' && paragraph === count + 1) ||
+          ((issue === 'changed' || (issue === 'missing' && paragraph > 1)) && paragraph <= count))) {
+      return { state: 'different', issue, paragraph };
+    }
+  }
+  if (!keys(response, 'state', 'binding', 'paragraphs') || response.state !== 'matches' ||
+      !Array.isArray(response.paragraphs) || response.paragraphs.length !== count ||
+      Object.keys(response.paragraphs).length !== count) return textUnavailable;
+  const paragraphs: ComparedParagraph[] = [];
+  for (const [index, expected] of retained.paragraphs.entries()) {
+    const actual: unknown = response.paragraphs[index];
+    const style = expected.provenance.kind === 'opportunity' ? 'title' : 'body';
+    if (!Object.hasOwn(response.paragraphs, index) || !keys(actual, 'style', 'source', 'equivalent', 'text') ||
+        actual.style !== style || !exact(actual.source, expected.provenance) ||
+        typeof actual.text !== 'string' || actual.text.length > paragraphBytes ||
+        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff\ufffe\uffff]/u.test(actual.text) ||
+        !trimUnicodeWhitespace(actual.text) || encoder.encode(actual.text).length > paragraphBytes ||
+        actual.equivalent !== (actual.text !== expected.text)) return textUnavailable;
+    // The native reader owns canonical equivalence. Preserve the decoded spelling.
+    paragraphs.push({ style, text: actual.text, equivalent: actual.equivalent,
+      source: structuredClone(expected.provenance) });
+  }
+  // The per-occurrence limit also bounds aggregate decoded text to 512 KiB.
+  if (encoder.encode(JSON.stringify(response)).length > responseBytes) return textUnavailable;
+  return { state: 'matches', paragraphs };
+}
+
+// One owner per mounted material workspace or goal History. Retain the review
+// occurrences for attribution checks; the native read owns saved document bytes.
 export class SavedCvReceipts {
   private readonly records = new Map<string, RecordOfSave>();
 
@@ -140,14 +200,14 @@ export class SavedCvReceipts {
 
   hold(id: string) {
     const known = this.records.get(id);
-    if (known) known.held = true;
+    if (known) { known.held = true; known.revision++; }
     return false;
   }
 
   private matches(record: RecordOfSave, candidate: Original) {
     return exact(record.operation, candidate.operation) && exact(record.document, candidate.document) &&
       exact(record.opportunity, candidate.opportunity) && exact(record.publication, candidate.publication) &&
-      exact(record.source, candidate.source);
+      exact(record.source, candidate.source) && exact(record.retained, candidate.retained);
   }
 
   // A later interaction can postpone changing visible text. Fence an old
@@ -177,7 +237,7 @@ export class SavedCvReceipts {
       if (lineage) known.lineage = structuredClone(lineage);
     } else {
       if (!distinctGeneratedVersion(original.document, this.records.values())) return false;
-      this.records.set(id, structuredClone({ ...original, held: false, lineage: lineage ?? undefined }));
+      this.records.set(id, structuredClone({ ...original, held: false, revision: 0, lineage: lineage ?? undefined }));
     }
     return true;
   }
@@ -192,21 +252,59 @@ export class SavedCvReceipts {
       : { kind: 'draft_receipt', goalId: this.goalId, receipt: entry.receipt };
     const input = structuredClone(reference);
     const current = () => this.records.get(id) === record && !record.held;
+    let proof: { binding: SavedBinding; revision: number } | undefined;
+    let fileRead: AbortController | undefined;
+    let comparing: AbortSignal | undefined;
+    const retire = () => { proof = undefined; fileRead?.abort(); };
     return {
       document: record.document,
+      language: record.retained.language,
+      retire,
       read: async (owned: () => boolean): Promise<FileRead> => {
+        retire();
         if (!current() || !owned()) return unavailable;
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        const revision = record.revision;
+        const controller = new AbortController();
+        fileRead = controller;
+        const response = await this.request('read_saved_campaign_cv_binding', input, controller.signal);
+        if (fileRead === controller) fileRead = undefined;
+        if (controller.signal.aborted || revision !== record.revision || !current() || !owned()) return unavailable;
+        const result = readResult(response, record);
+        if (result.state === 'confirmed') {
+          record.lineage = structuredClone(result.binding.lineage);
+          proof = { binding: structuredClone(result.binding), revision };
+        }
+        return result;
+      },
+      compare: async (owned: () => boolean, signal: AbortSignal): Promise<TextComparison> => {
+        const original = proof;
+        const active = () => !!original && proof === original && original.revision === record.revision &&
+          current() && owned() && !signal.aborted;
+        if ((comparing && !comparing.aborted) || !original || !active()) return textUnavailable;
+        comparing = signal;
         try {
-          const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), this.deadlineMs); });
-          const response = await Promise.race([this.invoke('read_saved_campaign_cv_binding', { input: structuredClone(input) }), deadline]);
-          if (!current() || !owned()) return unavailable;
-          const result = readResult(response, record);
-          if (result.state === 'confirmed') record.lineage = structuredClone(result.binding.lineage);
+          const response = await this.request('compare_saved_campaign_cv_text', input, signal);
+          if (!active()) return textUnavailable;
+          const result = comparisonResult(response, original.binding, record.retained);
+          if (result.state === 'unavailable' && result.reason !== 'unsupported_document') retire();
           return result;
-        } catch { return unavailable; }
-        finally { clearTimeout(timer); }
+        } catch { retire(); return textUnavailable; }
+        finally { if (comparing === signal) comparing = undefined; }
       },
     };
+  }
+
+  private async request(command: string, input: Reference, signal: AbortSignal): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancel: () => void = () => {};
+    try {
+      const deadline = new Promise<null>(resolve => {
+        cancel = () => resolve(null);
+        timer = setTimeout(cancel, this.deadlineMs);
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+      return await Promise.race([this.invoke(command, { input: structuredClone(input) }), deadline]);
+    } catch { return null; }
+    finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
   }
 }

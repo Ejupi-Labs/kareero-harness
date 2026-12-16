@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
-import { watchCvFileReader } from './saved-cv-receipt-view';
+import { savedCvReceiptControl, watchCvFileReader } from './saved-cv-receipt-view';
+import { SavedCvReceipts } from './saved-cv-receipt';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { dragSurface, moveMarker, sectionSequence } from './campaign-cv-section-drag.test-fixture';
@@ -12,6 +13,7 @@ import type { SavedBinding } from './saved-cv-inspection-contract';
 import type { Invoke } from './local-goals';
 
 const command = 'read_saved_campaign_cv_binding';
+const compareCommand = 'compare_saved_campaign_cv_text';
 const inspect = 'Inspect exported CV';
 const contexts = ['Campaign', 'Panta'] as const;
 const paths = contexts.flatMap(source => (['history', 'material_receipt'] as const).map(kind => ({ source, kind })));
@@ -156,7 +158,8 @@ it.each(contexts.flatMap(source => historyEntries.flatMap(entry =>
   });
 
 async function setup({ source, kind }: typeof paths[number], selected: 'original' | 'omitted' | 'restored' = 'original',
-  initial: 'saved' | 'incomplete' | 'reviewed' | 'save_pending' = 'saved') {
+  initial: 'saved' | 'incomplete' | 'reviewed' | 'save_pending' = 'saved',
+  compare: () => Promise<unknown> = async () => { throw Error('Unexpected text comparison'); }) {
   const data = fixture(source);
   const row = data[selected], id = row.operation.operationId;
   const { original, omitted, restored, context, root, before, after, publication, result } = data;
@@ -173,6 +176,7 @@ async function setup({ source, kind }: typeof paths[number], selected: 'original
   const call = vi.fn<Invoke>(async (name, args) => {
     const input = args?.input as { operationId?: string };
     if (name === command) return binding();
+    if (name === compareCommand) return compare();
     if (name === 'check_campaign_material') return { outcome: 'saved', operation: row.operation, document: row.document };
     if (name === page.other) throw Error('Unrelated source unavailable');
     if (name === 'list_profile_facts') return { facts: root.draft.facts };
@@ -1772,7 +1776,8 @@ it.each(paths.flatMap(path => ['Back', 'refresh', 'later focus', 'dispose'].map(
   });
 
 async function editor(source: typeof contexts[number], view: DraftView, root: MaterialReview,
-  receipt: ExportReceipt, outcome: 'save' | 'check', reply: () => Promise<unknown>) {
+  receipt: ExportReceipt, outcome: 'save' | 'check', reply: () => Promise<unknown>,
+  comparison?: () => Promise<unknown>) {
   const app = await openSectionRestoreRoute(source === 'Campaign' ? 'Direct' : 'Agent', root,
     () => structuredClone(view), async name => {
       if (name === 'list_profile_facts') return { facts: root.draft.facts };
@@ -1780,6 +1785,7 @@ async function editor(source: typeof contexts[number], view: DraftView, root: Ma
       if (name === 'save_campaign_cv_draft_export' && outcome === 'check') throw Error('Reply lost');
       if (name === 'save_campaign_cv_draft_export' || name === 'check_campaign_cv_draft_export') return structuredClone(receipt);
       if (name === command) return reply();
+      if (name === compareCommand && comparison) return comparison();
       throw Error(name);
     });
   mounted.push(app);
@@ -3728,4 +3734,271 @@ it.each(contexts.flatMap(source => ['release', 'escape'].map(end => ({ source, e
       }
       expect(call.mock.calls.length).toBe(count);
     } finally { drag.dispose(); }
+  });
+
+function matchingText(row: MaterialReview, binding: SavedBinding) {
+  return {
+    state: 'matches',
+    binding,
+    paragraphs: row.draft.paragraphs.map(({ provenance, text }) => ({
+      style: provenance.kind === 'opportunity' ? 'title' : 'body',
+      text,
+      source: provenance,
+      equivalent: false,
+    })),
+  };
+}
+
+const comparisonPaths = [
+  ...paths,
+  ...contexts.flatMap(source => (['save', 'check'] as const).map(kind => ({ source, kind }))),
+];
+
+it.each(comparisonPaths)('compares only the confirmed $source $kind receipt and reads every occurrence', async path => {
+  const reply = delayed(), compare = vi.fn(() => reply.response);
+  const own = fixture(path.source);
+  const row = own.restored, fileReply = own.result(row, own.after), receipt = receiptFor(own.after, row);
+  const entry = path.kind === 'save' || path.kind === 'check'
+    ? await editor(path.source, own.after, own.root, receipt, path.kind, async () => fileReply, compare)
+    : await setup({ source: path.source, kind: path.kind }, 'restored', 'saved', compare);
+  if ('open' in entry) await entry.open();
+  const { host, call } = entry;
+  expect(button(host, 'Compare saved text')).toBeUndefined();
+  await click(button(host, inspect));
+  const action = button(host, 'Compare saved text')!;
+  expect(action).toBeDefined();
+  expect(action.getAttribute('aria-label')).toContain(row.document!.fileVersionId);
+  expect(compare).not.toHaveBeenCalled();
+  expect(action.parentElement!.textContent).toContain(row.document!.contentDigest);
+  const before = call.mock.calls.length;
+  await click(action);
+  const input = path.kind === 'save' || path.kind === 'check' ? { kind: 'draft_receipt', goalId, receipt }
+    : { kind: path.kind, goalId, operation: row.operation, document: row.document };
+  expect(call.mock.calls.slice(before)).toEqual([[compareCommand, { input }]]);
+  expect(document.activeElement).toBe(action);
+  expect(action.parentElement!.textContent).not.toContain('Text matches');
+  reply.deliver(matchingText(row, fileReply.binding)); await flush();
+  const outcome = action.parentElement!.querySelector<HTMLElement>('[data-saved-cv-comparison-result]')!;
+  expect(outcome).toBeDefined();
+  expect(document.activeElement).toBe(outcome.parentElement);
+  expect(outcome.textContent).toContain(`Text matches · ${row.draft.paragraphs.length} paragraphs.`);
+  expect(outcome.textContent).not.toContain(row.document!.contentDigest);
+  expect([...host.querySelectorAll('[data-saved-cv-paragraph]')].map(p => p.textContent))
+    .toEqual(row.draft.paragraphs.map(p => p.text));
+  await click(action);
+  expect(button(host, 'Compare saved text')).toBe(action);
+  expect(document.activeElement).toBe(action);
+  expect(host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
+  expect(compare).toHaveBeenCalledTimes(1);
+});
+
+it.each(['wrong version', 'extra field', 'reordered', 'wrong style', 'wrong source', 'wrong text', 'oversized'] as const)(
+  'requires another explicit file check after a comparison with %s', async fault => {
+    const reply = delayed(), compare = vi.fn(() => reply.response);
+    const entry = await setup({ source: 'Campaign', kind: 'history' }, 'restored', 'saved', compare);
+    await entry.open(); await click(button(entry.host, inspect));
+    const action = button(entry.host, 'Compare saved text');
+    await click(action);
+    const response = matchingText(entry.row, entry.result(entry.row, entry.after).binding);
+    switch (fault) {
+      case 'wrong version': response.binding.fileVersionId = entry.original.document!.fileVersionId; break;
+      case 'extra field': Object.assign(response.paragraphs[0], { filename: 'extra' }); break;
+      case 'reordered': [response.paragraphs[1], response.paragraphs[2]] = [response.paragraphs[2], response.paragraphs[1]]; break;
+      case 'wrong style': response.paragraphs[1].style = 'title'; break;
+      case 'wrong source': response.paragraphs[1].source = { kind: 'opportunity' }; break;
+      case 'wrong text': response.paragraphs[1].text += 'extra'; break;
+      case 'oversized': response.paragraphs[1].text = 'é'.repeat(4097); break;
+    }
+    reply.deliver(response); await flush();
+    expect(entry.host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
+    expect(entry.host.querySelector('[data-saved-cv-comparison-result]')?.textContent).toContain('Could not compare saved text');
+    expect(button(entry.host, 'Compare saved text')).toBeUndefined();
+    await click(action);
+    expect(document.activeElement).toBe(button(entry.host, inspect));
+    await click(button(entry.host, inspect));
+    expect(button(entry.host, 'Compare saved text')).toBeDefined();
+    expect(compare).toHaveBeenCalledTimes(1);
+  });
+
+it.each([
+  { issue: 'changed', paragraph: 1, wording: 'Paragraph 1 changed.' },
+  { issue: 'missing', paragraph: 2, wording: 'Paragraph 2 is missing.' },
+  { issue: 'unexpected', paragraph: 'after review', wording: 'is extra.' },
+  { issue: 'unexpected', paragraph: 1, wording: 'Could not compare saved text' },
+  { issue: 'missing', paragraph: 1, wording: 'Could not compare saved text' },
+] as const)('reports only an attributable $issue occurrence at $paragraph', async ({ issue, paragraph, wording }) => {
+  const { original, result } = fixture('Campaign');
+  const binding = result(original).binding;
+  const ordinal = paragraph === 'after review' ? original.draft.paragraphs.length + 1 : paragraph;
+  const entry = await setup({ source: 'Campaign', kind: 'history' }, 'original', 'saved',
+    async () => ({ state: 'different', binding, issue, paragraph: ordinal }));
+  await entry.open(); await click(button(entry.host, inspect)); await click(button(entry.host, 'Compare saved text'));
+  const outcome = entry.host.querySelector('[data-saved-cv-comparison-result]')!;
+  expect(outcome.textContent).toContain(paragraph === 'after review' ? `Paragraph ${ordinal} ${wording}` : wording);
+  expect(entry.host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
+});
+
+it('preserves canonical variants, duplicate occurrences, direction and the final words as selectable text', async () => {
+  const { original: row, result } = fixture('Panta');
+  const composed = 'Crème & café\nوصلت الشحنة';
+  const decomposed = composed.normalize('NFD');
+  row.draft.request.language = 'ar';
+  const narrative = row.draft.paragraphs.find(p => p.provenance.kind === 'narrative')!.provenance;
+  const first = row.draft.paragraphs.find(p => p.provenance.kind === 'fact')!.provenance;
+  const second = row.draft.paragraphs.at(-1)!.provenance;
+  row.draft.paragraphs = [
+    { text: 'مستودع', provenance: { kind: 'opportunity' } },
+    { text: composed, provenance: first },
+    { text: composed, provenance: second },
+    { text: 'Narrative extract', provenance: narrative },
+    { text: 'Last <paragraph>', provenance: second },
+  ];
+  expect(first).not.toEqual(second);
+  const approved = result(row), reply = matchingText(row, approved.binding);
+  reply.paragraphs[1].text = decomposed;
+  reply.paragraphs[1].equivalent = true;
+  const store = new SavedCvReceipts(goalId, async name => name === command ? approved : reply);
+  expect(store.observe(row)).toBe(true);
+  const receipt = savedCvReceiptControl(document, store.select(row, 'material_receipt')!, () => true);
+  document.body.append(receipt.panel);
+  await click(receipt.action); await click(button(receipt.panel, 'Compare saved text'));
+  const words = [...receipt.panel.querySelectorAll<HTMLElement>('[data-saved-cv-paragraph]')];
+  expect(words.map(p => p.textContent)).toEqual(['مستودع', decomposed, composed, 'Narrative extract', 'Last <paragraph>']);
+  expect(words.every(p => p.lang === 'ar' && p.dir === 'auto' && p.tabIndex === -1)).toBe(true);
+  expect(words[1].nextElementSibling!.textContent).toContain('Profile fact 1');
+  expect(words[2].nextElementSibling!.textContent).toContain('Profile fact 2');
+  expect(words[3].nextElementSibling!.textContent).toBe('Selected narrative');
+  expect(words[4].children).toHaveLength(0);
+  const text = words[4].firstChild!, selection = document.getSelection()!;
+  for (const [anchor, focus] of [[0, 4], [4, 0]]) {
+    selection.setBaseAndExtent(text, anchor, text, focus);
+    expect(selection.toString()).toBe('Last');
+    expect([selection.anchorOffset, selection.focusOffset]).toEqual([anchor, focus]);
+  }
+});
+
+it.each(['compare Back', 'receipt Back', 'different review'] as const)(
+  'retires an outstanding comparison after %s and ignores it even after a later comparison', async leave => {
+    const stale = delayed(), next = delayed();
+    const compare = vi.fn().mockReturnValueOnce(stale.response).mockReturnValueOnce(next.response);
+    const entry = await setup({ source: 'Panta', kind: 'history' }, 'restored', 'saved', compare);
+    entry.page.rows.push(entry.omitted);
+    await entry.refresh(); await entry.open();
+    await click(button(entry.host, inspect)); await click(button(entry.host, 'Compare saved text'));
+    if (leave === 'different review') await entry.open(entry.omitted.operation.operationId);
+    else await click(button(entry.host, leave === 'compare Back' ? 'Back to file check' : 'Back'));
+    expect(entry.host.querySelector('[data-saved-cv-comparison-result]')).toBeNull();
+    if (leave === 'different review') await entry.open();
+    if (leave !== 'compare Back') await click(button(entry.host, inspect));
+    await click(button(entry.host, 'Compare saved text'));
+    next.deliver({ state: 'different', binding: entry.result(entry.row, entry.after).binding, issue: 'changed', paragraph: 2 });
+    await flush();
+    const text = entry.host.querySelector('[data-saved-cv-comparison-result]')!.firstChild;
+    expect(text?.textContent).toContain('Paragraph 2 changed.');
+    stale.deliver(matchingText(entry.row, entry.result(entry.row, entry.after).binding)); await flush();
+    expect(entry.host.querySelector('[data-saved-cv-comparison-result]')!.firstChild).toBe(text);
+    expect(entry.host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
+    expect(compare).toHaveBeenCalledTimes(2);
+  });
+
+it.each([false, true])('preserves selected progress and its announcement policy with comparison=%s', async comparison => {
+  const pending = delayed();
+  const entry = await setup({ source: 'Campaign', kind: 'history' }, 'restored', 'saved', () => pending.response);
+  if (!comparison) entry.binding.mockReturnValueOnce(pending.response);
+  await entry.open(); await click(button(entry.host, inspect));
+  const statusField = comparison ? '[data-saved-cv-comparison-result]' : '[data-saved-cv-result]';
+  if (comparison) await click(button(entry.host, 'Compare saved text'));
+  const status = entry.host.querySelector<HTMLElement>(statusField)!;
+  const panel = status.closest('[data-saved-cv-receipt]')!;
+  const text = status.firstChild!, start = text.textContent!;
+  const selection = document.getSelection()!;
+  press(status, 'pointerdown');
+  pending.deliver(comparison ? matchingText(entry.row, entry.result(entry.row, entry.after).binding) :
+    entry.result(entry.row, entry.after));
+  await flush();
+  selection.setBaseAndExtent(text, 8, text, 2);
+  const position = document.activeElement;
+  press(status, 'pointerup'); await flush();
+  expect(status.firstChild).toBe(text);
+  expect(selection.toString()).toBe(start.slice(2, 8));
+  expect(!!panel.querySelector('[role=status]')).toBe(!comparison);
+  expect(document.activeElement).toBe(position);
+  document.dispatchEvent(new Event('copy'));
+  selection.removeAllRanges();
+  document.dispatchEvent(new Event('selectionchange')); await flush();
+  expect(status.textContent).toContain(comparison ? 'Text matches' : 'File confirmed');
+  expect(panel.querySelector('[role=status]')).toBeNull();
+  expect(document.activeElement).toBe(position);
+});
+
+it.each(['Enter', 'NumpadEnter', 'Space'] as const)('consumes repeated %s during a comparison without another read', async physical => {
+  const reply = delayed(), compare = vi.fn(() => reply.response);
+  const entry = await setup({ source: 'Panta', kind: 'material_receipt' }, 'restored', 'saved', compare);
+  await entry.open(); await click(button(entry.host, inspect));
+  const action = button(entry.host, 'Compare saved text')!;
+  const key = physical === 'Space' ? ' ' : 'Enter';
+  const send = (target: EventTarget, type: string, key: string, code: string, repeat = false) => {
+    const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, key, code, repeat });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  action.focus();
+  expect(send(action, 'keydown', key, physical)).toBe(false);
+  if (physical === 'Space') send(action, 'keyup', key, physical);
+  action.click(); await flush();
+  expect(send(action, 'keydown', key, physical, true)).toBe(true);
+  if (physical !== 'Space') {
+    send(action, 'keydown', 'Shift', 'ShiftLeft');
+    send(action, 'keyup', 'Shift', 'ShiftLeft');
+    expect(send(action, 'keydown', key, physical)).toBe(true);
+  }
+  send(action, 'keyup', key, physical);
+  reply.deliver(matchingText(entry.row, entry.result(entry.row, entry.after).binding)); await flush();
+  expect(compare).toHaveBeenCalledTimes(1);
+  expect(entry.host.querySelector('[data-saved-cv-paragraph]')).not.toBeNull();
+  const outcome = entry.host.querySelector('[data-saved-cv-comparison-result]')!.parentElement!;
+  expect(document.activeElement).toBe(action);
+  outcome.focus();
+  expect(send(outcome, 'keydown', ' ', 'Space')).toBe(false);
+  expect(send(outcome, 'keydown', ' ', 'Space', true)).toBe(false);
+  send(outcome, 'keyup', ' ', 'Space');
+});
+
+it('does not move the later History reader when a delayed comparison settles', async () => {
+  const reply = delayed();
+  const entry = await setup({ source: 'Campaign', kind: 'history' }, 'restored', 'saved', () => reply.response);
+  await entry.open(); await click(button(entry.host, inspect)); await click(button(entry.host, 'Compare saved text'));
+  const later = entry.host.querySelector('input')!;
+  later.focus();
+  later.value = 'Synthetic look-up';
+  later.setSelectionRange(2, 8, 'backward');
+  document.documentElement.scrollTop = 67;
+  document.dispatchEvent(new Event('scroll'));
+  reply.deliver(matchingText(entry.row, entry.result(entry.row, entry.after).binding)); await flush();
+  expect(document.activeElement).toBe(later);
+  expect(document.documentElement.scrollTop).toBe(67);
+  expect([later.selectionStart, later.selectionEnd, later.selectionDirection]).toEqual([2, 8, 'backward']);
+  expect(entry.host.querySelector('[data-saved-cv-comparison-result]')?.textContent).toContain('Text matches');
+});
+
+it.each(['timeout', 'workspace_unavailable', 'unsupported_document'] as const)(
+  'recovers from comparison %s without displaying partial text', async reason => {
+    const original = fixture('Campaign').original;
+    const pending = delayed();
+    const entry = await setup({ source: 'Campaign', kind: 'material_receipt' }, 'original', 'saved',
+      () => reason === 'timeout' ? pending.response : Promise.resolve({ state: 'unavailable', reason }));
+    await entry.open(); await click(button(entry.host, inspect));
+    if (reason === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const action = button(entry.host, 'Compare saved text')!;
+    await click(action);
+    if (reason === 'timeout') {
+      await vi.advanceTimersByTimeAsync(10_000);
+      const late = matchingText(original, entry.result(original).binding);
+      pending.deliver(late); await flush();
+    }
+    expect(entry.host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
+    expect(entry.host.querySelector('[data-saved-cv-comparison-result]')!.textContent).toContain('Could not compare saved text');
+    await click(action);
+    const returnAction = reason === 'unsupported_document' ? 'Compare saved text' : inspect;
+    expect(document.activeElement).toBe(button(entry.host, returnAction));
   });
