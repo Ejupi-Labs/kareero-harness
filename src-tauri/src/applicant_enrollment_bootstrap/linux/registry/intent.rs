@@ -142,3 +142,19 @@ pub(super) fn require_uncreated_original(
         Err(PrivateStoreUnavailable)
     }
 }
+
+pub(super) fn require_created_original(
+    rows: &PreparedRows<'_>,
+    owner: &[u8; 16],
+    reviewed: &ReviewedPreparation,
+    reserved_child: Uuid,
+    witness: &[u8],
+) -> Result<(), PrivateStoreUnavailable> {
+    require_original_intent(rows, owner, reviewed, reserved_child)?;
+    let matches: bool = rows.query_row(
+        "SELECT child_identity IS ?2 FROM applicant_namespace_intents WHERE operation = ?1",
+        params![reviewed.operation.as_slice(), witness],
+        |row| row.get(0),
+    )?;
+    matches.then_some(()).ok_or(PrivateStoreUnavailable)
+}
