@@ -190,6 +190,9 @@ it('gives the position and unsaved order only after confirming Undo omission pla
     click('undo-omission');
     expect(invoke).not.toHaveBeenCalled();
     expect(sectionSequence(host)).toEqual([c, a]);
+    const confirm = cvControl(host, 'confirm-undo-omission'), keep = cvControl(host, 'keep-omission');
+    expect.soft(confirm.parentElement).toBe(keep.parentElement);
+    expect.soft(confirm.parentElement?.classList.contains('campaign-cv-actions')).toBe(true);
     click('confirm-undo-omission');
     await flushRestore();
     expect(sectionSequence(host)).toEqual([c, a, b]);
@@ -1079,7 +1082,7 @@ function olderSave(head: number) {
   return { ...mount(initial), first, initial, pending, versions };
 }
 
-it.each(['unobserved', 'lost', 'pending', 'newer identical', 'dispose'])('retires an order Check with no reader observer after %s', async mode => {
+it.each(['unobserved', 'lost', 'pending', 'newer identical', 'dispose'])('retires an order Check without a source verifier after %s', async mode => {
   const { host, click, service, announce, editor, initial, pending } = olderSave(1);
   const region = document.body.appendChild(document.createElement('div'));
   const publish = createStatusPublisher(region);

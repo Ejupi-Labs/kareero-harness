@@ -730,6 +730,85 @@ describe.each(['Direct', 'Agent'] as const)('%s proven parent admissions', entry
 });
 
 describe.each(['Direct', 'Agent'] as const)('%s spoken order recovery', entry => {
+  it.each(['first', 'renewed', 'neighbor'] as const)(
+    'keeps one visible exact Check and result through its own %s disclosure', async mode => {
+      const f = competingOrder(entry);
+      const other = { ...f.original, request: { ...f.original.request, requestId: fixtureId(812),
+        parent: f.winner.head.operation } };
+      if (mode === 'neighbor') { f.winner.requests.saves.unshift(other); f.set(f.winner); }
+      const { host, dispose } = await f.open();
+      const invoke = desktop();
+      const live = host.querySelector(':scope > [role=status]')!;
+      const page = document.documentElement;
+      try {
+        f.set(f.winner);
+        if (mode === 'renewed') {
+          await press(host, 'order-check');
+          f.services.check = async () => null;
+          await press(host, 'keep-saved');
+          expect(cvControl(host, 'order-check').hasAttribute('aria-labelledby')).toBe(true);
+          f.services.check = async id => f.exact(id);
+        }
+        if (mode === 'neighbor') {
+          await press(host, 'show-saves');
+          await press(host, 'select-' + f.winner.requests.saves[1].request.requestId);
+        }
+        const key = mode === 'neighbor' ? recoveryKey(other) : 'order-check';
+        const id = mode === 'neighbor' ? other.request.requestId : f.original.request.requestId;
+        const owner = cvControl(host, key);
+        owner.focus();
+        const complete = owner.getAttribute('aria-label');
+        vi.stubGlobal('innerHeight', 480);
+        page.scrollTop = 90;
+        vi.stubGlobal('scrollY', 90);
+        vi.spyOn(window, 'scrollTo').mockImplementation((options?: number | ScrollToOptions) => {
+          if (typeof options === 'object' && options.top !== undefined) {
+            page.scrollTop = options.top; vi.stubGlobal('scrollY', options.top);
+            queueMicrotask(() => document.dispatchEvent(new Event('scroll')));
+          }
+        });
+        let settled = false;
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+          const named = this.dataset.cvFocus === 'order-check' || this.dataset.cvFocus === key;
+          if (named) return new DOMRect(59, (settled ? 2225 : 385) - page.scrollTop, 315, 97);
+          if (this.id === 'campaign-cv-section-save-status') return new DOMRect(59, 2100 - page.scrollTop, 400, 125);
+          return new DOMRect();
+        });
+        // Model the scroll notification WebKit queues when replacement explicitly refocuses
+        // an action while its busy layout is taking effect.
+        const nativeFocus = HTMLElement.prototype.focus;
+        const refocus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+          nativeFocus.call(this, options);
+          if (this.dataset.cvFocus === 'order-check' && live.textContent === 'Checking the saved order…') {
+            queueMicrotask(() => { page.scrollTop += 12; document.dispatchEvent(new Event('scroll')); });
+          }
+        });
+        let release!: () => void;
+        f.services.check = async request => new Promise(resolve => {
+          release = () => { settled = true; resolve(f.exact(request)); };
+        });
+        const count = f.checks.length;
+        invoke.mockClear(); owner.click(); await flushRestore();
+        expect(live.textContent).toBe('Checking the saved order…');
+        release(); await flushRestore();
+        const check = cvControl(host, 'order-check');
+        expect.soft(check).toBe(owner);
+        expect.soft(document.activeElement).toBe(owner);
+        expect.soft(refocus).not.toHaveBeenCalled();
+        expect.soft(check.getBoundingClientRect().bottom + 6).toBeLessThanOrEqual(480);
+        expect.soft(check.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+        expect(check.getAttribute('aria-label')).toBe(complete);
+        expect(complete).toContain(id);
+        expect(check.hasAttribute('aria-labelledby')).toBe(false);
+        expect.soft(check.previousElementSibling?.textContent).toContain(mode === 'neighbor' ? 'You can continue it.' : 'The saved order changed.');
+        expect.soft(invoke).toHaveBeenCalledExactlyOnceWith('announce_cv_order_outcome',
+          { input: { outcome: mode === 'neighbor' ? 'save_pending' : 'save_superseded' } }, undefined);
+        expect(live.textContent).toBe('');
+        expect(f.checks.slice(count)).toEqual([{ binding: f.root.binding, requestId: id }]);
+        expect(f.stages).toHaveLength(0); expect(f.writes).toHaveLength(0);
+      } finally { page.scrollTop = 0; dispose(); }
+    });
+
   function description(control: HTMLElement) {
     return document.getElementById(control.getAttribute('aria-describedby') ?? '')?.textContent;
   }
@@ -1139,7 +1218,7 @@ describe.each(['Direct', 'Agent'] as const)('%s spoken order recovery', entry =>
   );
 
   it.each((['original', 'replacement', 'terminal', 'fallback'] as const).flatMap(phase =>
-    (['vertical', 'horizontal', 'window', 'touchstart', 'touchmove', 'same'] as const).map(input => ({ phase, input }))))(
+    (['vertical', 'one pixel', 'horizontal', 'window', 'touchstart', 'touchmove', 'same'] as const).map(input => ({ phase, input }))))(
     'honors $input while waiting for $phase even on return to the same position',
     async ({ phase, input }) => {
       const f = competingOrder(entry);
@@ -1166,6 +1245,7 @@ describe.each(['Direct', 'Agent'] as const)('%s spoken order recovery', entry =>
       else {
         const target = input === 'window' ? window : document;
         if (input === 'vertical' || input === 'window') page.scrollTop += 97;
+        if (input === 'one pixel') page.scrollTop++;
         if (input === 'horizontal') page.scrollLeft += 41;
         target.dispatchEvent(new Event('scroll')); await flushRestore();
         page.scrollTop = top; page.scrollLeft = left;
