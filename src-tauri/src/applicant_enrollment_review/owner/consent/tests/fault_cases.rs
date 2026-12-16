@@ -233,6 +233,7 @@ fn restoring_a_substituted_pair_at_the_binding_header_cut_cannot_settle() {
         NamedEnrollmentResult::Confirmed { .. } => "confirmed",
         NamedEnrollmentResult::Original { .. } => "original",
         NamedEnrollmentResult::Ready => "ready",
+        _ => panic!("a live confirmation cannot disclose a returning choice"),
     };
     let registry = reserved_child(&config, &location);
     let original_pair = snapshot(&registry, &PAIR_FILES);

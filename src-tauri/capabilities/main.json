@@ -15,6 +15,7 @@
     "allow-campaign-document-packets",
     "allow-campaign-reviewed-materials",
     "allow-announce-cv-order-outcome",
+    "allow-announce-applicant-check-outcome",
     "allow-read-saved-campaign-cv-binding",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",

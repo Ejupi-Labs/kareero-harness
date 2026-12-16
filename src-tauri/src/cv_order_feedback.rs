@@ -1,10 +1,9 @@
 //! Present a final order outcome. This display operation has no access to the
 //! draft, its receipt, the document store or a caller-selected speech target.
-use serde::{Deserialize, Serialize};
+use crate::desktop_accessibility::{self, Disposition};
+use serde::Deserialize;
 use tauri::{Runtime, WebviewWindow, ipc::InvokeBody};
 
-#[cfg(target_os = "linux")]
-mod linux;
 #[cfg(test)]
 mod tests;
 
@@ -116,16 +115,6 @@ fn outcome_message(body: &InvokeBody) -> Result<String, ()> {
     })
 }
 
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Disposition {
-    Unsupported,
-    #[cfg(target_os = "linux")]
-    Retired,
-    #[cfg(target_os = "linux")]
-    Dispatched,
-}
-
 #[tauri::command]
 pub(crate) fn announce_cv_order_outcome<R: Runtime>(
     window: WebviewWindow<R>,
@@ -135,12 +124,5 @@ pub(crate) fn announce_cv_order_outcome<R: Runtime>(
         return Err(());
     }
     let message = outcome_message(request.body())?;
-    #[cfg(target_os = "linux")]
-    return Ok(linux::announce(&window, &message));
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        drop(message);
-        Ok(Disposition::Unsupported)
-    }
+    Ok(desktop_accessibility::announce(&window, &message))
 }
