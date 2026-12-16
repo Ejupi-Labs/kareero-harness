@@ -75,3 +75,7 @@ First demonstrate the clipped fallback and passing controls in the shared editor
 ## Track the progress of the actual read
 
 In [the shared editor](../../src/campaign-cv-draft-editor.ts), retain each real publication handle from the start of Check through the same settlement and disposal rules as the [section decision](../omit-and-restore-cv-section/plan.md#present-the-local-decision-and-retire-its-own-progress). Include paths without an active reading observer. Avoid clearing the app-wide status by string comparison. Keep native storage, reading and authority unchanged.
+
+## Carry the exact Check through a changed layout
+
+Trace the existing decision, progress and reading owners through both entries. Distinguish application-driven movement or replacement during disclosure from independent keyboard, pointer, selection and scroll intent. Retain the action's binding and current presentation generation. Use the existing local status and feedback mechanism, with the current answer discoverable beside its request. Account for the whole outline in the actual scroll container. Preserve user movement and the earlier progress retirement contract, even for outcomes that must be quiet.

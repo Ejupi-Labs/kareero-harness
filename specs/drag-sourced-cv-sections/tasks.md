@@ -33,3 +33,9 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 ## End progress when a Check settles
 
 - [ ] Reproduce stale Check progress and cover a newer identical publication before changing the [shared read lifetime](contracts/section-drag.md#retire-the-matching-check). Verify both routes, waiting and later readers, the usual movement feedback and native request counts.
+
+## Check a pending order without losing the comparison
+
+- [ ] Reproduce first, renewed and neighboring pending comparisons across the installed layouts. Add failing focus, outcome and later-reader controls for both entries. Align the existing quiet keyboard assertions with the approved progress retirement contract, including a positive in-flight check.
+- [ ] Carry exact focus ownership and the ordinary outcome through changing comparison geometry while preserving real later input.
+- [ ] Repeat the [installed Check and Keep journey](quickstart.md#repeat-check-after-a-failed-keep) with recorded sound and cold custody.

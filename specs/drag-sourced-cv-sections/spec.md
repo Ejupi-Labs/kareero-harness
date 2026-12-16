@@ -51,3 +51,9 @@ The [interaction contract](contracts/section-drag.md), [implementation plan](pla
 ## Hear the end of a saved order Check
 
 After asking for a specific order or keeping a saved revision, I should be able to reread the result without encountering an old “Checking the saved order…” status. My pending proposal and other requests remain separate. Verify [the actual comparison](quickstart.md#listen-after-check-and-keep) alongside the [section decision](../omit-and-restore-cv-section/contracts/section-membership.md#retire-the-matching-save-progress).
+
+## Stay at the save being checked
+
+Recovering a pending saved order can insert two long comparison lists above its Check. In the compact desktop the reader was left more than three screens from the focused control with no audible result. A failed Keep followed by a fresh Check also lost its comparison on the wider desktop.
+
+Require [visible and audible recovery](contracts/section-drag.md#stay-at-the-current-check) for the first Check, renewed Check and a separate pending request. A later reader can move away deliberately. A fresh decision remains necessary for Keep, Continue or Reapply. No change to operation identity, native persistence or proposal eligibility.

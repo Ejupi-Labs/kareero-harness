@@ -180,3 +180,9 @@ Repeat the mounted comparison with an unrelated control, a direction already una
 ## Listen after Check and Keep
 
 With two pending requests, take a saved decision through failed Keep, renewed Check of the same request and explicit Keep. The earlier installed editor retained Checking the saved order more than 12 seconds after the visible and spoken Keep. Confirm the corrected result and the other original request remain reachable. Verify each true pending state, one spoken outcome for the waiting person and a quiet retirement for a later reader. Compare the actual shared status before and after each response and at rest. Exercise pending and historical Checks, loss of a response, a newer identical publication, a moved focus, a selected passage and disposal in mounted comparisons. Verify no new file, application, order or approval.
+
+## Repeat Check after a failed Keep
+
+Use the installed Campaign and retained Panta views with a competing saved wording revision, two pending order requests and long duplicate contributions. Verify regular 960 × 480 and doubled 600 × 480 with both palettes across the matrix. Measure first Check, controlled failed Keep, renewed Check, deliberate Keep and a separate pending Check. Compare real focus, all four painted sides, the nearby answer, next Tab and recorded result. Wait long enough to distinguish dispatch from complete sound and to exclude stale progress. Compare the original pending rows and competing head on cold return.
+
+Exercise a new focus in the list, a delayed selection, pointer reading, Copy, one-pixel and returning scroll, repeated key, changed draft and departure. Prove busy state before release, retirement after completion, continued visibility of any newer publication and absence of late announcements or writes. Keep the exact pending action distinct from the current revision, proposal and separate file action.
