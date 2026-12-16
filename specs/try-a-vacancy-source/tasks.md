@@ -24,3 +24,7 @@
 ## Verify the installed preview against the form contract
 
 - [ ] Add failing controls for computed inactive fields, a wrapped, repeated answer, prior result removal, later reading and list semantics. Check the corrected view, actual spoken first and repeated outcomes, both palettes, compiled permissions and the full native build before completing T008.
+
+## Verify the field values on both platforms
+
+- [ ] Reproduce the three Windows sample failures with paired physical line endings. Check the complete value and exact submitted envelope on the supplied, generated and reuse cases. Add mixed-ending pasted text as an independent control. Rerun both line-ending copies and ordinary hosted verification.
