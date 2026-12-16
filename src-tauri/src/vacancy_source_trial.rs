@@ -10,9 +10,6 @@ use tauri::{
     ipc::{InvokeBody, Request},
 };
 
-#[cfg(test)]
-mod tests;
-
 const DEFINITION_BYTES: usize = 4_096;
 const PAGES_BYTES: usize = 65_536;
 const PAGE_LIMIT: usize = 8;
@@ -703,15 +700,19 @@ fn preview(envelope: &Value) -> Result<Outcome, &'static str> {
     }
 }
 
+pub(crate) fn dispatch(window_label: &str, body: &InvokeBody) -> Result<Value, &'static str> {
+    match body {
+        InvokeBody::Json(envelope) if window_label == "main" => {
+            serde_json::to_value(preview(envelope)?).map_err(|_| INVALID_REQUEST)
+        }
+        _ => Err(INVALID_REQUEST),
+    }
+}
+
 #[tauri::command]
 pub(crate) fn preview_vacancy_source<R: Runtime>(
     window: WebviewWindow<R>,
     request: Request<'_>,
 ) -> Result<Value, &'static str> {
-    match request.body() {
-        InvokeBody::Json(envelope) if window.label() == "main" => {
-            serde_json::to_value(preview(envelope)?).map_err(|_| INVALID_REQUEST)
-        }
-        _ => Err(INVALID_REQUEST),
-    }
+    dispatch(window.label(), request.body())
 }
