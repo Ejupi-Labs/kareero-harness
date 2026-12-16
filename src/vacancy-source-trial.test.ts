@@ -217,6 +217,42 @@ describe('Vacancy sources from Settings', () => {
     } finally { scroll.mockRestore(); }
   });
 
+  it.each(['resume', 'different text', 'new selection', 'pointer', 'scroll', 'new key', 'exit'])(
+    'resumes a reset multiline selection only on the same waiting keyboard return with %s', async decision => {
+      const { call } = await mount();
+      fromSettings();
+      const pages = field('pages');
+      const pending = new Map<number, FrameRequestCallback>();
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { pending.set(1, cb); return 1; });
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => { pending.delete(id); });
+      const tab = (from: HTMLElement, to: HTMLElement, reverse = false) => {
+        const key = { code: 'Tab', key: reverse ? 'Unidentified' : 'Tab', shiftKey: reverse, bubbles: true };
+        from.dispatchEvent(new KeyboardEvent('keydown', key));
+        to.focus();
+        to.dispatchEvent(new KeyboardEvent('keyup', key));
+      };
+      try {
+        input('pages', 'First line\nSecond line');
+        pages.focus();
+        pages.setSelectionRange(3, 15, 'backward');
+        tab(pages, check());
+        if (decision === 'different text') pages.value = 'Changed elsewhere';
+        pages.setSelectionRange(0, 0);
+        tab(check(), pages, true);
+        expect(pending.size).toBe(1);
+        if (decision === 'pointer') pages.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        if (decision === 'scroll') pages.dispatchEvent(new Event('wheel', { bubbles: true }));
+        if (decision === 'new key') pages.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        if (decision === 'new selection') pages.setSelectionRange(2, 8);
+        if (decision === 'exit') back().click();
+        for (const callback of pending.values()) callback(0);
+        expect([pages.selectionStart, pages.selectionEnd]).toEqual(
+          decision === 'resume' ? [3, 15] : decision === 'new selection' ? [2, 8] : [0, 0]);
+        if (decision === 'resume') expect(pages.selectionDirection).toBe('backward');
+        expect(call).not.toHaveBeenCalled();
+      } finally { vi.unstubAllGlobals(); }
+    });
+
   it('leaves non-navigation keys, modified shortcuts and released reverse Tab alone', async () => {
     const { call } = await mount();
     fromSettings();

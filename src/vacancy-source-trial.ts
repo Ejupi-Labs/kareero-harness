@@ -343,14 +343,45 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   // unidentified key. Keep the same arrival rules in both directions.
   const isTab = (event: KeyboardEvent) => event.key === 'Tab' ||
     (event.shiftKey && event.code === 'Tab' && event.key === 'Unidentified');
+  // WebKit can reset a textarea to its first character twice during a
+  // keyboard arrival, including once after focusin. Resume on the next
+  // frame only if the same editor is still waiting at that reset position.
+  const resumeEditing = new WeakMap<HTMLTextAreaElement, () => void>();
+  let arrival: number | undefined;
+  function cancelArrival() {
+    if (arrival !== undefined) view.cancelAnimationFrame(arrival);
+    arrival = undefined;
+  }
+  lifecycle.signal.addEventListener('abort', cancelArrival, { once: true });
+  for (const event of ['pointerdown', 'wheel', 'touchstart', 'keydown', 'input', 'visibilitychange']) {
+    doc.addEventListener(event, cancelArrival, { ...listeners, capture: true, passive: true });
+  }
+  view.addEventListener('blur', cancelArrival, listeners);
+  section.addEventListener('focusout', ({ target }) => {
+    cancelArrival();
+    if (!tabbing || !(target instanceof HTMLTextAreaElement)) return;
+    const { value, selectionStart, selectionEnd, selectionDirection } = target;
+    if (selectionEnd === 0) return;
+    resumeEditing.set(target, () => {
+      arrival = undefined;
+      if (doc.activeElement === target && target.value === value && target.selectionStart === 0 && target.selectionEnd === 0) {
+        target.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      }
+    });
+  }, listeners);
   doc.addEventListener('keydown', event => {
     tabbing = isTab(event) && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey;
   }, listeners);
   doc.addEventListener('pointerdown', () => { tabbing = false; }, listeners);
   doc.addEventListener('focusin', event => {
+    const field = event.target;
+    if (field instanceof HTMLTextAreaElement) {
+      const restore = resumeEditing.get(field);
+      resumeEditing.delete(field);
+      if (restore && tabbing && field.selectionEnd === 0) arrival = view.requestAnimationFrame(restore);
+    }
     if (!tabbing) return;
     tabbing = false;
-    const field = event.target;
     if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement && field === name) ||
         !section.contains(field)) return;
     if (field.getBoundingClientRect().height + 20 <= (view.visualViewport?.height ?? view.innerHeight)) {
