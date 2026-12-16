@@ -521,7 +521,14 @@ fn bundled_vacancy_source_command_accepts_only_the_local_main_caller() {
     let request = supplied(DEFINITION, EMPTY);
     assert_eq!(
         invoke(&main, local, InvokeBody::Json(request.clone())).unwrap(),
-        compare(request.clone())
+        json!({
+            "mode": "supplied",
+            "state": "preview",
+            "definition": document(DEFINITION),
+            "coverage": "complete",
+            "counts": {"checkedPages":1,"openings":0,"repeats":0,"conflicts":0,"closed":0},
+            "openings": []
+        })
     );
     assert_eq!(
         invoke(

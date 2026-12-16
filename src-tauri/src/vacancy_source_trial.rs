@@ -121,7 +121,7 @@ enum Outcome {
     Preview {
         mode: Mode,
         #[serde(flatten)]
-        result: Preview,
+        result: Box<Preview>,
     },
 }
 
@@ -644,14 +644,14 @@ fn check_pages(mode: Mode, mut source: TrialSource<'_>, pages: &[&RawValue]) -> 
     };
     Outcome::Preview {
         mode,
-        result: Preview {
+        result: Box::new(Preview {
             definition,
             generated_definition,
             coverage,
             counts: checked.counts(),
             openings: checked.openings,
             diagnostic,
-        },
+        }),
     }
 }
 
