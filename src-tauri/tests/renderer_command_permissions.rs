@@ -272,6 +272,36 @@ fn saved_cv_binding_has_one_local_main_read_permission() {
 }
 
 #[test]
+fn saved_cv_text_comparison_has_one_local_main_read_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-compare-saved-campaign-cv-text";
+    let command = "compare_saved_campaign_cv_text";
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);
+    let grants = manifests["__app-acl__"]["permissions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|id| allow(&manifests, id).any(|name| name == command))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(grants, [permission]);
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(
+                cap["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| { entry != permission && entry["identifier"] != permission })
+            );
+        }
+    }
+    assert!(registered_main_commands().contains(command));
+    assert_eq!(HOST.matches(command).count(), 1);
+}
+
+#[test]
 fn the_bundled_window_receives_only_the_person_route_and_passive_retained_search_commands() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-person-retained-search";

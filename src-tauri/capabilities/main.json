@@ -15,6 +15,7 @@
     "allow-campaign-reviewed-materials",
     "allow-announce-cv-order-outcome",
     "allow-read-saved-campaign-cv-binding",
+    "allow-compare-saved-campaign-cv-text",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
     "allow-portal-credentials",

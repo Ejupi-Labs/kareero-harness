@@ -13,6 +13,7 @@ use crate::{
         contract::{
             OfficialObservation, Opportunity, OpportunityContext, ReviewKey, VerifiedSavedVersion,
         },
+        plain_content::{Paragraph, Provenance, RetainedReview, ReviewGroup, Style},
         saved_file::{
             DraftFileReceipt, DraftRevision, FileClaim, GeneratedCv, SavedDraftEvidence,
             SavedFileEntry, SavedFileUnconfirmed, resolve_saved_draft_file,
@@ -53,8 +54,13 @@ pub(crate) struct HistoricalSavedCv {
     pub version: VerifiedSavedVersion,
     pub adoption: HistoricalSelection,
     pub(super) token: String,
-    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
-    pub(super) inspection_input: (Vec<u8>, crate::ordered_content::RetainedReview),
+    pub(super) content: Option<SavedContent>,
+}
+
+#[derive(Eq, PartialEq)]
+pub(super) struct SavedContent {
+    pub(super) bytes: Vec<u8>,
+    pub(super) review: RetainedReview,
 }
 
 struct ClaimedDraft {
@@ -66,6 +72,14 @@ struct ClaimedDraft {
 pub(crate) fn read_historical_saved_cv(
     root: &Path,
     entry: SavedCvEntry<'_>,
+) -> std::result::Result<HistoricalSavedCv, HistoricalFileError> {
+    read_saved_cv(root, entry, false)
+}
+
+pub(super) fn read_saved_cv(
+    root: &Path,
+    entry: SavedCvEntry<'_>,
+    include_content: bool,
 ) -> std::result::Result<HistoricalSavedCv, HistoricalFileError> {
     use HistoricalFileError::*;
 
@@ -232,51 +246,40 @@ pub(crate) fn read_historical_saved_cv(
         },
     )
     .map_err(Binding)?;
-    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
-    let inspection_input = (
-        retained_bytes,
-        inspection_review(&claimed.material.draft, review),
-    );
+    let content = include_content.then(|| SavedContent {
+        bytes: retained_bytes,
+        review: retained_review(claimed.material.draft, review),
+    });
     Ok(HistoricalSavedCv {
         version,
         adoption,
         token: claimed.material.token,
-        #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
-        inspection_input,
+        content,
     })
 }
 
-#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
-fn inspection_review(
-    draft: &super::super::Draft,
-    review: &Operation,
-) -> crate::ordered_content::RetainedReview {
-    use crate::ordered_content::{Paragraph, Provenance, RetainedReview, ReviewGroup, Style};
+fn retained_review(draft: super::super::Draft, review: &Operation) -> RetainedReview {
     let mut groups: Vec<ReviewGroup> = Vec::new();
-    for paragraph in &draft.paragraphs {
-        let (provenance, style) = match &paragraph.provenance {
+    for paragraph in draft.paragraphs {
+        let (provenance, style) = match paragraph.provenance {
             super::super::Provenance::Opportunity => (Provenance::Opportunity, Style::Title),
-            super::super::Provenance::Fact { id, revision } => (
-                Provenance::Fact {
-                    id: id.clone(),
-                    revision: revision.clone(),
-                },
-                Style::Body,
-            ),
+            super::super::Provenance::Fact { id, revision } => {
+                (Provenance::Fact { id, revision }, Style::Body)
+            }
             super::super::Provenance::Narrative {
                 file_version_id,
                 content_digest,
             } => (
                 Provenance::Narrative {
-                    file_version_id: file_version_id.clone(),
-                    content_digest: content_digest.clone(),
+                    file_version_id,
+                    content_digest,
                 },
                 Style::Body,
             ),
         };
         let paragraph = Paragraph {
             style,
-            text: paragraph.text.clone(),
+            text: paragraph.text,
         };
         if let Some(group) = groups
             .last_mut()
