@@ -55,8 +55,8 @@ pub(crate) enum HeldReason {
     OriginalReceiptUnconfirmed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EnrollmentReceipt {
     pub(crate) operation_id: Uuid,
     pub(crate) applicant_id: Uuid,
@@ -89,13 +89,23 @@ pub(crate) struct NamedConfirmationInput {
     review_id: Uuid,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum NamedCheckTarget {
     FirstUse {},
     Original {
         #[serde(rename = "reviewId")]
         review_id: Uuid,
+    },
+    ReturnEligibility {},
+    EnterReturn {
+        entry: Uuid,
+    },
+    CheckReturn {
+        choice: Uuid,
+    },
+    LeaveReturn {
+        reference: Uuid,
     },
 }
 
@@ -104,6 +114,21 @@ pub(crate) enum NamedCheckTarget {
 pub(crate) struct NamedCheckInput {
     version: u8,
     target: NamedCheckTarget,
+}
+
+impl NamedCheckInput {
+    fn valid(&self) -> bool {
+        match (self.version, self.target) {
+            (1, NamedCheckTarget::FirstUse {}) | (2, NamedCheckTarget::ReturnEligibility {}) => {
+                true
+            }
+            (1, NamedCheckTarget::Original { review_id }) => !review_id.is_nil(),
+            (2, NamedCheckTarget::EnterReturn { entry }) => !entry.is_nil(),
+            (2, NamedCheckTarget::CheckReturn { choice }) => !choice.is_nil(),
+            (2, NamedCheckTarget::LeaveReturn { reference }) => !reference.is_nil(),
+            _ => false,
+        }
+    }
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -126,6 +151,20 @@ pub(crate) enum NamedEnrollmentResult {
         review_id: Uuid,
         receipt: EnrollmentReceipt,
         presentation: crate::applicant_enrollment_review::ApplicantReviewPresentation,
+        restart_verified: bool,
+    },
+    ReturnAvailable {
+        entry: Uuid,
+    },
+    ReturnChoice {
+        choice: Uuid,
+        workspace_code: String,
+    },
+    Returned {
+        choice: Uuid,
+        current: bool,
+        display_name: String,
+        workspace_code: String,
     },
 }
 
@@ -137,9 +176,11 @@ pub(crate) async fn confirm_local_applicant<R: Runtime>(
     if input.version != 1 || input.review_id.is_nil() {
         return NamedEnrollmentResult::Held;
     }
-    run_named_action(window, move |reviews, config, workspace| {
-        reviews.confirm_named(config, workspace, input.review_id)
-    })
+    run_named_action(
+        window,
+        move |_| Some(input.review_id),
+        |reviews, config, workspace, review_id| reviews.confirm_named(config, workspace, review_id),
+    )
     .await
 }
 
@@ -148,27 +189,39 @@ pub(crate) async fn check_local_applicant<R: Runtime>(
     window: WebviewWindow<R>,
     input: NamedCheckInput,
 ) -> NamedEnrollmentResult {
-    if input.version != 1 {
+    if !input.valid() {
         return NamedEnrollmentResult::Held;
     }
-    run_named_action(window, move |reviews, config, workspace| {
-        match input.target {
-            NamedCheckTarget::FirstUse {} => reviews.first_use_status(config, workspace),
-            NamedCheckTarget::Original { review_id } => {
-                reviews.check_named(config, workspace, review_id)
-            }
-        }
-    })
+    enum AdmittedCheck {
+        FirstUse,
+        Original(Uuid),
+        Return(Uuid),
+    }
+    run_named_action(
+        window,
+        move |reviews| match input.target {
+            NamedCheckTarget::FirstUse {} => Some(AdmittedCheck::FirstUse),
+            NamedCheckTarget::Original { review_id } => Some(AdmittedCheck::Original(review_id)),
+            target => reviews.admit_return(target).map(AdmittedCheck::Return),
+        },
+        |reviews, config, workspace, check| match check {
+            AdmittedCheck::FirstUse => reviews.first_use_status(config, workspace),
+            AdmittedCheck::Original(review_id) => reviews.check_named(config, workspace, review_id),
+            AdmittedCheck::Return(token) => reviews.returning_admitted(config, workspace, token),
+        },
+    )
     .await
 }
 
 #[cfg(target_os = "linux")]
-async fn run_named_action<R: Runtime>(
+async fn run_named_action<R: Runtime, T: Send + 'static>(
     window: WebviewWindow<R>,
+    admit: impl FnOnce(&crate::applicant_enrollment_review::ApplicantSetupReviews) -> Option<T>,
     action: impl FnOnce(
         &crate::applicant_enrollment_review::ApplicantSetupReviews,
         &Path,
         &Path,
+        T,
     ) -> NamedEnrollmentResult
     + Send
     + 'static,
@@ -187,18 +240,23 @@ async fn run_named_action<R: Runtime>(
         return NamedEnrollmentResult::Held;
     };
     let reviews = reviews.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || action(&reviews, &config, &workspace))
+    let Some(admitted) = admit(&reviews) else {
+        return NamedEnrollmentResult::Held;
+    };
+    tauri::async_runtime::spawn_blocking(move || action(&reviews, &config, &workspace, admitted))
         .await
         .unwrap_or(NamedEnrollmentResult::Held)
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn run_named_action<R: Runtime>(
+async fn run_named_action<R: Runtime, T: Send + 'static>(
     _window: WebviewWindow<R>,
+    _admit: impl FnOnce(&crate::applicant_enrollment_review::ApplicantSetupReviews) -> Option<T>,
     _action: impl FnOnce(
         &crate::applicant_enrollment_review::ApplicantSetupReviews,
         &Path,
         &Path,
+        T,
     ) -> NamedEnrollmentResult
     + Send
     + 'static,
@@ -330,6 +388,37 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn return_actions_require_their_own_version_and_scoped_reference() {
+        let token = Uuid::new_v4();
+        for target in [
+            json!({"action": "return_eligibility"}),
+            json!({"action": "enter_return", "entry": token}),
+            json!({"action": "check_return", "choice": token}),
+            json!({"action": "leave_return", "reference": token}),
+        ] {
+            for version in [1, 2, 3] {
+                let input: NamedCheckInput = serde_json::from_value(json!({
+                    "version": version, "target": target,
+                }))
+                .unwrap();
+                assert_eq!(input.valid(), version == 2);
+            }
+        }
+        for target in [
+            json!({"action": "enter_return", "choice": token}),
+            json!({"action": "check_return", "choice": token, "operationId": token}),
+            json!({"action": "return_eligibility", "path": "/caller"}),
+        ] {
+            assert!(
+                serde_json::from_value::<NamedCheckInput>(json!({
+                    "version": 2, "target": target,
+                }))
+                .is_err()
+            );
+        }
     }
 
     #[test]
