@@ -259,6 +259,7 @@ export class SavedCvReceipts {
     return {
       document: record.document,
       language: record.retained.language,
+      canCompare: () => proof?.revision === record.revision && current(),
       retire,
       read: async (owned: () => boolean): Promise<FileRead> => {
         retire();

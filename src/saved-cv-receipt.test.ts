@@ -4002,3 +4002,34 @@ it.each(['timeout', 'workspace_unavailable', 'unsupported_document'] as const)(
     const returnAction = reason === 'unsupported_document' ? 'Compare saved text' : inspect;
     expect(document.activeElement).toBe(button(entry.host, returnAction));
   });
+
+it.each([false, true])('returns using the settled proof when Back interrupts selected progress with verified=%s',
+  async verified => {
+    const reply = delayed(), compare = vi.fn(() => reply.response);
+    const entry = await setup({ source: 'Campaign', kind: 'history' }, 'restored', 'saved', compare);
+    await entry.open(); await click(button(entry.host, inspect));
+    const action = button(entry.host, 'Compare saved text')!;
+    await click(action);
+    const status = entry.host.querySelector<HTMLElement>('[data-saved-cv-comparison-result]')!;
+    const text = status.firstChild!, selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 8, text, 2);
+    const binding = entry.result(entry.row, entry.after).binding;
+    reply.deliver(verified ? matchingText(entry.row, binding) : { state: 'unavailable', reason: 'evidence_unavailable' });
+    await flush();
+    expect(status.firstChild).toBe(text);
+    expect([selection.anchorOffset, selection.focusOffset]).toEqual([8, 2]);
+
+    await click(action);
+    expect(entry.host.querySelector('[data-saved-cv-comparison-result]')).toBeNull();
+    expect(compare).toHaveBeenCalledTimes(1);
+    if (verified) {
+      expect(button(entry.host, 'Compare saved text')).toBe(action);
+      expect(document.activeElement).toBe(action);
+    } else {
+      expect(button(entry.host, 'Compare saved text')).toBeUndefined();
+      expect(document.activeElement).toBe(button(entry.host, inspect));
+      selection.removeAllRanges();
+      await click(button(entry.host, inspect));
+      expect(button(entry.host, 'Compare saved text')).toBeDefined();
+    }
+  });

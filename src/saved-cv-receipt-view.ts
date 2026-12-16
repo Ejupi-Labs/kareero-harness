@@ -332,7 +332,6 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   panel.append(action);
   let open = false, generation = 0, stopReading: (() => void) | undefined;
   let comparison: AbortController | undefined, words: HTMLElement | undefined, details: HTMLElement | undefined;
-  let mustRecheck = false;
   function label(control: HTMLButtonElement, value: string) {
     control.textContent = value;
     control.setAttribute('aria-label', `${value} · ${file}`);
@@ -345,7 +344,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   }
   function close() {
     generation++; stopReading?.(); selection.retire();
-    closeComparison(); compare.remove(); details?.remove(); details = undefined; mustRecheck = false;
+    closeComparison(); compare.remove(); details?.remove(); details = undefined;
     if (!open) return;
     open = false;
     outcome.remove(); status.textContent = ''; outcome.style.minHeight = '';
@@ -404,7 +403,8 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   compare.onclick = async event => {
     if (event.defaultPrevented || !open || !owned() || !panel.contains(compare)) return;
     if (comparison) {
-      const checkAgain = mustRecheck;
+      // Evidence can be retired while a selected progress message delays paint.
+      const checkAgain = !selection.canCompare();
       if (checkAgain) close();
       else closeComparison();
       const target = checkAgain ? action : compare;
@@ -437,8 +437,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     if (!active()) return;
 
     const restoreReader = preserveOtherReader(doc, panel);
-    mustRecheck = result.state === 'unavailable' && result.reason !== 'unsupported_document';
-    if (mustRecheck) {
+    if (!selection.canCompare()) {
       status.textContent = unconfirmed('The comparison could not recheck the original save.');
       details?.remove();
     }
