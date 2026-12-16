@@ -2319,15 +2319,16 @@ describe('saved search ownership and assessment context', () => {
     await view.open();
     submit(view);
     expect(document.activeElement).toBe(view.button(search));
-    expect(view.root.querySelector('.agent-search-count')?.textContent).toContain('Searching saved vacancies');
+    expect(view.root.querySelector('p.agent-search-count')?.textContent).toBe('Searching saved vacancies…');
     await flush();
-    const message = view.root.querySelector<HTMLParagraphElement>('.agent-search-count')!;
+    const message = view.root.querySelector('h4.agent-search-count')!;
     expect(document.activeElement).toBe(message);
     expect(message.hidden).toBe(false);
     expect(message.getAttribute('tabindex')).toBe('-1');
     expect(message.closest('[role=status], [aria-live]')).toBeNull();
     expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(message.textContent);
-    expect(view.root.querySelector('#agent-saved-results')?.textContent).toBe('Saved results');
+    expect(message.previousElementSibling).toBe(view.root.querySelector('h3#agent-saved-results'));
+    expect(message.previousElementSibling?.textContent).toBe('Saved results');
     const next = result === 'empty' ? 'Edit search terms' : result === 'match' ? 'View saved listing'
       : result === 'failure' ? 'Try again' : 'Check saved search';
     expect(message.compareDocumentPosition(view.button(next)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -2384,6 +2385,7 @@ describe('saved search ownership and assessment context', () => {
     await vi.advanceTimersByTimeAsync(1650);
     const loading = document.activeElement;
     expect(loading?.textContent).toBe('Searching saved vacancies…');
+    expect(loading?.localName).toBe('p');
     expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(loading?.textContent);
     if (scenario === 'move') view.button('Choose a source').focus();
     if (scenario === 'scroll') window.dispatchEvent(new Event('wheel'));
@@ -2398,6 +2400,7 @@ describe('saved search ownership and assessment context', () => {
     if (scenario === 'wait') {
       expect(document.activeElement).not.toBe(loading);
       expect(document.activeElement?.textContent).toBe('1 saved vacancy matched.');
+      expect(document.activeElement?.localName).toBe('h4');
       expect(view.root.querySelector('[role=status]')?.textContent).not.toBe('1 saved vacancy matched.');
     } else {
       expect(document.activeElement).toBe(before);
@@ -2431,7 +2434,7 @@ describe('saved search ownership and assessment context', () => {
       pending.resolve(scenario === 'lost response' ? null : scenario === 'conflict'
         ? Promise.reject({ code: 'request_conflict' }) : settled);
       await flush();
-      const outcome = view.root.querySelector('.agent-search-count')!;
+      const outcome = view.root.querySelector('h4.agent-search-count')!;
       const messages = {
         matches: '2 saved vacancies matched.', empty: 'No saved vacancies match this search.',
         'lost response': 'Kareero could not confirm this action. Check the saved session before continuing.',
@@ -2462,6 +2465,45 @@ describe('saved search ownership and assessment context', () => {
       expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(2);
     },
   );
+
+  it('keeps selected result words outside the current result headings during a retry', async () => {
+    const pending = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce({ code: 'store_unavailable' })
+      .mockReturnValueOnce(pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await flush();
+    const response = view.root.querySelector('.agent-search-response')!;
+    const earlier = response.querySelector('.agent-search-count')!.firstChild!;
+    const reader = view.button('Check session');
+    reader.focus();
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(earlier, 14, earlier, 3);
+    const words = selection.toString();
+    const moved = vi.fn();
+    view.root.addEventListener('focusin', moved);
+    view.button('Try again').click();
+    const previous = response.querySelector('p.agent-earlier-status');
+    expect(previous?.textContent).toBe('Earlier status · Could not read saved vacancies for this goal.');
+    expect(previous?.contains(earlier)).toBe(true);
+    expect(response.querySelectorAll('h4')).toHaveLength(0);
+    expect(response.querySelector('p.agent-search-count')?.textContent).toBe('Searching saved vacancies…');
+    pending.resolve({ ...changed, vacancies: [] });
+    await flush();
+    expect(document.activeElement).toBe(reader);
+    expect(moved).not.toHaveBeenCalled();
+    expect(response.querySelectorAll('h4')).toHaveLength(1);
+    expect(response.querySelector('h4')?.textContent).toBe('No saved vacancies match this search.');
+    expect(selection.anchorNode).toBe(earlier);
+    expect(selection.focusNode).toBe(earlier);
+    expect([selection.anchorOffset, selection.focusOffset, selection.toString()]).toEqual([14, 3, words]);
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(previous?.isConnected).toBe(false);
+    expect(document.activeElement).toBe(reader);
+    expect(native).toHaveBeenCalledTimes(3);
+  });
 
   it.each(['wait', 'read selection', 'return focus', 'later reader', 'return text', 'vertical scroll', 'horizontal scroll', 'exit'] as const)(
     'settles a delayed retry after %s without moving a later reader', async scenario => {
@@ -2515,7 +2557,7 @@ describe('saved search ownership and assessment context', () => {
         expect(document.activeElement).toBe(view.button('Open agent session'));
         expect(moved).not.toHaveBeenCalled();
       } else if (scenario === 'wait') {
-        const result = view.root.querySelector('.agent-search-count');
+        const result = view.root.querySelector('h4.agent-search-count');
         expect(document.activeElement).toBe(result);
         expect(result).not.toBe(loading);
         expect(result?.textContent).toBe('1 saved vacancy matched.');
