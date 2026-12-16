@@ -535,7 +535,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'vacancy-sources') {
       const trial = route;
       vacancySourceTrial ??= mountVacancySourceTrial(content, {
-        call: options.vacancySourceInvoke, captureReading: reading.capture,
+        call: options.vacancySourceInvoke,
         back: () => {
           if (route !== trial) return;
           route = { ...trial, kind: 'settings' };

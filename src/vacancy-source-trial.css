@@ -24,7 +24,7 @@
 }
 .source-trial-modes input { width: auto; margin: 0; accent-color: var(--action); }
 .source-trial-fields { display: grid; gap: var(--source-gap); margin-top: 1rem; }
-.source-trial-fields .field { display: grid; min-width: 0; margin-top: 0; align-content: start; }
+.source-trial-fields .field:not([hidden]) { display: grid; min-width: 0; margin-top: 0; align-content: start; }
 .source-trial-fields .hint { margin-top: .2rem; }
 .vacancy-source-trial textarea {
   display: block;
@@ -44,7 +44,9 @@
   border: 1px solid var(--border);
   border-radius: .55rem;
   background: var(--surface);
+  font-size: 1rem;
   font-weight: 600;
+  line-height: 1.5;
 }
 .source-trial-outcome:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 .source-trial-result > section { margin-top: 1.55rem; }

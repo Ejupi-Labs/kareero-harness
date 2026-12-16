@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import type { GoalAdapter, Invoke } from './local-goals';
 import { createAgentAdapter } from './local-agent-session';
+import workspaceStyles from './styles.css?raw';
+import trialStyles from './vacancy-source-trial.css?raw';
 import maintenanceDefinition from '../specs/try-a-vacancy-source/examples/maintenance-definition.json?raw';
 import maintenancePages from '../specs/try-a-vacancy-source/examples/community.json?raw';
 import hotelPages from '../specs/try-a-vacancy-source/examples/generated.json?raw';
@@ -69,6 +71,9 @@ function fromSettings() {
   action('open-vacancy-sources').click();
 }
 function run() { check().focus(); check().click(); }
+function activateKey(control: HTMLElement, type: 'keydown' | 'keyup', code = 'Enter', repeat = false) {
+  return control.dispatchEvent(new KeyboardEvent(type, { key: code === 'Space' ? ' ' : 'Enter', code, repeat, bubbles: true, cancelable: true }));
+}
 async function mount(call = vi.fn<Invoke>(), saved = false, options: Parameters<typeof mountApp>[1] = {}) {
   const adapter: GoalAdapter = {
     today: vi.fn().mockResolvedValue({ ok: true, value: saved ? goal : null }),
@@ -107,6 +112,30 @@ describe('Vacancy sources from Settings', () => {
     expect(field('definition').value).toBe('');
     expect(field('pages').value).toBe('');
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it('uses the production cascade to hide the inactive field and its hint in both directions', async () => {
+    await mount();
+    const sheet = document.createElement('style');
+    sheet.textContent = workspaceStyles + trialStyles;
+    document.head.append(sheet);
+    try {
+      fromSettings();
+      const names = ['definition', 'name', 'pages'];
+      const visibleFields = () => names.filter(name => getComputedStyle(field(name).parentElement!).display !== 'none');
+      expect(visibleFields()).toEqual(['definition', 'pages']);
+      input('definition', 'Draft from a contributor');
+      input('pages', 'Shared sample');
+      mode('create').click();
+      expect(visibleFields()).toEqual(['name', 'pages']);
+      input('name', 'My scratch source');
+      mode('supplied').click();
+      expect(visibleFields()).toEqual(['definition', 'pages']);
+      expect(field('definition').value).toBe('Draft from a contributor');
+      expect(field('pages').value).toBe('Shared sample');
+      mode('create').click();
+      expect(field('name').value).toBe('My scratch source');
+    } finally { sheet.remove(); }
   });
 
   it('restores the original saved-work destination after both Settings exits', async () => {
@@ -184,6 +213,10 @@ describe('Vacancy sources from Settings', () => {
     await flush();
     const first = outcome();
     expect(document.activeElement).toBe(first);
+    expect(first.tagName).toBe('H2');
+    const list = select('[role="list"]');
+    expect(list.tagName).toBe('UL');
+    expect(list.querySelectorAll(':scope > li')).toHaveLength(2);
     expect(first.textContent).toMatch(/partial.*2 openings.*1 checked page.*Page 2/i);
     expect(trial().querySelector('[aria-live], [role="status"]')).toBeNull();
     expect(trial().textContent).toMatch(/Workshop openings.*Atelier vacancies.*Community feed examples.*unverified.*Version.*1/is);
@@ -322,6 +355,147 @@ describe('Vacancy sources from Settings', () => {
       expect(document.activeElement).toBe(originalFocus);
       document.getSelection()!.removeAllRanges();
     }
+  });
+
+  it('keeps focus for an intentional repeat after its own reflow and an unchanged queued scroll', async () => {
+    const { call } = await mount();
+    const sketch = deferred();
+    call.mockResolvedValueOnce(result).mockReturnValueOnce(sketch.promise);
+    fromSettings();
+    run();
+    await flush();
+    const first = outcome();
+    check().focus();
+    const scroll = document.documentElement;
+    scroll.scrollTop = 90;
+    const measure = check().getBoundingClientRect.bind(check());
+    const layout = vi.spyOn(check(), 'getBoundingClientRect').mockImplementation(() => {
+      if (!first.isConnected) scroll.scrollTop = 40;
+      return measure();
+    });
+    try {
+      check().click();
+      expect(scroll.scrollTop).toBe(40);
+      document.dispatchEvent(new Event('scroll'));
+      window.dispatchEvent(new Event('scroll'));
+      sketch.resolve(result);
+      await flush();
+      expect(outcome()).not.toBe(first);
+      expect(document.activeElement).toBe(outcome());
+      expect(call).toHaveBeenCalledTimes(2);
+    } finally {
+      layout.mockRestore();
+      scroll.scrollTop = 0;
+    }
+  });
+
+  it.each(['scrollTop', 'scrollLeft'] as const)('leaves a reader in place after a one-pixel %s trip and return', async axis => {
+    const { call } = await mount();
+    const held = deferred();
+    call.mockReturnValueOnce(held.promise);
+    fromSettings();
+    const scroller = document.documentElement;
+    const before = scroller[axis];
+    run();
+    try {
+      scroller[axis] = before + 1;
+      document.dispatchEvent(new Event('scroll'));
+      scroller[axis] = before;
+      held.resolve(result);
+      await flush();
+      expect(document.activeElement).toBe(check());
+      expect(outcome().textContent).toContain('Partial sample');
+    } finally { scroller[axis] = before; }
+  });
+
+  it('keeps a later reading position after the sample editor scrolls and returns', async () => {
+    const { call } = await mount();
+    const held = deferred();
+    call.mockReturnValueOnce(held.promise);
+    fromSettings();
+    run();
+    const sample = field('pages');
+    sample.scrollTop++;
+    sample.dispatchEvent(new Event('scroll'));
+    sample.scrollTop--;
+    held.resolve(result);
+    await flush();
+    expect(document.activeElement).toBe(check());
+    expect(outcome().textContent).toContain('Partial sample');
+  });
+
+  it('reveals the beginning of an outcome taller than the viewport', async () => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(invalid);
+    fromSettings();
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+      return this.hasAttribute('data-vacancy-source-outcome')
+        ? new DOMRect(30, 180, 400, window.innerHeight + 20) : new DOMRect();
+    });
+    const scrolling = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      run();
+      await flush();
+      expect(document.activeElement).toBe(outcome());
+      expect(scrolling).toHaveBeenLastCalledWith({ top: 170, behavior: 'instant' });
+    } finally { scrolling.mockRestore(); bounds.mockRestore(); }
+  });
+
+  it('publishes the held key result once after release and lets the reader correct it', async () => {
+    const { call } = await mount();
+    const held = deferred();
+    call.mockReturnValueOnce(held.promise).mockResolvedValueOnce(empty);
+    fromSettings();
+    input('definition', 'Unusable definition');
+    input('pages', 'Kept sample');
+    check().focus();
+    expect(activateKey(check(), 'keydown', 'NumpadEnter')).toBe(true);
+    check().click();
+    held.resolve(invalid);
+    await flush();
+    expect(document.activeElement).toBe(check());
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(activateKey(check(), 'keydown', 'NumpadEnter', true)).toBe(false);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(activateKey(check(), 'keyup', 'NumpadEnter')).toBe(true);
+    await flush();
+    expect(document.activeElement).toBe(outcome());
+    expect(outcome().textContent).toMatch(/capability.*preview_examples/i);
+    const correct = action('correct-vacancy-source');
+    expect(outcome().nextElementSibling).toBe(correct);
+    correct.focus();
+    expect(activateKey(correct, 'keydown')).toBe(true);
+    correct.click();
+    expect(document.activeElement).toBe(field('definition'));
+    expect(field('definition').value).toBe('Unusable definition');
+    expect(field('pages').value).toBe('Kept sample');
+    input('definition', maintenanceDefinition);
+    check().focus();
+    expect(activateKey(check(), 'keydown', 'Space')).toBe(true);
+    expect(activateKey(check(), 'keyup', 'Space')).toBe(true);
+    check().click();
+    await flush();
+    expect(document.activeElement).toBe(outcome());
+    expect(outcome().textContent).toMatch(/Sample complete.*0 openings/i);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a later field focus when a reply and release follow a held key', async () => {
+    const { call } = await mount();
+    const held = deferred();
+    call.mockReturnValueOnce(held.promise);
+    fromSettings();
+    check().focus();
+    expect(activateKey(check(), 'keydown')).toBe(true);
+    check().click();
+    field('pages').focus();
+    held.resolve(result);
+    await flush();
+    expect(document.activeElement).toBe(field('pages'));
+    expect(outcome().textContent).toContain('Partial sample');
+    expect(activateKey(field('pages'), 'keyup')).toBe(true);
+    expect(document.activeElement).toBe(field('pages'));
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
   it('handles a missing or unrecognized reply and ignores a timed-out reply after retry', async () => {

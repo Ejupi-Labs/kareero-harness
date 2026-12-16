@@ -5,12 +5,20 @@ import hotelPages from '../specs/try-a-vacancy-source/examples/generated.json?ra
 import { createNativeVacancySourceTrial, sourceFields, type SourceDiagnostic, type SourceInput, type SourceObservation, type SourceResult } from './native-vacancy-source-trial';
 import type { Invoke } from './local-goals';
 import { button } from './workspace-controls';
+import { captureDocumentScroll } from './document-recovery-feedback';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 
 const fieldLabels = { id: 'Opening ID', title: 'Title', employer: 'Employer', location: 'Location', status: 'Status' };
 const targetLabels = { definition: 'source definition', name: 'source name', pages: 'sample pages' };
 const editLabels = { definition: 'Edit source definition', name: 'Edit source name', pages: 'Edit sample pages' };
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+type CheckPress = { control: HTMLButtonElement; key: string };
+function activationKey(event: KeyboardEvent) {
+  if (event.key === ' ') return 'Space';
+  if (event.key !== 'Enter') return undefined;
+  return event.code || (event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter');
+}
 
 function diagnosticText(problem: SourceDiagnostic, mapping?: Record<string, string>) {
   const field = problem.field;
@@ -38,7 +46,7 @@ function diagnosticText(problem: SourceDiagnostic, mapping?: Record<string, stri
     page_shape: `${position} needs a state and an items array. Use just those two keys.`,
     page_state: `${position} needs a state of more, complete or unavailable.`,
     item_count: `${position} can contain up to 12 items. Shorten that page and check again.`,
-    page_unavailable: `${position} is unavailable. Replace it with a sample page to continue.`,
+    page_unavailable: `${position} is unavailable. Paste a replacement page.`,
     unavailable_items: `${position} is marked unavailable and must have an empty items array.`,
     terminal_tail: `${position} follows a complete or unavailable page. Remove the extra pages or correct the earlier state.`,
     more_pages: `${position} is missing. Add the page or set the last state to complete if the sample ends there.`,
@@ -57,7 +65,6 @@ function diagnosticText(problem: SourceDiagnostic, mapping?: Record<string, stri
 export function mountVacancySourceTrial(host: HTMLElement, options: {
   back: () => void;
   call?: Invoke;
-  captureReading: () => () => boolean;
 }) {
   const doc = host.ownerDocument;
   const view = doc.defaultView!;
@@ -110,7 +117,8 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   const lifecycle = new AbortController();
   const listeners = { signal: lifecycle.signal };
   let mode: SourceInput['mode'] = 'supplied';
-  let pending: { controller: AbortController; timeout: number; ownsReading: () => boolean } | undefined;
+  let pressed: CheckPress | undefined;
+  let pending: { controller: AbortController; timeout: number; release: (press: CheckPress) => void } | undefined;
   let problemField: keyof typeof fields | undefined;
 
   function updateExample() {
@@ -190,6 +198,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       const openings = element('section', undefined, 'source-trial-openings');
       const counts = result.counts;
       const list = element('ul', undefined, 'source-trial-opening-list');
+      list.setAttribute('role', 'list');
       for (const opening of result.openings) {
         const item = element('li');
         const identity = element('p', 'Opening ID ', 'source-trial-opening-id');
@@ -205,12 +214,25 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       output.append(openings);
     }
   }
-  function resultAction(label: string, key: string, action: () => void) {
+  function resultAction(label: string, key: string, action: (event: MouseEvent) => void) {
     const control = element('button', label, 'button button-secondary');
     control.type = 'button';
     control.dataset.action = key;
     control.onclick = action;
     output.append(control);
+  }
+  function focusOutcome(summary: HTMLElement) {
+    const bounds = summary.getBoundingClientRect();
+    const viewport = view.visualViewport;
+    const clearance = 10;
+    if (bounds.height + clearance * 2 <= (viewport?.height ?? view.innerHeight)) {
+      focusWorkspaceControl(summary, output.querySelector<HTMLElement>('button, textarea'));
+      return;
+    }
+    summary.focus({ preventScroll: true });
+    if (doc.activeElement === summary) {
+      view.scrollTo({ top: view.scrollY + bounds.top - (viewport?.offsetTop ?? 0) - clearance, behavior: 'instant' });
+    }
   }
   function showResult(result: SourceResult | null, ownsReading: boolean) {
     const problem = result?.diagnostic;
@@ -220,10 +242,10 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       const coverage = { complete: 'Sample complete.', partial: 'Partial sample.', unavailable: 'Sample unavailable.' };
       const counts = `${plural(result.counts.openings, 'opening')} across ${plural(result.counts.checkedPages, 'checked page')}.`;
       const next = problem ? diagnosticText(problem, result.definition?.fields) : result.generatedDefinition ?
-        'Copy the reusable definition to check another sample.' : 'Edit the sample pages to compare another set.';
+        'Copy the reusable definition.' : 'Edit sample pages to compare again.';
       text = `${coverage[result.coverage]} ${counts} ${next}`;
     }
-    const summary = element('p', text, 'source-trial-outcome');
+    const summary = element('h2', text, 'source-trial-outcome');
     summary.dataset.vacancySourceOutcome = '';
     summary.id = 'vacancy-source-outcome';
     summary.tabIndex = -1;
@@ -235,48 +257,84 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       field.setAttribute('aria-describedby', `${field.id}-hint ${summary.id}`);
       resultAction(editLabels[problem.target], 'correct-vacancy-source', () => focusWorkspaceControl(field, field.parentElement));
     } else if (!result) {
-      resultAction('Try again', 'retry-vacancy-source', () => {
+      resultAction('Try again', 'retry-vacancy-source', event => {
         focusWithoutMovingReadingPosition(check);
-        start();
+        start(clickPress(event));
       });
     } else if (result.mode === 'supplied') {
       resultAction(editLabels.pages, 'edit-vacancy-source-pages', () => focusWorkspaceControl(pages, pages.parentElement));
     }
     if (result?.state === 'preview') resultDetails(result);
-    if (ownsReading) focusWorkspaceControl(summary);
+    if (ownsReading) focusOutcome(summary);
   }
-  function start() {
+  function clickPress(event: MouseEvent) {
+    return event.detail === 0 && pressed?.control === event.currentTarget ? pressed : undefined;
+  }
+  function start(press?: CheckPress) {
     if (pending || lifecycle.signal.aborted || !section.isConnected) return;
     clearResult();
     check.setAttribute('aria-disabled', 'true');
     progress.hidden = false;
+    // Lay out the shorter page before recording the reader's scroll position.
+    // The browser can queue a notification for this change after the trial starts.
+    check.getBoundingClientRect();
+    const documentScroll = captureDocumentScroll(doc);
+    const editors = [definition, pages].map(field => ({ field, left: field.scrollLeft, top: field.scrollTop }));
+    const scrollUnchanged = () => documentScroll.unchanged() &&
+      editors.every(({ field, left, top }) => field.scrollLeft === left && field.scrollTop === top);
     const controller = new AbortController();
     const signal = { signal: controller.signal, capture: true };
-    const readPosition = options.captureReading();
-    let reading = doc.activeElement === check && !doc.hidden && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false;
-    const releaseReading = () => { reading = false; };
-    const ownsReading = () => reading && doc.activeElement === check && !doc.hidden && doc.hasFocus() && readPosition();
+    const selectionIsClear = () => doc.getSelection()?.isCollapsed !== false;
+    const actionFocused = () => doc.activeElement === check && !doc.hidden && doc.hasFocus();
+    let reading = actionFocused() && selectionIsClear();
+    let waitingForRelease = !!press;
+    let reply: { result: SourceResult | null } | undefined;
+
+    function publish() {
+      if (!reply || pending?.controller !== controller) return;
+      const owns = reading && actionFocused() && selectionIsClear() && scrollUnchanged();
+      if (owns && waitingForRelease) return;
+      clearPending();
+      showResult(reply.result, owns);
+    }
+    function releaseReading() {
+      reading = false;
+      publish();
+    }
+    function observeScroll() {
+      if (!scrollUnchanged()) releaseReading();
+    }
+
     doc.addEventListener('focusin', releaseReading, signal);
     doc.addEventListener('pointerdown', event => { if (event.target !== check) releaseReading(); }, signal);
     doc.addEventListener('keydown', event => {
-      if (event.target !== check || !['Enter', ' '].includes(event.key)) releaseReading();
+      if (event.target !== check || !activationKey(event)) releaseReading();
     }, signal);
-    doc.addEventListener('selectionchange', () => { if (doc.getSelection()?.isCollapsed === false) releaseReading(); }, signal);
-    doc.addEventListener('scroll', releaseReading, signal);
+    doc.addEventListener('selectionchange', () => { if (!selectionIsClear()) releaseReading(); }, signal);
     doc.addEventListener('copy', releaseReading, signal);
     doc.addEventListener('visibilitychange', releaseReading, signal);
+    view.addEventListener('scroll', observeScroll, { ...signal, passive: true });
+    view.addEventListener('wheel', releaseReading, { ...signal, passive: true });
+    view.addEventListener('touchmove', releaseReading, { ...signal, passive: true });
     view.addEventListener('blur', releaseReading, { signal: controller.signal });
-    const finish = (result: SourceResult | null) => {
-      if (pending?.controller !== controller) return;
-      const owns = pending.ownsReading();
-      clearPending();
-      showResult(result, owns);
+    function receive(result: SourceResult | null) {
+      if (reply || pending?.controller !== controller) return;
+      view.clearTimeout(pending.timeout);
+      reply = { result };
+      publish();
+    }
+    pending = {
+      controller, timeout: view.setTimeout(() => receive(null), 10_000),
+      release(released) {
+        if (released !== press) return;
+        waitingForRelease = false;
+        publish();
+      },
     };
-    pending = { controller, timeout: view.setTimeout(() => finish(null), 10_000), ownsReading };
     const input: SourceInput = mode === 'supplied'
       ? { mode, definition: definition.value, pages: pages.value }
       : { mode, name: name.value, pages: pages.value };
-    void preview(input).then(finish);
+    void preview(input).then(receive);
   }
   section.addEventListener('input', event => {
     if (Object.values(fields).some(field => field === event.target)) invalidate();
@@ -290,12 +348,28 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     name.parentElement!.hidden = mode !== 'create';
     invalidate();
   }, listeners);
-  check.addEventListener('keydown', event => {
-    if ((event.repeat || pending) && ['Enter', ' '].includes(event.key)) event.preventDefault();
+  section.addEventListener('keydown', event => {
+    const key = activationKey(event);
+    const control = event.target;
+    if (!key || event.isComposing || !(control instanceof HTMLButtonElement) ||
+      (control !== check && control.dataset.action !== 'retry-vacancy-source')) return;
+    if (event.repeat || pending || pressed?.key === key) {
+      event.preventDefault();
+      return;
+    }
+    if (!event.defaultPrevented) pressed = { control, key };
   }, listeners);
+  doc.addEventListener('keyup', event => {
+    if (!pressed || pressed.key !== activationKey(event)) return;
+    const released = pressed;
+    pressed = undefined;
+    pending?.release(released);
+  }, { ...listeners, capture: true });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed = undefined; }, listeners);
+  view.addEventListener('blur', () => { pressed = undefined; }, listeners);
   check.addEventListener('click', event => {
     if (!pending && event.detail > 0 && doc.activeElement !== check) focusWithoutMovingReadingPosition(check);
-    start();
+    start(clickPress(event));
   }, listeners);
   example.addEventListener('click', () => {
     if (example.hidden) return;
