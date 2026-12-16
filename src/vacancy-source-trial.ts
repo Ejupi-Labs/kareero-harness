@@ -13,7 +13,17 @@ const targetLabels = { definition: 'source definition', name: 'source name', pag
 const editLabels = { definition: 'Edit source definition', name: 'Edit source name', pages: 'Edit sample pages' };
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
+type SourcePreview = Extract<SourceResult, { state: 'preview' }>;
+type OpeningDisplay = { section: HTMLElement; heading: HTMLHeadingElement; list: HTMLUListElement; evidence: string };
 type CheckPress = { control: HTMLButtonElement; key: string };
+
+function openingEvidence({ counts, openings }: SourcePreview) {
+  return JSON.stringify([
+    counts.checkedPages, counts.openings, counts.repeats, counts.conflicts, counts.closed,
+    openings.map(({ id, observations }) => [id, observations.map(({ title, employer, location, status, positions }) =>
+      [title, employer, location, status, positions.map(({ page, item }) => [page, item])])]),
+  ]);
+}
 function activationKey(event: KeyboardEvent) {
   if (event.key === ' ') return 'Space';
   if (event.key !== 'Enter') return undefined;
@@ -121,12 +131,21 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   let pressed: CheckPress | undefined;
   let pending: { controller: AbortController; timeout: number; release: (press: CheckPress) => void } | undefined;
   let problemField: keyof typeof fields | undefined;
+  let openingDisplay: OpeningDisplay | undefined;
 
   function updateExample() {
     example.hidden = pages.value !== '' || (mode === 'supplied' ? definition.value !== '' : name.value !== '');
   }
-  function clearResult() {
-    output.replaceChildren();
+  function clearResult(keepPrevious = false) {
+    if (keepPrevious && openingDisplay) {
+      for (const child of Array.from(output.children)) {
+        if (child !== openingDisplay.section) child.remove();
+      }
+      openingDisplay.heading.textContent = 'Previous sample openings';
+    } else {
+      output.replaceChildren();
+      openingDisplay = undefined;
+    }
     if (!problemField) return;
     const input = fields[problemField];
     input.removeAttribute('aria-invalid');
@@ -170,57 +189,89 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     ], 'source-trial-evidence'));
     return row;
   }
-  function resultDetails(result: Extract<SourceResult, { state: 'preview' }>) {
+  function definitionDetails(result: SourcePreview) {
     const source = result.definition;
-    if (source) {
-      const metadata = element('section', undefined, 'source-trial-definition');
-      const attribution = result.mode === 'create' ? 'Created by Kareero for this trial' : 'Unverified publisher claim';
-      metadata.append(element('h2', 'Source definition'), facts([
-        ['Source', source.name], ['Platform', source.platform], ['Publisher', source.publisher], ['Attribution', attribution],
-        ['Version', String(source.version)], ['Access', 'Pasted examples only'],
-      ], 'source-trial-facts'));
-      metadata.append(element('h3', 'Field mapping'), facts(sourceFields.map(field => [fieldLabels[field], source.fields[field]]), 'source-trial-facts source-trial-mapping'));
-      if (result.generatedDefinition !== undefined) {
-        const label = element('label', 'Reusable definition');
-        label.htmlFor = 'vacancy-source-proposal';
-        const hint = element('p', 'Copy this JSON into a new trial under Check a definition.', 'hint');
-        hint.id = 'vacancy-source-proposal-hint';
-        const proposal = element('textarea');
-        proposal.id = 'vacancy-source-proposal';
-        proposal.readOnly = true;
-        proposal.spellcheck = false;
-        proposal.setAttribute('aria-describedby', hint.id);
-        proposal.value = result.generatedDefinition;
-        metadata.append(label, hint, proposal);
-      }
-      output.append(metadata);
+    if (!source) return;
+    const metadata = element('section', undefined, 'source-trial-definition');
+    const attribution = result.mode === 'create' ? 'Created by Kareero for this trial' : 'Unverified publisher claim';
+    metadata.append(element('h2', 'Source definition'), facts([
+      ['Source', source.name], ['Platform', source.platform], ['Publisher', source.publisher], ['Attribution', attribution],
+      ['Version', String(source.version)], ['Access', 'Pasted examples only'],
+    ], 'source-trial-facts'));
+    metadata.append(element('h3', 'Field mapping'), facts(sourceFields.map(field => [fieldLabels[field], source.fields[field]]), 'source-trial-facts source-trial-mapping'));
+    if (result.generatedDefinition !== undefined) {
+      const label = element('label', 'Reusable definition');
+      label.htmlFor = 'vacancy-source-proposal';
+      const hint = element('p', 'Copy this JSON into a new trial under Check a definition.', 'hint');
+      hint.id = 'vacancy-source-proposal-hint';
+      const proposal = element('textarea');
+      proposal.id = 'vacancy-source-proposal';
+      proposal.readOnly = true;
+      proposal.spellcheck = false;
+      proposal.setAttribute('aria-describedby', hint.id);
+      proposal.value = result.generatedDefinition;
+      metadata.append(label, hint, proposal);
     }
-    if (result.openings.length) {
-      const openings = element('section', undefined, 'source-trial-openings');
-      const counts = result.counts;
-      const list = element('ul', undefined, 'source-trial-opening-list');
-      list.setAttribute('role', 'list');
-      for (const opening of result.openings) {
-        const item = element('li');
-        const identity = element('p', 'Opening ID ', 'source-trial-opening-id');
-        identity.append(element('bdi', opening.id));
-        item.append(element('h3', opening.observations[0].title), identity);
-        const conflict = opening.observations.length > 1;
-        if (conflict) item.append(element('p', 'Check differences', 'source-trial-conflict'));
-        for (const [index, entry] of opening.observations.entries()) item.append(observation(entry, index > 0));
-        list.append(item);
-      }
-      openings.append(element('h2', 'Sample openings'), element('p',
-        `${plural(counts.repeats, 'repeat')} · ${plural(counts.conflicts, 'conflicting opening')} · ${plural(counts.closed, 'confirmed closure')}`, 'hint'), list);
-      output.append(openings);
+    return metadata;
+  }
+  function openingDetails(result: SourcePreview, evidence: string): OpeningDisplay {
+    const section = element('section', undefined, 'source-trial-openings');
+    const heading = element('h2', 'Sample openings');
+    heading.id = 'vacancy-source-openings-heading';
+    const list = element('ul', undefined, 'source-trial-opening-list');
+    list.setAttribute('role', 'list');
+    list.setAttribute('aria-labelledby', heading.id);
+    for (const opening of result.openings) {
+      const item = element('li');
+      const identity = element('p', 'Opening ID ', 'source-trial-opening-id');
+      identity.append(element('bdi', opening.id));
+      item.append(element('h3', opening.observations[0].title), identity);
+      if (opening.observations.length > 1) item.append(element('p', 'Check differences', 'source-trial-conflict'));
+      for (const [index, entry] of opening.observations.entries()) item.append(observation(entry, index > 0));
+      list.append(item);
     }
+    const { repeats, conflicts, closed } = result.counts;
+    section.append(heading, element('p',
+      `${plural(repeats, 'repeat')} · ${plural(conflicts, 'conflicting opening')} · ${plural(closed, 'confirmed closure')}`, 'hint'), list);
+    return { section, heading, list, evidence };
+  }
+  function listReadingTop(list: HTMLUListElement) {
+    if (doc.hidden || !doc.hasFocus()) return;
+    const { top, bottom } = list.getBoundingClientRect();
+    const viewport = view.visualViewport;
+    const viewportTop = viewport?.offsetTop ?? 0;
+    if (bottom <= viewportTop || top >= viewportTop + (viewport?.height ?? view.innerHeight)) return;
+    const selection = doc.getSelection();
+    if (top < viewportTop || (selection?.isCollapsed === false && list.contains(selection.anchorNode))) return top;
+  }
+  function showDetails(fresh: DocumentFragment, result: SourcePreview | undefined, readingTop?: number) {
+    if (result) {
+      const metadata = definitionDetails(result);
+      if (metadata) fresh.append(metadata);
+    }
+    const evidence = result?.openings.length ? openingEvidence(result) : undefined;
+    if (openingDisplay && openingDisplay.evidence === evidence) {
+      const { section, heading, list } = openingDisplay;
+      heading.textContent = 'Sample openings';
+      output.insertBefore(fresh, section);
+      // Keep the same line in view if the new material above it moves these rows.
+      if (readingTop !== undefined) {
+        const distance = list.getBoundingClientRect().top - readingTop;
+        if (distance) view.scrollTo({ top: view.scrollY + distance, behavior: 'instant' });
+      }
+      return;
+    }
+    openingDisplay?.section.remove();
+    openingDisplay = result && evidence ? openingDetails(result, evidence) : undefined;
+    if (openingDisplay) fresh.append(openingDisplay.section);
+    output.append(fresh);
   }
   function resultAction(label: string, key: string, action: (event: MouseEvent) => void) {
     const control = element('button', label, 'button button-secondary');
     control.type = 'button';
     control.dataset.action = key;
     control.onclick = action;
-    output.append(control);
+    return control;
   }
   function focusOutcome(summary: HTMLElement) {
     const bounds = summary.getBoundingClientRect();
@@ -235,7 +286,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       view.scrollTo({ top: view.scrollY + bounds.top - (viewport?.offsetTop ?? 0) - clearance, behavior: 'instant' });
     }
   }
-  function showResult(result: SourceResult | null, ownsReading: boolean) {
+  function showResult(result: SourceResult | null, ownsReading: boolean, readingTop?: number) {
     const problem = result?.diagnostic;
     let text = 'Kareero could not check the sample. Try again.';
     if (result?.state === 'invalid') text = `Sample could not be checked. ${diagnosticText(result.diagnostic)}`;
@@ -250,22 +301,23 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     summary.dataset.vacancySourceOutcome = '';
     summary.id = 'vacancy-source-outcome';
     summary.tabIndex = -1;
-    output.append(summary);
+    const fresh = doc.createDocumentFragment();
+    fresh.append(summary);
     if (problem) {
       problemField = problem.target;
       const field = fields[problem.target];
       field.setAttribute('aria-invalid', 'true');
       field.setAttribute('aria-describedby', `${field.id}-hint ${summary.id}`);
-      resultAction(editLabels[problem.target], 'correct-vacancy-source', () => focusWorkspaceControl(field, field.parentElement));
+      fresh.append(resultAction(editLabels[problem.target], 'correct-vacancy-source', () => focusWorkspaceControl(field, field.parentElement)));
     } else if (!result) {
-      resultAction('Try again', 'retry-vacancy-source', event => {
+      fresh.append(resultAction('Try again', 'retry-vacancy-source', event => {
         focusWithoutMovingReadingPosition(check);
         start(clickPress(event));
-      });
+      }));
     } else if (result.mode === 'supplied') {
-      resultAction(editLabels.pages, 'edit-vacancy-source-pages', () => focusWorkspaceControl(pages, pages.parentElement));
+      fresh.append(resultAction(editLabels.pages, 'edit-vacancy-source-pages', () => focusWorkspaceControl(pages, pages.parentElement)));
     }
-    if (result?.state === 'preview') resultDetails(result);
+    showDetails(fresh, result?.state === 'preview' ? result : undefined, readingTop);
     if (ownsReading) focusOutcome(summary);
   }
   function clickPress(event: MouseEvent) {
@@ -273,7 +325,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   }
   function start(press?: CheckPress) {
     if (pending || lifecycle.signal.aborted || !section.isConnected) return;
-    clearResult();
+    clearResult(true);
     check.setAttribute('aria-disabled', 'true');
     progress.hidden = false;
     // Lay out the shorter page before recording the reader's scroll position.
@@ -295,8 +347,9 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       if (!reply || pending?.controller !== controller) return;
       const owns = reading && actionFocused() && selectionIsClear() && scrollUnchanged();
       if (owns && waitingForRelease) return;
+      const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list) : undefined;
       clearPending();
-      showResult(reply.result, owns);
+      showResult(reply.result, owns, readingTop);
     }
     function releaseReading() {
       reading = false;

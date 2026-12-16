@@ -366,6 +366,231 @@ describe('Vacancy sources from Settings', () => {
     expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
   });
 
+  it('keeps all 24 openings connected through two repeats and focuses each fresh answer once', async () => {
+    const { call } = await mount();
+    const rows = Array.from({ length: 24 }, (_, index) => ({
+      jobKey: 'MT-' + (index + 101), position: 'Maintenance technician ' + (index + 1),
+      organization: 'Synthetic workshop', workplace: 'Lausanne, VD', state: 'open',
+    }));
+    const pages = JSON.stringify({ pages: [
+      { state: 'more', items: rows.slice(0, 12) }, { state: 'complete', items: rows.slice(12) },
+    ] });
+    const longResult = {
+      ...empty, counts: { ...empty.counts, checkedPages: 2, openings: 24 },
+      openings: rows.map((row, index) => ({ id: row.jobKey, observations: [{
+        title: row.position, employer: row.organization, location: row.workplace, status: row.state,
+        positions: [{ page: index < 12 ? 1 : 2, item: index % 12 + 1 }],
+      }] })),
+    };
+    call.mockResolvedValueOnce(longResult);
+    fromSettings();
+    input('definition', maintenanceDefinition);
+    input('pages', pages);
+    run();
+    await flush();
+    const list = select('ul[role=list]');
+    const heading = () => document.getElementById(list.getAttribute('aria-labelledby') ?? '');
+    const items = Array.from(list.children);
+    expect(items.map(item => item.querySelector('bdi')?.textContent)).toEqual(rows.map(row => row.jobKey));
+    const focused: Element[] = [];
+    const track = (event: FocusEvent) => {
+      if (event.target instanceof Element && event.target.hasAttribute('data-vacancy-source-outcome')) focused.push(event.target);
+    };
+    document.addEventListener('focusin', track);
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const previous = outcome();
+        const held = deferred();
+        call.mockReturnValueOnce(held.promise);
+        run();
+        expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+        expect(root.querySelector('.source-trial-definition, [data-action=edit-vacancy-source-pages]')).toBeNull();
+        expect(check().getAttribute('aria-disabled')).toBe('true');
+        expect(list.isConnected).toBe(true);
+        expect(heading()?.textContent).toBe('Previous sample openings');
+        expect(list.parentElement?.textContent).toContain('0 repeats');
+        held.resolve(structuredClone(longResult));
+        await flush();
+        expect(outcome()).not.toBe(previous);
+        expect(outcome().textContent).toMatch(/24 openings across 2 checked pages/);
+        expect(document.activeElement).toBe(outcome());
+        expect(focused[attempt]).toBe(outcome());
+        expect(outcome().nextElementSibling).toBe(action('edit-vacancy-source-pages'));
+        expect(heading()?.textContent).toBe('Sample openings');
+        expect(select('ul[role=list]')).toBe(list);
+        expect(Array.from(list.children).every((item, index) => item === items[index])).toBe(true);
+      }
+    } finally { document.removeEventListener('focusin', track); }
+    expect(focused).toHaveLength(2);
+    expect(call.mock.calls).toEqual(Array.from({ length: 3 }, () => [
+      'preview_vacancy_source', { input: { mode: 'supplied', definition: maintenanceDefinition, pages } },
+    ]));
+  });
+
+  it('preserves a backward selection in the previous list when a held result has the same evidence', async () => {
+    const { call } = await mount();
+    const held = deferred();
+    call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise);
+    fromSettings();
+    run();
+    await flush();
+    const list = select('ul[role=list]');
+    const title = list.querySelector('h3')!.firstChild!;
+    check().focus();
+    activateKey(check(), 'keydown');
+    check().click();
+    expect(list.isConnected).toBe(true);
+    expect(field('pages').hasAttribute('aria-invalid')).toBe(false);
+    expect(root.querySelector('[data-action=correct-vacancy-source]')).toBeNull();
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(title, 12, title, 2);
+    document.dispatchEvent(new Event('selectionchange'));
+    const bounds = vi.spyOn(list, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(30, root.querySelector('[data-vacancy-source-outcome]') ? 140 : -40, 480, 900));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      held.resolve(structuredClone(result));
+      await flush();
+      expect(select('ul[role=list]')).toBe(list);
+      expect(selection.anchorNode).toBe(title);
+      expect(selection.anchorOffset).toBe(12);
+      expect(selection.focusNode).toBe(title);
+      expect(selection.focusOffset).toBe(2);
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 180, behavior: 'instant' });
+      activateKey(check(), 'keyup');
+      expect(document.activeElement).toBe(check());
+      expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+      expect(call).toHaveBeenCalledTimes(2);
+    } finally { scroll.mockRestore(); bounds.mockRestore(); }
+  });
+
+  it.each([
+    ['opening identity', (value: typeof result) => { value.openings[0].id = 'MT-104'; }],
+    ['opening order', (value: typeof result) => { value.openings.reverse(); }],
+    ['observation order', (value: typeof result) => { value.openings[0].observations.reverse(); }],
+    ['title', (value: typeof result) => { value.openings[0].observations[0].title += ' revised'; }],
+    ['employer', (value: typeof result) => { value.openings[0].observations[0].employer += ' revised'; }],
+    ['site', (value: typeof result) => { value.openings[0].observations[0].location = 'Nyon, VD'; }],
+    ['status', (value: typeof result) => { value.openings[0].observations[0].status = 'closed'; }],
+    ['position', (value: typeof result) => { value.openings[0].observations[0].positions[0].item = 5; }],
+    ['checked count', (value: typeof result) => { value.counts.checkedPages = 2; }],
+    ['displayed repeat total', (value: typeof result) => { value.counts.repeats = 0; }],
+  ] as const)('replaces earlier rows when the %s changed, even at the same opening count', async (_label, change) => {
+    const { call } = await mount();
+    const fresh = structuredClone(result);
+    change(fresh);
+    call.mockResolvedValueOnce(result).mockResolvedValueOnce(fresh);
+    fromSettings();
+    run();
+    await flush();
+    const earlier = select('ul[role=list]');
+    run();
+    expect(earlier.isConnected).toBe(true);
+    await flush();
+    const list = select('ul[role=list]');
+    expect(earlier.isConnected).toBe(false);
+    expect(list.children).toHaveLength(2);
+    expect(Array.from(list.querySelectorAll('bdi')).map(item => item.textContent)).toEqual(fresh.openings.map(row => row.id));
+    expect(outcome().textContent).toContain(fresh.counts.checkedPages === 2 ? '2 checked pages' : '1 checked page');
+  });
+
+  it('replaces the full earlier list with a smaller checked sample', async () => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(result).mockResolvedValueOnce(reused);
+    fromSettings();
+    run();
+    await flush();
+    const previous = select('ul[role=list]');
+    run();
+    expect(previous.isConnected).toBe(true);
+    await flush();
+    expect(previous.isConnected).toBe(false);
+    expect(select('ul[role=list]').textContent).toContain('H-204');
+    expect(select('ul[role=list]').children).toHaveLength(1);
+    expect(outcome().textContent).toContain('1 opening across 1 checked page');
+  });
+
+  it('uses the fresh coverage and attribution even when the previous openings remain current', async () => {
+    const { call } = await mount();
+    const fresh = { ...empty, counts: result.counts, openings: result.openings,
+      definition: { ...maintenance, publisher: 'Fresh publisher claim' } };
+    call.mockResolvedValueOnce(result).mockResolvedValueOnce(fresh);
+    fromSettings();
+    run();
+    await flush();
+    const list = select('ul[role=list]');
+    expect(outcome().textContent).toContain('Partial sample');
+    run();
+    expect(root.querySelector('.source-trial-definition')).toBeNull();
+    expect(field('pages').hasAttribute('aria-invalid')).toBe(false);
+    await flush();
+    expect(select('ul[role=list]')).toBe(list);
+    expect(outcome().textContent).toContain('Sample complete');
+    expect(select('.source-trial-definition').textContent).toContain('Fresh publisher claim');
+    expect(root.querySelector('[data-action=correct-vacancy-source]')).toBeNull();
+  });
+
+  it('clears a proposed definition during a repeat and exposes the fresh copy control afterward', async () => {
+    const { call } = await mount();
+    const held = deferred();
+    call.mockResolvedValueOnce(generated).mockReturnValueOnce(held.promise);
+    fromSettings();
+    mode('create').click();
+    run();
+    await flush();
+    const previous = field('proposal');
+    const list = select('ul[role=list]');
+    run();
+    expect(previous.isConnected).toBe(false);
+    expect(list.isConnected).toBe(true);
+    held.resolve({ ...generated, generatedDefinition: proposal + '\n' });
+    await flush();
+    expect(field('proposal')).not.toBe(previous);
+    expect(field('proposal').value).toBe(proposal + '\n');
+    expect(select('ul[role=list]')).toBe(list);
+  });
+
+  it.each([
+    ['empty', empty, '0 openings'],
+    ['unavailable', { ...empty, coverage: 'unavailable', counts: { ...empty.counts, checkedPages: 0 },
+      diagnostic: { target: 'pages', reason: 'page_unavailable', page: 1 } }, 'Sample unavailable'],
+    ['invalid', invalid, 'Sample could not be checked'],
+    ['missing', null, 'Kareero could not check'],
+  ] as const)('removes earlier rows after a reply classified as %s', async (_label, reply, text) => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(result).mockResolvedValueOnce(reply);
+    fromSettings();
+    run();
+    await flush();
+    const list = select('ul[role=list]');
+    run();
+    expect(list.isConnected).toBe(true);
+    await flush();
+    expect(list.isConnected).toBe(false);
+    expect(root.querySelector('ul[role=list]')).toBeNull();
+    expect(outcome().textContent).toContain(text);
+  });
+
+  it.each(['edit', 'mode', 'Back'])('retires previous openings immediately on %s and ignores the late reply', async event => {
+    const { call } = await mount();
+    const held = deferred();
+    call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise);
+    fromSettings();
+    run();
+    await flush();
+    const list = select('ul[role=list]');
+    run();
+    expect(list.isConnected).toBe(true);
+    if (event === 'edit') input('pages', 'Replacement sample');
+    if (event === 'mode') mode('create').click();
+    if (event === 'Back') back().click();
+    expect(list.isConnected).toBe(false);
+    held.resolve(result);
+    await flush();
+    expect(root.querySelector('ul[role=list], [data-vacancy-source-outcome]')).toBeNull();
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
   it('links an actionable error to its field and preserves the same text control for correction', async () => {
     const { call } = await mount();
     call.mockResolvedValueOnce(invalid).mockResolvedValueOnce(empty);
