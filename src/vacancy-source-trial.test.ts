@@ -161,6 +161,62 @@ describe('Vacancy sources from Settings', () => {
     } finally { sheet.remove(); }
   });
 
+  it.each(['supplied', 'create'] as const)('reveals Sample pages on ordinary Tab in %s mode without changing the text or selection', async selected => {
+    const { call } = await mount();
+    fromSettings();
+    mode(selected).click();
+    const owner = field(selected === 'supplied' ? 'definition' : 'name');
+    input('pages', 'First line\nSecond line');
+    const pages = field('pages');
+    pages.setSelectionRange(2, 8, 'backward');
+    pages.scrollTop = 13;
+    owner.focus();
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      vi.spyOn(pages, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, innerHeight - 60, 500, 250));
+      vi.spyOn(pages.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, innerHeight - 210, 500, 400));
+      owner.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      pages.focus();
+      pages.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', bubbles: true }));
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 200, behavior: 'instant' });
+      expect(document.activeElement).toBe(pages);
+      expect([pages.selectionStart, pages.selectionEnd, pages.selectionDirection, pages.scrollTop]).toEqual([2, 8, 'backward', 13]);
+      expect(pages.value).toBe('First line\nSecond line');
+      window.dispatchEvent(new Event('scroll'));
+      expect(scroll).toHaveBeenCalledTimes(1);
+      owner.focus();
+      pages.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      pages.focus();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(call).not.toHaveBeenCalled();
+    } finally { scroll.mockRestore(); }
+  });
+
+  it('includes the field label on reverse Tab and leaves an oversized editor to the browser caret', async () => {
+    const { call } = await mount();
+    fromSettings();
+    const pages = field('pages');
+    const definition = field('definition');
+    pages.focus();
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      const bounds = vi.spyOn(definition, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 75, 500, 240));
+      vi.spyOn(definition.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -55, 500, 370));
+      const reverse = () => {
+        pages.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+        definition.focus();
+        definition.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', shiftKey: true, bubbles: true }));
+      };
+      reverse();
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY - 65, behavior: 'instant' });
+      pages.focus();
+      bounds.mockReturnValue(new DOMRect(30, -55, 500, innerHeight + 20));
+      reverse();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(call).not.toHaveBeenCalled();
+    } finally { scroll.mockRestore(); }
+  });
+
   it('restores the original saved-work destination after both Settings exits', async () => {
     const { adapter } = await mount(undefined, true);
     const saved = action('open-recent');
