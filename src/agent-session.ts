@@ -321,12 +321,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   savedHeading.dataset.agentFocus = 'saved-results';
   savedHeading.id = 'agent-saved-results';
   const response = el('div', undefined, 'agent-search-response');
-  function resultMessage() {
-    const paragraph = el('p', undefined, 'agent-search-count');
-    paragraph.tabIndex = -1;
-    return paragraph;
+  function resultMessage(tag: 'p' | 'h4') {
+    const message = el(tag, undefined, 'agent-search-count');
+    message.tabIndex = -1;
+    return message;
   }
-  let outcome = resultMessage();
+  let outcome = resultMessage('h4');
   const editSearch = button('Edit search terms', 'edit-saved-search', () => focusWorkspaceControl(terms, searchArea));
   let prior = el('p', undefined, 'agent-search-prior');
   const recoveryActions = el('div', undefined, 'actions');
@@ -788,16 +788,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         savedSearchFeedback = { kind: 'failed', terms: query, message, checkFirst };
       }
     }
-    // Keep the loading node focused until the final paragraph can take over.
     // The one polite fallback serves interrupted reads and recovery actions.
     const focusResult = stayed && !superseded && !advanced;
-    const loading = focusResult && doc.activeElement === outcome ? outcome : null;
-    if (loading) {
-      outcome = resultMessage();
-      loading.after(outcome);
-    }
     draw(focusResult);
-    loading?.remove();
     if (!superseded && (!focusResult || doc.activeElement !== outcome)) {
       setStatus(advanced ? laterSessionResults : outcome.textContent || '', true);
     }
@@ -1314,7 +1307,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   // A slow search can finish while someone is copying its visible status.
   // Keep the selected text node, including the direction of the selection.
   // Its replacement carries the current message and any new focus.
-  const earlierMessages = new Set<HTMLElement>();
+  type EarlierMessageHold = 'focus' | 'selection';
+  const earlierMessages = new Map<HTMLElement, EarlierMessageHold | undefined>();
   function readingMessage(node: HTMLElement) {
     const selection = doc.getSelection();
     if (!selection || selection.isCollapsed) return false;
@@ -1325,22 +1319,50 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   function releaseEarlierMessages() {
     if (earlierSelection && !readingMessage(earlierSelection)) clearEarlierSelection();
-    for (const item of earlierMessages) {
-      if (readingMessage(item)) continue;
+    const selecting = doc.getSelection()?.isCollapsed === false;
+    for (const [item, hold] of earlierMessages) {
       const wasFocused = doc.activeElement === item;
+      if ((wasFocused && (hold === 'focus' || (hold === 'selection' && selecting))) || readingMessage(item)) continue;
       earlierMessages.delete(item);
       item.remove();
       if (wasFocused && alive) focusWithoutMovingReadingPosition(outcome.hidden ? searchButton : outcome);
     }
   }
   doc.addEventListener('selectionchange', releaseEarlierMessages);
-  function showMessage(node: HTMLParagraphElement, message: string) {
+  function keepEarlierMessage(node: HTMLElement, hold?: EarlierMessageHold) {
+    const label = el('strong', 'Earlier status · ');
+    let earlier = node;
+    if (node.localName === 'h4') {
+      // Move the existing words out of the heading and restore both ends of
+      // the selection. Moving even the same text nodes can collapse a range.
+      const selection = doc.getSelection();
+      const anchor = selection?.anchorNode, focus = selection?.focusNode;
+      const anchorOffset = selection?.anchorOffset ?? 0, focusOffset = selection?.focusOffset ?? 0;
+      const wasFocused = doc.activeElement === node;
+      earlier = el('p', undefined, 'agent-earlier-status');
+      earlier.tabIndex = node.tabIndex;
+      earlier.append(label, ...node.childNodes);
+      node.replaceWith(earlier);
+      if (wasFocused) focusWithoutMovingReadingPosition(earlier);
+      const start = anchor === node ? earlier : anchor, end = focus === node ? earlier : focus;
+      if (start?.isConnected && end?.isConnected) {
+        selection?.setBaseAndExtent(start, anchor === node ? anchorOffset + 1 : anchorOffset,
+          end, focus === node ? focusOffset + 1 : focusOffset);
+      }
+    } else {
+      earlier.prepend(label);
+    }
+    earlier.className = 'agent-earlier-status';
+    earlierMessages.set(earlier, hold);
+    if (hold) {
+      earlier.addEventListener('focusout', () => queueMicrotask(releaseEarlierMessages), { once: true });
+    }
+  }
+  function showMessage<T extends HTMLElement>(node: T, message: string) {
     if (node.textContent !== message && readingMessage(node)) {
-      const next = node.cloneNode(false) as HTMLParagraphElement;
+      const next = node.cloneNode(false) as T;
       node.before(next);
-      node.className = 'agent-earlier-status';
-      node.prepend(el('strong', 'Earlier status · '));
-      earlierMessages.add(node);
+      keepEarlierMessage(node);
       node = next;
     }
     if (node.textContent !== message) node.textContent = message;
@@ -1376,6 +1398,24 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     block(checkSearch, reading || mutating);
     recoveryActions.hidden = !retry.length;
     savedHeading.hidden = !searched && !failed && !pending;
+    const tag = pending ? 'p' : 'h4';
+    let loadingToRemove: HTMLElement | undefined;
+    if (outcome.localName !== tag) {
+      const message = resultMessage(tag);
+      if (readingMessage(outcome)) {
+        outcome.before(message);
+        keepEarlierMessage(outcome);
+      } else if (active === outcome) {
+        // Keep the waiting node mounted until either the result takes focus
+        // or a reader who took over moves away of their own accord.
+        outcome.after(message);
+        if (focusResult) loadingToRemove = outcome;
+        else keepEarlierMessage(outcome, doc.getSelection()?.isCollapsed === false ? 'selection' : 'focus');
+      } else {
+        outcome.replaceWith(message);
+      }
+      outcome = message;
+    }
     outcome = showMessage(outcome, failed ? feedback.message : pending ? searchingSavedVacancies
       : searched ? savedMatchCount(Math.min(20, state.vacancies.length)) : '');
     prior = showMessage(prior, (failed || pending) && state.vacancies.length ? 'Previous search results' : '');
@@ -1389,6 +1429,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (focusResult) {
       focusWorkspaceControl(outcome, retry[0] ?? matches.querySelector('button') ?? response);
     }
+    loadingToRemove?.remove();
     if (held && active !== doc.activeElement && doc.activeElement === doc.body) {
       focusWithoutMovingReadingPosition(retry[0] ?? searchButton);
     }

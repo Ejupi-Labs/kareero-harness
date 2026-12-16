@@ -2321,7 +2321,7 @@ describe('saved search ownership and assessment context', () => {
     expect(document.activeElement).toBe(view.button(search));
     expect(view.root.querySelector('p.agent-search-count')?.textContent).toBe('Searching saved vacancies…');
     await flush();
-    const message = view.root.querySelector('h4.agent-search-count')!;
+    const message = view.root.querySelector<HTMLHeadingElement>('h4.agent-search-count')!;
     expect(document.activeElement).toBe(message);
     expect(message.hidden).toBe(false);
     expect(message.getAttribute('tabindex')).toBe('-1');
@@ -2405,6 +2405,14 @@ describe('saved search ownership and assessment context', () => {
     } else {
       expect(document.activeElement).toBe(before);
       if (scenario === 'move') expect(view.root.querySelector('[role=status]')?.textContent).toBe('1 saved vacancy matched.');
+      if (scenario === 'scroll') {
+        expect(loading?.matches('p.agent-earlier-status')).toBe(true);
+        const later = view.button('Choose a source');
+        later.focus();
+        await flush();
+        expect(loading?.isConnected).toBe(false);
+        expect(document.activeElement).toBe(later);
+      }
     }
     expect(native).toHaveBeenCalledTimes(2);
   });
