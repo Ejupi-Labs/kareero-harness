@@ -5,11 +5,17 @@ import type { GoalAdapter, Invoke } from './local-goals';
 import { createAgentAdapter } from './local-agent-session';
 import workspaceStyles from './styles.css?raw';
 import trialStyles from './vacancy-source-trial.css?raw';
-import maintenanceDefinition from '../specs/try-a-vacancy-source/examples/maintenance-definition.json?raw';
-import maintenancePages from '../specs/try-a-vacancy-source/examples/community.json?raw';
-import hotelPages from '../specs/try-a-vacancy-source/examples/generated.json?raw';
-import reusePages from '../specs/try-a-vacancy-source/examples/generated-reuse.json?raw';
+import definitionFile from '../specs/try-a-vacancy-source/examples/maintenance-definition.json?raw';
+import communityFile from '../specs/try-a-vacancy-source/examples/community.json?raw';
+import generatedFile from '../specs/try-a-vacancy-source/examples/generated.json?raw';
+import reuseFile from '../specs/try-a-vacancy-source/examples/generated-reuse.json?raw';
 
+// A textarea exposes LF for physical line breaks regardless of checkout format.
+const fieldText = (file: string) => file.replace(/\r\n?/g, '\n');
+const maintenanceDefinition = fieldText(definitionFile);
+const maintenancePages = fieldText(communityFile);
+const hotelPages = fieldText(generatedFile);
+const reusePages = fieldText(reuseFile);
 const maintenance = JSON.parse(maintenanceDefinition);
 const hotel = {
   schema: 1, name: 'Hotel openings', platform: 'Hotel openings', publisher: 'Kareero', version: 1, capability: 'preview_examples',
@@ -89,6 +95,23 @@ beforeEach(() => { root = document.createElement('div'); document.body.append(ro
 afterEach(() => { instance?.dispose(); instance = undefined; document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('Vacancy sources from Settings', () => {
+  it('submits the complete multiline values, preserving spaces and literal JSON escapes', async () => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(result);
+    fromSettings();
+    input('definition', '  {\r\n  "name": "Hôtel\\nRenens"\r}\n ');
+    input('pages', '\r\n{\r  "pages": []\r\n\n}\t \r');
+    const definition = '  {\n  "name": "Hôtel\\nRenens"\n}\n ';
+    const pages = '\n{\n  "pages": []\n\n}\t \n';
+    expect(field('definition').value).toBe(definition);
+    expect(field('pages').value).toBe(pages);
+    run();
+    await flush();
+    expect(call).toHaveBeenCalledExactlyOnceWith('preview_vacancy_source', {
+      input: { mode: 'supplied', definition, pages },
+    });
+  });
+
   it('starts fresh, offers labelled input and fills only a blank form without checking it', async () => {
     const { call } = await mount();
     fromSettings();
