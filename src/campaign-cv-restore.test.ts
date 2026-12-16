@@ -589,48 +589,58 @@ it('retains a later sourced selection and Back focus while the exact original so
   dispose();
 });
 
-it.each(['Direct', 'Agent'] as const)('names both same-title saved omissions by their own source and revision on %s and its cold counterpart', async entry => {
-  const { campaignId: _campaign, ...shared } = draftContext;
-  const context = entry === 'Direct' ? draftContext : { ...shared, pantaContextId: fixtureId(938) };
-  const { root, before } = sectionRestoreFixture(context);
-  const [inventory, project, training] = before.review.draft.sectionMembership!.original;
-  const labels = ['Night register', 'Day register'];
-  for (const [index, ref] of [project, training].entries()) {
-    const fact = root.draft.facts.find(fact => fact.id === ref.id)!;
-    fact.contribution = 'Dispatch work'; fact.source = labels[index];
-    root.draft.request.facts.find(fact => fact.id === ref.id)!.wording = fact.contribution;
-    root.draft.paragraphs.find(p => p.provenance.kind === 'fact' && p.provenance.id === ref.id)!.text = fact.contribution;
-  }
-  const membership = before.review.draft.sectionMembership!;
-  const prior = before.previous!;
-  prior.order = [inventory, training]; prior.sectionMembershipDigest = '9'.repeat(64);
-  membership.included = [inventory]; before.head.order = [inventory];
-  membership.omitted = [
-    { source: project, capturedFrom: before.root, orderAtOmission: membership.original, effectiveParagraphs: ['Dispatch work'] },
-    { source: training, capturedFrom: prior.operation, orderAtOmission: prior.order, effectiveParagraphs: ['Dispatch work'] },
-  ];
-  delete prior.authoredWordingDigest; delete before.head.authoredWordingDigest; delete before.review.draft.authoredWording;
-  before.review.draft.facts = before.review.draft.facts.filter(fact => fact.id === inventory.id);
-  before.review.draft.request.facts = before.review.draft.request.facts.filter(fact => fact.id === inventory.id);
-  before.review.draft.paragraphs = root.draft.paragraphs.filter(p => p.provenance.kind !== 'fact' || p.provenance.id === inventory.id);
-  const calls = vi.fn(async (command: string) => {
-    expect(command).toBe('list_profile_facts'); return { facts: root.draft.facts };
-  });
-  for (const route of [entry, entry === 'Direct' ? 'Agent' : 'Direct'] as const) {
-    const { host, dispose } = await openSectionRestoreRoute(route, root, () => before, calls);
+const savedPairs = [
+  { title: 'matching titles', words: ['Dispatch work', 'Dispatch work'], labels: ['Night register', 'Day register'] },
+  { title: 'heading also starting with a source', words: ['Dispatch work', 'Dispatch work · Night register'],
+    labels: ['Night register', 'Dispatch work'] },
+  { title: 'the same combined heading and source', words: ['Dispatch work', 'Dispatch work · Warehouse'],
+    labels: ['Warehouse · Night register', 'Night register'] },
+];
+it.each(entries.flatMap(entry => savedPairs.map(pair => ({ entry, ...pair }))))(
+  'distinguishes both saved omissions with $title on $entry and cold return', async ({ entry, words, labels }) => {
+    const { root, before } = routeFixture(entry);
+    const [inventory, project, training] = before.review.draft.sectionMembership!.original;
     for (const [index, ref] of [project, training].entries()) {
-      const action = cvControl(host, `restore-section-${ref.id}`); action.focus();
-      expect(document.activeElement).toBe(action);
-      const name = action.getAttribute('aria-label')!;
-      expect(name).toContain(`Dispatch work · ${labels[index]}`);
-      expect(name).not.toContain(ref.revision);
-      expect(action.previousElementSibling?.previousElementSibling?.textContent).toContain(`Revision ${ref.revision}`);
-      expect(name).not.toContain(labels[1 - index]);
-      expect(name).toContain('position 2 of 2');
+      const fact = root.draft.facts.find(fact => fact.id === ref.id)!;
+      fact.contribution = words[index]; fact.source = labels[index];
+      root.draft.request.facts.find(fact => fact.id === ref.id)!.wording = fact.contribution;
+      root.draft.paragraphs.find(p => p.provenance.kind === 'fact' && p.provenance.id === ref.id)!.text = fact.contribution;
     }
-    dispose();
-  }
-});
+    const membership = before.review.draft.sectionMembership!;
+    const prior = before.previous!;
+    prior.order = [inventory, training]; prior.sectionMembershipDigest = '9'.repeat(64);
+    membership.included = [inventory]; before.head.order = [inventory];
+    membership.omitted = [
+      { source: project, capturedFrom: before.root, orderAtOmission: membership.original, effectiveParagraphs: [words[0]] },
+      { source: training, capturedFrom: prior.operation, orderAtOmission: prior.order, effectiveParagraphs: [words[1]] },
+    ];
+    delete prior.authoredWordingDigest; delete before.head.authoredWordingDigest; delete before.review.draft.authoredWording;
+    before.review.draft.facts = before.review.draft.facts.filter(fact => fact.id === inventory.id);
+    before.review.draft.request.facts = before.review.draft.request.facts.filter(fact => fact.id === inventory.id);
+    before.review.draft.paragraphs = root.draft.paragraphs.filter(p => p.provenance.kind !== 'fact' || p.provenance.id === inventory.id);
+    const calls = vi.fn(async (command: string) => {
+      expect(command).toBe('list_profile_facts'); return { facts: root.draft.facts };
+    });
+    const names = new Map<string, string>();
+    for (const route of [entry, entry === 'Direct' ? 'Agent' : 'Direct'] as const) {
+      const { host, dispose } = await openSectionRestoreRoute(route, root, () => before, calls);
+      for (const [index, ref] of [project, training].entries()) {
+        const action = cvControl(host, `restore-section-${ref.id}`); action.focus();
+        expect(document.activeElement).toBe(action);
+        const name = action.getAttribute('aria-label')!;
+        expect(name).toContain(words[index]);
+        expect(name).toContain(labels[index]);
+        if (names.has(ref.id)) expect(name).toBe(names.get(ref.id));
+        names.set(ref.id, name);
+        expect(name).not.toContain(ref.revision);
+        expect(action.previousElementSibling?.previousElementSibling?.textContent).toContain(`Revision ${ref.revision}`);
+        if (words[0] === words[1]) expect(name).not.toContain(labels[1 - index]);
+        expect(name).toContain('position 2 of 2');
+      }
+      expect(new Set(names.values()).size).toBe(2);
+      dispose();
+    }
+  });
 
 it('rejects crossed restored siblings and a committed restore whose request lacks the exact returned section', () => {
   const { root, before, after, target } = sectionRestoreFixture();

@@ -471,6 +471,23 @@ describe('shared campaign CV order editor', () => {
     expect(fixture.service.stage).not.toHaveBeenCalled();
   });
 
+  it('keeps the same section cue after moving a heading that also contains a source label', () => {
+    const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
+    const [intake, dispatch] = view.review.draft.facts;
+    Object.assign(intake, { contribution: 'Dispatch work', source: 'Warehouse · Night register' });
+    Object.assign(dispatch, { contribution: 'Dispatch work · Warehouse', source: 'Night register' });
+    fixture.mount(root, view);
+    const labels = () => [intake, dispatch].map(({ id }) =>
+      control(root, `omit-${id}`).getAttribute('aria-label')!.split(' · Position ')[0]);
+    const before = labels();
+    expect(before[0]).not.toBe(before[1]);
+    expect(before.every(name => name.includes('Dispatch work · Warehouse · Night register'))).toBe(true);
+    activate(root, `down-${intake.id}`);
+    expect(control(root, `omit-${intake.id}`).getAttribute('aria-label')).toContain('Position 2 of 3');
+    expect(labels()).toEqual(before);
+    expect(fixture.service.stage).not.toHaveBeenCalled();
+  });
+
   it('gives composed delimiter collisions unique labels across directions and both orders', async () => {
     const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
     const words = ['Warehouse intake.\nNight audit.', 'Warehouse intake.\nDay audit.', 'Warehouse intake. · Night audit.'];

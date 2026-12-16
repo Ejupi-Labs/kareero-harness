@@ -288,18 +288,20 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (passage) return `${fact.primary} · ${passage}`;
     return fact.bySource ? `${fact.primary} · ${fact.cue}` : `${fact.cue} · ${fact.primary}`;
   });
-  const collide = new Set(composed.map(label => label.toLowerCase())).size !== composed.length;
-  const labelFor = ({ id, revision }: FactReference) => {
+  const actionNames = composed.map((name, index) => {
+    const { cue } = labels[index];
+    return name === cue || name.endsWith(` · ${cue}`) || name.startsWith(`${cue} · `) ? name : `${name} · ${cue}`;
+  });
+  // A separator may be part of the wording or source itself. Check both
+  // final forms across the root, including sections currently omitted.
+  const collide = [composed, actionNames].some(names =>
+    new Set(names.map(name => name.toLowerCase())).size !== names.length);
+  const labelFor = ({ id, revision }: FactReference, names = composed) => {
     const index = labels.findIndex(fact => fact.id === id && fact.revision === revision);
     if (index < 0) return 'Confirmed fact';
-    return collide ? `Section ${stableIds.indexOf(id) + 1} · ${composed[index]}` : composed[index];
+    return collide ? `Section ${stableIds.indexOf(id) + 1} · ${names[index]}` : names[index];
   };
-  const actionCue = (reference: FactReference) => {
-    const name = labelFor(reference);
-    const fact = labels.find(item => sameSection(item, reference));
-    if (!fact || name === fact.cue || name.endsWith(` · ${fact.cue}`) || name.startsWith(`${fact.cue} · `)) return name;
-    return `${name} · ${fact.cue}`;
-  };
+  const actionCue = (reference: FactReference) => labelFor(reference, actionNames);
   const sourceCue = (reference: FactReference) => {
     const fact = labels.find(item => sameSection(item, reference));
     const label = labelFor(reference);
