@@ -88,14 +88,20 @@ export function createCvOrderFeedback(host: HTMLElement, owns: (section: HTMLEle
   // Restoring focus to Check can make a reader speak its description
   // before a desktop or web announcement. Leave the details available now
   // and describe the result on a later visit to this same button.
+  const checkDescriptions = new WeakMap<HTMLButtonElement, AbortController>();
   function describeCheck(check: HTMLButtonElement, status: HTMLElement, delivering: boolean) {
+    checkDescriptions.get(check)?.abort();
     const describe = () => {
+      if (!status.isConnected && check.isConnected) return;
       check.removeAttribute('aria-details');
       check.setAttribute('aria-describedby', status.id);
     };
     if (!delivering) return describe();
+    const lifetime = new AbortController();
+    checkDescriptions.set(check, lifetime);
+    check.removeAttribute('aria-describedby');
     check.setAttribute('aria-details', status.id);
-    check.addEventListener('blur', describe, { once: true });
+    check.addEventListener('blur', describe, { once: true, signal: lifetime.signal });
   }
 
   function begin(release?: PointerEvent): PublishOrderResult {
