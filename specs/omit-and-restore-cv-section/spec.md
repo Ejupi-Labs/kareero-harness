@@ -59,3 +59,12 @@ For FR-09, compare the ordered review IDs and cursor with the healthy catalogue 
 When I omit a section or bring it back, the heading I reach can be a different section from the one I changed. I need one concise account of what just happened and whether the change is saved. I can still read the exact source, revision and neighbors. When the separate Save finishes, the reader must no longer report that the same action is in progress.
 
 **Independent test.** On Campaign and retained Panta compare [the local decision and the completed Save](quickstart.md#listen-to-a-local-section-decision-and-its-save). Keep the original focus destination and next Tab. Exercise an immediate and delayed reply, placement changes, Undo, an unrelated later announcement, keyboard movement, text selection and recovery. No added request or file.
+
+## Recognize the section before a long identifier
+
+On the installed desktop a person could wait over 40 seconds to hear that an undo left the section omitted. The reader spoke the whole proposed neighboring placement and two revision identifiers first. A placement button could cover the next button's outline, and a delayed source check moved a later focused control out of the window.
+
+- **FR-02 and FR-04.** Use a short, distinguishing heading, source cue and position for navigation. Preserve the full heading, source, revision, effective text and suggested placement in the reading order. Never pick or identify an action by shortened text. Hear the current local outcome once without the delay of unrelated technical details. Make the whole placement choice and active outline visible when the controls fit individually.
+- **FR-06.** Keep a later visible control in view across the source response, including a different pending save. Its exact identity, reading position and action take precedence over the earlier edit. Follow the [local reading contract](contracts/section-membership.md#read-the-section-and-its-result).
+
+This refines the presentation of existing controls. The original source, review scope, insertion rule, check, persistence and approval requirements remain in force.

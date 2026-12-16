@@ -52,3 +52,9 @@ These are verification and implementation steps within T007. Obtain independent 
 - [ ] Under T007 and T009 reproduce the installed [missing decision and lingering Save](quickstart.md#listen-to-a-local-section-decision-and-its-save) in mounted controls. Confirm the full local and final messages against actual programmatic statuses.
 - [ ] Extend the existing bounded presentation for the four local changes and the existing publication lifetime to each matching section Save. Keep source validation, reading, Undo and current receipt ownership distinct.
 - [ ] Independently compare actual keyboard, sound, selection, placement and cold file state on both routes. Verify all action counts and the unchanged order, wording, receipt and file paths.
+
+## Readable local decisions
+
+- [ ] Reproduce the verbose landing, missing rail and later-reader displacement on the unchanged editor. Add mounted coverage for colliding sources, exact action continuity and both release outcomes.
+- [ ] Separate concise navigational cues from full readable evidence, space the placement actions and keep the later visible control available through settlement.
+- [ ] Verify the [paired installed comparison](quickstart.md#compare-the-spoken-order-and-the-actual-outline), including real sound onset and cold state.
