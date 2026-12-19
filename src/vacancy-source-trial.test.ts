@@ -1008,6 +1008,68 @@ it('shows only still-current pending progress when a frame is reached', async ()
   } finally { schedule.mockRestore(); cancel.mockRestore(); }
 });
 
+it.each([
+  { position: 'the lower edge', buttonTop: 360, lineTop: 612, distance: 187 },
+  { position: 'a fitting row', buttonTop: 21, lineTop: 270, distance: 0 },
+  { position: 'a line outside the available pair height', buttonTop: 382, lineTop: 880, distance: 8 },
+])('keeps waiting visible at $position and retains the answer on its own scroll', async ({ buttonTop, lineTop, distance }) => {
+  const { call } = await mount();
+  const held = deferred(); call.mockReturnValueOnce(held.promise);
+  fromSettings(); example().click();
+  const progress = select<HTMLElement>('.source-trial-progress');
+  const scroller = document.scrollingElement ?? document.documentElement;
+  const previous = scroller.scrollTop;
+  vi.stubGlobal('innerHeight', 480);
+  let frame!: FrameRequestCallback;
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frame = callback; return 13; });
+  const button = vi.spyOn(check(), 'getBoundingClientRect').mockReturnValue(new DOMRect(28, buttonTop, 292, 96));
+  const line = vi.spyOn(progress, 'getBoundingClientRect').mockImplementation(() =>
+    progress.hidden ? new DOMRect() : new DOMRect(28, lineTop, 288, 45));
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((value?: ScrollToOptions | number) => {
+    if (typeof value === 'object') scroller.scrollTop = value.top ?? 0;
+  });
+  try {
+    run();
+    expect(scroll).not.toHaveBeenCalled();
+    frame(0);
+    expect(document.activeElement).toBe(check());
+    expect(progress.hidden).toBe(false);
+    if (distance) expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + distance, behavior: 'instant' });
+    else expect(scroll).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('scroll'));
+    held.resolve(result); await flush();
+    expect(progress.hidden).toBe(true);
+    expect(document.activeElement).toBe(outcome());
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals(); schedule.mockRestore(); button.mockRestore(); line.mockRestore(); scroll.mockRestore();
+    scroller.scrollTop = previous;
+  }
+});
+
+it.each(['before', 'after'] as const)('leaves a reader who wheels %s the pending paint in place', async when => {
+  const { call } = await mount();
+  const held = deferred(); call.mockReturnValueOnce(held.promise);
+  fromSettings(); example().click();
+  const progress = select<HTMLElement>('.source-trial-progress');
+  let frame!: FrameRequestCallback;
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frame = callback; return 14; });
+  const button = vi.spyOn(check(), 'getBoundingClientRect').mockReturnValue(new DOMRect(28, window.innerHeight - 80, 292, 60));
+  const line = vi.spyOn(progress, 'getBoundingClientRect').mockReturnValue(new DOMRect(28, window.innerHeight + 50, 288, 45));
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    run();
+    if (when === 'before') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }));
+    frame(0);
+    if (when === 'after') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }));
+    held.resolve(result); await flush();
+    expect(scroll).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
+    expect(progress.hidden).toBe(true);
+    expect(document.activeElement).toBe(check());
+    expect(outcome().textContent).toContain('Partial sample');
+  } finally { schedule.mockRestore(); button.mockRestore(); line.mockRestore(); scroll.mockRestore(); }
+});
+
 it('cancels a scheduled pending frame on a newer edit even if its callback is delivered', async () => {
   const { call } = await mount();
   const held = deferred(); call.mockReturnValueOnce(held.promise);

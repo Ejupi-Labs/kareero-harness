@@ -441,8 +441,12 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       const owns = reading && actionFocused() && selectionIsClear() && scrollUnchanged();
       const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list) : undefined;
       progress.hidden = false;
-      check.getBoundingClientRect();
-      if (owns) documentScroll = captureDocumentScroll(doc);
+      if (owns) {
+        // Wrapped actions can put the pending line below the focused button.
+        // Remember our scroll before its notification reaches the reader guard.
+        revealWorkspaceControl(check, progress);
+        documentScroll = captureDocumentScroll(doc);
+      }
       if (readingTop !== undefined && openingDisplay) {
         const distance = openingDisplay.list.getBoundingClientRect().top - readingTop;
         if (distance) view.scrollTo({ top: view.scrollY + distance, behavior: 'instant' });
