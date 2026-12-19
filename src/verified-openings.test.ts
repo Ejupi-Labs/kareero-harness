@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { mountVerifiedOpenings, VerifiedOpeningEntryUnavailable, type VerifiedOpening, type VerifiedOpeningReader } from './verified-openings';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
@@ -339,8 +339,14 @@ it('keeps the focused control in place but restarts instead of retrying an expli
 
 
 it.each(['field', 'button'] as const)('names the settled explicit search from the %s and uses only the focused outcome', async source => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers(); });
   const { host, input, button } = mount({ search: async () => page(Array.from({ length: 20 }, () => opening), cursor) });
-  await vi.waitFor(() => expect(host.querySelectorAll('li')).toHaveLength(20));
+  await flush();
+  expect(host.querySelectorAll('li')).toHaveLength(0);
+  expect(host.querySelector('[role=status]')?.textContent).toBe('Reading verified openings…');
+  await vi.runAllTimersAsync();
+  expect(host.querySelectorAll('li')).toHaveLength(20);
   const heading = host.querySelector('#verified-opening-results-heading')!;
   const status = host.querySelector('[role=status]')!;
   expect(document.activeElement?.textContent).toBe('Previously verified openings');
