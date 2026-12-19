@@ -253,6 +253,56 @@ describe('Vacancy sources from Settings', () => {
       } finally { vi.unstubAllGlobals(); }
     });
 
+  it.each([
+    ['forward', true, 'unchanged'], ['backward', true, 'unchanged'], ['backward', false, 'unchanged'],
+    ['backward', true, 'selection'], ['backward', true, 'pointer'], ['backward', true, 'value'],
+  ] as const)('reveals an oversized editing point on %s Tab (reset: %s, later action: %s)', async (direction, reset, later) => {
+    const { call } = await mount();
+    fromSettings();
+    const pages = field('pages');
+    const other = direction === 'backward' ? check() : field('definition');
+    let frame: FrameRequestCallback | undefined;
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frame = cb; return 1; });
+    vi.stubGlobal('cancelAnimationFrame', () => { frame = undefined; });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const bounds = vi.spyOn(pages, 'getBoundingClientRect');
+    const createRange = document.createRange.bind(document);
+    const measure = vi.spyOn(document, 'createRange').mockImplementation(() => {
+      const range = createRange();
+      range.getBoundingClientRect = () => new DOMRect(0, 100, 1, 30);
+      return range;
+    });
+    const tab = (from: HTMLElement, to: HTMLElement, backward: boolean) => {
+      const key = { code: 'Tab', key: backward ? 'Unidentified' : 'Tab', shiftKey: backward, bubbles: true };
+      from.dispatchEvent(new KeyboardEvent('keydown', key));
+      to.focus();
+      to.dispatchEvent(new KeyboardEvent('keyup', key));
+    };
+    try {
+      input('pages', 'First line\nSecond line');
+      bounds.mockReturnValue(new DOMRect(30, 0, 500, innerHeight + 200));
+      Object.defineProperty(pages, 'clientHeight', { configurable: true, value: innerHeight + 198 });
+      Object.defineProperty(pages, 'clientWidth', { configurable: true, value: 498 });
+      pages.focus();
+      pages.setSelectionRange(3, 15, 'backward');
+      tab(pages, other, direction === 'forward');
+      if (reset) pages.setSelectionRange(0, 0);
+      bounds.mockReturnValue(new DOMRect(30, -300, 500, innerHeight + 200));
+      tab(other, pages, direction === 'backward');
+      if (later === 'selection') pages.setSelectionRange(2, 8);
+      if (later === 'pointer') pages.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      if (later === 'value') pages.value = 'Changed while entering';
+      frame?.(0);
+      if (later === 'unchanged') {
+        expect([pages.selectionStart, pages.selectionEnd, pages.selectionDirection]).toEqual([3, 15, 'backward']);
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY - 210, behavior: 'instant' });
+      } else {
+        expect(scroll).not.toHaveBeenCalled();
+      }
+      expect(call).not.toHaveBeenCalled();
+    } finally { scroll.mockRestore(); bounds.mockRestore(); measure.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
   it('leaves non-navigation keys, modified shortcuts and released reverse Tab alone', async () => {
     const { call } = await mount();
     fromSettings();

@@ -72,6 +72,54 @@ function diagnosticText(problem: SourceDiagnostic, mapping?: Record<string, stri
   return messages[problem.reason];
 }
 
+/** Measure a textarea's active selection end using its current wrapping and typography. */
+function revealOversizedEditingPoint(field: HTMLTextAreaElement, offset: number, previousScroll: number) {
+  const doc = field.ownerDocument;
+  const view = doc.defaultView!;
+  const target = field.getBoundingClientRect();
+  const viewport = view.visualViewport;
+  const height = viewport?.height ?? view.innerHeight;
+  if (target.height + 20 <= height || !field.clientWidth || !field.clientHeight) return;
+
+  // Native textarea selections have no DOM Range. Measure an invisible copy of
+  // the text in the actual content width, including any wrapping and padding.
+  const style = view.getComputedStyle(field);
+  const mirror = doc.createElement('div');
+  mirror.setAttribute('aria-hidden', 'true');
+  mirror.style.cssText = `position: fixed; top: 0; left: 0; visibility: hidden; pointer-events: none;
+    box-sizing: border-box; width: ${field.clientWidth}px; white-space: pre-wrap;`;
+  for (const property of ['font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch',
+    'font-variant', 'line-height', 'letter-spacing', 'word-spacing', 'tab-size', 'text-indent',
+    'text-align', 'direction', 'unicode-bidi', 'overflow-wrap', 'word-break', 'padding']) {
+    mirror.style.setProperty(property, style.getPropertyValue(property));
+  }
+  const text = doc.createTextNode(field.value + '\u200b');
+  mirror.append(text);
+  doc.body.append(mirror);
+  const range = doc.createRange();
+  range.setStart(text, offset);
+  range.collapse(true);
+  const caret = range.getBoundingClientRect();
+  mirror.remove();
+  if (caret.height <= 0) return;
+
+  // Restore the prior internal reading position where possible, then allow for
+  // text that wrapped differently while the editor was unfocused.
+  field.scrollTop = previousScroll;
+  if (caret.top < field.scrollTop) field.scrollTop = Math.floor(caret.top);
+  else if (caret.bottom > field.scrollTop + field.clientHeight) {
+    field.scrollTop = Math.ceil(caret.bottom - field.clientHeight);
+  }
+  const top = target.top + field.clientTop + caret.top - field.scrollTop;
+  const bottom = top + caret.height;
+  const min = viewport?.offsetTop ?? 0;
+  const max = min + height;
+  const clearance = 10;
+  const distance = top < min + clearance ? Math.floor(top - min - clearance)
+    : bottom > max - clearance ? Math.ceil(bottom - max + clearance) : 0;
+  if (distance) view.scrollTo({ top: view.scrollY + distance, behavior: 'instant' });
+}
+
 export function mountVacancySourceTrial(host: HTMLElement, options: {
   back: () => void;
   call?: Invoke;
@@ -398,7 +446,8 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     (event.shiftKey && event.code === 'Tab' && event.key === 'Unidentified');
   // WebKit can reset a textarea to its first character twice during a
   // keyboard arrival, including once after focusin. Resume on the next
-  // frame only if the same editor is still waiting at that reset position.
+  // frame only if the same editor is still waiting at its previous position
+  // or at that reset position.
   const resumeEditing = new WeakMap<HTMLTextAreaElement, () => void>();
   let arrival: number | undefined;
   function cancelArrival() {
@@ -413,13 +462,16 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   section.addEventListener('focusout', ({ target }) => {
     cancelArrival();
     if (!tabbing || !(target instanceof HTMLTextAreaElement)) return;
-    const { value, selectionStart, selectionEnd, selectionDirection } = target;
-    if (selectionEnd === 0) return;
+    const { value, selectionStart, selectionEnd, selectionDirection, scrollTop } = target;
     resumeEditing.set(target, () => {
       arrival = undefined;
-      if (doc.activeElement === target && target.value === value && target.selectionStart === 0 && target.selectionEnd === 0) {
-        target.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
-      }
+      if (doc.hidden || doc.activeElement !== target || target.value !== value) return;
+      const reset = target.selectionStart === 0 && target.selectionEnd === 0;
+      const unchanged = target.selectionStart === selectionStart && target.selectionEnd === selectionEnd &&
+        target.selectionDirection === selectionDirection;
+      if (!reset && !unchanged) return;
+      if (reset && selectionEnd !== 0) target.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      revealOversizedEditingPoint(target, selectionDirection === 'backward' ? selectionStart : selectionEnd, scrollTop);
     });
   }, listeners);
   doc.addEventListener('keydown', event => {
@@ -431,7 +483,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     if (field instanceof HTMLTextAreaElement) {
       const restore = resumeEditing.get(field);
       resumeEditing.delete(field);
-      if (restore && tabbing && field.selectionEnd === 0) arrival = view.requestAnimationFrame(restore);
+      if (restore && tabbing) arrival = view.requestAnimationFrame(restore);
     }
     if (!tabbing) return;
     tabbing = false;
@@ -442,6 +494,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     }
   }, listeners);
   section.addEventListener('input', event => {
+    if (event.target instanceof HTMLTextAreaElement) resumeEditing.delete(event.target);
     if (Object.values(fields).some(field => field === event.target)) invalidate();
   }, listeners);
   section.addEventListener('change', event => {
