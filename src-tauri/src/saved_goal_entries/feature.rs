@@ -447,11 +447,28 @@ impl Entries {
         if let Some(issuer) = applicant_issuer(window, purpose) {
             return Ok(issuer);
         }
-        if purpose == ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings) {
-            self.retire_applicant(caller, child)
-                .map_err(|_| FeatureReadFailure::StaleParent)?;
-        }
+        self.retire_unavailable_read_issuer(caller, child, purpose)
+            .map_err(|_| FeatureReadFailure::StaleParent)?;
         Err(FeatureReadFailure::StaleParent)
+    }
+
+    fn retire_unavailable_read_issuer(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        purpose: ApplicantPurpose,
+    ) -> Result<(), Unavailable> {
+        if purpose != ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings) {
+            return Ok(());
+        }
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        if let Some(entry) = state.entry.as_mut().filter(|entry| {
+            entry.handle == handle && entry.caller == *caller
+                && matches!(entry.route, Route::Feature(child) if child.feature == SavedGoalFeature::VerifiedOpenings)
+        }) {
+            entry.applicant = None;
+        }
+        Ok(())
     }
 
     pub(crate) fn compute_feature<T>(

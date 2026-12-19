@@ -743,3 +743,104 @@ fn with_busy_campaign<T>(profile: &Path, action: impl FnOnce() -> T) -> T {
     assert!(child.wait().unwrap().success());
     result
 }
+
+#[test]
+fn a_missing_public_issuer_retires_only_the_exact_current_public_child() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let purpose = ApplicantPurpose::Feature(feature);
+    let parent = f.open(&entries, Some(&f.authority));
+    let selected = entries.get(&f.caller, parent).unwrap().applicant;
+    assert!(selected.is_some());
+    let unavailable = |caller: &Caller, handle, purpose| {
+        entries
+            .retire_unavailable_read_issuer(caller, handle, purpose)
+            .unwrap();
+    };
+    unavailable(&f.caller, parent, purpose);
+    assert_eq!(entries.get(&f.caller, parent).unwrap().applicant, selected);
+    let company = entries
+        .change_feature(
+            &f.caller,
+            parent,
+            SavedGoalFeature::FollowedCompanies,
+            false,
+            &f.authority,
+        )
+        .unwrap();
+    unavailable(&f.caller, company, purpose);
+    entries
+        .with_feature_for(
+            &f.caller,
+            company,
+            SavedGoalFeature::FollowedCompanies,
+            &f.authority,
+            |held| {
+                assert_eq!(Some(held.applicant), selected);
+                Ok(())
+            },
+        )
+        .unwrap();
+    let direct = entries
+        .change_feature(
+            &f.caller,
+            company,
+            SavedGoalFeature::FollowedCompanies,
+            true,
+            &f.authority,
+        )
+        .unwrap();
+    let agent = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, direct, Move::OpenAgent, |_, _| Ok(()))
+            .unwrap(),
+    )
+    .unwrap();
+    unavailable(&f.caller, agent, purpose);
+    assert_eq!(entries.get(&f.caller, agent).unwrap().applicant, selected);
+    let first = entries
+        .change_feature(&f.caller, agent, feature, false, &f.authority)
+        .unwrap();
+    let returned = entries
+        .change_feature(&f.caller, first, feature, true, &f.authority)
+        .unwrap();
+    let current = entries
+        .change_feature(&f.caller, returned, feature, false, &f.authority)
+        .unwrap();
+    let other = Caller {
+        window: "other".into(),
+        ..f.caller.clone()
+    };
+    unavailable(&other, current, purpose);
+    unavailable(&f.caller, first, purpose);
+    unavailable(&f.caller, current, ApplicantPurpose::AssessmentHistory);
+    assert_eq!(entries.get(&f.caller, current).unwrap().applicant, selected);
+    entries
+        .with_feature_for(&f.caller, current, feature, &f.authority, |held| {
+            assert_eq!(Some(held.applicant), selected);
+            Ok(())
+        })
+        .unwrap();
+    unavailable(&f.caller, current, purpose);
+    assert_eq!(entries.get(&f.caller, current).unwrap().applicant, None);
+    assert!(
+        entries
+            .with_feature_for::<()>(&f.caller, current, feature, &f.authority, |_| panic!(
+                "retired child authorized again"
+            ))
+            .is_err()
+    );
+    assert!(
+        entries
+            .change_feature(&f.caller, current, feature, true, &f.authority)
+            .is_err()
+    );
+    entries.leave(&f.caller, current).unwrap();
+    let fresh = f.open(&entries, Some(&f.authority));
+    assert!(
+        entries
+            .change_feature(&f.caller, fresh, feature, false, &f.authority)
+            .is_ok()
+    );
+}
