@@ -56,3 +56,7 @@ After I check a new source, I hear the complete [current answer](contracts/readi
 ## See the pending action on a short screen
 
 When I check a sample at enlarged text size, I can see the progress message while I am still waiting at the button. I do not have to scroll past the other actions to discover that the check started. If I have started reading elsewhere, keep my place. The pending state does not become an extra announcement of the settled answer.
+
+## Copy a line while a check finishes
+
+I can drag across one opening ID in **Previous sample openings** while a repeated check finishes. If that opening list is unchanged, copying the selected line yields only that line. A new summary, field mapping or title must not be added to what I selected. Keep my reading position and let me see that the new result is ready without taking focus.

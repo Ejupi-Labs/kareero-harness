@@ -58,3 +58,7 @@ Test presentation and native responsiveness separately. Observe the installed re
 ## Integrate compact progress with the existing pending paint
 
 Use the existing trial-specific frame and workspace geometry. Measure the painted action and progress in the same viewport and refresh only the originating action's own scroll measurement after its correction. Keep the earlier controller identity, edit cancellation and document and editor scroll witnesses. Keep the change local to the source trial. No new timers, dependencies, commands, shared focus rules or storage.
+
+## Coordinate a native drag with result presentation
+
+Limit the change to the trial that owns an existing opening list. Use the existing request controller to scope gesture listeners and completion to that request. Leave the native pointer and selection behavior available to the browser. Preserve the exact list node and existing scroll witness for equal evidence. A released or canceled gesture may never activate a new request. Include an independent check of actual copied text using a synthetic fixture only.
