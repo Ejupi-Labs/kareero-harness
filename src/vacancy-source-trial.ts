@@ -177,7 +177,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   let tabbing = false;
   let mode: SourceInput['mode'] = 'supplied';
   let pressed: CheckPress | undefined;
-  let pending: { controller: AbortController; timeout: number; release: (press: CheckPress) => void } | undefined;
+  let pending: { controller: AbortController; timeout: number; progressFrame?: number; release: (press: CheckPress) => void } | undefined;
   let problemField: keyof typeof fields | undefined;
   let openingDisplay: OpeningDisplay | undefined;
 
@@ -203,6 +203,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   function clearPending() {
     if (!pending) return;
     view.clearTimeout(pending.timeout);
+    if (pending.progressFrame !== undefined) view.cancelAnimationFrame(pending.progressFrame);
     pending.controller.abort();
     pending = undefined;
     check.removeAttribute('aria-disabled');
@@ -375,11 +376,10 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     if (pending || lifecycle.signal.aborted || !section.isConnected) return;
     clearResult(true);
     check.setAttribute('aria-disabled', 'true');
-    progress.hidden = false;
     // Lay out the shorter page before recording the reader's scroll position.
     // The browser can queue a notification for this change after the trial starts.
     check.getBoundingClientRect();
-    const documentScroll = captureDocumentScroll(doc);
+    let documentScroll = captureDocumentScroll(doc);
     const editors = [definition, pages].map(field => ({ field, left: field.scrollLeft, top: field.scrollTop }));
     const scrollUnchanged = () => documentScroll.unchanged() &&
       editors.every(({ field, left, top }) => field.scrollLeft === left && field.scrollTop === top);
@@ -433,6 +433,21 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
         publish();
       },
     };
+    // A reply ready before the pending frame needs only its outcome. Expose
+    // progress for work that spans a frame or for an outstanding key release.
+    pending.progressFrame = view.requestAnimationFrame(() => {
+      if (pending?.controller !== controller) return;
+      pending.progressFrame = undefined;
+      const owns = reading && actionFocused() && selectionIsClear() && scrollUnchanged();
+      const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list) : undefined;
+      progress.hidden = false;
+      check.getBoundingClientRect();
+      if (owns) documentScroll = captureDocumentScroll(doc);
+      if (readingTop !== undefined && openingDisplay) {
+        const distance = openingDisplay.list.getBoundingClientRect().top - readingTop;
+        if (distance) view.scrollTo({ top: view.scrollY + distance, behavior: 'instant' });
+      }
+    });
     const input: SourceInput = mode === 'supplied'
       ? { mode, definition: definition.value, pages: pages.value }
       : { mode, name: name.value, pages: pages.value };
