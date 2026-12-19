@@ -80,12 +80,16 @@ pub mod vacancies;
 mod vacancy_assessment;
 mod vacancy_commands;
 pub mod vacancy_service;
+mod vacancy_source_trial;
+#[cfg(test)]
+#[path = "vacancy_source_trial/tests.rs"]
+mod vacancy_source_trial_tests;
 mod vacancy_store;
 
 // The native ordering tests exercise the same state engine as the isolated
 // inspection target, with the real profile custody and Materials writers.
 #[cfg(all(test, unix))]
-use saved_cv_inspection::contract;
+use saved_cv_inspection::{contract, plain_content};
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/tests/fault_controls.rs"]
 mod fault_controls;
@@ -410,6 +414,7 @@ pub fn run() {
             career_document_commands::preview_career_history,
             career_document_commands::list_history_drafts,
             goal_agent::history::manage_history_draft,
+            vacancy_source_trial::preview_vacancy_source,
             career_document_commands::preview_history_kind_revision,
             career_document_commands::save_history_kind_revision,
             career_document_commands::check_history_kind_revision,
@@ -439,6 +444,7 @@ pub fn run() {
             campaign_materials_commands::check_campaign_material,
             campaign_materials_commands::read_campaign_cv_draft,
             campaign_materials_commands::read_saved_campaign_cv_binding,
+            campaign_materials_commands::compare_saved_campaign_cv_text,
             campaign_materials_commands::take_over_campaign_cv_draft,
             campaign_materials_commands::read_campaign_cv_save_recovery,
             campaign_materials_commands::stage_campaign_cv_order_save,

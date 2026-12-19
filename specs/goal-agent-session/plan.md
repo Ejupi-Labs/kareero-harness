@@ -45,3 +45,9 @@ This follow-up extends the current Tauri 2 desktop and Rust native runtime, back
 - [Data model and ownership](data-model.md)
 - [Native command and model contract](contracts/native-session.md#manually-entered-listings)
 - [Candidate verification](quickstart.md)
+
+## Test the history a competing application can actually observe
+
+The simultaneous test assumed the second writer had already observed a committed row. On Windows ARM64 it could instead encounter an unavailable store. Ordinary history admission checks for unresolved recovery files before opening SQLite, including a rollback journal created by a real active writer. Both cases must refuse a second reservation, and only a committed, readable record establishes a duplicate.
+
+Keep the production admission rules, public errors and existing recovery-file checks unchanged. Exercise the native paths through the existing history transaction and portal claim. Use synchronization inside the actual write transaction to establish the unresolved window. Observe an active journal and establish absence after settlement. Check the exact winning row, then test the losing request again without contacting a transport. Use deterministic commit and rollback controls in addition to the unforced simultaneous case. Restrict changes to verification under the existing history tests.

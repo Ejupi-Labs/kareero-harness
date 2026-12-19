@@ -20,6 +20,32 @@ fn reply(window: &str, root: &Path, input: &Value) -> Value {
     serde_json::to_value(output).unwrap()
 }
 
+fn comparison(window: &str, root: &Path, input: &Value) -> Value {
+    let output = match saved_binding::Lookup::parse(window, input) {
+        Ok(lookup) => lookup.compare(root),
+        Err(reason) => saved_binding::Comparison::unavailable(reason),
+    };
+    serde_json::to_value(output).unwrap()
+}
+
+fn comparison_unavailable(result: Value) {
+    let reason = result["reason"].as_str().unwrap();
+    assert!(matches!(
+        reason,
+        "reference_unavailable" | "workspace_unavailable" | "evidence_unavailable"
+    ));
+    assert_eq!(result, json!({"state": "unavailable", "reason": reason}));
+}
+
+fn expected_paragraphs(view: &DraftView) -> Vec<Value> {
+    view.review.draft.paragraphs.iter().map(|row| json!({
+        "style": if matches!(row.provenance, Provenance::Opportunity) { "title" } else { "body" },
+        "text": row.text,
+        "source": row.provenance,
+        "equivalent": false
+    })).collect()
+}
+
 fn unconfirmed(result: Value) {
     let reason = result["reason"].as_str().unwrap();
     assert!(matches!(
@@ -133,6 +159,88 @@ fn original_and_superseded_files_agree_on_all_routes_after_an_independent_restar
                 String::from_utf8_lossy(&output.stdout)
                     .lines()
                     .any(|line| line == "Verified all three saved CVs from the retained profile.")
+            );
+            assert_eq!(before, files(root));
+        }
+    });
+}
+
+#[test]
+fn saved_text_comparison_keeps_all_three_references_on_their_own_version() {
+    const CHILD: &str = "KAREERO_SYNTHETIC_SAVED_TEXT_COLD_READ";
+    const DONE: &str = "Verified the exact saved words and source of all three original versions.";
+    if let Some(directory) = std::env::var_os(CHILD) {
+        let root = Path::new(&directory);
+        let before = files(root);
+        for name in ["original.json", "omitted.json", "restored.json"] {
+            let (file, expected): (ExportReceipt, Value) = load_fixture(root, name);
+            for input in references(&file) {
+                assert_eq!(comparison("main", root, &input), expected);
+            }
+        }
+        assert_eq!(before, files(root));
+        println!("{DONE}");
+        return;
+    }
+    tauri::async_runtime::block_on(async {
+        for panta in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let original = section_revisions::reviewed_sections(root, panta).await;
+            let original_file = save_and_check(root, &original);
+            let section = &original.head.order[1];
+            let omitted = membership_save(root, &original, omit(&original, section));
+            let omitted_file = save_and_check(root, &omitted);
+            let restored = membership_save(
+                root,
+                &omitted,
+                restore(&omitted, section, original.head.order.clone()),
+            );
+            let restored_file = save_and_check(root, &restored);
+            assert_eq!(
+                original_file.document.content_digest,
+                restored_file.document.content_digest
+            );
+            for (name, file, view) in [
+                ("original.json", &original_file, &original),
+                ("omitted.json", &omitted_file, &omitted),
+                ("restored.json", &restored_file, &restored),
+            ] {
+                let paragraphs = expected_paragraphs(view);
+                let [draft, _, _] = references(file);
+                let checked = reply("main", root, &draft);
+                assert_eq!(checked["state"], "confirmed");
+                let expected = json!({
+                    "state": "matches",
+                    "binding": checked["binding"],
+                    "paragraphs": paragraphs
+                });
+                save_fixture(root, name, &(file, expected));
+            }
+            let before = files(root);
+            for mut crossed in references(&restored_file) {
+                let owner = if crossed["kind"] == "draft_receipt" {
+                    &mut crossed["receipt"]
+                } else {
+                    &mut crossed
+                };
+                owner["document"] = json!(original_file.document);
+                comparison_unavailable(comparison("main", root, &crossed));
+            }
+            let name = concat!(
+                module_path!(),
+                "::saved_text_comparison_keeps_all_three_references_on_their_own_version"
+            );
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.split_once("::").unwrap().1, "--show-output"])
+                .env(CHILD, root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .any(|line| line == DONE)
             );
             assert_eq!(before, files(root));
         }
@@ -300,6 +408,7 @@ fn legacy_and_generic_receipts_do_not_gain_a_draft_claim_at_takeover() {
                     material_and_history(&goal_id.to_string(), &review.operation, &document)
                 {
                     unconfirmed(reply("main", root, &input));
+                    comparison_unavailable(comparison("main", root, &input));
                 }
                 assert_eq!(before, files(root));
                 assert_eq!(
@@ -394,6 +503,7 @@ fn unobserved_claim_or_damaged_document_leaves_no_positive_route() {
             let before = files(root);
             for input in references(&receipt) {
                 unconfirmed(reply("main", root, &input));
+                comparison_unavailable(comparison("main", root, &input));
             }
             assert_eq!(before, files(root));
         }
@@ -447,6 +557,39 @@ fn release_rechecks_each_physical_store_and_the_original_evidence() {
     });
 }
 
+#[test]
+fn saved_text_comparison_rechecks_the_original_claim_at_release() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let view = section_revisions::reviewed_sections(root, true).await;
+        let receipt = save_and_check(root, &view);
+        let input = &references(&receipt)[2];
+        assert_eq!(comparison("main", root, input)["state"], "matches");
+        let observation = saved_binding::Lookup::parse("main", input)
+            .unwrap()
+            .observe_content(root)
+            .unwrap();
+        let store = root.join(FILE);
+        let original = fs::read(&store).unwrap();
+        assert_eq!(
+            Connection::open(&store)
+                .unwrap()
+                .execute("DELETE FROM cv_draft_file_claims", [])
+                .unwrap(),
+            1
+        );
+        let changed = files(root);
+        assert_eq!(
+            serde_json::to_value(observation.finish_comparison()).unwrap(),
+            json!({"state": "unavailable", "reason": "evidence_unavailable"})
+        );
+        assert_eq!(changed, files(root));
+        fs::write(store, original).unwrap();
+        assert_eq!(comparison("main", root, input)["state"], "matches");
+    });
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn bundled_binding_command_only_serves_the_local_main_window() {
@@ -459,7 +602,10 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
     };
     const CHILD: &str = "KAREERO_SYNTHETIC_BINDING_PROFILE";
     const LOCAL: &str = "tauri://localhost";
-    const DONE: &str = "Local main binding checked with both foreign callers denied.";
+    const DONE: &str =
+        "Local main binding and text comparison checked with both foreign callers denied.";
+    const BINDING: &str = "read_saved_campaign_cv_binding";
+    const COMPARE: &str = "compare_saved_campaign_cv_text";
     let Some(directory) = std::env::var_os(CHILD) else {
         let temp = tempfile::tempdir().unwrap();
         let name = concat!(
@@ -482,7 +628,8 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
     };
     let app = mock_builder()
         .invoke_handler(tauri::generate_handler![
-            campaign_materials_commands::read_saved_campaign_cv_binding
+            campaign_materials_commands::read_saved_campaign_cv_binding,
+            campaign_materials_commands::compare_saved_campaign_cv_text
         ])
         .build(tauri::generate_context!())
         .unwrap();
@@ -496,11 +643,11 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
     };
     let main = window("main");
     let other = window("other");
-    let invoke = |window: &WebviewWindow<MockRuntime>, url: &str, body| {
+    let invoke = |command: &str, window: &WebviewWindow<MockRuntime>, url: &str, body| {
         get_ipc_response(
             window,
             InvokeRequest {
-                cmd: "read_saved_campaign_cv_binding".into(),
+                cmd: command.into(),
                 callback: CallbackFn(0),
                 error: CallbackFn(1),
                 url: url.parse().unwrap(),
@@ -526,33 +673,56 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
     assert!(!root.exists());
     for input in &entries {
         assert_eq!(
-            invoke(&main, LOCAL, json!({"input":input})).unwrap(),
+            invoke(BINDING, &main, LOCAL, json!({"input":input})).unwrap(),
             json!({"state":"unconfirmed","reason":"workspace_unavailable"})
+        );
+        assert_eq!(
+            invoke(COMPARE, &main, LOCAL, json!({"input":input})).unwrap(),
+            json!({"state":"unavailable","reason":"workspace_unavailable"})
         );
     }
     let mut oversized = entries[1].clone();
     oversized["document"]["filename"] = json!("x".repeat(2 * METADATA_LIMIT as usize));
     assert_eq!(
-        invoke(&main, LOCAL, json!({"input":oversized})).unwrap(),
+        invoke(BINDING, &main, LOCAL, json!({"input":oversized})).unwrap(),
         json!({"state":"unconfirmed","reason":"reference_unavailable"})
+    );
+    assert_eq!(
+        invoke(COMPARE, &main, LOCAL, json!({"input":oversized})).unwrap(),
+        json!({"state":"unavailable","reason":"reference_unavailable"})
     );
     assert!(!root.exists());
     fs::rename(&profile, &root).unwrap();
     let before = files(&root);
     let exact = read_historical_saved_cv(&root, SavedCvEntry::Receipt(&receipt)).unwrap();
     let expected = json!({"state":"confirmed","binding":exact.version.binding()});
+    let matched = json!({
+        "state":"matches",
+        "binding":exact.version.binding(),
+        "paragraphs":expected_paragraphs(&view)
+    });
     for input in entries {
         let payload = json!({"input":input});
-        assert!(invoke(&other, LOCAL, payload.clone()).is_err());
-        assert!(invoke(&main, "https://example.invalid", payload.clone()).is_err());
-        assert_eq!(invoke(&main, LOCAL, payload).unwrap(), expected);
+        for command in [BINDING, COMPARE] {
+            assert!(invoke(command, &other, LOCAL, payload.clone()).is_err());
+            assert!(invoke(command, &main, "https://example.invalid", payload.clone()).is_err());
+        }
+        assert_eq!(
+            invoke(BINDING, &main, LOCAL, payload.clone()).unwrap(),
+            expected
+        );
+        assert_eq!(invoke(COMPARE, &main, LOCAL, payload).unwrap(), matched);
         for bad in [
             json!({"input":input, "document":receipt.document}),
             json!({"input":{"kind":input["kind"],"goalId":input["goalId"]}}),
         ] {
             assert_eq!(
-                invoke(&main, LOCAL, bad).unwrap(),
+                invoke(BINDING, &main, LOCAL, bad.clone()).unwrap(),
                 json!({"state":"unconfirmed","reason":"reference_unavailable"})
+            );
+            assert_eq!(
+                invoke(COMPARE, &main, LOCAL, bad).unwrap(),
+                json!({"state":"unavailable","reason":"reference_unavailable"})
             );
         }
     }

@@ -42,3 +42,9 @@ Independent test: Reopen saved matches and their exact evidence after restart, t
 ## Dependencies and implementation strategy
 
 T001 establishes the runner. T002 can prepare the store tests while runner availability is being confirmed. T003 supplies the reader used by T005 and T007. T004 and T006 can prepare their fixtures separately. T005 supplies the result used by T008 and T009. T009 and T011 share the renderer result view and should be integrated in order. T010 can proceed alongside the renderer once the native flow exists. T012 and T013 verify the combined slice. Treat US1 and US2 together as the first user-facing delivery. Complete US3 before candidate acceptance.
+
+## Qualify overlapping application claims
+
+- [ ] Reproduce the active transaction window through the actual history writer. Verify a concurrent held admission before commit and before a deliberate rollback.
+- [ ] Preserve the simultaneous start. Check the exact winner, the only allowed refusal states during overlap, the definite post-commit duplicate and successful post-rollback admission. Verify all settled rows and the earlier recovery cases with no transport.
+- [ ] Obtain independent review and record the precise revision and native workspace and hosted results. Keep installed delivery qualification separate.

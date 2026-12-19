@@ -40,7 +40,7 @@ export function observeReviewText(surface: HTMLElement) {
     },
     // A held press can turn into a selection. Clearing that range can also
     // be the start of another press. Check both again at every release.
-    waitForRelease(status?: HTMLElement, canRestore?: () => boolean) {
+    waitForRelease(status?: HTMLElement, canRestore?: () => boolean, announceSelection = true) {
       const reading = () => selection() && !canRestore?.();
       if (!active.size && !reading()) return;
       const owner = new AbortController();
@@ -50,7 +50,7 @@ export function observeReviewText(surface: HTMLElement) {
         const complete = () => {
           if (active.size) return;
           if (!reading()) { stop(); return; }
-          if (prompt) return;
+          if (!announceSelection || prompt) return;
           const range = document.getSelection()!.getRangeAt(0);
           if (status && !range.intersectsNode(status)) prompt = status;
           else {

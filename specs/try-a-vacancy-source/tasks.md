@@ -1,0 +1,49 @@
+# Tasks for a vacancy source trial
+
+## Requirements and proof
+
+- [ ] T001 Confirm [scope](spec.md), format, examples and [interaction](contracts/reading-the-preview.md) with independent architecture and UX review before implementation.
+- [ ] T002 Record current Settings, Back behavior and saved-work baselines. Pin the two distinct synthetic source examples and expected page-level outcomes.
+
+## Interpret the definition
+
+- [ ] T003 Add failing native tests for externally defined and locally created mappings, one-to-one field recognition, limits, exact values, attribution, malformed pages and terminal states. Include repeat and conflict counts at different positions.
+- [ ] T004 Implement the bounded pure interpreter, generated definition and serialized diagnostics in the native source trial module. Verify complete sample text round trips and an external revision.
+- [ ] T005 Add the single command and local main-window permission with compiled tests for accepted requests and unavailable or unsupported input. No side effects or new dependencies.
+
+## Let a person try it
+
+- [ ] T006 Add failing mounted controls for the Settings route, explicit sample fill, input retention, pending and stale replies, owned and interrupted reading, copying and Back. Test both outcomes and field corrections using the native examples.
+- [ ] T007 Complete the view, exact result projection, route integration and scoped responsive presentation. Document the independent author workflow with portable examples.
+- [ ] T008 Run the [comparison plan](quickstart.md). Preserve independent terminal evidence for native and renderer checks, installed UX, previous behavior, actual audio, clean closing, cold recovery and hosted results.
+
+## Review
+
+- [ ] T009 Reconcile independent implementation, UX, quality and architecture verdicts at the exact proposed tree. Record unsupported cases separately. Keep activation and later collection with the parent.
+
+## Verify the installed preview against the form contract
+
+- [ ] Add failing controls for computed inactive fields, a wrapped, repeated answer, prior result removal, later reading and list semantics. Check the corrected view, actual spoken first and repeated outcomes, both palettes, compiled permissions and the full native build before completing T008.
+
+## Verify the field values on both platforms
+
+- [ ] Reproduce the three Windows sample failures with paired physical line endings. Check the complete value and exact submitted envelope on the supplied, generated and reuse cases. Add mixed-ending pasted text as an independent control. Rerun both line-ending copies and ordinary hosted verification.
+
+## Fit an editing field on the compact desktop
+
+- [ ] Reproduce the clipped ordinary Tab destination in supplied and generated mode. Check compact editor sizing, full focus, keyboard direction, deliberate scrolling and a later reader before and after the change.
+- [ ] Repeat the installed [field comparison](quickstart.md#measure-the-field-after-ordinary-tab) including long results, ordinary corrections and cold return, plus mounted, build and hosted verification.
+
+## Build the trial test on Windows too
+
+- [ ] Reproduce the missing desktop test module on the Windows workspace lint. Share the existing pinned development feature and verify locked native tests and ordinary package builds without changing runtime dependencies.
+
+## Verify the host runtime in an integration test
+
+- [ ] Preserve the fourteen local interpretation cases in the library. Exercise the real registered command in a separate integration test on both hosted desktops and attach the existing Windows desktop resource only to MSVC integration tests.
+- [ ] Compare the Windows failure before startup with the named passing test, locked suite, capability and ordinary packaging results. Record any remaining loader failure separately.
+
+## Keep the long sample readable on repeat
+
+- [ ] Separate the earlier labeled list from fresh answers. Cover identical and differing evidence, ordinary focus, selection, scrolling, removal on editing and long-result speech in both palettes.
+- [ ] Confirm retained positions in an intentionally enlarged editor, and cancel a pending restoration on a later action. Repeat locked build, mounted, installed and hosted comparisons.
