@@ -11,6 +11,13 @@ export type VerifiedOpening = ObservationVersion & {
 };
 type Cursor = { offset: number; seal: string };
 type Page = { openings: VerifiedOpening[]; next: Cursor | null; unavailableSources: SourceHold[] };
+type OpeningRow = { opening: VerifiedOpening; element: HTMLLIElement };
+
+function sameOrderedOpening(received: VerifiedOpening, previous: VerifiedOpening) {
+  return received.reference === previous.reference && received.title === previous.title
+    && received.employer === previous.employer && received.originGoalLabel === previous.originGoalLabel
+    && matchesSelectedObservation(received, previous);
+}
 type Citation = ObservationVersion & { text: string };
 type Preview = { status: 'available'; opening: VerifiedOpening; observation: VerifiedSource }
   | { status: 'held'; reason: SourceHold; citation?: Citation };
@@ -161,6 +168,8 @@ export function mountVerifiedOpenings(
   let pageCursor: Cursor | null = null;
   let next: Cursor | null = null;
   let busy = false;
+  let retainedRows: OpeningRow[] | undefined;
+  let cancelPreparation: (() => void) | undefined;
   let restartFromNext = false;
   let previewing = false;
   let focusGeneration = 0;
@@ -332,6 +341,8 @@ export function mountVerifiedOpenings(
     firstPending = false;
     cancelArrival();
     ++version;
+    cancelPreparation?.();
+    retainedRows = undefined;
     focus.cancel();
     busy = false;
     previewing = false;
@@ -351,42 +362,91 @@ export function mountVerifiedOpenings(
     if (focusResult && !hadFocus) focus.replace(active, resultsHeading, () => alive && retired);
   }
 
-  function showRows(openings: VerifiedOpening[]) {
-    list.replaceChildren();
-    for (const opening of openings) {
-      const row = element('li');
-      const name = describe(opening);
-      const review = button('Review opening', () => void openPreview(opening));
-      review.dataset.reference = opening.reference;
-      review.setAttribute('aria-label', 'Review opening · ' + name);
-      const primary = element('div');
-      primary.className = 'verified-opening-row-primary';
-      const identity = element('div');
-      identity.className = 'verified-opening-row-identity';
-      identity.dataset.focusIdentity = '';
-      identity.append(element('h3', opening.title));
-      if (opening.employer) identity.append(element('p', opening.employer));
-      const shortPosting = element('p', 'ID ' + opening.identity.postingId + ' · ' + opening.identity.tenant);
-      shortPosting.className = 'verified-opening-row-posting';
-      identity.append(shortPosting);
-      primary.append(identity, review);
-      review.addEventListener('focus', () => {
-        if (alive && !retired && review.isConnected && pointerButton !== review && doc.hasFocus() && !doc.hidden && doc.activeElement === review) revealWorkspaceControl(review, primary);
-      });
-      const details = element('div');
-      details.className = 'verified-opening-row-secondary';
-      const metadata = element('p', 'Posting ' + posting(opening.identity) + ' · Verified ' + observed(opening.observedAt));
-      metadata.className = 'verified-opening-metadata';
-      details.append(metadata);
-      if (opening.originGoalLabel) details.append(element('p', 'Originally verified for ' + opening.originGoalLabel));
-      row.append(primary, details);
-      list.append(row);
+  function buildRow(opening: VerifiedOpening): OpeningRow {
+    const row = element('li');
+    const name = describe(opening);
+    const binding: OpeningRow = { opening, element: row };
+    const review = button('Review opening', () => {
+      if (review.isConnected && !searchView.hidden && list.contains(review)
+        && retainedRows?.includes(binding) && input.value === terms) void openPreview(binding.opening);
+    });
+    review.dataset.reference = opening.reference;
+    review.setAttribute('aria-label', 'Review opening · ' + name);
+    const primary = element('div');
+    primary.className = 'verified-opening-row-primary';
+    const identity = element('div');
+    identity.className = 'verified-opening-row-identity';
+    identity.dataset.focusIdentity = '';
+    identity.append(element('h3', opening.title));
+    if (opening.employer) identity.append(element('p', opening.employer));
+    const shortPosting = element('p', 'ID ' + opening.identity.postingId + ' · ' + opening.identity.tenant);
+    shortPosting.className = 'verified-opening-row-posting';
+    identity.append(shortPosting);
+    primary.append(identity, review);
+    review.addEventListener('focus', () => {
+      if (alive && !retired && review.isConnected && pointerButton !== review && doc.hasFocus() && !doc.hidden && doc.activeElement === review) revealWorkspaceControl(review, primary);
+    });
+    const details = element('div');
+    details.className = 'verified-opening-row-secondary';
+    const metadata = element('p', 'Posting ' + posting(opening.identity) + ' · Verified ' + observed(opening.observedAt));
+    metadata.className = 'verified-opening-metadata';
+    details.append(metadata);
+    if (opening.originGoalLabel) details.append(element('p', 'Originally verified for ' + opening.originGoalLabel));
+    row.append(primary, details);
+    return binding;
+  }
+
+  // Only an entire, ordered projection can reuse the previous page. The
+  // detached structure has no authority until a fresh native result agrees.
+  function prepareRows(openings: VerifiedOpening[], ticket: number): OpeningRow[] | Promise<OpeningRow[] | undefined> {
+    if (retainedRows && retainedRows.length === openings.length
+      && retainedRows.every((row, index) => sameOrderedOpening(openings[index], row.opening))) return retainedRows;
+    // A changed reply cannot qualify detached rows for later reuse. A live
+    // continuation retains its old page while the reader can still choose it.
+    if (!list.children.length) retainedRows = undefined;
+    const rows: OpeningRow[] = [];
+    function prepareTurn() {
+      const end = Math.min(rows.length + 4, openings.length);
+      while (rows.length < end) rows.push(buildRow(openings[rows.length]));
     }
+    prepareTurn();
+    if (rows.length === openings.length) return rows;
+    return new Promise((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout>;
+      function finish(result?: OpeningRow[]) {
+        clearTimeout(timer);
+        cancelPreparation = undefined;
+        resolve(result);
+      }
+      function nextTurn() {
+        if (!current(ticket)) { finish(); return; }
+        try {
+          prepareTurn();
+          if (rows.length === openings.length) finish(rows);
+          else timer = setTimeout(nextTurn, 0);
+        } catch (error) {
+          cancelPreparation = undefined;
+          reject(error);
+        }
+      }
+      cancelPreparation = () => finish();
+      timer = setTimeout(nextTurn, 0);
+    });
+  }
+
+  function publishRows(rows: OpeningRow[], openings: VerifiedOpening[]) {
+    rows.forEach((row, index) => { row.opening = openings[index]; });
+    // During a continuation, an exactly equal live page needs no mutation.
+    if (rows !== retainedRows || rows.length !== list.children.length) {
+      list.replaceChildren(...rows.map(row => row.element));
+    }
+    retainedRows = rows;
   }
 
   async function getPage(continuing: boolean, returningTo?: string, submittedFrom?: HTMLElement, initial = false, explicitSearch = false) {
     if (!alive || retired || previewing || (continuing && (busy || !next || input.value !== terms))) return;
     cancelArrival();
+    cancelPreparation?.();
     if (!initial) {
       firstPending = false;
       clearDescriptions();
@@ -451,10 +511,18 @@ export function mountVerifiedOpenings(
         settle('Current page retained. Choose Next page of verified openings to continue.');
         return;
       }
+      const preparation = prepareRows(page.openings, ticket);
+      const rows = Array.isArray(preparation) ? preparation : await preparation;
+      if (!current(ticket)) return;
+      if (!rows) throw new Error('Verified openings could not be prepared');
+      if (continuing && laterReading()) {
+        settle('Current page retained. Choose Next page of verified openings to continue.');
+        return;
+      }
       const ownsReading = ownsResult();
       const offset = continuation?.offset ?? 0;
       pageCursor = continuation;
-      showRows(page.openings);
+      publishRows(rows, page.openings);
       next = page.next;
       const summary = page.openings.length === 1 ? 'Showing 1 opening, number ' + (offset + 1) + '.'
         : page.openings.length ? 'Showing ' + page.openings.length + ' openings, numbers ' + (offset + 1) + ' to ' + (offset + page.openings.length) + '.'
@@ -490,6 +558,7 @@ export function mountVerifiedOpenings(
         settle('The next page could not be read. Restart search to check the current results.');
       } else {
         next = null;
+        retainedRows = undefined;
         list.replaceChildren();
         settle('Verified openings could not be read for this goal. Search again to check.');
       }
@@ -525,6 +594,7 @@ export function mountVerifiedOpenings(
     const evidence = element('div');
     evidence.className = 'verified-opening-evidence';
     const returnToResults = button('Back to search results', () => {
+      if (!current(ticket) || !returnToResults.isConnected || !previewView.contains(returnToResults)) return;
       ++version;
       previewing = false;
       previewView.replaceChildren();
@@ -603,6 +673,7 @@ export function mountVerifiedOpenings(
     restartFromNext = false;
     more.textContent = 'Next page of verified openings';
     ++version;
+    cancelPreparation?.();
     busy = false;
     next = null;
     list.replaceChildren();
@@ -620,6 +691,8 @@ export function mountVerifiedOpenings(
   void getPage(false, undefined, undefined, true);
   return { dispose() {
     alive = false;
+    cancelPreparation?.();
+    retainedRows = undefined;
     blockedKeys.clear();
     heldKey = undefined;
     heldControl = null;

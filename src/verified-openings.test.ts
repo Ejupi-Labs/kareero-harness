@@ -340,7 +340,7 @@ it('keeps the focused control in place but restarts instead of retrying an expli
 
 it.each(['field', 'button'] as const)('names the settled explicit search from the %s and uses only the focused outcome', async source => {
   const { host, input, button } = mount({ search: async () => page(Array.from({ length: 20 }, () => opening), cursor) });
-  await flush();
+  await vi.waitFor(() => expect(host.querySelectorAll('li')).toHaveLength(20));
   const heading = host.querySelector('#verified-opening-results-heading')!;
   const status = host.querySelector('[role=status]')!;
   expect(document.activeElement?.textContent).toBe('Previously verified openings');
@@ -741,7 +741,7 @@ it('reveals the exact returned primary row once, while preserving the original q
     button('Back to search results').click(); await flush();
     const returned = button('Review opening');
     expect(document.activeElement).toBe(returned);
-    expect(returned).not.toBe(old);
+    expect(returned).toBe(old);
     expect(returned.getAttribute('aria-label')).toBe(name);
     const identity = host.querySelector('.verified-opening-row-identity')!;
     expect(identity.querySelector('h3')?.textContent).toBe(long.title);
@@ -801,7 +801,7 @@ it('withdraws the previous review control immediately and refuses a captured det
 it('reuses the exact ordered row after a fresh search with a new continuation', async () => {
   const freshCursor = { offset: 20, seal: 'b'.repeat(64) };
   const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
-    .mockResolvedValueOnce(page([{ ...opening, identity: { ...opening.identity } }], freshCursor))
+    .mockResolvedValueOnce({ ...page([{ ...opening, identity: { ...opening.identity } }], freshCursor), unavailableSources: ['expired'] })
     .mockResolvedValueOnce(page([]));
   const { host, input, button } = mount({ search });
   await flush();
@@ -812,6 +812,7 @@ it('reuses the exact ordered row after a fresh search with a new continuation', 
   input.form!.requestSubmit(); await flush();
   expect(host.querySelector('li')).toBe(prior);
   expect(button('Review opening')).toBe(review);
+  expect(host.querySelector('[role=status]')?.textContent).toContain('their verification expired');
   button('Next page of verified openings').click(); await flush();
   expect(search).toHaveBeenLastCalledWith({ terms: 'Firmware', continuation: freshCursor });
 });
@@ -827,4 +828,173 @@ it('keeps construction of a changed page detached and bounded before another tas
     expect(host.querySelectorAll('li')).toHaveLength(0);
     expect(host.querySelector('[role=status]')?.textContent).toContain('Reading verified openings');
   } finally { create.mockRestore(); }
+});
+
+it.each([
+  ['reference', { reference: '8'.repeat(64) }],
+  ['response digest', { responseSha256: 'd'.repeat(64) }],
+  ['content digest', { contentSha256: 'd'.repeat(64) }],
+  ['text digest', { textSha256: 'd'.repeat(64) }],
+  ['source URL', { sourceUrl: 'https://example.test/jobs/other' }],
+  ['API URL', { apiUrl: 'https://example.test/api/jobs/other' }],
+  ['origin label', { originGoalLabel: 'A different goal' }],
+  ['missing employer', { employer: null }],
+  ['identity', { identity: { ...opening.identity, postingId: 'different' } }],
+  ['verification ID', { verificationId: '4c398cdf-166c-400f-adce-fef4684926ac' }],
+  ['observation time', { observedAt: opening.observedAt + 1 }],
+  ['title', { title: 'Different title' }],
+] as const)('rebuilds rather than retaining a changed %s and binds only the fresh control', async (_, changed) => {
+  const replacement = { ...opening, ...changed };
+  const preview = vi.fn<VerifiedOpeningReader['preview']>().mockResolvedValue({ status: 'held', reason: 'expired' });
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockResolvedValueOnce(page([replacement]));
+  const { host, input, button } = mount({ search, preview }); await flush();
+  const old = button('Review opening');
+  input.value = 'new terms'; input.dispatchEvent(new Event('input'));
+  input.form!.requestSubmit(); await flush();
+  const current = button('Review opening');
+  expect(current).not.toBe(old);
+  expect(old.isConnected).toBe(false);
+  old.click(); await flush();
+  expect(preview).not.toHaveBeenCalled();
+  expect(host.querySelector('li h3')?.textContent).toBe(replacement.title);
+  current.click(); await flush();
+  expect(preview).toHaveBeenCalledExactlyOnceWith({ reference: replacement.reference });
+});
+
+it('rebuilds the whole projection when the ordered references change', async () => {
+  const other = { ...opening, reference: '8'.repeat(64), title: 'Other opening' };
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening, other]))
+    .mockResolvedValueOnce(page([other, opening]));
+  const { host, input } = mount({ search }); await flush();
+  const previous = Array.from(host.querySelectorAll('li'));
+  input.form!.requestSubmit(); await flush();
+  const current = Array.from(host.querySelectorAll('li'));
+  expect(current.map(row => row.querySelector('h3')?.textContent)).toEqual([other.title, opening.title]);
+  expect(current.every(row => !previous.includes(row))).toBe(true);
+});
+
+it('builds twenty rows in five bounded tasks and publishes the complete page in one mutation', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const rows = Array.from({ length: 20 }, (_, i) => ({ ...opening, reference: String(i).padStart(64, '0') }));
+  const pending = deferred<ReturnType<typeof page>>();
+  const { host } = mount({ search: () => pending.promise });
+  const create = vi.spyOn(document, 'createElement');
+  const list = host.querySelector('ul')!;
+  const changes = vi.fn();
+  const observer = new MutationObserver(changes);
+  observer.observe(list, { childList: true });
+  try {
+    pending.resolve(page(rows)); await flush();
+    for (let turn = 1; turn <= 4; turn++) {
+      expect(create.mock.calls.filter(([tag]) => tag === 'li')).toHaveLength(turn * 4);
+      expect(list.children).toHaveLength(0);
+      expect(changes).not.toHaveBeenCalled();
+      await vi.advanceTimersToNextTimerAsync();
+    }
+    await flush();
+    expect(create.mock.calls.filter(([tag]) => tag === 'li')).toHaveLength(20);
+    expect(list.children).toHaveLength(20);
+    expect(changes).toHaveBeenCalledTimes(1);
+    expect((changes.mock.calls[0][0] as MutationRecord[])[0].addedNodes).toHaveLength(20);
+    expect(host.querySelector('[role=status]')?.textContent).toContain('Showing 20 openings');
+  } finally { observer.disconnect(); create.mockRestore(); vi.useRealTimers(); }
+});
+
+it.each(['edit', 'new search', 'dispose', 'withdrawal'] as const)('withdraws bounded preparation after %s without stale paint', async reason => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const rows = Array.from({ length: 20 }, (_, i) => ({ ...opening, reference: String(i).padStart(64, '0') }));
+  let reject!: () => void;
+  const old = new Promise<ReturnType<typeof page>>((_, fail) => { reject = () => fail(new VerifiedOpeningEntryUnavailable()); });
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockReturnValueOnce(old).mockResolvedValueOnce(page(rows))
+    .mockResolvedValueOnce(page([{ ...opening, title: 'Current replacement' }]));
+  const { host, input, close } = mount({ search });
+  try {
+    input.form!.requestSubmit(); await flush();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(host.querySelectorAll('li')).toHaveLength(0);
+    if (reason === 'dispose') close();
+    else if (reason === 'withdrawal') reject();
+    else {
+      input.value = 'new term'; input.dispatchEvent(new Event('input'));
+      if (reason === 'new search') input.form!.requestSubmit();
+    }
+    await vi.runAllTimersAsync(); await flush();
+    if (reason === 'new search') expect(host.querySelector('li h3')?.textContent).toBe('Current replacement');
+    else expect(host.querySelectorAll('li')).toHaveLength(0);
+    expect(host.textContent).not.toContain('Showing 20 openings');
+    if (reason === 'withdrawal') expect(host.textContent).toContain('current applicant could not be confirmed');
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['row focus', 'wheel movement'] as const)('keeps the previous continuation after later %s during preparation', async activity => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const rows = Array.from({ length: 20 }, (_, i) => ({ ...opening, reference: String(i).padStart(64, '0') }));
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockResolvedValueOnce(page(rows)).mockResolvedValueOnce(page([]));
+  const { host, button } = mount({ search }); await flush();
+  try {
+    const old = button('Review opening');
+    const next = button('Next page of verified openings');
+    next.focus(); next.click(); await flush();
+    await vi.advanceTimersToNextTimerAsync();
+    if (activity === 'row focus') old.focus(); else window.dispatchEvent(new Event('wheel'));
+    await vi.runAllTimersAsync(); await flush();
+    expect(button('Review opening')).toBe(old);
+    expect(document.activeElement).toBe(activity === 'row focus' ? old : next);
+    expect(host.querySelector('[role=status]')?.textContent).toContain('Current page retained');
+    next.focus(); next.click(); await flush();
+    expect(search).toHaveBeenLastCalledWith({ terms: '', continuation: cursor });
+  } finally { vi.useRealTimers(); }
+});
+
+it('keeps focus and selection from the last preparation turn without a second arrival', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const rows = Array.from({ length: 20 }, (_, i) => ({ ...opening, reference: String(i).padStart(64, '0') }));
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockResolvedValueOnce(page(rows));
+  const { host, input } = mount({ search }); await flush();
+  const create = vi.spyOn(document, 'createElement');
+  try {
+    input.value = 'Firmware'; input.focus(); input.dispatchEvent(new Event('input'));
+    input.form!.requestSubmit(); await flush();
+    const built = () => create.mock.calls.filter(([tag]) => tag === 'li').length;
+    for (let turn = 0; turn < 10 && built() < 16; turn++) await vi.advanceTimersToNextTimerAsync();
+    expect(built()).toBe(16);
+    input.setSelectionRange(1, 4);
+    await vi.runAllTimersAsync(); await flush();
+    expect(host.querySelectorAll('li')).toHaveLength(20);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 4]);
+    expect(host.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('polite');
+    expect(host.querySelector('#verified-opening-results-heading')?.hasAttribute('aria-describedby')).toBe(false);
+  } finally { create.mockRestore(); vi.useRealTimers(); }
+});
+
+it('does not requalify a previously detached page after a failed fresh search', async () => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockRejectedValueOnce('read failed')
+    .mockResolvedValueOnce(page());
+  const { host, input, button } = mount({ search }); await flush();
+  const old = button('Review opening');
+  input.value = 'other'; input.dispatchEvent(new Event('input'));
+  input.form!.requestSubmit(); await flush();
+  expect(host.querySelector('li')).toBeNull();
+  input.form!.requestSubmit(); await flush();
+  expect(button('Review opening')).not.toBe(old);
+});
+
+it('names the lost exact selection when Back returns a replacement with the same title', async () => {
+  const replacement = { ...opening, reference: '8'.repeat(64) };
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockResolvedValueOnce(page([replacement]));
+  const preview = vi.fn<VerifiedOpeningReader['preview']>().mockResolvedValue({ status: 'held', reason: 'expired' });
+  const { host, button } = mount({ search, preview }); await flush();
+  const old = button('Review opening'); old.click(); await flush();
+  const back = button('Back to search results'); back.click(); await flush();
+  expect(search).toHaveBeenLastCalledWith({ terms: '', continuation: null });
+  expect(document.activeElement).toBe(host.querySelector('#verified-opening-results-heading'));
+  expect(host.querySelector('li h3')?.textContent).toBe(opening.title);
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Your selected opening is no longer available on this page');
+  expect(button('Review opening')).not.toBe(old);
+  old.click(); back.click(); await flush();
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(search).toHaveBeenCalledTimes(2);
 });
