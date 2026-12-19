@@ -76,3 +76,13 @@ Follow-up for [Harness #31](https://github.com/Ejupi-Labs/kareero-harness/issues
 | **SC-004** · Installed interaction | In the normal installed app, use the keyboard to search, open the correct look-alike result and return. Observe accessible names, announced results or failures, heading and restored focus, and wrapping at 600 × 480 with 200% text scaling in both themes. Record the platform and candidate revision. |
 
 This slice covers saved discovery and inspection. Creating or editing manual records continues through the existing flow. Publisher verification, assessment from manual evidence, document generation, delivery, and qualification of an installed browser pair have separate scope.
+
+## Concurrent requests through different application channels
+
+Two distinct career goals may lead to one posting. If one person initiates the mail path and another workflow initiates the portal path at the same time, only one of those attempts can reserve the posting in the shared application history. This rule applies before either channel can deliver anything.
+
+- When the original reservation is already committed and readable, identify the competing attempt as a duplicate. The original goal, channel, posting, attempt, destination and unsettled state remain intact.
+- While storage has an unresolved transaction, the application can refuse access before reading a reservation. Report the unavailable store truthfully. Neither this answer nor a duplicate is permission to send. Never infer a committed duplicate from an active or unexplained rollback journal.
+- Once the original transaction has rolled back with certainty, no claim remains from it. A deliberate claim at a clean boundary must succeed if all its usual conditions hold. There is no automatic delivery or automatic retry.
+
+Verify these conditions at the real local claim boundary with synthetic goals and no mail or portal connection. The [claim verification](quickstart.md#verify-overlapping-application-claims) covers both completion paths, genuine contention and the ordinary race.
