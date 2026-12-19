@@ -1114,7 +1114,7 @@ it('keeps pending progress through the initiating key release even for a fast re
 
 
 function trialPointer(target: EventTarget, type: string, buttons: number, pointerId = 7) {
-  const event = new MouseEvent(type, { button: 0, buttons, bubbles: true, cancelable: true });
+  const event = new MouseEvent(type, { button: 0, buttons, bubbles: type !== 'pointerenter' && type !== 'pointerleave', cancelable: true });
   Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true } });
   target.dispatchEvent(event);
   return event;
@@ -1257,3 +1257,36 @@ it('resumes deferred visible progress after a drag if the trial is still genuine
     expect(document.activeElement).not.toBe(outcome());
   } finally { schedule.mockRestore(); cancel.mockRestore(); }
 });
+
+
+it.each(['pointerout', 'pointerleave', 'pointerover', 'pointerenter'] as const)(
+  'finishes a lost primary release reported by %s without requiring pointer movement', async boundary => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(result).mockResolvedValueOnce(structuredClone(result));
+    fromSettings(); run(); await flush();
+    const list = select('ul[role=list]');
+    const id = list.querySelector('.source-trial-opening-id')!;
+    const frames: FrameRequestCallback[] = [];
+    const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      check().focus(); activateKey(check(), 'keydown'); check().click(); trialPointer(id, 'pointerdown', 1);
+      await flush();
+      trialPointer(id, boundary, 0, 8);
+      trialPointer(id, boundary, 1, 7);
+      for (const frame of frames.splice(0)) frame(0);
+      expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+      expect(check().getAttribute('aria-disabled')).toBe('true');
+      trialPointer(id, boundary, 0, 7);
+      activateKey(check(), 'keyup');
+      const copy = new Event('copy', { bubbles: true, cancelable: true }); id.dispatchEvent(copy);
+      expect(copy.defaultPrevented).toBe(false);
+      for (const frame of frames.splice(0)) frame(1);
+      await flush();
+      expect(check().hasAttribute('aria-disabled')).toBe(false);
+      expect(select('ul[role=list]')).toBe(list);
+      expect(outcome().textContent).toContain('Partial sample');
+      expect(document.activeElement).not.toBe(outcome());
+      expect(call).toHaveBeenCalledTimes(2);
+    } finally { schedule.mockRestore(); cancel.mockRestore(); }
+  });

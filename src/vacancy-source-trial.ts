@@ -450,7 +450,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     function pointerEnded(event: PointerEvent) {
       if (drag && drag.pointerId === event.pointerId) endDrag();
     }
-    function pointerMoved(event: PointerEvent) {
+    function observePrimaryRelease(event: PointerEvent) {
       if (drag && drag.pointerId === event.pointerId && (event.buttons & 1) === 0) endDrag();
     }
     function interruptReading() {
@@ -468,7 +468,9 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     view.addEventListener('pointerup', pointerEnded, signal);
     view.addEventListener('pointercancel', pointerEnded, signal);
     view.addEventListener('lostpointercapture', pointerEnded, signal);
-    view.addEventListener('pointermove', pointerMoved, { ...signal, passive: true });
+    for (const event of ['pointermove', 'pointerout', 'pointerleave', 'pointerover', 'pointerenter'] as const) {
+      view.addEventListener(event, observePrimaryRelease, { ...signal, passive: true });
+    }
     doc.addEventListener('keydown', event => {
       if (event.target !== check || !activationKey(event)) releaseReading();
     }, signal);
