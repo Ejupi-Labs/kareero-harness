@@ -40,3 +40,9 @@ Present a settled empty result with a real forward correction action. Establish 
 ## Keep reading context at enlarged text
 
 Confine the layout and focus adjustment to the verified-opening renderer and its scoped styles. Group the primary identity with its action ahead of secondary details in a compact flow, retaining direct access to every original fact. Keep the wide rhythm and existing spacing conventions. Reuse the workspace focus geometry at owned arrivals. Do not add a focus retry, scroll watcher or delayed reclamation of an earlier action. Maintain the existing order and source identity across continuation, preview and Back.
+
+## Compare the returned verified list in the running desktop
+
+Limit the change to verified-opening presentation and its tests. Reproduce the connected-row burst, then prepare a bounded page outside the visible list and publish once. Keep the existing live rules and keyboard model. Reuse an exactly matching detached projection only under the full current-response contract. Remeasure the actual reader before claiming improvement. The missed heading event coincided with delayed accessibility processing. The timing alone does not establish a single cause.
+
+Keep the current reader, native time limit, permissions, source proofs, saved goals, campaign stores and browser transfer behavior unchanged. Coordinate this change after the accepted compact identity layout and current source trial. Recheck the separate company shelf where a shared focus path is exercised.

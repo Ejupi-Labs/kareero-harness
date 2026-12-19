@@ -74,3 +74,9 @@ After an explicit title or employer query with no matching verified postings, I 
 ## Read an opening and act on it in the same view
 
 On a short desktop at enlarged text I want to recognize the results and the exact opening I am about to review. After entering the list I can see the heading and current status together when they fit. After a search with no matches I can see how to edit the query. When I move to **Review opening** or come back from the source I can identify the selected role, employer and posting without scrolling back above the action.
+
+## Hear the current search even when the page looks the same
+
+I can open twenty verified postings, type a term they all share and submit it. I need one complete answer for that search even if the same twenty rows return. I can check the first two postings with no supplied employer, read a long title, inspect the source and find the same posting again. Count, omitted-source explanation, keyboard focus and the actual page must agree.
+
+A 960 × 700 session showed the result and outlined its heading, but only the Return key was audible for the next 20 seconds. The accessibility reader deferred and dropped the heading event amid a burst of row changes. Treat the silent outcome as a failed comparison. Replaying a second announcement or inferring speech from the visible heading would hide the defect.

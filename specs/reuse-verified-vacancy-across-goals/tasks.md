@@ -41,3 +41,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 
 - [ ] Reproduce the compact title-only entry, below-fold empty correction and separated review action. Check the representative title, employer and posting identity as a group at each owned arrival.
 - [ ] Cover ordinary and oversized content, optional employer, reverse navigation, a retained selection, page and source identity, actual Back and later movement. Compare both installed layouts before and after the change with independent design and functional review.
+
+## Recheck a full page after an explicit search
+
+- [ ] Reproduce connected row construction and prove immediate input invalidation, one native call, complete same-result readback, equality boundaries and absence of stale Review or Next. Test retirement, supersession, held keys, delayed errors and later reading while a changed page is prepared.
+- [ ] Publish a bounded current page atomically, retaining only an exact eligible local projection. Preserve the existing one-answer path, keyboard reading, correction, return and attribution.
+- [ ] Recheck fresh installed sessions, unchanged and different responses, compact controls, source return, raw audio and visible frames. Review the exact integrated tree and retain unmatched outcomes separately.
