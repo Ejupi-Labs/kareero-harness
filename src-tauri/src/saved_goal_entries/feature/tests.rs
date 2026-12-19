@@ -564,6 +564,7 @@ pub(crate) fn assert_first_public_routes(
                 ComputedPublicRead::compute_json(held, next_request.clone())
             })
             .unwrap();
+        assert_eq!(public_read_fixture_bytes(profile).unwrap(), campaign_before);
         // Produce an additional completed public observation through the real
         // controlled producer, outside the held read. This invalidates an actual
         // previously valid cursor, keeping the query, child and applicant fixed.
