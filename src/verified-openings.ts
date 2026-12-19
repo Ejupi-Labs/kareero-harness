@@ -55,9 +55,14 @@ function describe(opening: VerifiedOpening) {
   return values.filter(Boolean).join(' · ');
 }
 
+export function verifiedOpeningActivationKey(event: KeyboardEvent) {
+  return !event.isComposing && (event.key === 'Enter' || event.key === ' ')
+    ? event.code || event.key : undefined;
+}
+
 export function mountVerifiedOpenings(
   host: HTMLElement, goal: Goal, reader: VerifiedOpeningReader | undefined, backLabel: string, back: () => void,
-  pending = new Map<string, OriginalAssessment>(),
+  pending = new Map<string, OriginalAssessment>(), entryKey?: string,
 ) {
   const doc = host.ownerDocument;
   const focus = verifiedOpeningFocus(doc);
@@ -119,7 +124,7 @@ export function mountVerifiedOpenings(
   list.className = 'vacancy-list';
   const more = button('Next page of verified openings', () => {
     if (restartFromNext) {
-      resultsHeading.removeAttribute('aria-labelledby');
+      clearDescriptions();
       focusWorkspaceControl(resultsHeading, resultStatus);
     }
     void getPage(!restartFromNext);
@@ -136,7 +141,7 @@ export function mountVerifiedOpenings(
   previewView.className = 'verified-opening-preview';
   const intro = element('p', 'Search official postings saved on this device for ' + goal.title + '.');
   intro.className = 'intro';
-  section.append(heading, intro, searchView, previewView, exit);
+  section.append(heading, intro, resultStatus, searchView, previewView, exit);
   host.replaceChildren(section);
 
   const originals = new Map<string, OriginalAssessment>();
@@ -153,15 +158,55 @@ export function mountVerifiedOpenings(
   let focusArrivals = 0;
   let directionGeneration = 0;
   let composing = false;
+  let firstPending = true;
+  let heldKey = entryKey;
+  let heldControl: Element | null = null;
+  let deferredArrival: { key: string; initial: boolean; keepsNext: boolean; release: () => void } | undefined;
   const onFocus = () => { focusArrivals++; focusGeneration++; };
-  const onBlur = () => { focusGeneration++; };
+  const onBlur = () => {
+    focusGeneration++;
+    heldKey = undefined;
+    heldControl = null;
+    if (deferredArrival) {
+      resultStatus.setAttribute('aria-live', 'polite');
+      cancelArrival(true);
+    }
+  };
   const onDirection = (event: KeyboardEvent) => {
+    const key = verifiedOpeningActivationKey(event);
+    if (key && event.repeat && heldKey === key && (!heldControl || heldControl === event.target)) {
+      event.preventDefault();
+      return;
+    }
+    if (key && !event.repeat && (event.target === submit || event.target === more || (event.target === input && event.key === 'Enter'))) {
+      heldKey = key;
+      heldControl = event.target as Element;
+    }
+    if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && (firstPending || deferredArrival?.initial)
+      && doc.activeElement === doc.body && focusArrivals === 0 && !retired) {
+      event.preventDefault();
+      input.focus();
+    }
     if (event.isComposing || ['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)) directionGeneration++;
   };
+  const onKeyUp = (event: KeyboardEvent) => {
+    const key = verifiedOpeningActivationKey(event);
+    if (!key || heldKey !== key) return;
+    heldKey = undefined;
+    heldControl = null;
+    const arrival = deferredArrival;
+    if (arrival?.key === key) {
+      deferredArrival = undefined;
+      queueMicrotask(() => { if (alive) arrival.release(); });
+    }
+  };
+  const onVisibility = () => { if (doc.hidden) onBlur(); };
   const startComposition = () => { composing = true; directionGeneration++; };
   const endComposition = () => { composing = false; directionGeneration++; };
   doc.addEventListener('focusin', onFocus);
   doc.addEventListener('keydown', onDirection, true);
+  doc.addEventListener('keyup', onKeyUp, true);
+  doc.addEventListener('visibilitychange', onVisibility);
   doc.defaultView?.addEventListener('blur', onBlur);
   input.addEventListener('compositionstart', startComposition);
   input.addEventListener('compositionend', endComposition);
@@ -169,25 +214,60 @@ export function mountVerifiedOpenings(
     if (alive) revealWorkspaceControl(control, search);
   });
   function current(ticket: number) { return alive && !retired && ticket === version; }
-  function resultOutcome(message: string, takeFocus: boolean) {
-    // The local status stays available to read. A deliberate focus handoff
-    // exposes that same text in the heading name without a second live answer.
-    if (!takeFocus) resultsHeading.removeAttribute('aria-labelledby');
-    resultStatus.setAttribute('aria-live', takeFocus ? 'off' : 'polite');
-    resultStatus.textContent = message;
-    if (takeFocus) {
-      resultsHeading.setAttribute('aria-labelledby', `${resultsName.id} ${resultStatus.id}`);
-      focusWorkspaceControl(resultsHeading, resultStatus);
+  function clearDescriptions() {
+    heading.removeAttribute('aria-describedby');
+    resultsHeading.removeAttribute('aria-describedby');
+  }
+  function cancelArrival(safeReplacement = false) {
+    if (deferredArrival?.keepsNext) {
+      if (safeReplacement && doc.activeElement === more) focus.replace(more, resultsHeading, () => alive && !retired);
+      more.hidden = true;
+      more.setAttribute('aria-disabled', 'false');
     }
+    deferredArrival = undefined;
+  }
+  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version, keepsNext = false) {
+    clearDescriptions();
+    resultStatus.setAttribute('aria-live', destination ? 'off' : 'polite');
+    resultStatus.textContent = message;
+    if (!destination) return;
+    const target = destination;
+    function arrive() {
+      target.setAttribute('aria-describedby', resultStatus.id);
+      focusWorkspaceControl(target, resultStatus);
+    }
+    if (!activation || heldKey !== activation) { arrive(); return; }
+    // The result is already available. Only the single focus arrival waits
+    // for the original activation key, with a fresh witness for later motion.
+    const focusAtAnswer = focusGeneration;
+    const directionAtAnswer = directionGeneration;
+    const activeAtAnswer = doc.activeElement;
+    reading.trackFocus(activeAtAnswer instanceof HTMLElement ? activeAtAnswer : null);
+    const stillReading = reading.capture();
+    deferredArrival = { key: activation, initial: target === heading, keepsNext, release() {
+      if (!current(ticket)) return;
+      if (focusGeneration === focusAtAnswer && directionGeneration === directionAtAnswer && !composing && stillReading() && doc.activeElement === activeAtAnswer) arrive();
+      else resultStatus.setAttribute('aria-live', 'polite');
+      if (keepsNext) {
+        if (doc.activeElement === more) focus.replace(more, resultsHeading, () => current(ticket));
+        more.hidden = true;
+        more.setAttribute('aria-disabled', 'false');
+      }
+    } };
   }
   function resetResult(message: string, live = true) {
-    resultsHeading.removeAttribute('aria-labelledby');
+    clearDescriptions();
     resultStatus.setAttribute('aria-live', live ? 'polite' : 'off');
     resultStatus.textContent = message;
   }
-  function retireEntry() {
+  function retireEntry(initialOwned = false) {
     if (!alive || retired) return;
+    const active = doc.activeElement;
+    const hadFocus = doc.hasFocus();
+    const losesFocus = list.contains(active) || previewView.contains(active) || active === more || active === submit;
     retired = true;
+    firstPending = false;
+    cancelArrival();
     ++version;
     focus.cancel();
     busy = false;
@@ -195,9 +275,6 @@ export function mountVerifiedOpenings(
     pageCursor = next = null;
     restartFromNext = false;
     originals.clear();
-    const active = doc.activeElement;
-    const hadFocus = doc.hasFocus();
-    const losesFocus = list.contains(active) || previewView.contains(active) || active === more || active === submit;
     list.replaceChildren();
     previewView.replaceChildren();
     searchView.hidden = false;
@@ -207,7 +284,7 @@ export function mountVerifiedOpenings(
     more.hidden = true;
     more.setAttribute('aria-disabled', 'true');
     const focusResult = losesFocus || (search.hidden && active === input);
-    resultOutcome(entryUnavailable, focusResult && hadFocus);
+    resultOutcome(entryUnavailable, initialOwned ? heading : focusResult && hadFocus ? resultsHeading : undefined);
     if (focusResult && !hadFocus) focus.replace(active, resultsHeading, () => alive && retired);
   }
 
@@ -231,9 +308,16 @@ export function mountVerifiedOpenings(
     }
   }
 
-  async function getPage(continuing: boolean, returningTo?: string, submittedFrom?: HTMLElement) {
+  async function getPage(continuing: boolean, returningTo?: string, submittedFrom?: HTMLElement, initial = false) {
     if (!alive || retired || previewing || (continuing && (busy || !next || input.value !== terms))) return;
+    cancelArrival();
+    if (!initial) {
+      firstPending = false;
+      clearDescriptions();
+      if (resultStatus.parentElement !== results) resultsHeading.after(resultStatus);
+    }
     const ticket = ++version;
+    const activation = initial || heldControl === submittedFrom || (continuing && heldControl === more) ? heldKey : undefined;
     const continuation = returningTo ? pageCursor : continuing ? next : null;
     const focusAtRequest = focusGeneration;
     const arrivalsAtRequest = focusArrivals;
@@ -255,11 +339,13 @@ export function mountVerifiedOpenings(
     const ownsReadingPosition = () => focusArrivals === arrivalsAtRequest && directionGeneration === directionAtRequest && !composing && stillReading();
     const laterReading = () => !stillReading() ||
       ((doc.activeElement === more || list.contains(doc.activeElement)) && !ownsReadingPosition());
-    const ownsResult = () => doc.hasFocus() && focusGeneration === focusAtRequest && ownsReadingPosition();
+    const ownsResult = () => !doc.hidden && (doc.hasFocus() || (initial && doc.activeElement === doc.body)) && focusGeneration === focusAtRequest && ownsReadingPosition();
     const settle = (message: string, ownsReading = ownsResult()) => {
       const active = doc.activeElement;
-      const handoff = ownsReading && (submittedFrom === active || (continuing && !next && active === more));
-      resultOutcome(message, handoff);
+      const handoff = ownsReading && (initial && active === doc.body || submittedFrom === active || (continuing && !next && active === more));
+      const destination = handoff ? initial ? heading : resultsHeading : undefined;
+      firstPending = false;
+      resultOutcome(message, destination, activation, ticket, continuing && !next && active === more);
     };
     try {
       if (!reader) throw new VerifiedOpeningEntryUnavailable();
@@ -283,7 +369,7 @@ export function mountVerifiedOpenings(
       settle([missing ? 'Your selected opening is no longer available on this page.' : '', summary,
         ...new Set(page.unavailableSources.map(reason => withheld + withheldReasons[reason]))].filter(Boolean).join(' '), ownsReading);
     } catch (error) {
-      if (error instanceof VerifiedOpeningEntryUnavailable) { retireEntry(); return; }
+      if (error instanceof VerifiedOpeningEntryUnavailable) { retireEntry(initial && current(ticket) && ownsResult() && doc.activeElement === doc.body); return; }
       if (!current(ticket)) return;
       if (continuing) {
         const preserveReading = laterReading();
@@ -308,20 +394,25 @@ export function mountVerifiedOpenings(
     } finally {
       if (current(ticket)) {
         busy = false;
-        if (!next && doc.activeElement === more) {
+        if (!next && doc.activeElement === more && !deferredArrival?.keepsNext) {
           focus.replace(more, resultsHeading, () => current(ticket));
         } else if (returningTo && doc.activeElement === resultsHeading && ownsResult()) {
           const row = Array.from(list.querySelectorAll('button')).find(item => item.dataset.reference === returningTo);
           (row ?? resultsHeading).focus();
         }
-        more.hidden = !next;
-        more.setAttribute('aria-disabled', 'false');
+        if (!deferredArrival?.keepsNext) {
+          more.hidden = !next;
+          more.setAttribute('aria-disabled', 'false');
+        }
       }
     }
   }
 
   async function openPreview(opening: VerifiedOpening) {
     if (!alive || retired || busy || previewing) return;
+    cancelArrival();
+    clearDescriptions();
+    if (resultStatus.parentElement !== results) resultsHeading.after(resultStatus);
     const ticket = ++version;
     previewing = true;
     searchView.hidden = true;
@@ -337,7 +428,7 @@ export function mountVerifiedOpenings(
       previewing = false;
       previewView.replaceChildren();
       searchView.hidden = false;
-      resultsHeading.removeAttribute('aria-labelledby');
+      clearDescriptions();
       focusWorkspaceControl(resultsHeading, resultStatus);
       void getPage(false, opening.reference);
     });
@@ -403,6 +494,10 @@ export function mountVerifiedOpenings(
 
   input.addEventListener('input', () => {
     if (!alive || retired) return;
+    firstPending = false;
+    cancelArrival();
+    clearDescriptions();
+    if (resultStatus.parentElement !== results) resultsHeading.after(resultStatus);
     submit.textContent = 'Search verified openings';
     restartFromNext = false;
     more.textContent = 'Next page of verified openings';
@@ -421,16 +516,19 @@ export function mountVerifiedOpenings(
     void getPage(false, undefined, submittedFrom);
   });
   more.hidden = true;
-  focusWorkspaceControl(heading, intro);
-  void getPage(false);
+  void getPage(false, undefined, undefined, true);
   return { dispose() {
     alive = false;
+    cancelArrival();
+    clearDescriptions();
     focus.cancel();
     reading.dispose();
     resultStatus.setAttribute('aria-live', 'off');
     previewView.querySelector('[role=status]')?.setAttribute('aria-live', 'off');
     doc.removeEventListener('focusin', onFocus);
     doc.removeEventListener('keydown', onDirection, true);
+    doc.removeEventListener('keyup', onKeyUp, true);
+    doc.removeEventListener('visibilitychange', onVisibility);
     input.removeEventListener('compositionstart', startComposition);
     input.removeEventListener('compositionend', endComposition);
     doc.defaultView?.removeEventListener('blur', onBlur);

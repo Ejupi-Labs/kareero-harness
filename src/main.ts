@@ -27,7 +27,7 @@ import { mountVacancyAssessment } from './vacancy-assessment';
 import type { PreviousReportSaves } from './previous-report-saves';
 import { mountPriorApplicationHistory, type PriorApplicationReports, type SelectedHistoryPosting } from './prior-application-history';
 import { mountVerifiedOpeningHistory, type OriginalAssessment } from './verified-opening-assessment';
-import { mountVerifiedOpenings, type VerifiedOpeningReader } from './verified-openings';
+import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeningReader } from './verified-openings';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { createApplicationFollowup } from './application-followup';
 import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
@@ -143,6 +143,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let restoringFocus = false;
   let focusVersion = 0;
   let openingKey: string | null = null;
+  let verifiedEntryKey: string | undefined;
   let inboxOpeningPress: ListingEnterPress | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
@@ -417,7 +418,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         };
         verifiedOpenings = page.history
           ? mountVerifiedOpeningHistory(content, page.goal, reader?.history ?? reader?.assessment, 'Back to goal', back)
-          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal));
+          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal), verifiedEntryKey);
       }
       return;
     }
@@ -840,7 +841,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       render();
     }
     if (tool.kind === 'verified-openings') return mountVerifiedOpenings(content, from.goal,
-      options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke), 'Back to agent session', () => back(), pendingAssessments(from.goal));
+      options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke), 'Back to agent session', () => back(), pendingAssessments(from.goal), verifiedEntryKey);
     if (tool.kind === 'online-discovery') return mountOnlineDiscovery(content, {
       goal: from.goal, service: onlineDiscovery, makeId, back,
       profile: options.profileAdapter, readShortlist: options.readCampaignShortlist,
@@ -1234,6 +1235,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function onOpeningKeyDown(event: KeyboardEvent) {
     onEditorKeyDown(event);
+    if (!event.defaultPrevented && !event.repeat && event.target instanceof HTMLButtonElement &&
+      event.target.matches('[data-action="verified-openings"], [data-agent-focus="verified-openings"]')) {
+      verifiedEntryKey = verifiedOpeningActivationKey(event);
+    }
     if (event.defaultPrevented || event.isComposing) return;
     if (inboxOpeningPress && isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
     if (event.key !== 'Enter' || event.repeat) return;
@@ -1244,12 +1249,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function onOpeningKeyUp(event: KeyboardEvent) {
     onEditorKeyUp(event);
+    if (verifiedEntryKey === verifiedOpeningActivationKey(event)) verifiedEntryKey = undefined;
     if (!inboxOpeningPress) return;
     if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(inboxOpeningPress.start)) inboxOpeningPress = undefined;
     else if (isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
   }
   function releaseOpeningKeys() {
     releaseOpeningKey();
+    verifiedEntryKey = undefined;
     inboxOpeningPress = undefined;
   }
   function onOpeningVisibility() { if (doc.hidden) inboxOpeningPress = undefined; }

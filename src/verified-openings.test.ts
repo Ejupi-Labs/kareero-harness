@@ -344,13 +344,13 @@ it.each(['field', 'button'] as const)('names the settled explicit search from th
   const heading = host.querySelector('#verified-opening-results-heading')!;
   const status = host.querySelector('[role=status]')!;
   expect(document.activeElement?.textContent).toBe('Previously verified openings');
-  expect(status.getAttribute('aria-live')).toBe('polite');
+  expect(status.getAttribute('aria-live')).toBe('off');
   const submit = button('Search verified openings');
   (source === 'field' ? input : submit).focus();
   if (source === 'field') input.form!.requestSubmit(); else submit.click();
   await flush();
   expect(document.activeElement).toBe(heading);
-  expect(heading.getAttribute('aria-labelledby')).toContain(status.id);
+  expect(heading.getAttribute('aria-describedby')).toBe(status.id);
   expect(status.textContent).toContain('20 openings');
   expect(status.textContent).toContain('1 to 20');
   expect(status.getAttribute('aria-live')).toBe('off');
@@ -368,7 +368,7 @@ it('names the final continuation outcome when its focused action disappears', as
   const destination = host.querySelector('#verified-opening-results-heading');
   const status = host.querySelector('[role=status]')!;
   expect(document.activeElement).toBe(destination);
-  expect(destination?.getAttribute('aria-labelledby')).toContain(status.id);
+  expect(destination?.getAttribute('aria-describedby')).toBe(status.id);
   expect(status.textContent).toContain('1 opening');
   expect(status.textContent).toContain('21');
   expect(status.getAttribute('aria-live')).toBe('off');
@@ -392,7 +392,7 @@ it.each(['focus and return', 'selection', 'wheel', 'Tab', 'composition'] as cons
   const status = host.querySelector('[role=status]')!;
   expect(status.textContent).toBe('No verified openings match this search.');
   expect(status.getAttribute('aria-live')).toBe('polite');
-  expect(host.querySelector('#verified-opening-results-heading')?.hasAttribute('aria-labelledby')).toBe(false);
+  expect(host.querySelector('#verified-opening-results-heading')?.hasAttribute('aria-describedby')).toBe(false);
   if (activity === 'selection') expect(input.selectionEnd).toBe(3);
 });
 
@@ -403,7 +403,7 @@ it('names the retryable domain failure at an uninterrupted deliberate search', a
   const status = host.querySelector('[role=status]')!;
   const heading = host.querySelector('#verified-opening-results-heading')!;
   expect(document.activeElement).toBe(heading);
-  expect(heading.getAttribute('aria-labelledby')).toContain(status.id);
+  expect(heading.getAttribute('aria-describedby')).toBe(status.id);
   expect(status.textContent).toContain('could not be read');
   expect(status.getAttribute('aria-live')).toBe('off');
   expect(input.value).toBe('Firmware');
@@ -422,4 +422,76 @@ it('retires unresolved spoken search feedback and ignores a disposed form', asyn
   expect(host.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('off');
   expect(host.textContent).not.toContain('No verified openings match');
   expect(document.activeElement).toBe(input);
+});
+
+
+it('prepares the visible first answer before its only feature-heading focus', async () => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const { host } = mount({ search: () => pending.promise });
+  const heading = host.querySelector('h1')!;
+  const status = host.querySelector('[role=status]')!;
+  const arrivals: Array<[string | null, string | null]> = [];
+  heading.addEventListener('focus', () => arrivals.push([heading.getAttribute('aria-describedby'), status.textContent]));
+  expect(document.activeElement).not.toBe(heading);
+  expect(status.textContent).toContain('Reading');
+  pending.resolve(page()); await flush();
+  expect(document.activeElement).toBe(heading);
+  expect(arrivals).toEqual([[status.id, 'Showing 1 opening, number 1.']]);
+  expect(heading.textContent).toBe('Previously verified openings');
+  expect(status.getAttribute('aria-live')).toBe('off');
+});
+
+it('uses Tab while the first answer is pending and never steals the newer field', async () => {
+  const initial = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockReturnValueOnce(initial.promise).mockResolvedValueOnce(page([]));
+  const { host, input } = mount({ search });
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(input);
+  input.value = 'new'; input.dispatchEvent(new Event('input'));
+  input.form!.requestSubmit(); await flush();
+  initial.resolve(page()); await flush();
+  expect(host.querySelector('h1')?.hasAttribute('aria-describedby')).toBe(false);
+  expect(host.querySelector('[role=status]')?.textContent).toBe('No verified openings match this search.');
+  expect(search).toHaveBeenCalledTimes(2);
+});
+
+it.each(['search', 'next'] as const)('settles data but awaits the activating Enter release before a %s heading arrival', async action => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor)).mockResolvedValueOnce(page([]));
+  const { host, input, button } = mount({ search });
+  await flush();
+  const control = action === 'search' ? input : button('Next page of verified openings');
+  control.focus(); control.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+  if (action === 'search') input.form!.requestSubmit(); else control.click();
+  await flush();
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  const status = host.querySelector('[role=status]')!;
+  expect(document.activeElement).toBe(control);
+  expect(status.textContent).toBe('No verified openings match this search.');
+  control.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+  await flush();
+  expect(document.activeElement).toBe(heading);
+  expect(heading.getAttribute('aria-describedby')).toBe(status.id);
+  expect(status.getAttribute('aria-live')).toBe('off');
+});
+
+
+it('does not consume ordinary repeated spaces while editing the search', async () => {
+  const { input } = mount({}); await flush(); input.focus();
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+  const repeat = new KeyboardEvent('keydown', { key: ' ', code: 'Space', repeat: true, bubbles: true, cancelable: true });
+  input.dispatchEvent(repeat);
+  expect(repeat.defaultPrevented).toBe(false);
+});
+
+it('keeps focus on a later action across a held final page activation', async () => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor)).mockResolvedValueOnce(page([]));
+  const { host, button } = mount({ search }); await flush();
+  const next = button('Next page of verified openings');
+  const exit = button('Back to goal');
+  next.focus(); next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); next.click(); await flush();
+  next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); exit.focus();
+  exit.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await flush();
+  expect(document.activeElement).toBe(exit);
+  expect(next.hidden).toBe(true);
+  expect(host.querySelector('#verified-opening-results-heading')?.hasAttribute('aria-describedby')).toBe(false);
 });

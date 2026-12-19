@@ -262,7 +262,8 @@ describe('goal agent session through the normal desktop shell', () => {
       const live = view.root.querySelector('.verified-opening-status')!;
       const workspaceStatus = view.root.querySelector(':scope > [role=status]')!;
       expect(live.textContent).toContain('Showing 1 opening, number 1.');
-      expect(live.getAttribute('aria-live')).toBe('polite');
+      expect(live.getAttribute('aria-live')).toBe('off');
+      expect(view.root.querySelector('#verified-openings-heading')?.getAttribute('aria-describedby')).toBe(live.id);
       expect(workspaceStatus.textContent).not.toContain('Showing 1 opening');
       input.value = 'Firmware'; input.form!.requestSubmit(); await flush();
       view.button(fault === 'stale preview' ? 'Review opening' : 'Next page of verified openings').click(); await flush();
@@ -410,7 +411,7 @@ describe('goal agent session through the normal desktop shell', () => {
     await flush();
     const heading = view.root.querySelector('#verified-opening-results-heading')!;
     expect(document.activeElement).toBe(heading);
-    expect(heading.getAttribute('aria-labelledby')).toContain('verified-opening-results-status');
+    expect(heading.getAttribute('aria-describedby')).toBe('verified-opening-results-status');
     expect(view.root.querySelector('.verified-opening-status')?.getAttribute('aria-live')).toBe('off');
     expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-labelledby')).toBe('verified-opening-results-name');
     expect(view.root.querySelector(':scope > [role=status]')?.textContent).not.toContain('Showing 20 openings');

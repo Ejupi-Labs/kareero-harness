@@ -141,11 +141,14 @@ function mountedGoal(readerForEntry: (goal: { id: string }, surface: 'direct' | 
     }), readAgentChoices: async () => ({ models: [], accounts: [] }) });
   async function ready() { for (let i = 0; i < 15; i++) await Promise.resolve(); }
   function click(text: string) { const control = find(host, text); expect(control).toBeDefined(); control.focus(); control.click(); }
-  async function openShelf(surface: 'direct' | 'agent') {
+  async function openShelf(surface: 'direct' | 'agent', heldEntry = false) {
     await ready();
     host.querySelector<HTMLButtonElement>('[data-action=open-recent]')!.click(); await ready();
     if (surface === 'agent') { click('Open agent session'); await ready(); click('Choose a source'); }
-    click('Previously verified openings'); await ready();
+    const entry = find(host, 'Previously verified openings');
+    entry.focus();
+    if (heldEntry) entry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+    entry.click(); await ready();
   }
   return { host, app, click, ready, openShelf };
 }
@@ -494,7 +497,7 @@ for (const surface of ['direct', 'agent'] as const) {
         }
         if (outcome === 'unchanged') {
           expect(next.hidden).toBe(true);
-          expect(document.activeElement?.getAttribute('aria-labelledby')).toContain('verified-opening-results-status');
+          expect(document.activeElement?.getAttribute('aria-describedby')).toBe('verified-opening-results-status');
           return;
         }
         expect(document.activeElement).toBe(next);
@@ -525,4 +528,45 @@ for (const surface of ['direct', 'agent'] as const) {
       expect(document.activeElement).toBe(moved ? heading : find(host, 'Review opening'));
     } finally { app.dispose(); }
   });
+}
+
+
+for (const surface of ['direct', 'agent'] as const) {
+  it.each(['held entry', 'Tab before entry reply'] as const)(
+    'gives one owned first arrival for %s through the ' + surface + ' public-opening parent', async activity => {
+      const opening = { ...source, reference, employer: 'Example Circuits', originGoalLabel: null };
+      const firstPage = { openings: [opening], next: null, unavailableSources: [] };
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const search = vi.fn<VerifiedOpeningReader['search']>().mockImplementationOnce(async () => { await pending; return firstPage; })
+        .mockResolvedValueOnce({ ...firstPage, openings: [] });
+      const reader: VerifiedOpeningReader = { search, preview: async () => ({ status: 'available', opening, observation: source }) };
+      const { host, app, ready, openShelf } = mountedGoal(() => reader);
+      try {
+        await openShelf(surface, activity === 'held entry');
+        const heading = host.querySelector('#verified-openings-heading')!;
+        const input = host.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+        const status = host.querySelector('.verified-opening-status')!;
+        expect(document.activeElement).not.toBe(heading);
+        if (activity === 'held entry') {
+          release(); await ready();
+          expect(document.activeElement).not.toBe(heading);
+          expect(status.textContent).toContain('Showing 1 opening');
+          document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+          await ready();
+          expect(document.activeElement).toBe(heading);
+          expect(heading.getAttribute('aria-describedby')).toBe(status.id);
+          expect(status.getAttribute('aria-live')).toBe('off');
+        } else {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+          expect(document.activeElement).toBe(input);
+          input.value = 'new'; input.dispatchEvent(new Event('input'));
+          input.form!.requestSubmit(); await ready();
+          release(); await ready();
+          expect(heading.hasAttribute('aria-describedby')).toBe(false);
+          expect(status.textContent).toBe('No verified openings match this search.');
+          expect(search).toHaveBeenCalledTimes(2);
+        }
+      } finally { app.dispose(); }
+    });
 }
