@@ -655,3 +655,132 @@ it('prepares the held empty result while preserving a later Edit search arrival'
   expect(input.value).toBe('No match');
   expect(search).toHaveBeenCalledTimes(2);
 });
+
+
+it('puts the first complete answer beside its feature heading before the preserved goal explanation', async () => {
+  const { host } = mount({ search: async () => ({ ...page([opening], cursor), unavailableSources: ['expired'] }) }); await flush();
+  const heading = host.querySelector('h1')!;
+  const status = host.querySelector('[role=status]')!;
+  expect(heading.nextElementSibling).toBe(status);
+  expect(status.nextElementSibling?.textContent).toContain(goal.title);
+  expect(status.textContent).toContain('verification expired');
+  expect(document.activeElement).toBe(heading);
+});
+
+it('groups complete visible primary facts and the review action ahead of source metadata even when posting IDs collide', async () => {
+  const another = { ...opening, reference: '8'.repeat(64), identity: { ...opening.identity, tenant: 'another-employer' } };
+  const { host } = mount({ search: async () => page([opening, another]) }); await flush();
+  const rows = Array.from(host.querySelectorAll('li'));
+  for (const [index, row] of rows.entries()) {
+    const primary = row.querySelector('.verified-opening-row-primary')!;
+    const review = row.querySelector('button')!;
+    const selected = index === 0 ? opening : another;
+    expect(primary.contains(review)).toBe(true);
+    expect(primary.textContent).toContain(selected.title);
+    expect(primary.textContent).toContain(selected.employer);
+    expect(primary.textContent).toContain(selected.identity.postingId);
+    expect(primary.textContent).toContain(selected.identity.tenant);
+    expect(primary.nextElementSibling?.textContent).toContain('Verified');
+    expect(review.getAttribute('aria-label')).toContain(selected.identity.authority + ' / ' + selected.identity.tenant);
+  }
+});
+
+it('reveals an ordinary review identity together with its action without a second focus', async () => {
+  const { host, button } = mount({}); await flush();
+  const review = button('Review opening');
+  const primary = host.querySelector<HTMLElement>('.verified-opening-row-primary')!;
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const groupBounds = vi.spyOn(primary, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -100, 440, 350));
+  const actionBounds = vi.spyOn(review, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 180, 200, 70));
+  try {
+    review.focus();
+    expect(document.activeElement).toBe(review);
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: -110, behavior: 'instant' });
+    scroll.mockClear();
+    button('Back to goal').focus();
+    groupBounds.mockReturnValue(new DOMRect(30, -900, 440, 1150));
+    review.focus();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(review);
+  } finally { scroll.mockRestore(); groupBounds.mockRestore(); actionBounds.mockRestore(); }
+});
+
+it('reveals the fitted empty correction with the already owned heading and answer', async () => {
+  const { host, input } = mount({ search: async ({ terms }) => terms ? page([]) : page() }); await flush();
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+    if (this.matches('.verified-opening-answer')) return new DOMRect(30, 220, 440, 620);
+    if (this.id === 'verified-opening-results-heading') return new DOMRect(30, 220, 440, 40);
+    if (this.matches('.verified-opening-status')) return new DOMRect(30, 270, 440, 85);
+    if (this.matches('.verified-opening-edit-search')) return new DOMRect(30, 820, 200, 20);
+    return new DOMRect();
+  });
+  try {
+    input.value = 'unmatched'; input.focus(); input.form!.requestSubmit(); await flush();
+    expect(document.activeElement).toBe(host.querySelector('#verified-opening-results-heading'));
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 82, behavior: 'instant' });
+  } finally { scroll.mockRestore(); bounds.mockRestore(); }
+});
+
+
+it('reveals the exact returned primary row once, while preserving the original qualified name', async () => {
+  const long = { ...opening, title: 'Firmware' + 'Engineering'.repeat(12), employer: null };
+  const { host, button } = mount({ search: async () => page([long]),
+    preview: async () => ({ status: 'available', opening: long, observation: { ...long, text: 'Original posting.' } }) });
+  await flush();
+  const old = button('Review opening');
+  const name = old.getAttribute('aria-label');
+  old.click(); await flush();
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+    if (this.matches('.verified-opening-row-primary')) return new DOMRect(30, -100, 440, 350);
+    if (this.matches('button[data-reference]')) return new DOMRect(30, 180, 200, 70);
+    return new DOMRect();
+  });
+  try {
+    button('Back to search results').click(); await flush();
+    const returned = button('Review opening');
+    expect(document.activeElement).toBe(returned);
+    expect(returned).not.toBe(old);
+    expect(returned.getAttribute('aria-label')).toBe(name);
+    const identity = host.querySelector('.verified-opening-row-identity')!;
+    expect(identity.querySelector('h3')?.textContent).toBe(long.title);
+    expect(identity.textContent).not.toContain('null');
+    expect(identity.textContent).toContain(long.identity.postingId);
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: -110, behavior: 'instant' });
+  } finally { scroll.mockRestore(); bounds.mockRestore(); }
+});
+
+it('falls back to the full heading and visible answer when the empty correction group is exceptionally tall', async () => {
+  const { host, input } = mount({ search: async ({ terms }) => terms ? page([]) : page() }); await flush();
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+    if (this.matches('.verified-opening-answer')) return new DOMRect(30, 700, 440, 900);
+    if (this.id === 'verified-opening-results-heading') return new DOMRect(30, 700, 440, 40);
+    if (this.matches('.verified-opening-status')) return new DOMRect(30, 750, 440, 120);
+    if (this.matches('.verified-opening-edit-search')) return new DOMRect(30, 1500, 200, 100);
+    return new DOMRect();
+  });
+  try {
+    input.value = 'unmatched'; input.focus(); input.form!.requestSubmit(); await flush();
+    expect(document.activeElement).toBe(host.querySelector('#verified-opening-results-heading'));
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 112, behavior: 'instant' });
+  } finally { scroll.mockRestore(); bounds.mockRestore(); }
+});
+
+
+it('does not move the review control during pointer focus before the deliberate click', async () => {
+  const { host, button } = mount({}); await flush();
+  const review = button('Review opening');
+  const primary = host.querySelector<HTMLElement>('.verified-opening-row-primary')!;
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const groupBounds = vi.spyOn(primary, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -100, 440, 350));
+  const actionBounds = vi.spyOn(review, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 180, 200, 70));
+  try {
+    review.dispatchEvent(new Event('pointerdown', { bubbles: true })); review.focus();
+    expect(scroll).not.toHaveBeenCalled();
+    review.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    button('Back to goal').focus(); review.focus();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: -110, behavior: 'instant' });
+  } finally { scroll.mockRestore(); groupBounds.mockRestore(); actionBounds.mockRestore(); }
+});

@@ -120,6 +120,8 @@ export function mountVerifiedOpenings(
   results.className = 'verified-opening-results';
   results.setAttribute('role', 'region');
   results.setAttribute('aria-labelledby', resultsName.id);
+  const answerGroup = element('div');
+  answerGroup.className = 'verified-opening-answer';
   const list = element('ul');
   list.className = 'vacancy-list';
   const more = button('Next page of verified openings', () => {
@@ -134,19 +136,21 @@ export function mountVerifiedOpenings(
     status.id = 'verified-opening-results-status';
     status.setAttribute('role', 'status');
     status.setAttribute('aria-atomic', 'true');
+    status.dataset.focusIdentity = '';
     status.setAttribute('aria-live', live);
     status.className = 'verified-opening-status';
     return status;
   }
   let resultStatus = statusElement();
   let emptyAction: HTMLButtonElement | undefined;
-  results.append(resultsHeading, resultStatus, list, more);
+  answerGroup.append(resultsHeading, resultStatus);
+  results.append(answerGroup, list, more);
   searchView.append(search, results);
   const previewView = element('div');
   previewView.className = 'verified-opening-preview';
   const intro = element('p', 'Search official postings saved on this device for ' + goal.title + '.');
   intro.className = 'intro';
-  section.append(heading, intro, resultStatus, searchView, previewView, exit);
+  section.append(heading, resultStatus, intro, searchView, previewView, exit);
   host.replaceChildren(section);
 
   const originals = new Map<string, OriginalAssessment>();
@@ -167,12 +171,14 @@ export function mountVerifiedOpenings(
   let heldKey = entryKey;
   let heldControl: Element | null = null;
   let heldActivationUsed = false;
+  let pointerButton: HTMLButtonElement | null = null;
   const blockedKeys = new Set<string>();
   let deferredArrival: { key: string; initial: boolean; release: () => void } | undefined;
   let deferredPageRelease: { key: string; finish: () => void } | undefined;
   const onFocus = () => { focusArrivals++; focusGeneration++; };
   const onBlur = () => {
     focusGeneration++;
+    pointerButton = null;
     heldKey = undefined;
     heldControl = null;
     heldActivationUsed = false;
@@ -183,6 +189,7 @@ export function mountVerifiedOpenings(
     }
   };
   const onDirection = (event: KeyboardEvent) => {
+    pointerButton = null;
     const key = verifiedOpeningActivationKey(event);
     const action = event.target instanceof HTMLButtonElement && section.contains(event.target) ||
       event.target === input && event.key === 'Enter';
@@ -229,6 +236,11 @@ export function mountVerifiedOpenings(
       queueMicrotask(() => { if (alive) arrival.release(); });
     }
   };
+  const onPointerDown = (event: PointerEvent) => {
+    const control = event.target instanceof Element ? event.target.closest('button') : null;
+    pointerButton = control && section.contains(control) ? control : null;
+  };
+  const onPointerEnd = () => { pointerButton = null; };
   const onVisibility = () => { if (doc.hidden) onBlur(); };
   const startComposition = () => { composing = true; directionGeneration++; };
   const endComposition = () => { composing = false; directionGeneration++; };
@@ -236,6 +248,9 @@ export function mountVerifiedOpenings(
   doc.addEventListener('keydown', onDirection, true);
   doc.addEventListener('keyup', onKeyUp, true);
   doc.addEventListener('visibilitychange', onVisibility);
+  doc.addEventListener('pointerdown', onPointerDown, true);
+  doc.addEventListener('pointerup', onPointerEnd, true);
+  doc.addEventListener('pointercancel', onPointerEnd, true);
   doc.defaultView?.addEventListener('blur', onBlur);
   input.addEventListener('compositionstart', startComposition);
   input.addEventListener('compositionend', endComposition);
@@ -270,6 +285,9 @@ export function mountVerifiedOpenings(
         focusWorkspaceControl(input, search);
       });
       edit.classList.add('verified-opening-edit-search');
+      edit.addEventListener('focus', () => {
+        if (current(ticket) && emptyAction === edit && pointerButton !== edit && doc.hasFocus() && !doc.hidden && doc.activeElement === edit) revealWorkspaceControl(edit, answerGroup);
+      });
       const complete = doc.createDocumentFragment();
       complete.append(answer, edit);
       resultStatus.replaceWith(complete);
@@ -283,7 +301,7 @@ export function mountVerifiedOpenings(
     const target = destination;
     function arrive() {
       target.setAttribute('aria-describedby', resultStatus.id);
-      focusWorkspaceControl(target, resultStatus);
+      focusWorkspaceControl(target, target === resultsHeading && emptyAction ? answerGroup : resultStatus);
     }
     if (!activation || heldKey !== activation) { arrive(); return; }
     // The result is already available. Only the single focus arrival waits
@@ -341,14 +359,27 @@ export function mountVerifiedOpenings(
       const review = button('Review opening', () => void openPreview(opening));
       review.dataset.reference = opening.reference;
       review.setAttribute('aria-label', 'Review opening · ' + name);
+      const primary = element('div');
+      primary.className = 'verified-opening-row-primary';
+      const identity = element('div');
+      identity.className = 'verified-opening-row-identity';
+      identity.dataset.focusIdentity = '';
+      identity.append(element('h3', opening.title));
+      if (opening.employer) identity.append(element('p', opening.employer));
+      const shortPosting = element('p', 'ID ' + opening.identity.postingId + ' · ' + opening.identity.tenant);
+      shortPosting.className = 'verified-opening-row-posting';
+      identity.append(shortPosting);
+      primary.append(identity, review);
+      review.addEventListener('focus', () => {
+        if (alive && !retired && review.isConnected && pointerButton !== review && doc.hasFocus() && !doc.hidden && doc.activeElement === review) revealWorkspaceControl(review, primary);
+      });
       const details = element('div');
-      details.append(element('h3', opening.title));
-      if (opening.employer) details.append(element('p', opening.employer));
+      details.className = 'verified-opening-row-secondary';
       const metadata = element('p', 'Posting ' + posting(opening.identity) + ' · Verified ' + observed(opening.observedAt));
       metadata.className = 'verified-opening-metadata';
       details.append(metadata);
       if (opening.originGoalLabel) details.append(element('p', 'Originally verified for ' + opening.originGoalLabel));
-      row.append(details, review);
+      row.append(primary, details);
       list.append(row);
     }
   }
@@ -359,7 +390,7 @@ export function mountVerifiedOpenings(
     if (!initial) {
       firstPending = false;
       clearDescriptions();
-      if (resultStatus.parentElement !== results) resultsHeading.after(resultStatus);
+      if (resultStatus.parentElement !== answerGroup) resultsHeading.after(resultStatus);
     }
     const ticket = ++version;
     const activation = initial || heldControl === submittedFrom || (continuing && heldControl === more) ? heldKey : undefined;
@@ -469,7 +500,7 @@ export function mountVerifiedOpenings(
           focus.replace(more, resultsHeading, () => current(ticket));
         } else if (returningTo && doc.activeElement === resultsHeading && ownsResult()) {
           const row = Array.from(list.querySelectorAll('button')).find(item => item.dataset.reference === returningTo);
-          (row ?? resultsHeading).focus();
+          if (row) row.focus({ preventScroll: true });
         }
         more.hidden = !next;
         more.setAttribute('aria-disabled', 'false');
@@ -482,7 +513,7 @@ export function mountVerifiedOpenings(
     cancelArrival();
     clearDescriptions();
     clearEmptyAction();
-    if (resultStatus.parentElement !== results) resultsHeading.after(resultStatus);
+    if (resultStatus.parentElement !== answerGroup) resultsHeading.after(resultStatus);
     const ticket = ++version;
     previewing = true;
     searchView.hidden = true;
@@ -567,7 +598,7 @@ export function mountVerifiedOpenings(
     firstPending = false;
     cancelArrival();
     clearDescriptions();
-    if (resultStatus.parentElement !== results) resultsHeading.after(resultStatus);
+    if (resultStatus.parentElement !== answerGroup) resultsHeading.after(resultStatus);
     submit.textContent = 'Search verified openings';
     restartFromNext = false;
     more.textContent = 'Next page of verified openings';
@@ -604,6 +635,9 @@ export function mountVerifiedOpenings(
     doc.removeEventListener('keydown', onDirection, true);
     doc.removeEventListener('keyup', onKeyUp, true);
     doc.removeEventListener('visibilitychange', onVisibility);
+    doc.removeEventListener('pointerdown', onPointerDown, true);
+    doc.removeEventListener('pointerup', onPointerEnd, true);
+    doc.removeEventListener('pointercancel', onPointerEnd, true);
     input.removeEventListener('compositionstart', startComposition);
     input.removeEventListener('compositionend', endComposition);
     doc.defaultView?.removeEventListener('blur', onBlur);
