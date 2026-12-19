@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "Workshop openings",
+  "publisher": "Community feed examples",
+  "platform": "Atelier vacancies",
+  "version": 1,
+  "capability": "preview_examples",
+  "fields": {
+    "id": "jobKey",
+    "title": "position",
+    "employer": "organization",
+    "location": "workplace",
+    "status": "state"
+  }
+}
