@@ -24,6 +24,10 @@ pub mod retained_browser;
 pub use verify::application_channel;
 mod advance;
 mod verify;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use verify::public_openings::entry::{
+    ComputedPublicRead, public_read_fixture, public_read_fixture_bytes,
+};
 pub(crate) mod worker;
 
 use crate::vacancy_assessment;

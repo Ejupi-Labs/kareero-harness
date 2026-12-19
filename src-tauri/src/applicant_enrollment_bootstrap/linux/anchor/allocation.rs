@@ -524,9 +524,13 @@ pub(super) fn read_returning<T>(
     }
     let pair = read.pair()?;
     let result = pair
-        .read_returning_enrollment(&read, &outer.original.reviewed, evidence, |file| {
-            read.continuity.observe(file, false)
-        })
+        .read_returning_enrollment(
+            &read,
+            &outer.original.reviewed,
+            evidence,
+            |file| read.continuity.observe(file, false),
+            false,
+        )
         .map_err(|_| Unconfirmed)?;
     let current = || {
         let original_root =
@@ -544,6 +548,95 @@ pub(super) fn read_returning<T>(
         settlement.identity().clone(),
     ));
     current().then_some(projected).ok_or(Unconfirmed)
+}
+
+/// Keep the prepared-pair fence, writing directory, settlement and the
+/// original account/profile route alive during the complete synchronous use.
+/// The independently read selection is never lent as a detached snapshot.
+pub(super) fn with_first_active(
+    outer: &HeldControl<'_>,
+    settlement: &settlement::HeldSettlement,
+    ancestry: &OriginalContinuity,
+    visit: &mut dyn FnMut(
+        &dyn crate::saved_goal_entries::HeldApplicantSelection,
+    ) -> Result<(), crate::saved_goal_entries::Unavailable>,
+) -> Result<(), Unconfirmed> {
+    use crate::saved_goal_entries::{
+        ApplicantContinuity, ApplicantSelection, HeldApplicantSelection, Unavailable,
+    };
+    let read = PreparedRegistryRead::admit(outer)?;
+    let evidence = settlement.evidence();
+    if preparation_digest(&read.control_log)? != evidence.preparation_digest {
+        return Err(Unconfirmed);
+    }
+    let pair = read.pair()?;
+    let result = pair
+        .read_returning_enrollment(
+            &read,
+            &outer.original.reviewed,
+            evidence,
+            |file| read.continuity.observe(file, false),
+            true,
+        )
+        .map_err(|_| Unconfirmed)?;
+    let root = pair.open_writing_root(evidence.writing_child, &evidence.writing_original)?;
+    read.continuity.observe(&root, false)?;
+    let profile = outer.data_parent.as_ref().ok_or(Unconfirmed)?;
+    struct PendingPhysicalRead([OriginalContinuity; 4]);
+    impl ApplicantContinuity for PendingPhysicalRead {
+        fn current(&self) -> bool {
+            self.0.iter().all(OriginalContinuity::current)
+        }
+    }
+    // These monitor queues contain no account, registry or SQLite lock. They
+    // only remember loss of physical continuity across computation/release.
+    let continuity = Arc::new(PendingPhysicalRead([
+        ancestry.clone(),
+        settlement.continuity(),
+        profile.continuity.clone(),
+        read.continuity.clone(),
+    ]));
+    let current = || {
+        read.current()
+            && preparation_digest(&read.control_log).ok() == Some(evidence.preparation_digest)
+            && ObjectWitness::original(&root, true).ok().as_ref()
+                == Some(&evidence.writing_original)
+            && pair
+                .open_writing_root(evidence.writing_child, &evidence.writing_original)
+                .is_ok()
+            && read.current()
+    };
+    struct FirstSelection<'a> {
+        profile: &'a File,
+        selected: ApplicantSelection,
+        current: &'a dyn Fn() -> bool,
+        continuity: Arc<PendingPhysicalRead>,
+    }
+    impl HeldApplicantSelection for FirstSelection<'_> {
+        fn original_profile(&self) -> &File {
+            self.profile
+        }
+        fn pending_continuity(&self) -> Option<Arc<dyn ApplicantContinuity>> {
+            Some(self.continuity.clone())
+        }
+        fn selection(&self) -> Result<ApplicantSelection, Unavailable> {
+            (self.current)().then_some(self.selected).ok_or(Unavailable)
+        }
+    }
+    let held = FirstSelection {
+        profile: profile.original_directory(),
+        selected: ApplicantSelection {
+            applicant_id: result.active.applicant_id,
+            enrollment_generation: result.active.enrollment_generation,
+            selection_generation: result.active.selection_generation,
+        },
+        current: &current,
+        continuity,
+    };
+    held.selection().map_err(|_| Unconfirmed)?;
+    let outcome = visit(&held).map_err(|_| Unconfirmed);
+    held.selection().map_err(|_| Unconfirmed)?;
+    outcome
 }
 
 fn preparation_digest(log: &File) -> Result<[u8; 32], Unconfirmed> {

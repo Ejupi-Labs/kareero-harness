@@ -36,18 +36,22 @@ impl HeldApplicantSelection for FixtureGuard<'_> {
     }
 }
 impl ApplicantAuthority for FixtureApplicant {
-    fn hold(
+    fn permits(&self, _: ApplicantPurpose) -> bool {
+        true
+    }
+    fn with_hold(
         &self,
         _: &Path,
         goal: Uuid,
-    ) -> Result<Box<dyn HeldApplicantSelection + '_>, Unavailable> {
+        visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
         if goal != self.goal {
             return Err(Unavailable);
         }
-        Ok(Box::new(FixtureGuard {
+        visit(&FixtureGuard {
             owner: self,
             selection: self.selection.lock().map_err(|_| Unavailable)?,
-        }))
+        })
     }
 }
 impl Fixture {
@@ -402,4 +406,219 @@ fn the_feature_can_recheck_the_original_goals_file_at_its_own_final_admission() 
     assert!(result.is_err());
     assert!(!admitted.get());
     assert_eq!(std::fs::read(goals).unwrap(), original);
+}
+
+/// Exercise the production issuer across saved-goal entry, both person routes,
+/// guarded computation and release, and denial of a different child.
+pub(crate) fn assert_first_public_routes(
+    profile: &Path,
+    issuer: &dyn ApplicantAuthority,
+    expected: ApplicantSelection,
+    displaced_between_admissions: &Path,
+    account_fence: &Path,
+) {
+    let caller = Caller {
+        window: "main".into(),
+        profile: profile.to_owned(),
+    };
+    let root = Entries::default();
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    use crate::campaign::{ComputedPublicRead, public_read_fixture, public_read_fixture_bytes};
+    use serde_json::{Value, json};
+    let search = json!({"action":"search","terms":"firmware","continuation":null});
+    let run = |child, request| {
+        let pending = root.compute_for(caller.clone(), child, feature, issuer, |held| {
+            ComputedPublicRead::compute_json(held, request)
+        })?;
+        root.release_for(&caller, feature, pending, issuer, |held, computed| {
+            serde_json::from_str::<Value>(&computed.release(held)?).map_err(|_| Unavailable)
+        })
+    };
+    // Missing store is unavailable on the active ordinary path, never an empty page.
+    let initial = Uuid::new_v4();
+    GoalStore::new(profile)
+        .create_goal(CreateGoalInput {
+            id: initial.to_string(),
+            title: "Synthetic missing-store destination".into(),
+            aim: None,
+        })
+        .unwrap();
+    let parent = root.begin_open().unwrap();
+    root.accept_goal_with_applicant(&caller, parent, initial, Some(issuer))
+        .unwrap();
+    let child = root
+        .change_feature(&caller, parent, feature, false, issuer)
+        .unwrap();
+    assert!(public_read_fixture_bytes(profile).is_err());
+    assert!(run(child, search.clone()).is_err());
+    assert!(public_read_fixture_bytes(profile).is_err());
+    assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
+    root.leave(&caller, child).unwrap();
+    // Produce a completed official observation under a different saved goal
+    // before native reads. The fixture never contacts a provider.
+    let campaign_before = public_read_fixture(profile);
+    for agent in [false, true] {
+        let goal = Uuid::new_v4();
+        GoalStore::new(profile)
+            .create_goal(CreateGoalInput {
+                id: goal.to_string(),
+                title: "Synthetic local role".to_owned(),
+                aim: None,
+            })
+            .unwrap();
+        let before = std::fs::read(profile.join("goals.sqlite3")).unwrap();
+        let parent = root.begin_open().unwrap();
+        let open = root
+            .accept_goal_with_applicant(&caller, parent, goal, Some(issuer))
+            .unwrap();
+        assert_eq!(open.entry.as_deref(), Some(parent.to_string().as_str()));
+        assert_eq!(root.get(&caller, parent).unwrap().applicant, Some(expected));
+        assert!(
+            root.change_feature(
+                &caller,
+                parent,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer
+            )
+            .is_err()
+        );
+        assert!(
+            with_held_selection(
+                issuer,
+                ApplicantPurpose::PriorApplicationHistory,
+                profile,
+                goal,
+                |_| -> Result<(), Unavailable> { panic!("unrelated applicant purpose entered") }
+            )
+            .is_err()
+        );
+        let parent = if agent {
+            Uuid::parse_str(
+                &root
+                    .transition(&caller, parent, Move::OpenAgent, |root, id| {
+                        crate::goal_agent::original_person_session(root, &id.to_string())
+                            .map(|_| ())
+                            .map_err(|_| Unavailable)
+                    })
+                    .unwrap(),
+            )
+            .unwrap()
+        } else {
+            parent
+        };
+        let child = root
+            .change_feature(&caller, parent, feature, false, issuer)
+            .unwrap();
+        let page = run(child, search.clone()).unwrap();
+        let rows = page["openings"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let reference = rows[0]["reference"].as_str().unwrap();
+        assert!(
+            !page
+                .to_string()
+                .contains("Synthetic producer goal must stay private")
+        );
+        let preview = run(child, json!({"action":"preview","reference":reference})).unwrap();
+        assert_eq!(preview["status"], "available");
+        assert!(preview.to_string().contains("Verified public example."));
+        assert!(run(child, json!({"action":"history","continuation":null})).is_err());
+        assert!(run(child, json!({"action":"check","original":{"review":{"version":1,"operationId":Uuid::new_v4(),"contextId":Uuid::new_v4(),"contextRevision":1,"reference":reference,"completeness":[]},"reviewDigest":"ab".repeat(32)}})).is_err());
+        assert_eq!(public_read_fixture_bytes(profile).unwrap(), campaign_before);
+        let pending = root
+            .compute_for(caller.clone(), child, feature, issuer, |held| {
+                assert_eq!(held.applicant, expected);
+                assert_eq!(held.parent_generation, parent);
+                assert!(!held.assessment_history_allowed);
+                assert_eq!(
+                    held.parent,
+                    if agent {
+                        FeatureParent::PersonAgent { session: parent }
+                    } else {
+                        FeatureParent::SavedGoal
+                    }
+                );
+                held.check_current()?;
+                Ok(held.applicant)
+            })
+            .unwrap();
+        root.release_for(&caller, feature, pending, issuer, |held, selected| {
+            assert_eq!(held.applicant, selected);
+            held.check_current()
+        })
+        .unwrap();
+        // A genuine local reader failure preserves the current protected child.
+        assert!(
+            root.compute_for::<()>(caller.clone(), child, feature, issuer, |_| Err(Unavailable))
+                .is_err()
+        );
+        assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
+        let pending = root
+            .compute_for(caller.clone(), child, feature, issuer, |held| {
+                Ok(held.applicant)
+            })
+            .unwrap();
+        let returned = root
+            .change_feature(&caller, child, feature, true, issuer)
+            .unwrap();
+        assert!(matches!(
+            root.get(&caller, returned).unwrap().route,
+            Route::Direct | Route::Agent { .. }
+        ));
+        assert!(
+            root.release_for::<_, ()>(&caller, feature, pending, issuer, |_, _| panic!(
+                "retired child reached native release"
+            ))
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read(profile.join("goals.sqlite3")).unwrap(),
+            before
+        );
+        root.leave(&caller, returned).unwrap();
+
+        let fresh = root.begin_open().unwrap();
+        root.accept_goal_with_applicant(&caller, fresh, goal, Some(issuer))
+            .unwrap();
+        let child = root
+            .change_feature(&caller, fresh, feature, false, issuer)
+            .unwrap();
+        let pending = root
+            .compute_for(caller.clone(), child, feature, issuer, |held| {
+                Ok(held.applicant)
+            })
+            .unwrap();
+        // The account fence can be acquired by another operation while the
+        // response is pending. Monitoring retains no shared lock across the gap.
+        use std::os::fd::AsRawFd;
+        let exclusive = File::open(account_fence).unwrap();
+        assert_eq!(
+            unsafe { libc::flock(exclusive.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        drop(exclusive);
+        // A move followed by restoration still revokes the outstanding result.
+        let displaced =
+            displaced_between_admissions.with_file_name("temporarily-moved-pending-reader");
+        std::fs::rename(displaced_between_admissions, &displaced).unwrap();
+        std::fs::rename(&displaced, displaced_between_admissions).unwrap();
+        assert!(
+            root.release_for::<_, ()>(&caller, feature, pending, issuer, |_, _| panic!(
+                "a displaced original reached release after restoration"
+            ))
+            .is_err()
+        );
+        assert_eq!(root.get(&caller, child).unwrap().applicant, None);
+        assert!(
+            root.compute_for::<()>(caller.clone(), child, feature, issuer, |_| panic!(
+                "retired selection was recovered on the old child"
+            ))
+            .is_err()
+        );
+        root.leave(&caller, child).unwrap();
+        assert_eq!(
+            std::fs::read(profile.join("goals.sqlite3")).unwrap(),
+            before
+        );
+    }
 }
