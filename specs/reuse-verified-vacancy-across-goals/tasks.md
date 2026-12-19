@@ -25,3 +25,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce the current title submission and final-page focus in renderer tests, with the original installed Orca evidence retained separately. Obtain independent written approval before implementation.
 - [ ] Add renderer controls for the exclusive named-heading versus current status routes, deliberate keyboard or button search, automatic entry, count/range and distinct failure outcomes. Protect later focus and focus return, selection, reading, direction keys, composition, query changes, disposal, retirement, and both ordinary entry routes.
 - [ ] Verify ordinary installed speech and outline clearance at both viewport sizes, increased text and both themes with the existing no-reader comparison. Confirm exact query refinement, final Next, preview and Back, and unchanged saved-vacancy search. Record scoped renderer test results and independent installed and source decisions against the candidate revision.
+
+## Verify the first and subsequent spoken answers
+
+- [ ] Reproduce the generic heading or missing answer on the installed public-opening reader. Compare the exposed heading, description, visible status and actual speech on the same engine.
+- [ ] Cover the first response, earlier user activity, supersession, held activation, both deliberate Search routes, final Next and Back before changing presentation. Retain the current retirement behavior and no automatic second focus.
+- [ ] Verify ordinary direct and person-operated sessions, the exact source, reading order, visible focus, custody and spoken output on the assembled desktop. Retest the production renderer and native workspace.
