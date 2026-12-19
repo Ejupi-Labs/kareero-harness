@@ -66,3 +66,7 @@ From a saved goal or its person-operated session I can hear where I arrived and 
 Render the feature and its controls immediately. Give the first heading its single automatic focus arrival with the first answer only while the person still owns that arrival. Until then keep the visible pending status and an ordinary keyboard route into the form. Never make a reader wait for the first answer to type, leave or start their own search. Preserve the active field, selected text and reading position if the person has moved on, including a return to the same point. Withdrawing permission must still retire all retained evidence.
 
 After Search or a final Next, read the results heading with its actual answer through the same single arrival. Retain the short keyboard path back to the search terms. An earlier heading must never describe a later search, preview or another goal. Preserve the normal next tab stop and one visible complete answer. A later deliberate return can read that current answer again.
+
+## Refine a search with no matching openings
+
+After an explicit title or employer query with no matching verified postings, I hear the complete empty answer once and can move forward to **Edit search**. That action takes me to my existing terms for revision without searching or selecting a posting. I can still move back through the submit control. A completed search with no matches is different from a source or account that cannot be read. The new action belongs only to a successful empty search with terms.

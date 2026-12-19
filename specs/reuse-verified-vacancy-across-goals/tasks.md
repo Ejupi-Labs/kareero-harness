@@ -31,3 +31,8 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce the generic heading or missing answer on the installed public-opening reader. Compare the exposed heading, description, visible status and actual speech on the same engine.
 - [ ] Cover the first response, earlier user activity, supersession, held activation, both deliberate Search routes, final Next and Back before changing presentation. Retain the current retirement behavior and no automatic second focus.
 - [ ] Verify ordinary direct and person-operated sessions, the exact source, reading order, visible focus, custody and spoken output on the assembled desktop. Retest the production renderer and native workspace.
+
+## Give a no-match answer a forward correction path
+
+- [ ] Preserve the installed silent-empty comparison. Check the current visible answer, one described arrival and retained terms without relying on a later navigation event to release speech.
+- [ ] Exercise the bounded forward and reverse correction paths, old controls after replacement, current ownership, mixed activation and held or superseded answers. Compare both ordinary installed entries with actual speech, positive pages and unchanged original records.
