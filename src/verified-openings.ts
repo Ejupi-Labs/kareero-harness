@@ -161,6 +161,8 @@ export function mountVerifiedOpenings(
   let firstPending = true;
   let heldKey = entryKey;
   let heldControl: Element | null = null;
+  let heldActivationUsed = false;
+  const blockedKeys = new Set<string>();
   let deferredArrival: { key: string; initial: boolean; release: () => void } | undefined;
   let deferredPageRelease: { key: string; finish: () => void } | undefined;
   const onFocus = () => { focusArrivals++; focusGeneration++; };
@@ -168,6 +170,8 @@ export function mountVerifiedOpenings(
     focusGeneration++;
     heldKey = undefined;
     heldControl = null;
+    heldActivationUsed = false;
+    blockedKeys.clear();
     if (deferredArrival || deferredPageRelease) {
       resultStatus.setAttribute('aria-live', 'polite');
       cancelArrival();
@@ -175,13 +179,20 @@ export function mountVerifiedOpenings(
   };
   const onDirection = (event: KeyboardEvent) => {
     const key = verifiedOpeningActivationKey(event);
-    if (key && event.repeat && heldKey === key) {
+    const action = event.target instanceof HTMLButtonElement && section.contains(event.target) ||
+      event.target === input && event.key === 'Enter';
+    if (key && (blockedKeys.has(key) || (event.repeat && (heldKey === key || action)) ||
+      (action && (heldKey !== undefined || (event.target === more && busy))))) {
+      // A second key or a repeat must not replace the original outstanding
+      // press. Suppress its release as well if a button could activate then.
+      if (heldKey !== key) blockedKeys.add(key);
       event.preventDefault();
       return;
     }
     if (key && !event.repeat && (event.target === submit || event.target === more || (event.target === input && event.key === 'Enter'))) {
       heldKey = key;
       heldControl = event.target as Element;
+      heldActivationUsed = false;
     }
     if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && (firstPending || deferredArrival?.initial)
       && doc.activeElement === doc.body && focusArrivals === 0 && !retired) {
@@ -192,9 +203,16 @@ export function mountVerifiedOpenings(
   };
   const onKeyUp = (event: KeyboardEvent) => {
     const key = verifiedOpeningActivationKey(event);
-    if (!key || heldKey !== key) return;
-    heldKey = undefined;
-    heldControl = null;
+    if (!key) return;
+    if (blockedKeys.delete(key)) event.preventDefault();
+    if (heldKey === key) {
+      if (heldControl && event.target !== heldControl && event.target instanceof HTMLButtonElement) event.preventDefault();
+      heldKey = undefined;
+      heldControl = null;
+      heldActivationUsed = false;
+    }
+    // The deferred operation owns the key recorded at admission. A release
+    // must resolve it independently of later targets or other physical keys.
     const pageRelease = deferredPageRelease;
     if (pageRelease?.key === key) {
       deferredPageRelease = undefined;
@@ -317,6 +335,7 @@ export function mountVerifiedOpenings(
     }
     const ticket = ++version;
     const activation = initial || heldControl === submittedFrom || (continuing && heldControl === more) ? heldKey : undefined;
+    if (activation && !initial) heldActivationUsed = true;
     const continuation = returningTo ? pageCursor : continuing ? next : null;
     const focusAtRequest = focusGeneration;
     const arrivalsAtRequest = focusArrivals;
@@ -528,7 +547,7 @@ export function mountVerifiedOpenings(
   });
   search.addEventListener('submit', event => {
     event.preventDefault();
-    if (!alive || retired || composing) return;
+    if (!alive || retired || composing || (heldKey && heldActivationUsed && input.value === terms)) return;
     const active = doc.activeElement;
     const submittedFrom = active === input ? input : active === submit ? submit : undefined;
     void getPage(false, undefined, submittedFrom);
@@ -537,6 +556,10 @@ export function mountVerifiedOpenings(
   void getPage(false, undefined, undefined, true);
   return { dispose() {
     alive = false;
+    blockedKeys.clear();
+    heldKey = undefined;
+    heldControl = null;
+    heldActivationUsed = false;
     cancelArrival();
     clearDescriptions();
     focus.cancel();

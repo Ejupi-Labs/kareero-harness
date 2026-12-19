@@ -652,3 +652,57 @@ for (const surface of ['direct', 'agent'] as const) {
       } finally { app.dispose(); }
     });
 }
+
+
+for (const surface of ['direct', 'agent'] as const) {
+  it.each(['Space first', 'Enter first'] as const)('finishes the original held Next on %s release via the ' + surface + ' parent', async order => {
+    const opening = { ...source, reference, employer: 'Example Circuits', originGoalLabel: null };
+    const cursor = { offset: 20, seal: 'a'.repeat(64) };
+    const firstPage = { openings: [opening], next: cursor, unavailableSources: [] };
+    const finalPage = { ...firstPage, openings: [], next: null };
+    const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(finalPage);
+    const reader: VerifiedOpeningReader = { search, preview: async () => ({ status: 'available', opening, observation: source }) };
+    const { host, app, ready, openShelf } = mountedGoal(() => reader);
+    try {
+      await openShelf(surface);
+      const next = find(host, 'Next page of verified openings');
+      next.focus(); next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); next.click();
+      await ready();
+      expect(host.querySelector('.verified-opening-status')?.textContent).toContain('The next page is ready');
+      const space = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+      next.dispatchEvent(space);
+      const keyUp = (key: 'Enter' | 'Space') => next.dispatchEvent(new KeyboardEvent('keyup', { key: key === 'Space' ? ' ' : key, code: key, bubbles: true, cancelable: true }));
+      if (order === 'Space first') { if (keyUp('Space')) next.click(); keyUp('Enter'); }
+      else { keyUp('Enter'); await ready(); if (keyUp('Space')) next.click(); }
+      await ready();
+      expect(next.getAttribute('aria-disabled')).toBe('false');
+      expect(space.defaultPrevented).toBe(true);
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(host.querySelector('.verified-opening-status')?.textContent).not.toContain('Release');
+      expect(next.hidden).toBe(true);
+      expect(document.activeElement?.getAttribute('aria-describedby')).toBe('verified-opening-results-status');
+    } finally { app.dispose(); }
+  });
+
+  it('prevents a lost-blur repeat from activating Back via the ' + surface + ' parent', async () => {
+    const opening = { ...source, reference, employer: 'Example Circuits', originGoalLabel: null };
+    const cursor = { offset: 20, seal: 'a'.repeat(64) };
+    const firstPage = { openings: [opening], next: cursor, unavailableSources: [] };
+    const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValue(firstPage);
+    const reader: VerifiedOpeningReader = { search, preview: async () => ({ status: 'available', opening, observation: source }) };
+    const { host, app, ready, openShelf } = mountedGoal(() => reader);
+    try {
+      await openShelf(surface);
+      const next = find(host, 'Next page of verified openings');
+      const back = find(host, surface === 'direct' ? 'Back to goal' : 'Back to agent session');
+      next.focus(); next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); next.click();
+      await ready(); window.dispatchEvent(new Event('blur')); await ready(); back.focus();
+      const repeat = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+      if (back.dispatchEvent(repeat)) back.click();
+      await ready();
+      expect(repeat.defaultPrevented).toBe(true);
+      expect(back.isConnected).toBe(true);
+      expect(document.activeElement).toBe(back);
+    } finally { app.dispose(); }
+  });
+}

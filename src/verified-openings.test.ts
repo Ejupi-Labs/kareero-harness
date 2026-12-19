@@ -516,3 +516,45 @@ it.each(['wheel', 'selection', 'blur before reply', 'blur after reply'] as const
   expect(document.activeElement).toBe(next);
   expect(host.querySelector('[role=status]')?.textContent).toContain('Current page retained');
 });
+
+
+it('prevents a second submit from the same held Enter but admits a new edited search after release', async () => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page([]));
+  const { host, input } = mount({ search }); await flush();
+  input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+  input.form!.requestSubmit(); input.form!.requestSubmit(); await flush();
+  expect(search).toHaveBeenCalledTimes(2);
+  input.value = 'new term'; input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); input.form!.requestSubmit();
+  input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await flush();
+  pending.resolve(page()); await flush();
+  expect(search).toHaveBeenCalledTimes(3);
+  expect(input.value).toBe('new term');
+  expect(host.querySelector('[role=status]')?.textContent).toBe('No verified openings match this search.');
+});
+
+it.each(['wheel', 'dispose'] as const)('settles the original held Next with an overlapping Space and later %s', async activity => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor)).mockResolvedValue(page([]));
+  const { host, button, close } = mount({ search }); await flush();
+  const next = button('Next page of verified openings');
+  next.focus(); next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); next.click(); await flush();
+  next.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+  if (activity === 'wheel') window.dispatchEvent(new Event('wheel')); else close();
+  next.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+  next.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); await flush();
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('li')).not.toBeNull();
+  if (activity === 'wheel') {
+    expect(next.getAttribute('aria-disabled')).toBe('false');
+    expect(document.activeElement).toBe(next);
+    expect(host.querySelector('[role=status]')?.textContent).toContain('Current page retained');
+    next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); next.click();
+    next.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await flush();
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(host.querySelector('li')).toBeNull();
+  } else {
+    expect(host.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('off');
+  }
+});
