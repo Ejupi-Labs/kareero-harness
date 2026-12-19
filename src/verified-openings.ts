@@ -161,20 +161,21 @@ export function mountVerifiedOpenings(
   let firstPending = true;
   let heldKey = entryKey;
   let heldControl: Element | null = null;
-  let deferredArrival: { key: string; initial: boolean; keepsNext: boolean; release: () => void } | undefined;
+  let deferredArrival: { key: string; initial: boolean; release: () => void } | undefined;
+  let deferredPageRelease: { key: string; finish: () => void } | undefined;
   const onFocus = () => { focusArrivals++; focusGeneration++; };
   const onBlur = () => {
     focusGeneration++;
     heldKey = undefined;
     heldControl = null;
-    if (deferredArrival) {
+    if (deferredArrival || deferredPageRelease) {
       resultStatus.setAttribute('aria-live', 'polite');
-      cancelArrival(true);
+      cancelArrival();
     }
   };
   const onDirection = (event: KeyboardEvent) => {
     const key = verifiedOpeningActivationKey(event);
-    if (key && event.repeat && heldKey === key && (!heldControl || heldControl === event.target)) {
+    if (key && event.repeat && heldKey === key) {
       event.preventDefault();
       return;
     }
@@ -194,6 +195,11 @@ export function mountVerifiedOpenings(
     if (!key || heldKey !== key) return;
     heldKey = undefined;
     heldControl = null;
+    const pageRelease = deferredPageRelease;
+    if (pageRelease?.key === key) {
+      deferredPageRelease = undefined;
+      pageRelease.finish();
+    }
     const arrival = deferredArrival;
     if (arrival?.key === key) {
       deferredArrival = undefined;
@@ -218,15 +224,13 @@ export function mountVerifiedOpenings(
     heading.removeAttribute('aria-describedby');
     resultsHeading.removeAttribute('aria-describedby');
   }
-  function cancelArrival(safeReplacement = false) {
-    if (deferredArrival?.keepsNext) {
-      if (safeReplacement && doc.activeElement === more) focus.replace(more, resultsHeading, () => alive && !retired);
-      more.hidden = true;
-      more.setAttribute('aria-disabled', 'false');
-    }
+  function cancelArrival() {
     deferredArrival = undefined;
+    const pageRelease = deferredPageRelease;
+    deferredPageRelease = undefined;
+    pageRelease?.finish();
   }
-  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version, keepsNext = false) {
+  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version) {
     clearDescriptions();
     resultStatus.setAttribute('aria-live', destination ? 'off' : 'polite');
     resultStatus.textContent = message;
@@ -244,15 +248,10 @@ export function mountVerifiedOpenings(
     const activeAtAnswer = doc.activeElement;
     reading.trackFocus(activeAtAnswer instanceof HTMLElement ? activeAtAnswer : null);
     const stillReading = reading.capture();
-    deferredArrival = { key: activation, initial: target === heading, keepsNext, release() {
+    deferredArrival = { key: activation, initial: target === heading, release() {
       if (!current(ticket)) return;
       if (focusGeneration === focusAtAnswer && directionGeneration === directionAtAnswer && !composing && stillReading() && doc.activeElement === activeAtAnswer) arrive();
       else resultStatus.setAttribute('aria-live', 'polite');
-      if (keepsNext) {
-        if (doc.activeElement === more) focus.replace(more, resultsHeading, () => current(ticket));
-        more.hidden = true;
-        more.setAttribute('aria-disabled', 'false');
-      }
     } };
   }
   function resetResult(message: string, live = true) {
@@ -335,21 +334,39 @@ export function mountVerifiedOpenings(
     more.setAttribute('aria-disabled', 'true');
     resetResult('Reading verified openings…');
     reading.trackFocus(doc.activeElement instanceof HTMLElement ? doc.activeElement : null);
-    const stillReading = reading.capture();
+    let stillReading = reading.capture();
     const ownsReadingPosition = () => focusArrivals === arrivalsAtRequest && directionGeneration === directionAtRequest && !composing && stillReading();
-    const laterReading = () => !stillReading() ||
-      ((doc.activeElement === more || list.contains(doc.activeElement)) && !ownsReadingPosition());
+    const heldContinuation = continuing && activation !== undefined;
     const ownsResult = () => !doc.hidden && (doc.hasFocus() || (initial && doc.activeElement === doc.body)) && focusGeneration === focusAtRequest && ownsReadingPosition();
+    const laterReading = () => !stillReading() || (heldContinuation && !ownsResult()) ||
+      ((doc.activeElement === more || list.contains(doc.activeElement)) && !ownsReadingPosition());
+    function waitForPageRelease(message: string) {
+      if (!continuing || !activation || heldKey !== activation) return;
+      const owns = ownsResult();
+      // Preserve the actual list and its focused action until the activation
+      // ends. A newer reader may choose to keep that exact page.
+      resultStatus.setAttribute('aria-live', 'off');
+      resultStatus.textContent = message;
+      if (owns) {
+        more.getBoundingClientRect();
+        reading.trackFocus(more);
+        stillReading = reading.capture();
+      }
+      return new Promise<void>(finish => { deferredPageRelease = { key: activation, finish }; });
+    }
     const settle = (message: string, ownsReading = ownsResult()) => {
       const active = doc.activeElement;
       const handoff = ownsReading && (initial && active === doc.body || submittedFrom === active || (continuing && !next && active === more));
       const destination = handoff ? initial ? heading : resultsHeading : undefined;
       firstPending = false;
-      resultOutcome(message, destination, activation, ticket, continuing && !next && active === more);
+      resultOutcome(message, destination, activation, ticket);
     };
     try {
       if (!reader) throw new VerifiedOpeningEntryUnavailable();
       const page = await reader.search({ terms, continuation });
+      if (!current(ticket)) return;
+      const pageRelease = waitForPageRelease('The next page is ready. Release the activation key to continue.');
+      if (pageRelease) await pageRelease;
       if (!current(ticket)) return;
       if (continuing && laterReading()) {
         settle('Current page retained. Choose Next page of verified openings to continue.');
@@ -372,12 +389,15 @@ export function mountVerifiedOpenings(
       if (error instanceof VerifiedOpeningEntryUnavailable) { retireEntry(initial && current(ticket) && ownsResult() && doc.activeElement === doc.body); return; }
       if (!current(ticket)) return;
       if (continuing) {
+        const pageRelease = waitForPageRelease('The next page could not be read. Release the activation key to continue.');
+        if (pageRelease) await pageRelease;
+        if (!current(ticket)) return;
         const preserveReading = laterReading();
         if (preserveReading && error !== 'stale_revision') {
           settle('The next page could not be read. Retry Next or search again.');
           return;
         }
-        if (preserveReading && doc.activeElement === more) {
+        if (preserveReading && (heldContinuation || doc.activeElement === more)) {
           restartFromNext = true;
           more.textContent = 'Restart search from first page';
           settle('The next page could not be read. Restart search to check the current results.');
@@ -394,16 +414,14 @@ export function mountVerifiedOpenings(
     } finally {
       if (current(ticket)) {
         busy = false;
-        if (!next && doc.activeElement === more && !deferredArrival?.keepsNext) {
+        if (!next && doc.activeElement === more) {
           focus.replace(more, resultsHeading, () => current(ticket));
         } else if (returningTo && doc.activeElement === resultsHeading && ownsResult()) {
           const row = Array.from(list.querySelectorAll('button')).find(item => item.dataset.reference === returningTo);
           (row ?? resultsHeading).focus();
         }
-        if (!deferredArrival?.keepsNext) {
-          more.hidden = !next;
-          more.setAttribute('aria-disabled', 'false');
-        }
+        more.hidden = !next;
+        more.setAttribute('aria-disabled', 'false');
       }
     }
   }

@@ -570,3 +570,85 @@ for (const surface of ['direct', 'agent'] as const) {
       } finally { app.dispose(); }
     });
 }
+
+
+for (const surface of ['direct', 'agent'] as const) {
+  it('prevents one held Enter from activating a different control through the ' + surface + ' opening reader', async () => {
+    const opening = { ...source, reference, employer: 'Example Circuits', originGoalLabel: null };
+    const firstPage = { openings: [opening], next: null, unavailableSources: [] };
+    const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValue(firstPage);
+    const reader: VerifiedOpeningReader = { search, preview: async () => ({ status: 'available', opening, observation: source }) };
+    const { host, app, ready, openShelf } = mountedGoal(() => reader);
+    try {
+      await openShelf(surface);
+      const input = host.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+      const submit = find(host, 'Search verified openings');
+      input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+      input.form!.requestSubmit(); await ready();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); submit.focus();
+      const repeat = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+      if (submit.dispatchEvent(repeat)) submit.click();
+      await ready();
+      expect(repeat.defaultPrevented).toBe(true);
+      expect(search).toHaveBeenCalledTimes(2);
+      submit.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await ready();
+      expect(document.activeElement).toBe(submit);
+      expect(search).toHaveBeenCalledTimes(2);
+    } finally { app.dispose(); }
+  });
+
+  it.each(['final page', 'busy', 'stale', 'withdrawal', 'unchanged'] as const)(
+    'settles a fast %s after held Next and later keyboard reading via the ' + surface + ' parent', async outcome => {
+      const opening = { ...source, reference, employer: 'Example Circuits', originGoalLabel: null };
+      const cursor = { offset: 20, seal: 'a'.repeat(64) };
+      const firstPage = { openings: [opening], next: cursor, unavailableSources: [] };
+      const finalPage = { ...firstPage, openings: [], next: null };
+      const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(firstPage)
+        .mockImplementationOnce(async () => {
+          if (outcome === 'withdrawal') throw new VerifiedOpeningEntryUnavailable();
+          if (outcome === 'stale') throw 'stale_revision';
+          if (outcome === 'busy') throw 'review_unavailable';
+          return finalPage;
+        }).mockResolvedValue(finalPage);
+      const reader: VerifiedOpeningReader = { search, preview: async () => ({ status: 'available', opening, observation: source }) };
+      const { host, app, ready, openShelf } = mountedGoal(() => reader);
+      try {
+        await openShelf(surface);
+        const next = find(host, 'Next page of verified openings');
+        const outside = find(host, surface === 'direct' ? 'Back to goal' : 'Back to agent session');
+        const row = find(host, 'Review opening');
+        next.focus(); next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); next.click();
+        await ready();
+        if (outcome === 'withdrawal') {
+          expect(row.isConnected).toBe(false);
+          expect(next.hidden).toBe(true);
+          expect(host.textContent).toContain('Career profile');
+          const neutral = document.activeElement!;
+          expect(neutral.getAttribute('aria-describedby')).toBe('verified-opening-results-status');
+          neutral.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await ready();
+          expect(document.activeElement).toBe(neutral);
+          return;
+        }
+        if (outcome !== 'unchanged') {
+          next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); outside.focus();
+          const repeat = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+          expect(outside.dispatchEvent(repeat)).toBe(false);
+          expect(repeat.defaultPrevented).toBe(true);
+          outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })); next.focus();
+        }
+        next.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await ready();
+        if (outcome === 'unchanged') {
+          expect(next.hidden).toBe(true);
+          expect(document.activeElement?.getAttribute('aria-describedby')).toBe('verified-opening-results-status');
+          return;
+        }
+        expect(document.activeElement).toBe(next);
+        expect(next.hidden).toBe(false);
+        expect(row.isConnected).toBe(true);
+        expect(next.textContent).toBe(outcome === 'stale' ? 'Restart search from first page' : 'Next page of verified openings');
+        expect(host.querySelector('#verified-opening-results-heading')?.hasAttribute('aria-describedby')).toBe(false);
+        next.click(); await ready();
+        expect(search.mock.calls.at(-1)?.[0].continuation).toEqual(outcome === 'stale' ? null : cursor);
+      } finally { app.dispose(); }
+    });
+}

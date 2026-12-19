@@ -466,7 +466,7 @@ it.each(['search', 'next'] as const)('settles data but awaits the activating Ent
   const heading = host.querySelector('#verified-opening-results-heading')!;
   const status = host.querySelector('[role=status]')!;
   expect(document.activeElement).toBe(control);
-  expect(status.textContent).toBe('No verified openings match this search.');
+  expect(status.textContent).toBe(action === 'search' ? 'No verified openings match this search.' : 'The next page is ready. Release the activation key to continue.');
   control.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
   await flush();
   expect(document.activeElement).toBe(heading);
@@ -492,6 +492,27 @@ it('keeps focus on a later action across a held final page activation', async ()
   next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); exit.focus();
   exit.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await flush();
   expect(document.activeElement).toBe(exit);
-  expect(next.hidden).toBe(true);
+  expect(next.hidden).toBe(false);
+  expect(host.querySelector('li')).not.toBeNull();
   expect(host.querySelector('#verified-opening-results-heading')?.hasAttribute('aria-describedby')).toBe(false);
+});
+
+
+it.each(['wheel', 'selection', 'blur before reply', 'blur after reply'] as const)('preserves the current page during held Next after %s', async activity => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor)).mockReturnValueOnce(pending.promise);
+  const { host, button } = mount({ search }); await flush();
+  const next = button('Next page of verified openings');
+  const row = host.querySelector('li')!;
+  next.focus(); next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); next.click();
+  if (activity === 'blur before reply') window.dispatchEvent(new Event('blur'));
+  pending.resolve(page([])); await flush();
+  if (activity === 'wheel') window.dispatchEvent(new Event('wheel'));
+  if (activity === 'selection') document.getSelection()!.selectAllChildren(row);
+  if (activity === 'blur after reply') window.dispatchEvent(new Event('blur'));
+  next.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await flush();
+  expect(row.isConnected).toBe(true);
+  expect(next.hidden).toBe(false);
+  expect(document.activeElement).toBe(next);
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Current page retained');
 });
