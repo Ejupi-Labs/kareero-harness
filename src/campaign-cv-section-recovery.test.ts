@@ -276,7 +276,8 @@ describe.each(['Direct', 'Agent'] as const)('%s section save recovery', entry =>
         : mode === 'older' ? f.committed : f.restore;
       if (mode === 'settled') { f.after.requests.saves = [receipt, f.committed]; f.load(f.after); }
       if (mode === 'refused') f.before.requests.saves = [receipt, f.committed];
-      const status = host.querySelector(':scope > [role=status]')!.textContent;
+      const status = host.querySelector(':scope > [role=status]')!;
+      expect(status.textContent).toBe('Checking the saved order…');
       finish(f.observed(receipt)); await flushRestore();
       expect(heading.isConnected).toBe(true);
       const selection = document.getSelection()!;
@@ -289,7 +290,7 @@ describe.each(['Direct', 'Agent'] as const)('%s section save recovery', entry =>
       selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flushRestore();
       expect(document.activeElement).toBe(cvControl(host, 'back'));
       expect(document.documentElement.scrollTop).toBe(188);
-      expect(host.querySelector(':scope > [role=status]')!.textContent).toBe(status);
+      expect(status.textContent).toBe('');
       expect(!!cvControl(host, 'continue')).toBe(mode === 'pending');
       expect(f.writes).toHaveLength(0); dispose();
     },
@@ -454,7 +455,8 @@ describe.each(['Direct', 'Agent'] as const)('%s section save recovery', entry =>
       const heading = cvControl(host, 'section-' + f.inventory.id);
       heading.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, button: 0, pointerId: 17 }));
       cvControl(host, 'back').focus();
-      const before = host.querySelector(':scope > [role=status]')!.textContent;
+      const status = host.querySelector(':scope > [role=status]')!;
+      expect(status.textContent).toBe('Checking the saved order…');
       finish(mode === 'unavailable' ? null : f.observed(receipt)); await flushRestore();
       expect(heading.isConnected).toBe(true);
       const selected = document.getSelection()!;
@@ -467,7 +469,7 @@ describe.each(['Direct', 'Agent'] as const)('%s section save recovery', entry =>
       if (mode === 'leave') {
         expect(document.activeElement).toBe(former); expect(cvControl(host, 'order-check')).toBeNull();
       } else {
-        expect(host.querySelector(':scope > [role=status]')!.textContent).toBe(before);
+        expect(status.textContent).toBe('');
         expect(document.activeElement).toBe(cvControl(host, 'back'));
       }
       expect(f.checks).toHaveLength(1); expect(f.stages).toHaveLength(0); dispose();

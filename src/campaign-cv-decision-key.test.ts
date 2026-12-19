@@ -550,7 +550,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
       const { host, dispose } = await f.open(); disposals.push(dispose);
       const status = host.querySelector(':scope > [role=status]')!;
       cvControl(host, 'order-check').focus(); down();
-      const prior = status.textContent;
+      expect(status.textContent).toBe('Checking the saved order…');
       const title = cvControl(host, 'heading');
       const selection = document.getSelection()!;
       if (mode === 'Tab') {
@@ -576,10 +576,10 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
         selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flushRestore();
       }
       up();
-      expect(f.checks).toHaveLength(1);
+      expect(f.checks).toEqual([{ binding: f.binding, requestId: f.restore.request.requestId }]);
       expect(host.textContent).toContain('You can continue it.');
       if (mode === 'repeat only') expect(status.textContent).toContain('You can continue it.');
-      else expect(status.textContent).toBe(prior);
+      else expect(status.textContent).toBe('');
     });
 
   it('protects the first deliberate save of a local restoration and the undo of an omission', async () => {
