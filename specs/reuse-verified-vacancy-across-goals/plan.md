@@ -18,3 +18,9 @@ Use the existing renderer reader, named search, paging, source preview and Back 
 ## Distinguish loss of the original from a domain failure
 
 Keep the existing command and closed request. Use the existing typed campaign refusal for an expired parent. Preserve the distinction through both native read stages and the ordinary renderer adapter. Never infer the distinction from arbitrary human-readable text. Hold or retire an uncertain entry without a new grant. On withdrawal discard any earlier presentation and pending continuation. Track reader intent during the bounded wait in the shared openings view and retire listeners at disposal. No new storage or externally facing capability.
+
+## Deliver one spoken public-opening search answer
+
+In the shared public-opening renderer, distinguish automatic entry, explicit search, page continuation and preview return. Retain the labelled search field and the named action. Use the actual settled result as the accessible heading name when a deliberate search owns the current focus and reading, or when the focused final Next disappears. Use a single status publication for current outcomes that cannot or should not take focus, including uninterrupted automatic entry and subsequent reader activity. Clear owned publication at supersession and disposal. Do not copy the same answer into two live channels. Preserve existing retirement authority and the source of the current status.
+
+Use the existing reading witness and explicit keyboard/editing/selection checks so only a current deliberate request may transfer focus. Preserve later focus, including a return to the same control, keyboard direction, input composition, text selection and intentional viewport movement. Ensure the focus outline and complete wrapped outcome are visible with a short return to refine the same query. Keep implementation local to the public-opening view; saved-vacancy search and the global announcing policy are out of scope.

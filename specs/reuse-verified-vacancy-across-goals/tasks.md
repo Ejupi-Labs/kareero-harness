@@ -19,3 +19,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce loss of the original with a previously valid child and later movement during paging and Back. Record the separate control for a genuine recoverable store failure.
 - [ ] Verify the typed native outcome and shared renderer recovery on both parents. Protect the current reader and discard obsolete replies. Keep every observer bounded to this view.
 - [ ] Verify installed entry, typing, submission, speech, selection, reading position and Back with original custody and no new effects. Record exact code, design and independent test decisions.
+
+## Public-opening result speech
+
+- [ ] Reproduce the current title submission and final-page focus in renderer tests, with the original installed Orca evidence retained separately. Obtain independent written approval before implementation.
+- [ ] Add renderer controls for the exclusive named-heading versus current status routes, deliberate keyboard or button search, automatic entry, count/range and distinct failure outcomes. Protect later focus and focus return, selection, reading, direction keys, composition, query changes, disposal, retirement, and both ordinary entry routes.
+- [ ] Verify ordinary installed speech and outline clearance at both viewport sizes, increased text and both themes with the existing no-reader comparison. Confirm exact query refinement, final Next, preview and Back, and unchanged saved-vacancy search. Record scoped renderer test results and independent installed and source decisions against the candidate revision.
