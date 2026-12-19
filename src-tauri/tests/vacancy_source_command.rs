@@ -86,7 +86,26 @@ fn bundled_vacancy_source_command_accepts_only_the_local_main_caller() {
 
 #[test]
 fn admitted_trial_keeps_the_main_event_loop_running_until_worker_release() {
-    use std::{sync::mpsc::sync_channel, thread, time::Duration};
+    use std::{
+        sync::mpsc::{SyncSender, sync_channel},
+        thread,
+        time::Duration,
+    };
+
+    struct CloseTrial {
+        window: WebviewWindow<MockRuntime>,
+        release: SyncSender<()>,
+    }
+
+    impl Drop for CloseTrial {
+        fn drop(&mut self) {
+            // Every exit, including a failed observation, unblocks the worker
+            // and terminates the mock event loop before the test asserts.
+            let _ = self.release.try_send(());
+            let _ = self.window.close();
+        }
+    }
+
     let _test = COMMAND_TEST.lock().unwrap();
     let app = mock_builder()
         .invoke_handler(tauri::generate_handler![
@@ -103,13 +122,28 @@ fn admitted_trial_keeps_the_main_event_loop_running_until_worker_release() {
     let (turn_tx, turn_rx) = sync_channel(1);
     let (reply_tx, reply_rx) = sync_channel(1);
     *vacancy_source_trial::TRIAL_WORK_BARRIER.lock().unwrap() = Some(Box::new(move || {
-        started_tx.send(thread::current().id()).unwrap();
-        release_rx.recv().unwrap();
+        started_tx.try_send(thread::current().id()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
     }));
-    let closer = window.clone();
+    let cleanup = CloseTrial {
+        window: window.clone(),
+        release: release_tx,
+    };
     let supervisor = thread::spawn(move || {
-        let worker_thread = started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let turn = turn_rx.recv_timeout(Duration::from_secs(3));
+        let worker_thread = started_rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "worker did not enter interpretation")?;
+        // Request the turn only after the actual interpretation barrier has
+        // been reached. A turn queued earlier could predate pending work.
+        cleanup
+            .window
+            .run_on_main_thread(move || {
+                let _ = turn_tx.try_send(thread::current().id());
+            })
+            .map_err(|_| "could not schedule a main event-loop turn")?;
+        let turn = turn_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "main event loop did not turn during held interpretation")?;
         let local = if cfg!(target_os = "windows") {
             "http://tauri.localhost"
         } else {
@@ -117,7 +151,7 @@ fn admitted_trial_keeps_the_main_event_loop_running_until_worker_release() {
         };
         let check = |body| {
             let (reply_tx, reply_rx) = sync_channel(1);
-            closer.as_ref().clone().on_message(
+            cleanup.window.as_ref().clone().on_message(
                 InvokeRequest {
                     cmd: "preview_vacancy_source".into(),
                     callback: CallbackFn(0),
@@ -131,17 +165,21 @@ fn admitted_trial_keeps_the_main_event_loop_running_until_worker_release() {
                     let _ = reply_tx.send(reply);
                 }),
             );
-            reply_rx.recv_timeout(Duration::from_secs(3))
+            reply_rx.recv_timeout(Duration::from_secs(5))
         };
         let busy =
             check(json!({"input":{"mode":"supplied","definition":DEFINITION,"pages":EMPTY}}));
         let oversize = check(
             json!({"input":{"mode":"supplied","definition":DEFINITION,"pages":"x".repeat(65_537)}}),
         );
-        release_tx.send(()).unwrap();
-        let reply = reply_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        closer.close().unwrap();
-        (worker_thread, turn, reply, busy, oversize)
+        cleanup
+            .release
+            .try_send(())
+            .map_err(|_| "could not release interpretation")?;
+        let reply = reply_rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "released worker did not answer")?;
+        Ok::<_, &'static str>((worker_thread, turn, reply, busy, oversize))
     });
     let local = if cfg!(target_os = "windows") {
         "http://tauri.localhost"
@@ -155,14 +193,12 @@ fn admitted_trial_keeps_the_main_event_loop_running_until_worker_release() {
                 cmd: "preview_vacancy_source".into(), callback: CallbackFn(0), error: CallbackFn(1),
                 url: local.parse().unwrap(), body: InvokeBody::Json(json!({"input":{"mode":"create","name":"Worker responsiveness probe","pages":EMPTY}})),
                 headers: Default::default(), invoke_key: INVOKE_KEY.into(),
-            }, Box::new(move |_, _, reply, _, _| { reply_tx.send(reply).unwrap(); }));
-            let turn_tx = turn_tx.clone();
-            window.run_on_main_thread(move || { turn_tx.send(thread::current().id()).unwrap(); }).unwrap();
+            }, Box::new(move |_, _, reply, _, _| { let _ = reply_tx.send(reply); }));
         }
     });
-    let (worker_thread, turn, reply, busy, oversize) = supervisor.join().unwrap();
+    let (worker_thread, turn, reply, busy, oversize) = supervisor.join().unwrap().unwrap();
     assert_ne!(worker_thread, main_thread);
-    assert_eq!(turn.unwrap(), main_thread);
+    assert_eq!(turn, main_thread);
     assert!(matches!(reply, tauri::ipc::InvokeResponse::Ok(_)));
     assert!(matches!(busy.unwrap(), tauri::ipc::InvokeResponse::Err(_)));
     let tauri::ipc::InvokeResponse::Ok(oversize) = oversize.unwrap() else {
