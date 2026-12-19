@@ -36,3 +36,7 @@ Check the initial reader position while the first response is pending. Preserve 
 ## Bound the empty response to the current query
 
 Present a settled empty result with a real forward correction action. Establish its accessible relationships before the owned focus arrival, using the existing request, reading and lifecycle checks. Keep query processing, page identity, native access, stored material, existing positive rows and other searches unchanged. Compare a cold installed view with a local WebKitGTK control that makes no native request. Use real release evidence for acceptance.
+
+## Keep reading context at enlarged text
+
+Confine the layout and focus adjustment to the verified-opening renderer and its scoped styles. Group the primary identity with its action ahead of secondary details in a compact flow, retaining direct access to every original fact. Keep the wide rhythm and existing spacing conventions. Reuse the workspace focus geometry at owned arrivals. Do not add a focus retry, scroll watcher or delayed reclamation of an earlier action. Maintain the existing order and source identity across continuation, preview and Back.

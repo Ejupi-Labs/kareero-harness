@@ -36,3 +36,8 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 
 - [ ] Preserve the installed silent-empty comparison. Check the current visible answer, one described arrival and retained terms without relying on a later navigation event to release speech.
 - [ ] Exercise the bounded forward and reverse correction paths, old controls after replacement, current ownership, mixed activation and held or superseded answers. Compare both ordinary installed entries with actual speech, positive pages and unchanged original records.
+
+## Restore visual context on return
+
+- [ ] Reproduce the compact title-only entry, below-fold empty correction and separated review action. Check the representative title, employer and posting identity as a group at each owned arrival.
+- [ ] Cover ordinary and oversized content, optional employer, reverse navigation, a retained selection, page and source identity, actual Back and later movement. Compare both installed layouts before and after the change with independent design and functional review.

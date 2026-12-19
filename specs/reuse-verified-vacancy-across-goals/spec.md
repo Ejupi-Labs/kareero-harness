@@ -70,3 +70,7 @@ After Search or a final Next, read the results heading with its actual answer th
 ## Refine a search with no matching openings
 
 After an explicit title or employer query with no matching verified postings, I hear the complete empty answer once and can move forward to **Edit search**. That action takes me to my existing terms for revision without searching or selecting a posting. I can still move back through the submit control. A completed search with no matches is different from a source or account that cannot be read. The new action belongs only to a successful empty search with terms.
+
+## Read an opening and act on it in the same view
+
+On a short desktop at enlarged text I want to recognize the results and the exact opening I am about to review. After entering the list I can see the heading and current status together when they fit. After a search with no matches I can see how to edit the query. When I move to **Review opening** or come back from the source I can identify the selected role, employer and posting without scrolling back above the action.
