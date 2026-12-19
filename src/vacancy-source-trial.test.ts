@@ -437,7 +437,7 @@ describe('Vacancy sources from Settings', () => {
     input('definition', maintenanceDefinition);
     input('pages', pages);
     run();
-    await flush();
+    await vi.waitFor(() => expect(root.querySelector('ul[role=list]')).toBeTruthy());
     const list = select('ul[role=list]');
     const heading = () => document.getElementById(list.getAttribute('aria-labelledby') ?? '');
     const items = Array.from(list.children);
@@ -1290,3 +1290,242 @@ it.each(['pointerout', 'pointerleave', 'pointerover', 'pointerenter'] as const)(
       expect(call).toHaveBeenCalledTimes(2);
     } finally { schedule.mockRestore(); cancel.mockRestore(); }
   });
+
+function largeSample(grouped: boolean) {
+  const count = grouped ? 96 : 24;
+  const observations = Array.from({ length: count }, (_, index) => ({
+    title: 'Synthetic opening ' + (index + 1), employer: 'Synthetic workshop', location: 'Lausanne, VD', status: 'open',
+    positions: [{ page: Math.floor(index / 12) + 1, item: index % 12 + 1 }],
+  }));
+  const openings = grouped ? [{ id: 'MT-100', observations }] : observations.map((entry, index) => ({ id: 'MT-' + (index + 100), observations: [entry] }));
+  return { ...empty, counts: { ...empty.counts, checkedPages: count / 12, openings: openings.length, conflicts: grouped ? 1 : 0 }, openings };
+}
+
+function controlPreparationTurns() {
+  const tasks = new Map<number, () => void>();
+  const cancelled = new Set<number>();
+  let next = 10_000;
+  const setTimeout = window.setTimeout.bind(window);
+  const clearTimeout = window.clearTimeout.bind(window);
+  const schedule = vi.spyOn(window, 'setTimeout').mockImplementation((handler, delay, ...args) => {
+    if (delay !== 0 || typeof handler !== 'function' || handler.name !== 'prepareTurn') {
+      return setTimeout(handler, delay, ...args) as unknown as ReturnType<typeof globalThis.setTimeout>;
+    }
+    const id = ++next;
+    tasks.set(id, () => handler(...args));
+    return id as unknown as ReturnType<typeof globalThis.setTimeout>;
+  });
+  const clear = vi.spyOn(window, 'clearTimeout').mockImplementation(id => {
+    if (typeof id === 'number' && tasks.has(id)) { cancelled.add(id); return; }
+    clearTimeout(id);
+  });
+  return {
+    tasks, cancelled,
+    advance() {
+      const task = tasks.entries().next().value;
+      if (!task) throw new Error('No preparation task is queued');
+      const [id, callback] = task;
+      tasks.delete(id);
+      // Deliberately allow an already queued cancelled callback to run.
+      callback();
+    },
+    restore() { schedule.mockRestore(); clear.mockRestore(); },
+  };
+}
+
+it.each([false, true, 'unexpected extra'] as const)('bounds actual detached observation construction per turn, grouped conflicts = %s', async grouped => {
+  const { call } = await mount();
+  const result = largeSample(grouped !== false);
+  if (grouped === 'unexpected extra') {
+    // Not producible by the native 8×12 interpreter. Preserve existing wire
+    // treatment while verifying the renderer retains its per-task bound.
+    result.openings.push({ id: 'MT-Extra', observations: [result.openings[0].observations[0]] });
+    result.counts.openings++;
+  }
+  call.mockResolvedValueOnce(result);
+  fromSettings();
+  let constructed = 0;
+  const turns = controlPreparationTurns();
+  const append = Element.prototype.append;
+  const measure = vi.spyOn(Element.prototype, 'append').mockImplementation(function (this: Element, ...nodes: (Node | string)[]) {
+    const rows = nodes.filter(node => node instanceof Element && node.classList.contains('source-trial-observation'));
+    if (rows.length) expect(this.isConnected).toBe(false);
+    constructed += rows.length;
+    append.apply(this, nodes);
+  });
+  try {
+    run(); await flush();
+    expect(constructed).toBeGreaterThan(0);
+    expect(constructed).toBeLessThanOrEqual(4);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(root.querySelector('ul[role=list]')).toBeNull();
+    expect(check().getAttribute('aria-disabled')).toBe('true');
+    const expected = grouped === 'unexpected extra' ? 97 : grouped ? 96 : 24;
+    while (turns.tasks.size) {
+      expect(turns.tasks.size).toBe(1);
+      expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+      expect(root.querySelector('ul[role=list]')).toBeNull();
+      const before = constructed;
+      turns.advance();
+      expect(constructed - before).toBeLessThanOrEqual(4);
+      expect(constructed - before).toBeGreaterThan(0);
+    }
+    expect(constructed).toBe(expected);
+    expect(root.querySelectorAll('.source-trial-observation')).toHaveLength(expected);
+    expect(select('ul[role=list]').children).toHaveLength(result.counts.openings);
+    expect(outcome().textContent).toContain(grouped === 'unexpected extra' ? '2 openings across 8 checked pages' : grouped ? '1 opening across 8 checked pages' : '24 openings across 2 checked pages');
+    const observations = Array.from(root.querySelectorAll('.source-trial-observation'));
+    expect(observations[expected - (grouped === 'unexpected extra' ? 2 : 1)].textContent).toContain(grouped ? 'Page 8, item 12' : 'Page 2, item 12');
+    if (grouped) expect(select('ul[role=list]').textContent).toContain('Check differences');
+    expect(document.activeElement).toBe(outcome());
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally { measure.mockRestore(); turns.restore(); }
+});
+
+it.each(['definition', 'pages', 'name', 'example', 'mode', 'Back', 'dispose'] as const)('retires detached opening work when %s changes the visit', async retirement => {
+  const { call } = await mount();
+  fromSettings();
+  const result = largeSample(false);
+  if (retirement === 'name') {
+    mode('create').checked = true;
+    mode('create').dispatchEvent(new Event('change', { bubbles: true }));
+    call.mockResolvedValueOnce({ ...result, mode: 'create', definition: hotel, generatedDefinition: proposal });
+  } else call.mockResolvedValueOnce(result);
+  const turns = controlPreparationTurns();
+  try {
+    run(); await flush();
+    expect(turns.tasks.size).toBe(1);
+    const stale = [...turns.tasks.keys()][0];
+    if (retirement === 'definition' || retirement === 'pages' || retirement === 'name') input(retirement, 'new input');
+    else if (retirement === 'example') example().click();
+    else if (retirement === 'mode') { mode('create').checked = true; mode('create').dispatchEvent(new Event('change', { bubbles: true })); }
+    else if (retirement === 'Back') back().click();
+    else { instance?.dispose(); instance = undefined; }
+    expect(turns.cancelled.has(stale)).toBe(true);
+    turns.advance();
+    expect(turns.tasks.size).toBe(0);
+    expect(root.querySelector('[data-vacancy-source-outcome], ul[role=list]')).toBeNull();
+    if (retirement !== 'Back' && retirement !== 'dispose') expect(check().hasAttribute('aria-disabled')).toBe(false);
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally { turns.restore(); }
+});
+
+it('prevents an overlapping Check at the last preparation turn and retires a superseding edit', async () => {
+  const { call } = await mount();
+  call.mockResolvedValueOnce(largeSample(false)).mockResolvedValueOnce(empty);
+  fromSettings();
+  const turns = controlPreparationTurns();
+  try {
+    run(); await flush();
+    for (let turn = 0; turn < 4; turn++) turns.advance();
+    expect(turns.tasks.size).toBe(1);
+    const stale = [...turns.tasks.keys()][0];
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(activateKey(check(), 'keydown')).toBe(false);
+    check().click();
+    expect(call).toHaveBeenCalledTimes(1);
+    input('pages', 'new sample');
+    expect(turns.cancelled.has(stale)).toBe(true);
+    run(); await flush();
+    const current = outcome();
+    expect(current.textContent).toContain('0 openings across 1 checked page');
+    turns.advance();
+    expect(outcome()).toBe(current);
+    expect(root.querySelector('ul[role=list]')).toBeNull();
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally { turns.restore(); }
+});
+
+it.each(['held until prepared', 'release during preparation', 'hidden', 'later wheel'] as const)('settles prepared rows with the original input owner after %s', async change => {
+  const { call } = await mount();
+  call.mockResolvedValueOnce(largeSample(false));
+  fromSettings();
+  vi.useFakeTimers();
+  const turns = controlPreparationTurns();
+  let restoreHidden: (() => void) | undefined;
+  try {
+    check().focus(); activateKey(check(), 'keydown'); check().click(); await flush();
+    expect(turns.tasks.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(check().getAttribute('aria-disabled')).toBe('true');
+    if (change !== 'held until prepared') activateKey(check(), 'keyup');
+    if (change === 'hidden') {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      restoreHidden = () => hidden.mockRestore();
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    if (change === 'later wheel') window.dispatchEvent(new WheelEvent('wheel'));
+    while (turns.tasks.size) turns.advance();
+    if (change === 'held until prepared') {
+      expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+      expect(check().getAttribute('aria-disabled')).toBe('true');
+      activateKey(check(), 'keyup');
+    }
+    expect(outcome().textContent).toContain('24 openings across 2 checked pages');
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+    expect(document.activeElement === outcome()).toBe(change === 'held until prepared' || change === 'release during preparation');
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally { restoreHidden?.(); turns.restore(); vi.useRealTimers(); }
+});
+
+it('retires a failed detached preparation without showing partial rows and allows a new check', async () => {
+  const { call } = await mount();
+  call.mockResolvedValueOnce(largeSample(false)).mockResolvedValueOnce(result);
+  fromSettings();
+  const turns = controlPreparationTurns();
+  const append = Element.prototype.append;
+  let fail = false;
+  const inject = vi.spyOn(Element.prototype, 'append').mockImplementation(function (this: Element, ...nodes: (Node | string)[]) {
+    if (fail && nodes.some(node => node instanceof Element && node.classList.contains('source-trial-observation'))) throw new Error('Synthetic detached preparation failure');
+    append.apply(this, nodes);
+  });
+  try {
+    run(); await flush();
+    fail = true;
+    turns.advance();
+    expect(outcome().textContent).toContain('Kareero could not check the sample');
+    expect(root.querySelector('ul[role=list]')).toBeNull();
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+    expect(turns.tasks.size).toBe(0);
+    fail = false;
+    run(); await flush();
+    expect(outcome().textContent).toContain('Partial sample');
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally { inject.mockRestore(); turns.restore(); }
+});
+
+it('prepares changed long evidence without disturbing a previous row until its gesture finishes', async () => {
+  const { call } = await mount();
+  const held = deferred();
+  call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise);
+  fromSettings(); run(); await flush();
+  const earlier = select('ul[role=list]');
+  const earlierId = earlier.querySelector('.source-trial-opening-id')!;
+  const turns = controlPreparationTurns();
+  try {
+    run();
+    trialPointer(earlierId, 'pointerdown', 1);
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(earlierId);
+    document.dispatchEvent(new Event('selectionchange'));
+    const oldText = selection.toString();
+    const changed = largeSample(false);
+    changed.openings[0].id = 'MT-New';
+    held.resolve(changed); await flush();
+    while (turns.tasks.size) {
+      turns.advance();
+      expect(earlier.isConnected).toBe(true);
+      expect(selection.toString()).toBe(oldText);
+      expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    }
+    trialPointer(earlierId, 'pointerup', 0);
+    await vi.waitFor(() => expect(root.querySelector('[data-vacancy-source-outcome]')).toBeTruthy());
+    expect(earlier.isConnected).toBe(false);
+    expect(select('ul[role=list]').textContent).toContain('MT-New');
+    expect(selection.toString()).not.toContain(oldText);
+    expect(document.activeElement).not.toBe(outcome());
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally { turns.restore(); }
+});
