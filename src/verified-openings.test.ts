@@ -558,3 +558,100 @@ it.each(['wheel', 'dispose'] as const)('settles the original held Next with an o
     expect(host.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('off');
   }
 });
+
+
+it.each(['field', 'button'] as const)('materializes a current empty %s query with Edit search before the described arrival', async action => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockResolvedValueOnce(page([]));
+  const { host, input, button } = mount({ search }); await flush();
+  const prior = host.querySelector('[role=status]')!;
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  const arrivals: Array<[boolean, string | null, string | null]> = [];
+  heading.addEventListener('focus', () => {
+    const answer = host.querySelector('[role=status]')!;
+    arrivals.push([answer !== prior, heading.getAttribute('aria-describedby'), answer.nextElementSibling?.textContent ?? null]);
+  });
+  input.value = 'No match'; input.dispatchEvent(new Event('input'));
+  if (action === 'field') { input.focus(); input.form!.requestSubmit(); }
+  else { const submit = button('Search verified openings'); submit.focus(); submit.click(); }
+  await flush();
+  const status = host.querySelector('[role=status]')!;
+  const edit = button('Edit search');
+  expect(arrivals).toEqual([[true, status.id, 'Edit search']]);
+  expect(host.querySelectorAll('[role=status]')).toHaveLength(1);
+  expect(status.textContent).toBe('No verified openings match this search.');
+  expect(status.getAttribute('aria-live')).toBe('off');
+  expect(status.nextElementSibling).toBe(edit);
+  edit.focus(); edit.click();
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe('No match');
+  expect(search).toHaveBeenCalledTimes(2);
+  input.value = 'changed'; input.dispatchEvent(new Event('input'));
+  const exit = button('Back to goal'); exit.focus(); edit.click();
+  expect(document.activeElement).toBe(exit);
+  expect(edit.isConnected).toBe(false);
+  expect(heading.hasAttribute('aria-describedby')).toBe(false);
+});
+
+it.each(['unfiltered', 'withheld', 'continuation', 'unavailable', 'withdrawal'] as const)('does not offer Edit search on a %s outcome', async kind => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([]));
+  if (kind === 'withheld') search.mockResolvedValueOnce({ ...page([]), unavailableSources: ['expired'] });
+  else if (kind === 'continuation') search.mockResolvedValueOnce(page([], cursor));
+  else if (kind === 'unavailable') search.mockRejectedValueOnce('review_unavailable');
+  else if (kind === 'withdrawal') search.mockRejectedValueOnce(new VerifiedOpeningEntryUnavailable());
+  else search.mockResolvedValueOnce(page([]));
+  const { host, input, button } = mount({ search }); await flush();
+  expect(button('Edit search')).toBeUndefined();
+  input.value = kind === 'unfiltered' ? '   ' : 'No match';
+  input.focus(); input.form!.requestSubmit(); await flush();
+  expect(button('Edit search')).toBeUndefined();
+  expect(host.querySelectorAll('[role=status]')).toHaveLength(1);
+});
+
+it('keeps a later focus while a deliberate empty answer settles and retires its obsolete action on a fresh result', async () => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page());
+  const { host, input, button } = mount({ search }); await flush();
+  input.value = 'No match'; input.focus(); input.form!.requestSubmit();
+  const exit = button('Back to goal'); exit.focus();
+  pending.resolve(page([])); await flush();
+  const edit = button('Edit search');
+  expect(edit.isConnected).toBe(true);
+  expect(document.activeElement).toBe(exit);
+  expect(host.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('polite');
+  input.focus(); input.form!.requestSubmit(); await flush();
+  expect(edit.isConnected).toBe(false);
+  expect(host.querySelector('li')).not.toBeNull();
+  exit.focus(); edit.click(); expect(document.activeElement).toBe(exit);
+});
+
+
+it('uses submitted terms rather than later field contents to qualify an empty answer', async () => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockReturnValueOnce(pending.promise);
+  const { host, input, button } = mount({ search }); await flush();
+  input.focus(); input.value = ''; input.form!.requestSubmit();
+  input.value = 'not submitted';
+  pending.resolve(page([])); await flush();
+  expect(search.mock.calls.at(-1)?.[0].terms).toBe('');
+  expect(button('Edit search')).toBeUndefined();
+  expect(host.querySelector('[role=status]')?.textContent).toBe('No verified openings match this search.');
+});
+
+
+it('prepares the held empty result while preserving a later Edit search arrival', async () => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockResolvedValueOnce(page([]));
+  const { host, input, button } = mount({ search }); await flush();
+  input.value = 'No match'; input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+  input.form!.requestSubmit(); await flush();
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  const edit = button('Edit search');
+  expect(edit.isConnected).toBe(true);
+  expect(document.activeElement).toBe(input);
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); edit.focus();
+  edit.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); await flush();
+  expect(document.activeElement).toBe(edit);
+  expect(heading.hasAttribute('aria-describedby')).toBe(false);
+  edit.click(); expect(document.activeElement).toBe(input);
+  expect(input.value).toBe('No match');
+  expect(search).toHaveBeenCalledTimes(2);
+});

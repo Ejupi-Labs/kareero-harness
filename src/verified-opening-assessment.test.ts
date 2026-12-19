@@ -564,7 +564,8 @@ for (const surface of ['direct', 'agent'] as const) {
           input.form!.requestSubmit(); await ready();
           release(); await ready();
           expect(heading.hasAttribute('aria-describedby')).toBe(false);
-          expect(status.textContent).toBe('No verified openings match this search.');
+          expect(host.querySelector('.verified-opening-status')?.textContent).toBe('No verified openings match this search.');
+          expect(status.isConnected).toBe(false);
           expect(search).toHaveBeenCalledTimes(2);
         }
       } finally { app.dispose(); }
@@ -703,6 +704,43 @@ for (const surface of ['direct', 'agent'] as const) {
       expect(repeat.defaultPrevented).toBe(true);
       expect(back.isConnected).toBe(true);
       expect(document.activeElement).toBe(back);
+    } finally { app.dispose(); }
+  });
+}
+
+
+for (const surface of ['direct', 'agent'] as const) {
+  it('refines a complete empty query from the forward action without another read via the ' + surface + ' parent', async () => {
+    const opening = { ...source, reference, employer: 'Example Circuits', originGoalLabel: null };
+    const found = { openings: [opening], next: null, unavailableSources: [] };
+    const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(found)
+      .mockResolvedValueOnce({ ...found, openings: [] }).mockResolvedValueOnce(found);
+    const reader: VerifiedOpeningReader = { search, preview: async () => ({ status: 'available', opening, observation: source }) };
+    const { host, app, ready, openShelf } = mountedGoal(() => reader);
+    try {
+      await openShelf(surface);
+      const input = host.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+      const previous = host.querySelector('.verified-opening-status')!;
+      input.focus(); input.value = 'No match'; input.dispatchEvent(new Event('input'));
+      input.form!.requestSubmit(); await ready();
+      const heading = host.querySelector('#verified-opening-results-heading')!;
+      const answer = host.querySelector('.verified-opening-status')!;
+      const edit = find(host, 'Edit search');
+      expect(document.activeElement).toBe(heading);
+      expect(heading.getAttribute('aria-describedby')).toBe(answer.id);
+      expect(previous.isConnected).toBe(false);
+      expect(answer.nextElementSibling).toBe(edit);
+      edit.focus(); edit.click();
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe('No match');
+      expect(search).toHaveBeenCalledTimes(2);
+      input.value = 'Firmware'; input.dispatchEvent(new Event('input')); input.form!.requestSubmit(); await ready();
+      expect(edit.isConnected).toBe(false);
+      expect(host.querySelector('li')).not.toBeNull();
+      expect(search).toHaveBeenCalledTimes(3);
+      const exit = find(host, surface === 'direct' ? 'Back to goal' : 'Back to agent session');
+      exit.focus(); edit.click();
+      expect(document.activeElement).toBe(exit);
     } finally { app.dispose(); }
   });
 }

@@ -129,12 +129,17 @@ export function mountVerifiedOpenings(
     }
     void getPage(!restartFromNext);
   });
-  const resultStatus = element('p');
-  resultStatus.id = 'verified-opening-results-status';
-  resultStatus.setAttribute('role', 'status');
-  resultStatus.setAttribute('aria-atomic', 'true');
-  resultStatus.setAttribute('aria-live', 'polite');
-  resultStatus.className = 'verified-opening-status';
+  function statusElement(message = '', live = 'polite') {
+    const status = element('p', message);
+    status.id = 'verified-opening-results-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-atomic', 'true');
+    status.setAttribute('aria-live', live);
+    status.className = 'verified-opening-status';
+    return status;
+  }
+  let resultStatus = statusElement();
+  let emptyAction: HTMLButtonElement | undefined;
   results.append(resultsHeading, resultStatus, list, more);
   searchView.append(search, results);
   const previewView = element('div');
@@ -248,10 +253,32 @@ export function mountVerifiedOpenings(
     deferredPageRelease = undefined;
     pageRelease?.finish();
   }
-  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version) {
+  function clearEmptyAction() {
+    emptyAction?.remove();
+    emptyAction = undefined;
+  }
+  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version, emptyQuery?: string) {
     clearDescriptions();
-    resultStatus.setAttribute('aria-live', destination ? 'off' : 'polite');
-    resultStatus.textContent = message;
+    clearEmptyAction();
+    const live = destination ? 'off' : 'polite';
+    if (emptyQuery !== undefined) {
+      // A settled no-match answer is a complete fresh result, with its one
+      // visible status and its actual correction in the normal reading order.
+      const answer = statusElement(message, live);
+      const edit = button('Edit search', () => {
+        if (!current(ticket) || emptyAction !== edit || !edit.isConnected || input.value !== emptyQuery) return;
+        focusWorkspaceControl(input, search);
+      });
+      edit.classList.add('verified-opening-edit-search');
+      const complete = doc.createDocumentFragment();
+      complete.append(answer, edit);
+      resultStatus.replaceWith(complete);
+      resultStatus = answer;
+      emptyAction = edit;
+    } else {
+      resultStatus.setAttribute('aria-live', live);
+      resultStatus.textContent = message;
+    }
     if (!destination) return;
     const target = destination;
     function arrive() {
@@ -274,6 +301,7 @@ export function mountVerifiedOpenings(
   }
   function resetResult(message: string, live = true) {
     clearDescriptions();
+    clearEmptyAction();
     resultStatus.setAttribute('aria-live', live ? 'polite' : 'off');
     resultStatus.textContent = message;
   }
@@ -281,7 +309,7 @@ export function mountVerifiedOpenings(
     if (!alive || retired) return;
     const active = doc.activeElement;
     const hadFocus = doc.hasFocus();
-    const losesFocus = list.contains(active) || previewView.contains(active) || active === more || active === submit;
+    const losesFocus = list.contains(active) || previewView.contains(active) || active === more || active === submit || active === emptyAction;
     retired = true;
     firstPending = false;
     cancelArrival();
@@ -325,7 +353,7 @@ export function mountVerifiedOpenings(
     }
   }
 
-  async function getPage(continuing: boolean, returningTo?: string, submittedFrom?: HTMLElement, initial = false) {
+  async function getPage(continuing: boolean, returningTo?: string, submittedFrom?: HTMLElement, initial = false, explicitSearch = false) {
     if (!alive || retired || previewing || (continuing && (busy || !next || input.value !== terms))) return;
     cancelArrival();
     if (!initial) {
@@ -340,7 +368,8 @@ export function mountVerifiedOpenings(
     const focusAtRequest = focusGeneration;
     const arrivalsAtRequest = focusArrivals;
     const directionAtRequest = directionGeneration;
-    terms = input.value;
+    const requestedTerms = input.value;
+    terms = requestedTerms;
     busy = true;
     if (!continuing) {
       restartFromNext = false;
@@ -373,16 +402,16 @@ export function mountVerifiedOpenings(
       }
       return new Promise<void>(finish => { deferredPageRelease = { key: activation, finish }; });
     }
-    const settle = (message: string, ownsReading = ownsResult()) => {
+    const settle = (message: string, ownsReading = ownsResult(), emptyQuery?: string) => {
       const active = doc.activeElement;
       const handoff = ownsReading && (initial && active === doc.body || submittedFrom === active || (continuing && !next && active === more));
       const destination = handoff ? initial ? heading : resultsHeading : undefined;
       firstPending = false;
-      resultOutcome(message, destination, activation, ticket);
+      resultOutcome(message, destination, activation, ticket, emptyQuery);
     };
     try {
       if (!reader) throw new VerifiedOpeningEntryUnavailable();
-      const page = await reader.search({ terms, continuation });
+      const page = await reader.search({ terms: requestedTerms, continuation });
       if (!current(ticket)) return;
       const pageRelease = waitForPageRelease('The next page is ready. Release the activation key to continue.');
       if (pageRelease) await pageRelease;
@@ -401,9 +430,12 @@ export function mountVerifiedOpenings(
         : page.unavailableSources.length ? 'No current openings could be shown. Some sources are unavailable.'
           : 'No verified openings match this search.';
       const missing = returningTo && !page.openings.some(row => row.reference === returningTo);
+      const emptyQuery = explicitSearch && continuation === null && !returningTo && !continuing
+        && requestedTerms.trim() !== '' && input.value === requestedTerms && page.openings.length === 0
+        && page.unavailableSources.length === 0 && page.next === null ? requestedTerms : undefined;
       const withheld = page.openings.length ? 'Some other stored postings were withheld because ' : 'Some stored postings were withheld because ';
       settle([missing ? 'Your selected opening is no longer available on this page.' : '', summary,
-        ...new Set(page.unavailableSources.map(reason => withheld + withheldReasons[reason]))].filter(Boolean).join(' '), ownsReading);
+        ...new Set(page.unavailableSources.map(reason => withheld + withheldReasons[reason]))].filter(Boolean).join(' '), ownsReading, emptyQuery);
     } catch (error) {
       if (error instanceof VerifiedOpeningEntryUnavailable) { retireEntry(initial && current(ticket) && ownsResult() && doc.activeElement === doc.body); return; }
       if (!current(ticket)) return;
@@ -449,6 +481,7 @@ export function mountVerifiedOpenings(
     if (!alive || retired || busy || previewing) return;
     cancelArrival();
     clearDescriptions();
+    clearEmptyAction();
     if (resultStatus.parentElement !== results) resultsHeading.after(resultStatus);
     const ticket = ++version;
     previewing = true;
@@ -550,7 +583,7 @@ export function mountVerifiedOpenings(
     if (!alive || retired || composing || (heldKey && heldActivationUsed && input.value === terms)) return;
     const active = doc.activeElement;
     const submittedFrom = active === input ? input : active === submit ? submit : undefined;
-    void getPage(false, undefined, submittedFrom);
+    void getPage(false, undefined, submittedFrom, false, true);
   });
   more.hidden = true;
   void getPage(false, undefined, undefined, true);
@@ -562,6 +595,7 @@ export function mountVerifiedOpenings(
     heldActivationUsed = false;
     cancelArrival();
     clearDescriptions();
+    clearEmptyAction();
     focus.cancel();
     reading.dispose();
     resultStatus.setAttribute('aria-live', 'off');
