@@ -53,3 +53,8 @@
 - [ ] Reproduce a missing answer on an ordinary first trial or changed evidence. Independently author and compare two revisions with equal counts.
 - [ ] Verify bounded native admission, responsiveness and unavailable results. Cover immediate and held progress, single arrival, later reading and cancellation with focused tests before implementation.
 - [ ] Compare both layouts on the installed build with real speech, accurate metadata, durable goal readback and independent review. Repeat the workspace and hosted checks.
+
+## Verify the progress line in the physical viewport
+
+- [ ] Compare an installed bottom-edge action with progress below the viewport and an already fitting action. Verify the existing keyboard, scroll and selection contract before changing presentation.
+- [ ] Exercise the owned pending paint, an already fitting or too tall pair, cancellation, self-generated scroll and later reading. Verify the exact installed candidate at normal and doubled text, with independent review.

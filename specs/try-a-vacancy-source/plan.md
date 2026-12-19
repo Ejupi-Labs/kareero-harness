@@ -54,3 +54,7 @@ On the installed Linux ARM64 desktop a three-opening first check and a changed 2
 Keep the command name, caller and envelope checks, size bounds, parser, serialized result and permission unchanged. Validate the main window and a bounded request before retaining any work. Keep expensive interpretation and result serialization away from the window thread. Turn a worker failure into the existing unavailable outcome. Apply the same eligibility checks at presentation for an immediate result and a genuinely delayed one. Use the existing request lifetime and release condition. Avoid adding and withdrawing a temporary accessible paragraph within one paint. Preserve pending layout and document position, including on an identical repeat. Cancel scheduled work on invalidation. Do not use timed speech retries or a fixed wait for a particular reader.
 
 Test presentation and native responsiveness separately. Observe the installed result before attributing any improvement to a particular change. A visible heading, a focus event or a successful command alone cannot qualify speech.
+
+## Integrate compact progress with the existing pending paint
+
+Use the existing trial-specific frame and workspace geometry. Measure the painted action and progress in the same viewport and refresh only the originating action's own scroll measurement after its correction. Keep the earlier controller identity, edit cancellation and document and editor scroll witnesses. Keep the change local to the source trial. No new timers, dependencies, commands, shared focus rules or storage.
