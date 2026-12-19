@@ -22,6 +22,10 @@ export type VerifiedOpeningReader = {
   history?: VerifiedAssessmentHistory;
 };
 
+export class VerifiedOpeningEntryUnavailable extends Error {}
+
+const entryUnavailable = 'The current applicant could not be confirmed for this goal. Return to your saved work, review Career profile, and reopen the goal after setup.';
+
 const holds: Record<SourceHold, string> = {
   newer_verified: 'A newer revision of this posting has been verified.',
   expired: 'The original verification has expired.',
@@ -68,33 +72,51 @@ export function mountVerifiedOpenings(
   }
 
   const section = element('section');
-  section.className = 'detail';
+  section.className = 'detail verified-openings';
+  section.setAttribute('aria-labelledby', 'verified-openings-heading');
   const heading = element('h1', 'Previously verified openings');
   heading.tabIndex = -1;
+  heading.id = 'verified-openings-heading';
   const exit = button(backLabel, back);
   const search = element('form');
+  search.className = 'verified-opening-search';
+  search.setAttribute('role', 'search');
+  search.setAttribute('aria-label', 'Previously verified openings');
   const label = element('label', 'Title or employer');
-  label.className = 'field';
+  label.htmlFor = 'verified-opening-terms';
   const input = element('input');
-  input.type = 'search';
+  input.id = label.htmlFor;
+  input.type = 'text';
+  input.inputMode = 'search';
   input.maxLength = 512;
-  label.append(input);
   const submit = element('button', 'Search verified openings');
   submit.className = 'button button-primary';
   submit.type = 'submit';
-  search.append(label, submit);
+  const searchControls = element('div');
+  searchControls.className = 'verified-opening-search-controls';
+  searchControls.append(input, submit);
+  search.append(label, searchControls);
   const searchView = element('div');
   const resultsHeading = focusHeading('Search results');
+  resultsHeading.id = 'verified-opening-results-heading';
+  const results = element('section');
+  results.className = 'verified-opening-results';
+  results.setAttribute('role', 'region');
+  results.setAttribute('aria-labelledby', resultsHeading.id);
   const list = element('ul');
   list.className = 'vacancy-list';
-  const notices = element('div');
   const more = button('Next page of verified openings', () => void getPage(true));
   const resultStatus = element('p');
   resultStatus.setAttribute('role', 'status');
-  searchView.append(search, resultsHeading, resultStatus, notices, list, more);
+  resultStatus.setAttribute('aria-atomic', 'true');
+  resultStatus.className = 'verified-opening-status';
+  results.append(resultsHeading, resultStatus, list, more);
+  searchView.append(search, results);
   const previewView = element('div');
-  section.append(heading, element('p', 'Search official postings saved on this device for ' + goal.title + '.'),
-    searchView, previewView, exit);
+  previewView.className = 'verified-opening-preview';
+  const intro = element('p', 'Search official postings saved on this device for ' + goal.title + '.');
+  intro.className = 'intro';
+  section.append(heading, intro, searchView, previewView, exit);
   host.replaceChildren(section);
 
   const originals = new Map<string, OriginalAssessment>();
@@ -119,7 +141,14 @@ export function mountVerifiedOpenings(
       const review = button('Review opening', () => void openPreview(opening));
       review.dataset.reference = opening.reference;
       review.setAttribute('aria-label', 'Review opening · ' + name);
-      row.append(element('p', name), review);
+      const details = element('div');
+      details.append(element('h3', opening.title));
+      if (opening.employer) details.append(element('p', opening.employer));
+      const metadata = element('p', 'Posting ' + posting(opening.identity) + ' · Verified ' + observed(opening.observedAt));
+      metadata.className = 'verified-opening-metadata';
+      details.append(metadata);
+      if (opening.originGoalLabel) details.append(element('p', 'Originally verified for ' + opening.originGoalLabel));
+      row.append(details, review);
       list.append(row);
     }
   }
@@ -129,22 +158,32 @@ export function mountVerifiedOpenings(
     const ticket = ++version;
     const continuation = returningTo ? pageCursor : continuing ? next : null;
     const focusAtRequest = focusGeneration;
+    const selection = doc.getSelection();
+    const anchorAtRequest = selection?.anchorNode;
+    const anchorOffsetAtRequest = selection?.anchorOffset;
+    const endAtRequest = selection?.focusNode;
+    const endOffsetAtRequest = selection?.focusOffset;
+    function hasNewSelection() {
+      const selection = doc.getSelection();
+      return !!selection && !selection.isCollapsed && (selection.anchorNode !== anchorAtRequest
+        || selection.anchorOffset !== anchorOffsetAtRequest || selection.focusNode !== endAtRequest
+        || selection.focusOffset !== endOffsetAtRequest);
+    }
     terms = input.value;
     busy = true;
     if (!continuing) {
       submit.textContent = 'Search verified openings';
       next = null;
       list.replaceChildren();
-      notices.replaceChildren();
       more.hidden = true;
     }
     more.setAttribute('aria-disabled', 'true');
     resultStatus.textContent = 'Reading verified openings…';
     try {
-      if (!reader) throw new Error('Current goal entry is unavailable');
+      if (!reader) throw new VerifiedOpeningEntryUnavailable();
       const page = await reader.search({ terms, continuation });
       if (!current(ticket)) return;
-      if (continuing && focusGeneration !== focusAtRequest && list.contains(doc.activeElement)) {
+      if (continuing && ((focusGeneration !== focusAtRequest && list.contains(doc.activeElement)) || hasNewSelection())) {
         resultStatus.textContent = 'Current page retained. Choose Next page of verified openings to continue.';
         return;
       }
@@ -152,27 +191,36 @@ export function mountVerifiedOpenings(
       pageCursor = continuation;
       showRows(page.openings);
       next = page.next;
-      notices.replaceChildren(...page.unavailableSources.map(reason => element('p', holds[reason])));
-      resultStatus.textContent = page.openings.length
+      const summary = page.openings.length
         ? 'Showing openings ' + (offset + 1) + '–' + (offset + page.openings.length) + '.'
-        : 'No verified openings match this search.';
-    } catch {
+        : page.unavailableSources.length ? 'No current openings could be shown. Some sources are unavailable.'
+          : 'No verified openings match this search.';
+      const missing = returningTo && !page.openings.some(row => row.reference === returningTo);
+      resultStatus.textContent = [missing ? 'Your selected opening is no longer available on this page.' : '', summary,
+        ...new Set(page.unavailableSources.map(reason => holds[reason]))].filter(Boolean).join(' ');
+    } catch (error) {
       if (!current(ticket)) return;
       next = null;
-      if (continuing) {
+      if (error instanceof VerifiedOpeningEntryUnavailable) {
+        const active = doc.activeElement;
+        const wasInSearch = search.contains(active) || list.contains(active);
+        list.replaceChildren();
+        resultStatus.textContent = entryUnavailable;
+        if (wasInSearch) resultsHeading.focus();
+        search.hidden = true;
+      } else if (continuing) {
         submit.textContent = 'Restart search';
         resultStatus.textContent = 'The next page could not be read. Restart search to check the current results.';
       } else {
         list.replaceChildren();
-        notices.replaceChildren();
-        resultStatus.textContent = 'Verified openings could not be read for this goal. Search again to check.';
+          resultStatus.textContent = 'Verified openings could not be read for this goal. Search again to check.';
       }
     } finally {
       if (current(ticket)) {
         busy = false;
         if (!next && doc.activeElement === more) {
           focus.replace(more, resultsHeading, () => current(ticket));
-        } else if (returningTo && doc.activeElement === resultsHeading && focusGeneration === focusAtRequest) {
+        } else if (returningTo && doc.activeElement === resultsHeading && focusGeneration === focusAtRequest && !hasNewSelection()) {
           const row = Array.from(list.querySelectorAll('button')).find(item => item.dataset.reference === returningTo);
           (row ?? resultsHeading).focus();
         }
@@ -191,6 +239,7 @@ export function mountVerifiedOpenings(
     const status = element('p', 'Reading the original verification…');
     status.setAttribute('role', 'status');
     const evidence = element('div');
+    evidence.className = 'verified-opening-evidence';
     const returnToResults = button('Back to search results', () => {
       ++version;
       previewing = false;
@@ -202,7 +251,7 @@ export function mountVerifiedOpenings(
     previewView.replaceChildren(title, status, evidence, returnToResults);
     title.focus();
     try {
-      if (!reader) throw new Error('Current goal entry is unavailable');
+      if (!reader) throw new VerifiedOpeningEntryUnavailable();
       const preview = await reader.preview({ reference: opening.reference });
       if (!current(ticket)) return;
       if (preview.status === 'held') {
@@ -227,9 +276,10 @@ export function mountVerifiedOpenings(
       if (exact.originGoalLabel) evidence.append(element('p', 'Originally verified for ' + exact.originGoalLabel));
       showCitation(source, evidence);
       showAssessment(source);
-    } catch {
+    } catch (error) {
       if (!current(ticket)) return;
-      status.textContent = 'The original verification could not be read. Return to the results to check again.';
+      status.textContent = error instanceof VerifiedOpeningEntryUnavailable ? entryUnavailable
+        : 'The original verification could not be read. Return to the results to check again.';
       const original = originalForSelectedRow();
       if (original) showAssessment(original.source);
     }
@@ -251,9 +301,11 @@ export function mountVerifiedOpenings(
   }
 
   function showCitation(source: Citation, panel: HTMLElement) {
-    panel.append(element('h3', 'Official source'), element('p', posting(source.identity)),
-      element('p', source.sourceUrl), element('p', 'Observed ' + observed(source.observedAt)),
-      element('blockquote', source.text));
+    const citation = element('div');
+    citation.className = 'verified-opening-citation';
+    citation.append(element('h3', 'Official source'), element('p', 'Posting ' + posting(source.identity)),
+      element('p', source.sourceUrl), element('p', 'Observed ' + observed(source.observedAt)));
+    panel.append(citation, element('h3', 'Verified posting text'), element('blockquote', source.text));
   }
 
   input.addEventListener('input', () => {
@@ -262,8 +314,7 @@ export function mountVerifiedOpenings(
     busy = false;
     next = null;
     list.replaceChildren();
-    notices.replaceChildren();
-    resultStatus.textContent = '';
+    resultStatus.textContent = 'Search to read matching verified openings.';
     more.hidden = true;
   });
   search.addEventListener('submit', event => { event.preventDefault(); void getPage(false); });

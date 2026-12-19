@@ -245,7 +245,7 @@ it.each(['committed', 'unconfirmed', 'changed source'] as const)('pages cold His
   const child = parent.openFeature('verified_openings');
   const panel = document.createElement('section');
   document.body.append(panel);
-  const mounted = mountVerifiedOpeningHistory(panel, goal, nativeVerifiedOpenings(child, native)?.history, 'Back to goal', () => {});
+  const mounted = mountVerifiedOpeningHistory(panel, goal, nativeVerifiedOpenings(child, native, true)?.history, 'Back to goal', () => {});
   await ready();
   expect(native).toHaveBeenCalledTimes(2);
   expect(panel.querySelectorAll('li > button')).toHaveLength(20);

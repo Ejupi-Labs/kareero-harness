@@ -143,6 +143,7 @@ describe('goal agent session through the normal desktop shell', () => {
         view.action('open-earlier-goal').click(); await flush();
       }
       const parent = surface === 'direct' ? requestId : applicationId;
+      expect(view.root.querySelector('[data-action=verified-opening-history]')).toBeNull();
       view.button('Previously verified openings').click(); await flush();
       expect(timeline.filter(([name]) => name === 'enter_verified_openings')).toEqual([
         ['enter_verified_openings', { entry: parent }],
@@ -150,7 +151,7 @@ describe('goal agent session through the normal desktop shell', () => {
       const requests = timeline.filter(([name]) => name === 'goal_campaign_search');
       if (outcome === 'denied') {
         expect(requests).toEqual([]);
-        expect(view.root.textContent).toContain('Verified openings could not be read for this goal.');
+        expect(view.root.textContent).toContain('The current applicant could not be confirmed for this goal.');
       } else {
         expect(requests).toEqual([['goal_campaign_search', {
           action: 'current_verified_opening', entry: mandateId, request: { action: 'search', terms: '', continuation: null },
@@ -214,7 +215,7 @@ describe('goal agent session through the normal desktop shell', () => {
       expect(timeline.filter(([name]) => name === 'goal_campaign_search')).toHaveLength(1);
       entry.click(); await flush();
       expect(view.root.textContent).toContain(authority === 'available'
-        ? 'No verified openings match this search.' : 'Verified openings could not be read for this goal.');
+        ? 'No verified openings match this search.' : 'The current applicant could not be confirmed for this goal.');
       expect(timeline.filter(([name]) => name === 'enter_verified_openings')).toEqual([
         ['enter_verified_openings', { entry: surface === 'agent' ? applicationId : requestId }],
         ...(authority !== 'revoked parent' ? [['enter_verified_openings', { entry: secondManualId }]] : []),
@@ -272,7 +273,7 @@ describe('goal agent session through the normal desktop shell', () => {
     view.button('Previously verified openings').click();
     await flush();
     expect(enter).toHaveBeenCalledWith(earlier, surface);
-    const input = view.root.querySelector<HTMLInputElement>('input[type=search]')!;
+    const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
     input.value = 'Firmware';
     input.dispatchEvent(new Event('input'));
     input.form!.requestSubmit();

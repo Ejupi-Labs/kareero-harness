@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountVerifiedOpenings, type VerifiedOpening, type VerifiedOpeningReader } from './verified-openings';
+import { nativeVerifiedOpenings } from './native-verified-openings';
+import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
 const goal = { id: '98bf3d52-15bf-4229-9b25-5a515b79d510', title: 'Electrical engineering', aim: null, createdAt: '2026-03-05T12:00:00Z' };
 const opening: VerifiedOpening = { reference: '7'.repeat(64), title: 'Firmware engineer', employer: 'Example Circuits',
@@ -39,8 +41,10 @@ it('keeps the query and returns a local hold when the current entry has no quali
   input.form!.requestSubmit();
   await flush();
   expect(input.value).toBe('Câblage');
-  expect(host.querySelector('[role=status]')?.textContent).toContain('could not be read for this goal');
+  expect(host.querySelector('[role=status]')?.textContent).toContain('current applicant could not be confirmed');
   expect(host.querySelector('li')).toBeNull();
+  expect(host.textContent).toContain('Career profile');
+  expect(input.form?.hidden).toBe(true);
 });
 
 it('withdraws pending results when the person edits the query or the goal view closes', async () => {
@@ -99,7 +103,7 @@ it('discards a delayed preview after Back and focuses the results heading when t
   response.resolve({ status: 'available', opening, observation: { ...opening, verificationId: 'original', textSha256: 'c'.repeat(64), text: 'Late text.' } });
   await flush();
   expect(host.querySelector('blockquote')).toBeNull();
-  expect(host.textContent).toContain('No verified openings match');
+  expect(host.textContent).toContain('Your selected opening is no longer available on this page');
 });
 
 it.each([
@@ -168,4 +172,59 @@ it('preserves the later focused row and exposes a fresh search when its pending 
   button('Restart search').click(); await flush();
   expect(search.mock.calls.at(-1)).toEqual([{ terms: '', continuation: null }]);
   expect(host.textContent).toContain('No verified openings match');
+});
+
+it('distinguishes an unavailable local read from an empty search and keeps retry possible', async () => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(page([]));
+  const { host, input, button } = mount({ search });
+  await flush();
+  expect(host.querySelector('[role=status]')?.textContent).toContain('could not be read');
+  expect(input.form?.hidden).toBe(false);
+  expect(input.type).toBe('text');
+  expect(input.labels?.[0]?.textContent).toBe('Title or employer');
+  expect(host.querySelector('[role=region][aria-labelledby]')).not.toBeNull();
+  input.value = 'Câblage'; button('Search verified openings').click(); await flush();
+  expect(search.mock.calls.at(-1)).toEqual([{ terms: 'Câblage', continuation: null }]);
+  expect(host.querySelector('[role=status]')?.textContent).toContain('No verified openings match');
+});
+
+it('keeps the existing page and selected text when an asynchronous next page arrives', async () => {
+  const response = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockReturnValueOnce(response.promise);
+  const { host, button } = mount({ search });
+  await flush();
+  button('Next page of verified openings').click();
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(host.querySelector('li p')!);
+  const chosenText = selection.toString();
+  response.resolve(page([])); await flush();
+  expect(selection.toString()).toBe(chosenText);
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Current page retained');
+});
+
+
+it('keeps unavailable source explanations in the same live answer as the search outcome', async () => {
+  const { host } = mount({ search: async () => ({ ...page([]), unavailableSources: ['expired', 'refresh_inconclusive'] }) });
+  await flush();
+  const status = host.querySelector('[role=status]')?.textContent;
+  expect(status).toContain('Some sources are unavailable');
+  expect(status).toContain('original verification has expired');
+  expect(status).toContain('latest source check was inconclusive');
+  expect(status).not.toContain('No verified openings match');
+});
+
+it('excludes native assessment capabilities and origin-private observations from the ordinary reader', async () => {
+  const child: SavedGoalFeatureEntry<'verified_openings'> = {
+    feature: 'verified_openings', useCurrent: work => work('child'), returnToParent: () => undefined, close: () => {},
+  };
+  const privateOpening = { ...opening, originGoalLabel: 'Unrelated private goal' };
+  const call = vi.fn().mockResolvedValueOnce(page([privateOpening])).mockResolvedValueOnce({ status: 'available',
+    opening: privateOpening, observation: { ...opening, text: 'Public posting text.' } });
+  const native = nativeVerifiedOpenings(child, call)!;
+  expect(native.history).toBeUndefined();
+  expect(native.assessment).toBeUndefined();
+  await expect(native.search({ terms: '', continuation: null })).rejects.toThrow('unavailable');
+  await expect(native.preview({ reference: opening.reference })).rejects.toThrow('unavailable');
+  expect(call).toHaveBeenCalledTimes(2);
 });

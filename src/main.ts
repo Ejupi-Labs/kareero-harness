@@ -308,7 +308,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         </div>
       </div>
       <div class="goal-shortlist"></div>
-      <div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>
+      ${options.verifiedOpenings ? `<div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>` : ''}
       <div class="goal-panta"></div>
       <div class="actions form-actions">
         ${button('Previously verified openings', 'verified-openings', { secondary: true })}
@@ -1129,6 +1129,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) break;
         const goal = from.goal;
         const history = target.dataset.action === 'verified-opening-history';
+        if (history && !options.verifiedOpenings) break;
         leaveCurrentGoal(() => {
           epoch++;
           route = { kind: 'verified-openings', from: rememberOpenSources(from), goal,
