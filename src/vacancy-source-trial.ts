@@ -284,14 +284,14 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       `${plural(repeats, 'repeat')} · ${plural(conflicts, 'conflicting opening')} · ${plural(closed, 'confirmed closure')}`, 'hint'), list);
     return { section, heading, list, evidence };
   }
-  function listReadingTop(list: HTMLUListElement) {
+  function listReadingTop(list: HTMLUListElement, preserveVisible = false) {
     if (doc.hidden || !doc.hasFocus()) return;
     const { top, bottom } = list.getBoundingClientRect();
     const viewport = view.visualViewport;
     const viewportTop = viewport?.offsetTop ?? 0;
     if (bottom <= viewportTop || top >= viewportTop + (viewport?.height ?? view.innerHeight)) return;
     const selection = doc.getSelection();
-    if (top < viewportTop || (selection?.isCollapsed === false && list.contains(selection.anchorNode))) return top;
+    if (preserveVisible || top < viewportTop || (selection?.isCollapsed === false && list.contains(selection.anchorNode))) return top;
   }
   function showDetails(fresh: DocumentFragment, result: SourcePreview | undefined, readingTop?: number) {
     if (result) {
@@ -390,12 +390,17 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     let reading = actionFocused() && selectionIsClear();
     let waitingForRelease = !!press;
     let reply: { result: SourceResult | null } | undefined;
+    let drag: { pointerId: number } | undefined;
+    let dragFrame: number | undefined;
+    let progressDeferred = false;
+    let readPreviousList = false;
 
+    function gestureActive() { return drag !== undefined || dragFrame !== undefined; }
     function publish() {
-      if (!reply || pending?.controller !== controller) return;
+      if (!reply || pending?.controller !== controller || gestureActive()) return;
       const owns = reading && actionFocused() && selectionIsClear() && scrollUnchanged();
       if (owns && waitingForRelease) return;
-      const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list) : undefined;
+      const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list, readPreviousList) : undefined;
       clearPending();
       showResult(reply.result, owns, readingTop);
     }
@@ -406,19 +411,76 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     function observeScroll() {
       if (!scrollUnchanged()) releaseReading();
     }
+    function cancelDragFrame() {
+      if (dragFrame !== undefined) view.cancelAnimationFrame(dragFrame);
+      dragFrame = undefined;
+    }
+    function resumePresentation() {
+      if (pending?.controller !== controller || gestureActive()) return;
+      if (reply) publish();
+      else if (progressDeferred) paintProgress();
+    }
+    function endDrag(immediate = false) {
+      if (!gestureActive()) return;
+      drag = undefined;
+      if (immediate) {
+        cancelDragFrame();
+        resumePresentation();
+      } else if (dragFrame === undefined) {
+        // Let the browser finish the native pointer selection before adding
+        // fresh summary and mapping content above its existing range.
+        dragFrame = view.requestAnimationFrame(() => {
+          dragFrame = undefined;
+          resumePresentation();
+        });
+      }
+    }
+    function pointerDown(event: PointerEvent) {
+      if (event.button === 0 && event.isPrimary !== false) {
+        if (openingDisplay && event.target instanceof Node && openingDisplay.list.contains(event.target)) {
+          cancelDragFrame();
+          readPreviousList = true;
+          drag = { pointerId: event.pointerId };
+        } else if (drag) {
+          endDrag();
+        }
+      }
+      if (event.target !== check) releaseReading();
+    }
+    function pointerEnded(event: PointerEvent) {
+      if (drag && drag.pointerId === event.pointerId) endDrag();
+    }
+    function observePrimaryRelease(event: PointerEvent) {
+      if (drag && drag.pointerId === event.pointerId && (event.buttons & 1) === 0) endDrag();
+    }
+    function interruptReading() {
+      reading = false;
+      endDrag(true);
+      publish();
+    }
+    controller.signal.addEventListener('abort', () => {
+      drag = undefined;
+      cancelDragFrame();
+    });
 
     doc.addEventListener('focusin', releaseReading, signal);
-    doc.addEventListener('pointerdown', event => { if (event.target !== check) releaseReading(); }, signal);
+    doc.addEventListener('pointerdown', pointerDown, signal);
+    view.addEventListener('pointerup', pointerEnded, signal);
+    view.addEventListener('pointercancel', pointerEnded, signal);
+    view.addEventListener('lostpointercapture', pointerEnded, signal);
+    for (const event of ['pointermove', 'pointerout', 'pointerleave', 'pointerover', 'pointerenter'] as const) {
+      view.addEventListener(event, observePrimaryRelease, { ...signal, passive: true });
+    }
     doc.addEventListener('keydown', event => {
       if (event.target !== check || !activationKey(event)) releaseReading();
     }, signal);
     doc.addEventListener('selectionchange', () => { if (!selectionIsClear()) releaseReading(); }, signal);
     doc.addEventListener('copy', releaseReading, signal);
-    doc.addEventListener('visibilitychange', releaseReading, signal);
+    doc.addEventListener('visibilitychange', interruptReading, signal);
     view.addEventListener('scroll', observeScroll, { ...signal, passive: true });
     view.addEventListener('wheel', releaseReading, { ...signal, passive: true });
     view.addEventListener('touchmove', releaseReading, { ...signal, passive: true });
-    view.addEventListener('blur', releaseReading, { signal: controller.signal });
+    view.addEventListener('blur', interruptReading, { signal: controller.signal });
     function receive(result: SourceResult | null) {
       if (reply || pending?.controller !== controller) return;
       view.clearTimeout(pending.timeout);
@@ -435,19 +497,26 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     };
     // A reply ready before the pending frame needs only its outcome. Expose
     // progress for work that spans a frame or for an outstanding key release.
-    pending.progressFrame = view.requestAnimationFrame(() => {
+    function paintProgress() {
       if (pending?.controller !== controller) return;
       pending.progressFrame = undefined;
+      if (gestureActive()) { progressDeferred = true; return; }
+      progressDeferred = false;
       const owns = reading && actionFocused() && selectionIsClear() && scrollUnchanged();
-      const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list) : undefined;
+      const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list, readPreviousList) : undefined;
       progress.hidden = false;
-      check.getBoundingClientRect();
-      if (owns) documentScroll = captureDocumentScroll(doc);
+      if (owns) {
+        // Wrapped actions can put the pending line below the focused button.
+        // Remember our scroll before its notification reaches the reader guard.
+        revealWorkspaceControl(check, progress);
+        documentScroll = captureDocumentScroll(doc);
+      }
       if (readingTop !== undefined && openingDisplay) {
         const distance = openingDisplay.list.getBoundingClientRect().top - readingTop;
         if (distance) view.scrollTo({ top: view.scrollY + distance, behavior: 'instant' });
       }
-    });
+    }
+    pending.progressFrame = view.requestAnimationFrame(paintProgress);
     const input: SourceInput = mode === 'supplied'
       ? { mode, definition: definition.value, pages: pages.value }
       : { mode, name: name.value, pages: pages.value };

@@ -52,3 +52,11 @@ The visible form, focus order and reader must agree about [which mode is active]
 ## Hear the first answer and a change of evidence
 
 After I check a new source, I hear the complete [current answer](contracts/reading-the-preview.md#give-the-answer-a-single-arrival) once. This also applies after I change the definition or sample without changing its size. I can distinguish two revisions by their visible field names, publisher, version and actual openings. When I move on during the check, I can return and read that same answer on my own terms.
+
+## See the pending action on a short screen
+
+When I check a sample at enlarged text size, I can see the progress message while I am still waiting at the button. I do not have to scroll past the other actions to discover that the check started. If I have started reading elsewhere, keep my place. The pending state does not become an extra announcement of the settled answer.
+
+## Copy a line while a check finishes
+
+I can drag across one opening ID in **Previous sample openings** while a repeated check finishes. If that opening list is unchanged, copying the selected line yields only that line. A new summary, field mapping or title must not be added to what I selected. Keep my reading position and let me see that the new result is ready without taking focus.
