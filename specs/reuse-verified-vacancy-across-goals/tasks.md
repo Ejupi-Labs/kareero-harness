@@ -7,3 +7,9 @@
 - [ ] T005 Compare controlled results and ordinary installed evidence against the complete walkthrough. Freeze the exact independent evidence for present, older and unproved sources, history/current authority split and actual visible keyboard paths. Preserve existing application and kept-route regressions.
 
 T001 precedes implementation. T002 precedes the guarded write and T003 precedes ordinary entry integration. T005 remains a separate verification step.
+
+## Current first applicant in the ordinary Linux application
+
+- [ ] Review the [consumer contract](contracts/public-observation-reuse.md#ordinary-linux-search-and-preview) with the enrollment changes before code. Include producer evidence, goal privacy, current authority, accessible recovery, true empty results and unrelated native operations.
+- [ ] Connect local search and preview, with tests for both parents, exact continuation, stale delivery, failure and Back. Recheck the existing controlled history, assessment, ordinary enrollment and saved-goal behavior.
+- [ ] Complete the [installed walkthrough](quickstart.md#two-saved-goals-in-an-ordinary-linux-workspace) and independent visual, functional and source review. Record any outstanding platform or producer qualifications separately from this read.

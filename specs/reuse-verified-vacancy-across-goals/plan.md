@@ -8,3 +8,9 @@ Read the [specification](spec.md), [native contract](contracts/public-observatio
 4. Verify replay, failure, stale and historical paths with local synthetic fixtures. Compare the same native receipts and protected stores from distinct person and Agent copies. Keep native attempted dispatch evidence and external loopback receiver observations independent. Installed keyboard and renderer acceptance follow the controlled implementation evidence.
 
 Compatibility includes old goal-scoped retained records and existing saved history. A legacy source that cannot support the new typed proof stays on its current route. Confirm any storage change on a copy of existing supported data and keep passive absence checks from creating stores.
+
+## First connection to a confirmed applicant on Linux
+
+Use the existing saved goal and person-operated Agent transitions with the existing main-window Campaign command. Admit the named search and preview request only under the [current first selection](../enroll-applicant-profile/contracts/applicant-enrollment.md#existing-only-custody-for-the-first-public-opening-reader). Keep continuity through short synchronous guarded callbacks and independently repeat admission for release. No writing transaction or new command is required. Preserve denied or unsupported consumers. A failed child transition retains the ordinary parent and provides an explanation at the protected action.
+
+Use the existing renderer reader, named search, paging, source preview and Back interactions. Restrict its ordinary operations to those actually available. Revalidate the existing page and selected source. Separate native command failure from failure to establish the applicant-scoped entry. Project only the appropriate public fields and neutral messages. Preserve the controlled readers used by history and assessment tests. Test both direct and person-operated routes and the existing desktop’s saved work and profile return.
