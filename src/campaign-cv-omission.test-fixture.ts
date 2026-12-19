@@ -12,7 +12,10 @@ export function verifyUnsavedOmissionAndPlacement(root: HTMLElement, draft: Draf
   const name = control(`omit-${b.id}`).getAttribute('aria-label');
   const fact = draft.review.draft.facts.find(ref => ref.id === b.id)!;
   expect(name).toContain(fact.source);
-  expect(name).toContain(b.revision);
+  expect(name).toContain(control(`section-${b.id}`).textContent);
+  expect(name).not.toContain(b.revision);
+  const evidence = control(`omit-${b.id}`).closest('.profile-fact')?.querySelector('small');
+  expect(evidence?.textContent).toContain(`${fact.source} · Revision ${b.revision}`);
   expect(name).toContain('Position 3 of 3');
   activate(`omit-${b.id}`);
   expect(visibleOrder()).toEqual([a.id, c.id]);

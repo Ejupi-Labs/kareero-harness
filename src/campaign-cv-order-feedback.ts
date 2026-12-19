@@ -6,6 +6,9 @@ export type CvOrderOutcome =
   | { outcome: 'moved' | 'undone'; from: number; position: number; count: number;
       order: 'unsaved' | 'saved_order_restored' | 'unsaved_restoration' }
   | { outcome: 'unchanged'; position: number; count: number }
+  | { outcome: 'section_omitted' | 'section_restoration_undone' }
+  | { outcome: 'section_omission_undone'; position: number; count: number; order: 'unsaved' | 'saved_order_restored' }
+  | { outcome: 'section_restored'; position: number; count: number }
   | { outcome: 'revision_saved' | 'revision_superseded' | 'revision_head_unavailable'; revision: number }
   | { outcome: 'canceled' | 'save_unchanged' | 'save_refused' | 'save_pending' | 'save_superseded' | 'save_unconfirmed' };
 
@@ -85,14 +88,20 @@ export function createCvOrderFeedback(host: HTMLElement, owns: (section: HTMLEle
   // Restoring focus to Check can make a reader speak its description
   // before a desktop or web announcement. Leave the details available now
   // and describe the result on a later visit to this same button.
+  const checkDescriptions = new WeakMap<HTMLButtonElement, AbortController>();
   function describeCheck(check: HTMLButtonElement, status: HTMLElement, delivering: boolean) {
+    checkDescriptions.get(check)?.abort();
     const describe = () => {
+      if (!status.isConnected && check.isConnected) return;
       check.removeAttribute('aria-details');
       check.setAttribute('aria-describedby', status.id);
     };
     if (!delivering) return describe();
+    const lifetime = new AbortController();
+    checkDescriptions.set(check, lifetime);
+    check.removeAttribute('aria-describedby');
     check.setAttribute('aria-details', status.id);
-    check.addEventListener('blur', describe, { once: true });
+    check.addEventListener('blur', describe, { once: true, signal: lifetime.signal });
   }
 
   function begin(release?: PointerEvent): PublishOrderResult {

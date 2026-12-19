@@ -47,3 +47,13 @@ For FR-01 and FR-07 through FR-09 follow [one press per decision](../revise-sour
 The [interaction contract](contracts/section-drag.md), [implementation plan](plan.md), [verification guide](quickstart.md) and [ordered tasks](tasks.md) specify how to qualify these outcomes.
   - When a competing revision triggers the [existing check of my Save](contracts/section-drag.md#stay-with-a-competing-revision), keep my place through the check. If I wait, tell me the actual outcome and show the next decision. Keep the opportunity title and its outline clear of Back.
   - When a real [drop removes the file action](contracts/section-drag.md#leave-a-retired-file-action) I was using, I continue from the moved section. Keep the drop in view when the heading fits there. Do not replay Review or Save.
+
+## Hear the end of a saved order Check
+
+After asking for a specific order or keeping a saved revision, I should be able to reread the result without encountering an old “Checking the saved order…” status. My pending proposal and other requests remain separate. Verify [the actual comparison](quickstart.md#listen-after-check-and-keep) alongside the [section decision](../omit-and-restore-cv-section/contracts/section-membership.md#retire-the-matching-save-progress).
+
+## Stay at the save being checked
+
+Recovering a pending saved order can insert two long comparison lists above its Check. In the compact desktop the reader was left more than three screens from the focused control with no audible result. A failed Keep followed by a fresh Check also lost its comparison on the wider desktop.
+
+Require [visible and audible recovery](contracts/section-drag.md#stay-at-the-current-check) for the first Check, renewed Check and a separate pending request. A later reader can move away deliberately. A fresh decision remains necessary for Keep, Continue or Reapply. No change to operation identity, native persistence or proposal eligibility.

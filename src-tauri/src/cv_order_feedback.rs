@@ -16,6 +16,13 @@ enum Order {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OmissionUndoOrder {
+    Unsaved,
+    SavedOrderRestored,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 enum Outcome {
     Moved {
@@ -34,6 +41,17 @@ enum Outcome {
         position: u8,
         count: u8,
     },
+    SectionOmitted {},
+    SectionOmissionUndone {
+        position: u8,
+        count: u8,
+        order: OmissionUndoOrder,
+    },
+    SectionRestored {
+        position: u8,
+        count: u8,
+    },
+    SectionRestorationUndone {},
     Canceled {},
     RevisionSaved {
         revision: u32,
@@ -65,7 +83,8 @@ fn outcome_message(body: &InvokeBody) -> Result<String, ()> {
         return Err(());
     }
     let outcome = Outcome::deserialize(input).map_err(|_| ())?;
-    let valid = |rank, count| (2..=32).contains(&count) && (1..=count).contains(&rank);
+    let valid_position = |rank, count| count <= 32 && (1..=count).contains(&rank);
+    let valid_move = |rank, count| count >= 2 && valid_position(rank, count);
     use Outcome::*;
     Ok(match outcome {
         Moved {
@@ -79,7 +98,7 @@ fn outcome_message(body: &InvokeBody) -> Result<String, ()> {
             position,
             count,
             ref order,
-        } if valid(from, count) && valid(position, count) && from != position => {
+        } if valid_move(from, count) && valid_move(position, count) && from != position => {
             let state = match order {
                 Order::Unsaved => "Unsaved order.",
                 Order::SavedOrderRestored => "Saved order restored.",
@@ -95,9 +114,25 @@ fn outcome_message(body: &InvokeBody) -> Result<String, ()> {
                 )
             }
         }
-        Unchanged { position, count } if valid(position, count) => {
+        Unchanged { position, count } if valid_move(position, count) => {
             format!("Section stayed at position {position} of {count}.")
         }
+        SectionOmitted {} => "Section omitted from this CV. Unsaved change.".into(),
+        SectionOmissionUndone {
+            position,
+            count,
+            order,
+        } if valid_position(position, count) => {
+            let state = match order {
+                OmissionUndoOrder::Unsaved => "Unsaved order.",
+                OmissionUndoOrder::SavedOrderRestored => "Saved order restored.",
+            };
+            format!("Section returned to position {position} of {count}. {state}")
+        }
+        SectionRestored { position, count } if valid_position(position, count) => {
+            format!("Section restored to position {position} of {count}. Unsaved change.")
+        }
+        SectionRestorationUndone {} => "Section remains omitted. Saved order restored.".into(),
         Canceled {} => "Move canceled.".into(),
         RevisionSaved { revision } if revision >= 2 => format!("Saved revision {revision}."),
         RevisionSuperseded { revision } if revision >= 2 => {

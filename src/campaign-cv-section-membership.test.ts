@@ -334,7 +334,7 @@ it('continues to rejoin an earlier order-only intent on its exact draft and pare
   expect(call).not.toHaveBeenCalled();
 });
 
-it('announces the exact restoration once when a later interaction needs a compact result without a host announcer', async () => {
+it('keeps the compact restoration and exact placement readable after the person moves on', async () => {
   const { root, result, target } = authoredSourceFixture();
   const host = document.body.appendChild(document.createElement('main'));
   const call = vi.fn<Call>();
@@ -344,9 +344,9 @@ it('announces the exact restoration once when a later interaction needs a compac
   choose(host, `restore-section-${target.id}`);
   key(host, 'back')!.focus(); await wait();
   const messages = host.querySelectorAll('[role="status"]');
-  expect(messages).toHaveLength(1);
-  expect(messages[0].textContent).toContain(`${target.revision} restored to position 1 of 3, before`);
+  expect(messages).toHaveLength(0);
   expect(host.querySelector('.feedback')?.textContent).toBe('Section restored to position 1 of 3. Unsaved change.');
+  expect(key(host, 'save-restoration')?.previousElementSibling?.textContent).toContain(`${target.revision} · position 1 of 3, before`);
   expect(document.activeElement).toBe(key(host, 'back'));
   expect(call).not.toHaveBeenCalled();
 });

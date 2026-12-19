@@ -308,6 +308,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 }
 .campaign-cv-draft .button, .campaign-cv-sections h3 { scroll-margin-block: .5rem; }
 .campaign-cv-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin-block: .8rem; }
+.campaign-cv-placement-actions { gap: max(.75rem, 12px); }
 .campaign-cv-draft > .campaign-cv-actions[hidden], .campaign-cv-file[hidden] { display: none; }
 .campaign-cv-actions .button { max-width: 100%; }
 .campaign-cv-actions > p { flex-basis: 100%; margin: 0; }

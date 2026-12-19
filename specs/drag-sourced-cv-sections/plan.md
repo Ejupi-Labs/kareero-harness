@@ -71,3 +71,11 @@ Reproduce via the ordinary reviewed-material adapter in `src/campaign-cv-order-f
 ## Show the keyboard destination after a drop
 
 First demonstrate the clipped fallback and passing controls in the shared editor. Preserve the existing release validation, stopped scroll and logical selection. In `src/campaign-cv-draft-editor.ts`, qualify only the existing handoff to a heading and use its actual bounds after restoration. Keep selection ownership from before the reorder. Make any required adjustment synchronously, inside the existing result lifetime. Avoid a queued second move. Recheck the window, editor and focus. Reuse an existing viewport helper where it meets the [contract](contracts/section-drag.md#see-the-heading-after-a-drop). Keep file and order commands, history, speech, keyboard movement, schemas and platform bridges unchanged.
+
+## Track the progress of the actual read
+
+In [the shared editor](../../src/campaign-cv-draft-editor.ts), retain each real publication handle from the start of Check through the same settlement and disposal rules as the [section decision](../omit-and-restore-cv-section/plan.md#present-the-local-decision-and-retire-its-own-progress). Include paths without an active reading observer. Avoid clearing the app-wide status by string comparison. Keep native storage, reading and authority unchanged.
+
+## Carry the exact Check through a changed layout
+
+Trace the existing decision, progress and reading owners through both entries. Distinguish application-driven movement or replacement during disclosure from independent keyboard, pointer, selection and scroll intent. Retain the action's binding and current presentation generation. Use the existing local status and feedback mechanism, with the current answer discoverable beside its request. Account for the whole outline in the actual scroll container. Preserve user movement and the earlier progress retirement contract, even for outcomes that must be quiet.

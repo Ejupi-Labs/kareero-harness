@@ -81,6 +81,57 @@ fn closed_messages_describe_the_position_and_the_actual_remaining_work() {
 }
 
 #[test]
+fn local_section_decisions_have_bounded_messages_and_only_applicable_fields() {
+    for (input, message) in [
+        (
+            json!({"outcome":"section_omitted"}),
+            "Section omitted from this CV. Unsaved change.",
+        ),
+        (
+            json!({"outcome":"section_omission_undone","position":32,"count":32,"order":"unsaved"}),
+            "Section returned to position 32 of 32. Unsaved order.",
+        ),
+        (
+            json!({"outcome":"section_omission_undone","position":1,"count":1,"order":"saved_order_restored"}),
+            "Section returned to position 1 of 1. Saved order restored.",
+        ),
+        (
+            json!({"outcome":"section_restored","position":1,"count":1}),
+            "Section restored to position 1 of 1. Unsaved change.",
+        ),
+        (
+            json!({"outcome":"section_restoration_undone"}),
+            "Section remains omitted. Saved order restored.",
+        ),
+    ] {
+        assert_eq!(outcome_message(&body(input.clone())), Ok(message.into()));
+        for field in ["text", "source", "actionId", "path", "revision", "window"] {
+            let mut forged = input.clone();
+            forged[field] = json!("private value");
+            assert!(outcome_message(&body(forged)).is_err(), "{field}");
+        }
+    }
+    for invalid in [
+        json!({"outcome":"section_omitted","position":1,"count":2}),
+        json!({"outcome":"section_restoration_undone","order":"unsaved"}),
+        json!({"outcome":"section_restored","position":2,"count":2,"order":"saved_order_restored"}),
+        json!({"outcome":"section_restored","position":0,"count":2}),
+        json!({"outcome":"section_restored","position":3,"count":2}),
+        json!({"outcome":"section_restored","position":1,"count":0}),
+        json!({"outcome":"section_restored","position":1,"count":33}),
+        json!({"outcome":"section_restored","position":1.5,"count":2}),
+        json!({"outcome":"section_restored","position":"1","count":2}),
+        json!({"outcome":"section_omission_undone","position":1,"count":2}),
+        json!({"outcome":"section_omission_undone","position":1,"count":2,"order":"unsaved_restoration"}),
+    ] {
+        assert!(
+            outcome_message(&body(invalid.clone())).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
 fn positions_must_be_distinct_integers_within_the_included_sections() {
     for outcome in ["moved", "undone", "unchanged"] {
         let mut valid = json!({"outcome":outcome,"position":2,"count":2});

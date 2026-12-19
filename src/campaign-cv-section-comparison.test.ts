@@ -67,7 +67,7 @@ describe.each(['Direct', 'Agent'] as const)('%s comparison with a competing CV s
         expect(rect.top).toBeGreaterThanOrEqual(6);
         expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight - 6);
         if (key === 'order-check') {
-          const note = document.getElementById(control.getAttribute('aria-describedby')!)!;
+          const note = document.getElementById((control.getAttribute('aria-details') ?? control.getAttribute('aria-describedby'))!)!;
           expect(note).toBe(control.previousElementSibling);
           expect(note.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
           expect(note.textContent).toBe(host.querySelector(':scope > [role=status]')!.textContent);
