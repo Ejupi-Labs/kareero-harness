@@ -63,3 +63,8 @@
 
 - [ ] Reproduce a line-only drag that accidentally copies earlier metadata. Check the browser selection across pending and settled text, including release ordering and cancellation.
 - [ ] Verify quiet settlement, one current result, a usable next action and exact clipboard text on the installed build. Compare the real target bounds and display, then rerun the released action and ordinary response controls.
+
+## Keep the desktop available when a long sample changes
+
+- [ ] Reproduce the [changed-evidence speech loss](quickstart.md#check-a-changed-sample-after-a-timed-hold) without synchronous measurement during the held activation. Compare an independent direct edit and a second compact height. Review the [bounded presentation](contracts/reading-the-preview.md#let-input-proceed-while-preparing-fresh-opening-details) before implementation.
+- [ ] Establish the failing control for uninterrupted preparation. Keep the exact request, bounded turns, cancellation, existing selection, all evidence and one answer. Run the affected mounted and installed matrix, compare the ordinary spoken answers and obtain independent review. FR-004, SC-004.

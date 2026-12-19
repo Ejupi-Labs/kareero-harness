@@ -60,3 +60,9 @@ When I check a sample at enlarged text size, I can see the progress message whil
 ## Copy a line while a check finishes
 
 I can drag across one opening ID in **Previous sample openings** while a repeated check finishes. If that opening list is unchanged, copying the selected line yields only that line. A new summary, field mapping or title must not be added to what I selected. Keep my reading position and let me see that the new result is ready without taking focus.
+
+## Hear the changed rows after a long key press
+
+After a held check of two full pages, a person can still change one location and deliberately check again. The same number of vacancies does not mean the result is unchanged. The ordinary reader must get one complete result for that new action and find the changed location, including at enlarged text. Checking that same changed sample again must remain a new action with a single answer. Earlier scrolling continues to suppress only the answer it interrupted.
+
+Keep the desktop responsive while a new long list is prepared. Never display a partially updated list, let a delayed row replace later input, or tell a reader the check is finished before they can inspect its current evidence. Preserve the existing single busy control and one outcome heading. Give keyboard, scrolling, selection and cancellation a chance to take effect while work is outstanding. FR-004 and SC-004 still apply.

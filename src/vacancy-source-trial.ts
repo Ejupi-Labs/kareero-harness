@@ -16,6 +16,11 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count} ${cou
 type SourcePreview = Extract<SourceResult, { state: 'preview' }>;
 type OpeningDisplay = { section: HTMLElement; heading: HTMLHeadingElement; list: HTMLUListElement; evidence: string };
 type CheckPress = { control: HTMLButtonElement; key: string };
+type PreparedResult = { result: SourceResult | null; openings?: OpeningDisplay };
+
+// An observation includes several evidence labels and can belong to a conflict.
+// Keep that actual construction, rather than distinct opening count, bounded.
+const observationsPerTurn = 4;
 
 function openingEvidence({ counts, openings }: SourcePreview) {
   return JSON.stringify([
@@ -263,20 +268,28 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     }
     return metadata;
   }
-  function openingDetails(result: SourcePreview, evidence: string): OpeningDisplay {
+  function* openingDetails(result: SourcePreview, evidence: string): Generator<void, OpeningDisplay> {
     const section = element('section', undefined, 'source-trial-openings');
     const heading = element('h2', 'Sample openings');
     heading.id = 'vacancy-source-openings-heading';
     const list = element('ul', undefined, 'source-trial-opening-list');
     list.setAttribute('role', 'list');
     list.setAttribute('aria-labelledby', heading.id);
+    let constructed = 0;
     for (const opening of result.openings) {
       const item = element('li');
       const identity = element('p', 'Opening ID ', 'source-trial-opening-id');
       identity.append(element('bdi', opening.id));
       item.append(element('h3', opening.observations[0].title), identity);
       if (opening.observations.length > 1) item.append(element('p', 'Check differences', 'source-trial-conflict'));
-      for (const [index, entry] of opening.observations.entries()) item.append(observation(entry, index > 0));
+      for (const [index, entry] of opening.observations.entries()) {
+        if (constructed === observationsPerTurn) {
+          yield;
+          constructed = 0;
+        }
+        item.append(observation(entry, index > 0));
+        constructed++;
+      }
       list.append(item);
     }
     const { repeats, conflicts, closed } = result.counts;
@@ -293,13 +306,12 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     const selection = doc.getSelection();
     if (preserveVisible || top < viewportTop || (selection?.isCollapsed === false && list.contains(selection.anchorNode))) return top;
   }
-  function showDetails(fresh: DocumentFragment, result: SourcePreview | undefined, readingTop?: number) {
+  function showDetails(fresh: DocumentFragment, result: SourcePreview | undefined, prepared: OpeningDisplay | undefined, readingTop?: number) {
     if (result) {
       const metadata = definitionDetails(result);
       if (metadata) fresh.append(metadata);
     }
-    const evidence = result?.openings.length ? openingEvidence(result) : undefined;
-    if (openingDisplay && openingDisplay.evidence === evidence) {
+    if (openingDisplay && openingDisplay === prepared) {
       const { section, heading, list } = openingDisplay;
       heading.textContent = 'Sample openings';
       output.insertBefore(fresh, section);
@@ -310,10 +322,9 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       }
       return;
     }
-    openingDisplay?.section.remove();
-    openingDisplay = result && evidence ? openingDetails(result, evidence) : undefined;
+    openingDisplay = prepared;
     if (openingDisplay) fresh.append(openingDisplay.section);
-    output.append(fresh);
+    output.replaceChildren(fresh);
   }
   function resultAction(label: string, key: string, action: (event: MouseEvent) => void) {
     const control = element('button', label, 'button button-secondary');
@@ -335,7 +346,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       view.scrollTo({ top: view.scrollY + bounds.top - (viewport?.offsetTop ?? 0) - clearance, behavior: 'instant' });
     }
   }
-  function showResult(result: SourceResult | null, ownsReading: boolean, readingTop?: number) {
+  function showResult({ result, openings }: PreparedResult, ownsReading: boolean, readingTop?: number) {
     const problem = result?.diagnostic;
     let text = 'Kareero could not check the sample. Try again.';
     if (result?.state === 'invalid') text = `Sample could not be checked. ${diagnosticText(result.diagnostic)}`;
@@ -366,7 +377,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     } else if (result.mode === 'supplied') {
       fresh.append(resultAction(editLabels.pages, 'edit-vacancy-source-pages', () => focusWorkspaceControl(pages, pages.parentElement)));
     }
-    showDetails(fresh, result?.state === 'preview' ? result : undefined, readingTop);
+    showDetails(fresh, result?.state === 'preview' ? result : undefined, openings, readingTop);
     if (ownsReading) focusOutcome(summary);
   }
   function clickPress(event: MouseEvent) {
@@ -389,7 +400,9 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     const actionFocused = () => doc.activeElement === check && !doc.hidden && doc.hasFocus();
     let reading = actionFocused() && selectionIsClear();
     let waitingForRelease = !!press;
-    let reply: { result: SourceResult | null } | undefined;
+    let received = false;
+    let reply: PreparedResult | undefined;
+    let preparationTimer: number | undefined;
     let drag: { pointerId: number } | undefined;
     let dragFrame: number | undefined;
     let progressDeferred = false;
@@ -402,7 +415,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       if (owns && waitingForRelease) return;
       const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list, readPreviousList) : undefined;
       clearPending();
-      showResult(reply.result, owns, readingTop);
+      showResult(reply, owns, readingTop);
     }
     function releaseReading() {
       reading = false;
@@ -461,6 +474,8 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     controller.signal.addEventListener('abort', () => {
       drag = undefined;
       cancelDragFrame();
+      if (preparationTimer !== undefined) view.clearTimeout(preparationTimer);
+      preparationTimer = undefined;
     });
 
     doc.addEventListener('focusin', releaseReading, signal);
@@ -482,10 +497,38 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     view.addEventListener('touchmove', releaseReading, { ...signal, passive: true });
     view.addEventListener('blur', interruptReading, { signal: controller.signal });
     function receive(result: SourceResult | null) {
-      if (reply || pending?.controller !== controller) return;
+      if (received || pending?.controller !== controller) return;
+      received = true;
+      // The command has returned. Local preparation must not use its deadline.
       view.clearTimeout(pending.timeout);
-      reply = { result };
-      publish();
+      function complete(prepared: PreparedResult) {
+        if (pending?.controller !== controller) return;
+        reply = prepared;
+        publish();
+      }
+      if (result?.state !== 'preview' || !result.openings.length) { complete({ result }); return; }
+      try {
+        const evidence = openingEvidence(result);
+        if (openingDisplay?.evidence === evidence) {
+          complete({ result, openings: openingDisplay });
+          return;
+        }
+        const preparation = openingDetails(result, evidence);
+        function prepareTurn() {
+          preparationTimer = undefined;
+          if (pending?.controller !== controller) return;
+          try {
+            const step = preparation.next();
+            if (step.done) complete({ result, openings: step.value });
+            else {
+              // A task, not a microtask or a paint-dependent frame, gives the
+              // desktop input and backgrounded windows a chance to progress.
+              preparationTimer = view.setTimeout(prepareTurn, 0);
+            }
+          } catch { complete({ result: null }); }
+        }
+        prepareTurn();
+      } catch { complete({ result: null }); }
     }
     pending = {
       controller, timeout: view.setTimeout(() => receive(null), 10_000),
