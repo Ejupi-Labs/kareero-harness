@@ -246,10 +246,7 @@ impl Entries {
                 #[cfg(target_os = "linux")]
                 {
                     continuity = include_goal_continuity(continuity.take(), &original.goal)
-                        .map_err(|error| {
-                            lost.set(true);
-                            error
-                        })?;
+                        .inspect_err(|_| lost.set(true))?;
                 }
                 let current = || {
                     let same = checked_selection(held, &original.goal)
