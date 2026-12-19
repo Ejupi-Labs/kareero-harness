@@ -358,7 +358,7 @@ pub(crate) async fn check_campaign_material(
 }
 
 // Inspect the whole envelope so a second anchor outside input cannot be ignored.
-fn saved_cv_binding_input(body: &tauri::ipc::InvokeBody) -> Option<&serde_json::Value> {
+fn saved_cv_reference_input(body: &tauri::ipc::InvokeBody) -> Option<&serde_json::Value> {
     let tauri::ipc::InvokeBody::Json(payload) = body else {
         return None;
     };
@@ -375,7 +375,7 @@ pub(crate) async fn read_saved_campaign_cv_binding<R: Runtime>(
     request: tauri::ipc::Request<'_>,
 ) -> Result<saved_binding::Readback, Error> {
     use saved_binding::{Readback::Unconfirmed, Reason};
-    let Some(input) = saved_cv_binding_input(request.body()) else {
+    let Some(input) = saved_cv_reference_input(request.body()) else {
         return Ok(Unconfirmed {
             reason: Reason::Reference,
         });
@@ -392,6 +392,30 @@ pub(crate) async fn read_saved_campaign_cv_binding<R: Runtime>(
     };
     Ok(
         tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
+            .await
+            .unwrap_or(unavailable),
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn compare_saved_campaign_cv_text<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<saved_binding::Comparison, Error> {
+    use saved_binding::{Comparison, Reason};
+    let Some(input) = saved_cv_reference_input(request.body()) else {
+        return Ok(Comparison::unavailable(Reason::Reference));
+    };
+    let lookup = match saved_binding::Lookup::parse(window.label(), input) {
+        Ok(lookup) => lookup,
+        Err(reason) => return Ok(Comparison::unavailable(reason)),
+    };
+    let unavailable = Comparison::unavailable(Reason::Workspace);
+    let Ok(path) = root(window.app_handle()) else {
+        return Ok(unavailable);
+    };
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || lookup.compare(&path))
             .await
             .unwrap_or(unavailable),
     )
@@ -527,13 +551,13 @@ fn saved_cv_binding_accepts_only_the_input_envelope() {
     use tauri::ipc::InvokeBody;
     let input = json!({"kind": "history"});
     let ordinary = InvokeBody::Json(json!({"input": input}));
-    assert_eq!(saved_cv_binding_input(&ordinary), Some(&input));
+    assert_eq!(saved_cv_reference_input(&ordinary), Some(&input));
     for payload in [
         InvokeBody::Raw(vec![1]),
         InvokeBody::Json(json!({"input": input, "path": "other"})),
         InvokeBody::Json(json!({"input": input, "receipt": {}})),
         InvokeBody::Json(input),
     ] {
-        assert!(saved_cv_binding_input(&payload).is_none());
+        assert!(saved_cv_reference_input(&payload).is_none());
     }
 }

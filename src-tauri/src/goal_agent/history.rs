@@ -698,43 +698,261 @@ mod tests {
         }
     }
 
+    const FIXTURE_URL: &str = "https://jobs.example.com/fixture-post";
+
+    type ClaimRow = (String, Option<String>, String, String, String, i64);
+
+    fn expected_claim(
+        source: &crate::vacancy_assessment::EvidenceSource,
+        attempt: &str,
+        channel: &str,
+        destination: Option<&str>,
+    ) -> ClaimRow {
+        (
+            posting_key("fixture-source", "fixture-post").unwrap(),
+            destination.map(|url| sha_hex(url.as_bytes())),
+            attempt.into(),
+            source.goal_id.clone(),
+            channel.into(),
+            0,
+        )
+    }
+
+    fn claim_rows_without_delivery(conn: &Connection) -> Result<Vec<ClaimRow>> {
+        let effects: i64 = conn.query_row(
+            "SELECT (SELECT count(*) FROM delivery_claims) +
+                    (SELECT count(*) FROM sessions) +
+                    (SELECT count(*) FROM requests) +
+                    (SELECT count(*) FROM history_reviews) +
+                    (SELECT count(*) FROM history_requests) +
+                    (SELECT count(*) FROM history_rows)",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(effects, 0);
+        let mut statement = conn.prepare(
+            "SELECT posting_key, url_key, attempt, goal, channel, settled FROM submission_sources",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn assert_claims_and_no_delivery(store: &Store<'_>, expected: &[ClaimRow]) {
+        let rows = store
+            .read_history(claim_rows_without_delivery)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows, expected);
+    }
+
+    fn mail_claim(
+        root: &Path,
+        source: &crate::vacancy_assessment::EvidenceSource,
+        attempt: &str,
+    ) -> Result<()> {
+        Store::new(root).write_history(|tx| {
+            claim_application(root, tx, source, attempt, SubmissionChannel::Mail).map(|_| ())
+        })
+    }
+
+    fn profile_entries(root: &Path) -> Vec<std::ffi::OsString> {
+        let mut entries: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    fn assert_journal_gone(journal: &Path) {
+        assert_eq!(
+            std::fs::symlink_metadata(journal).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
     #[test]
     fn simultaneous_mail_and_portal_claims_admit_at_most_one_goal() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let store = Store::new(root);
         store.write_history(|_| Ok(())).unwrap();
+        let original_entries = profile_entries(root);
+        assert_claims_and_no_delivery(&store, &[]);
         let mail_source = synthetic_source();
         let portal_source = synthetic_source();
         let mail = Uuid::new_v4().to_string();
         let portal = Uuid::new_v4().to_string();
+        assert_ne!(mail_source.goal_id, portal_source.goal_id);
+        assert_ne!(mail, portal);
         let ready = std::sync::Barrier::new(2);
         let (mail_result, portal_result) = std::thread::scope(|threads| {
             let mail_thread = threads.spawn(|| {
                 ready.wait();
-                store.write_history(|tx| {
-                    claim_application(root, tx, &mail_source, &mail, SubmissionChannel::Mail)
-                })
+                mail_claim(root, &mail_source, &mail)
             });
             ready.wait();
             let portal_result = claim_portal(root, &portal_source, &portal);
             (mail_thread.join().unwrap(), portal_result)
         });
-        match (mail_result, portal_result) {
-            (Ok(_), Err(error)) | (Err(error), Ok(())) => {
-                assert_eq!(error.code, "duplicate_application");
+        let winner = match (mail_result, portal_result) {
+            (Ok(()), Err(error)) => {
+                assert!(matches!(
+                    error.code,
+                    "duplicate_application" | "store_unavailable"
+                ));
+                let winner = [expected_claim(&mail_source, &mail, "mail", None)];
+                assert_claims_and_no_delivery(&store, &winner);
+                assert_eq!(
+                    claim_portal(root, &portal_source, &portal)
+                        .unwrap_err()
+                        .code,
+                    "duplicate_application"
+                );
+                winner
             }
-            _ => panic!("expected one claim and one duplicate refusal"),
-        }
-        assert_eq!(
-            store
-                .read_history(|conn| conn
-                    .query_row("SELECT count(*) FROM submission_sources", [], |row| row
-                        .get::<_, i64>(0))
-                    .map_err(Into::into))
-                .unwrap(),
-            Some(1)
+            (Err(error), Ok(())) => {
+                assert!(matches!(
+                    error.code,
+                    "duplicate_application" | "store_unavailable"
+                ));
+                let winner = [expected_claim(&portal_source, &portal, "portal", None)];
+                assert_claims_and_no_delivery(&store, &winner);
+                assert_eq!(
+                    mail_claim(root, &mail_source, &mail).unwrap_err().code,
+                    "duplicate_application"
+                );
+                winner
+            }
+            results => panic!("expected one claim and one refusal: {results:?}"),
+        };
+        assert_claims_and_no_delivery(&store, &winner);
+        assert!(
+            crate::application_actions::prior_submission_sources(root)
+                .unwrap()
+                .is_empty()
         );
+        assert_eq!(profile_entries(root), original_entries);
+    }
+
+    fn hold_mail_claim(rollback: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let store = Store::new(root);
+        store.write_history(|_| Ok(())).unwrap();
+        let original_entries = profile_entries(root);
+        assert_claims_and_no_delivery(&store, &[]);
+        let journal = root.join("goal-agent.sqlite3-journal");
+        assert_journal_gone(&journal);
+        let mut mail_source = synthetic_source();
+        mail_source.source = Some(crate::vacancies::Source {
+            posting_id: Some("fixture-post".into()),
+            source_id: None,
+            source_name: None,
+            source_kind: None,
+            source_url: Some(FIXTURE_URL.into()),
+            open_key: None,
+            link_status: "verified".into(),
+            availability: "observed".into(),
+            freshness: None,
+            observed_open_at: None,
+            verified_open_at: Some(mail_source.observed_at.clone()),
+            last_seen_at: None,
+            published_at: None,
+            active: None,
+            source_enabled: None,
+        });
+        let mut portal_source = mail_source.clone();
+        portal_source.goal_id = Uuid::new_v4().to_string();
+        let mail = Uuid::new_v4().to_string();
+        let portal = Uuid::new_v4().to_string();
+        assert_ne!(mail_source.goal_id, portal_source.goal_id);
+        assert_ne!(mail, portal);
+        let winner = [expected_claim(
+            &mail_source,
+            &mail,
+            "mail",
+            Some(FIXTURE_URL),
+        )];
+        let write = |tx: &Transaction<'_>| {
+            claim_application(root, tx, &mail_source, &mail, SubmissionChannel::Mail)?;
+            let journal_metadata = std::fs::symlink_metadata(&journal).unwrap();
+            assert!(journal_metadata.is_file() && journal_metadata.len() > 0);
+            assert_eq!(claim_rows_without_delivery(tx).unwrap(), winner);
+            std::thread::scope(|threads| {
+                let refused = threads.spawn(|| claim_portal(root, &portal_source, &portal));
+                assert_eq!(
+                    refused.join().unwrap().unwrap_err(),
+                    AgentError::new("store_unavailable")
+                );
+            });
+            assert!(std::fs::symlink_metadata(&journal).unwrap().is_file());
+            assert_eq!(claim_rows_without_delivery(tx).unwrap(), winner);
+            Ok(())
+        };
+        if rollback {
+            let outcome = store.write_history_with_materials_commit(
+                None,
+                |tx, _| write(tx),
+                |tx, _| {
+                    tx.rollback()?;
+                    Err(AgentError::new("fixture_rollback_completed"))
+                },
+            );
+            assert_eq!(outcome.unwrap_err().code, "fixture_rollback_completed");
+            assert_journal_gone(&journal);
+            assert_claims_and_no_delivery(&store, &[]);
+            claim_portal(root, &portal_source, &portal).unwrap();
+            let winner = [expected_claim(
+                &portal_source,
+                &portal,
+                "portal",
+                Some(FIXTURE_URL),
+            )];
+            assert_claims_and_no_delivery(&store, &winner);
+            assert_eq!(
+                mail_claim(root, &mail_source, &mail).unwrap_err().code,
+                "duplicate_application"
+            );
+            assert_claims_and_no_delivery(&store, &winner);
+        } else {
+            store.write_history(write).unwrap();
+            assert_journal_gone(&journal);
+            assert_claims_and_no_delivery(&store, &winner);
+            assert_eq!(
+                claim_portal(root, &portal_source, &portal)
+                    .unwrap_err()
+                    .code,
+                "duplicate_application"
+            );
+            assert_claims_and_no_delivery(&store, &winner);
+        }
+        assert_journal_gone(&journal);
+        assert!(
+            crate::application_actions::prior_submission_sources(root)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(profile_entries(root), original_entries);
+    }
+
+    #[test]
+    fn overlapping_portal_claim_is_unavailable_until_mail_commit() {
+        hold_mail_claim(false);
+    }
+
+    #[test]
+    fn overlapping_portal_claim_can_be_admitted_after_mail_rollback() {
+        hold_mail_claim(true);
     }
 
     #[test]
