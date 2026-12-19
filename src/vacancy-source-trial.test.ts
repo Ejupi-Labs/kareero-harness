@@ -972,3 +972,80 @@ describe('Vacancy sources from Settings', () => {
     expect(trial().querySelector('a[href]')).toBeNull();
   });
 });
+
+
+it('does not expose transient progress for a result ready before the first paint', async () => {
+  const { call } = await mount();
+  call.mockResolvedValueOnce(result);
+  fromSettings(); example().click(); run();
+  const progress = select<HTMLElement>('.source-trial-progress');
+  expect(check().getAttribute('aria-disabled')).toBe('true');
+  expect(progress.hidden).toBe(true);
+  await flush();
+  expect(progress.hidden).toBe(true);
+  expect(document.activeElement).toBe(outcome());
+});
+
+
+it('shows only still-current pending progress when a frame is reached', async () => {
+  const { call } = await mount();
+  const held = deferred(); call.mockReturnValueOnce(held.promise);
+  fromSettings(); example().click();
+  let frame!: FrameRequestCallback;
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frame = callback; return 12; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    run();
+    const progress = select<HTMLElement>('.source-trial-progress');
+    expect(progress.hidden).toBe(true);
+    frame(0);
+    expect(progress.hidden).toBe(false);
+    expect(check().getAttribute('aria-disabled')).toBe('true');
+    held.resolve(result); await flush();
+    expect(progress.hidden).toBe(true);
+    expect(document.activeElement).toBe(outcome());
+    expect(trial().querySelector('[aria-live], [role=status]')).toBeNull();
+  } finally { schedule.mockRestore(); cancel.mockRestore(); }
+});
+
+it('cancels a scheduled pending frame on a newer edit even if its callback is delivered', async () => {
+  const { call } = await mount();
+  const held = deferred(); call.mockReturnValueOnce(held.promise);
+  fromSettings(); example().click();
+  let frame!: FrameRequestCallback;
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frame = callback; return 12; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    run();
+    const progress = select<HTMLElement>('.source-trial-progress');
+    input('pages', 'New draft');
+    expect(cancel).toHaveBeenCalledWith(12);
+    frame(0);
+    held.resolve(result); await flush();
+    expect(progress.hidden).toBe(true);
+    expect(trial().querySelector('[data-vacancy-source-outcome]')).toBeNull();
+  } finally { schedule.mockRestore(); cancel.mockRestore(); }
+});
+
+
+it('keeps pending progress through the initiating key release even for a fast reply', async () => {
+  const { call } = await mount();
+  call.mockResolvedValueOnce(result);
+  fromSettings(); example().click();
+  let frame!: FrameRequestCallback;
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frame = callback; return 12; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    check().focus(); activateKey(check(), 'keydown'); check().click(); await flush();
+    const progress = select<HTMLElement>('.source-trial-progress');
+    expect(progress.hidden).toBe(true);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    frame(0);
+    expect(progress.hidden).toBe(false);
+    expect(document.activeElement).toBe(check());
+    activateKey(check(), 'keyup'); await flush();
+    expect(progress.hidden).toBe(true);
+    expect(document.activeElement).toBe(outcome());
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally { schedule.mockRestore(); cancel.mockRestore(); }
+});

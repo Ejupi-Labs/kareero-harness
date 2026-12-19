@@ -654,7 +654,41 @@ fn check_pages(mode: Mode, mut source: TrialSource<'_>, pages: &[&RawValue]) -> 
 
 const INVALID_REQUEST: &str = "invalid_source_trial_request";
 
-fn preview(envelope: &Value) -> Result<Outcome, &'static str> {
+#[cfg(test)]
+type TrialWorkBarrier = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+pub(crate) static TRIAL_WORK_BARRIER: std::sync::Mutex<Option<TrialWorkBarrier>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn hold_test_trial(source: &str) {
+    if source == "Worker responsiveness probe" {
+        let hook = TRIAL_WORK_BARRIER.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+struct TrialInput<'a> {
+    mode: Mode,
+    source: &'a str,
+    pages: &'a str,
+}
+
+enum Admission<'a> {
+    Ready(TrialInput<'a>),
+    Invalid(Outcome),
+}
+
+fn admit<'a>(window_label: &str, body: &'a InvokeBody) -> Result<Admission<'a>, &'static str> {
+    let InvokeBody::Json(envelope) = body else {
+        return Err(INVALID_REQUEST);
+    };
+    if window_label != "main" {
+        return Err(INVALID_REQUEST);
+    }
     let envelope = envelope
         .as_object()
         .filter(|object| object.len() == 1)
@@ -675,44 +709,113 @@ fn preview(envelope: &Value) -> Result<Outcome, &'static str> {
         "create" => (Mode::Create, string("name")?),
         _ => return Err(INVALID_REQUEST),
     };
-    let page_text = string("pages")?;
-    let invalid = |diagnostic| Outcome::Invalid { mode, diagnostic };
-    if page_text.len() > PAGES_BYTES {
-        return Ok(invalid(Diagnostic::new(
-            Target::Pages,
-            Reason::PagesTooLarge,
-        )));
+    let pages = string("pages")?;
+    let invalid = |target, reason| {
+        Ok(Admission::Invalid(Outcome::Invalid {
+            mode,
+            diagnostic: Diagnostic::new(target, reason),
+        }))
+    };
+    if pages.len() > PAGES_BYTES {
+        return invalid(Target::Pages, Reason::PagesTooLarge);
     }
+    match mode {
+        Mode::Supplied if source.len() > DEFINITION_BYTES => {
+            return invalid(Target::Definition, Reason::DefinitionTooLarge);
+        }
+        Mode::Create if !text_valid(source, 80) => {
+            return invalid(Target::Name, Reason::SourceName);
+        }
+        _ => {}
+    }
+    Ok(Admission::Ready(TrialInput {
+        mode,
+        source,
+        pages,
+    }))
+}
+
+fn interpret(input: TrialInput<'_>) -> Outcome {
+    let TrialInput {
+        mode,
+        source,
+        pages: page_text,
+    } = input;
+    #[cfg(test)]
+    hold_test_trial(source);
+    let invalid = |diagnostic| Outcome::Invalid { mode, diagnostic };
     let source = match mode {
         Mode::Supplied => match definition(source) {
             Ok(value) => TrialSource::Supplied(value),
-            Err(problem) => return Ok(invalid(problem)),
+            Err(problem) => return invalid(problem),
         },
-        Mode::Create if text_valid(source, 80) => TrialSource::Create {
+        Mode::Create => TrialSource::Create {
             name: source,
             proposal: None,
         },
-        Mode::Create => return Ok(invalid(Diagnostic::new(Target::Name, Reason::SourceName))),
     };
     match pages(page_text) {
-        Ok(pages) => Ok(check_pages(mode, source, &pages)),
-        Err(problem) => Ok(invalid(problem)),
+        Ok(pages) => check_pages(mode, source, &pages),
+        Err(problem) => invalid(problem),
     }
 }
 
+fn serialize(outcome: Outcome) -> Result<Value, &'static str> {
+    serde_json::to_value(outcome).map_err(|_| INVALID_REQUEST)
+}
+
+#[cfg(test)]
 pub(crate) fn dispatch(window_label: &str, body: &InvokeBody) -> Result<Value, &'static str> {
-    match body {
-        InvokeBody::Json(envelope) if window_label == "main" => {
-            serde_json::to_value(preview(envelope)?).map_err(|_| INVALID_REQUEST)
-        }
-        _ => Err(INVALID_REQUEST),
+    match admit(window_label, body)? {
+        Admission::Ready(input) => serialize(interpret(input)),
+        Admission::Invalid(outcome) => serialize(outcome),
+    }
+}
+
+static TRIAL_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct TrialWork;
+
+impl TrialWork {
+    fn try_start() -> Result<Self, &'static str> {
+        use std::sync::atomic::Ordering;
+        TRIAL_ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| INVALID_REQUEST)
+    }
+}
+
+impl Drop for TrialWork {
+    fn drop(&mut self) {
+        TRIAL_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
 #[tauri::command]
-pub(crate) fn preview_vacancy_source<R: Runtime>(
+pub(crate) async fn preview_vacancy_source<R: Runtime>(
     window: WebviewWindow<R>,
     request: Request<'_>,
 ) -> Result<Value, &'static str> {
-    dispatch(window.label(), request.body())
+    let input = match admit(window.label(), request.body())? {
+        Admission::Invalid(outcome) => return serialize(outcome),
+        Admission::Ready(input) => input,
+    };
+    let slot = TrialWork::try_start()?;
+    let TrialInput {
+        mode,
+        source,
+        pages,
+    } = input;
+    let source = source.to_owned();
+    let pages = pages.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
+        serialize(interpret(TrialInput {
+            mode,
+            source: &source,
+            pages: &pages,
+        }))
+    })
+    .await
+    .map_err(|_| INVALID_REQUEST)?
 }
