@@ -209,8 +209,8 @@ it('keeps unavailable source explanations in the same live answer as the search 
   await flush();
   const status = host.querySelector('[role=status]')?.textContent;
   expect(status).toContain('Some sources are unavailable');
-  expect(status).toContain('original verification has expired');
-  expect(status).toContain('latest source check was inconclusive');
+  expect(status).toContain('Some stored postings were withheld because their verification expired.');
+  expect(status).toContain('Some stored postings were withheld because the latest source check was inconclusive.');
   expect(status).not.toContain('No verified openings match');
 });
 
@@ -306,4 +306,33 @@ it.each([false, true])('distinguishes unchanged scroll notification from an away
     expect(next.hidden).toBe(!moved);
     expect(!!host.querySelector('li')).toBe(moved);
   } finally { Object.defineProperty(window, 'scrollY', position); }
+});
+
+
+it('separates withheld source reasons from the displayed current rows', async () => {
+  const { host } = mount({ search: async () => ({ ...page(), unavailableSources: ['expired', 'provenance_unavailable'] }) });
+  await flush();
+  expect(host.querySelector('li')).not.toBeNull();
+  const status = host.querySelector('[role=status]')?.textContent;
+  expect(status).toBe('Showing opening 1. Some other stored postings were withheld because their verification expired. '
+    + 'Some other stored postings were withheld because their original verification could not be confirmed.');
+});
+
+it('keeps the focused control in place but restarts instead of retrying an explicitly invalid cursor', async () => {
+  let reject!: () => void;
+  const pending = new Promise<ReturnType<typeof page>>((_, fail) => { reject = () => fail('stale_revision'); });
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockReturnValueOnce(pending).mockResolvedValueOnce(page([]));
+  const { host, button } = mount({ search });
+  await flush();
+  const next = button('Next page of verified openings'); next.focus(); next.click();
+  window.dispatchEvent(new Event('wheel'));
+  reject(); await flush();
+  expect(document.activeElement).toBe(next);
+  expect(next.hidden).toBe(false);
+  expect(next.textContent).toBe('Restart search from first page');
+  expect(host.querySelector('li')).not.toBeNull();
+  next.click(); await flush();
+  expect(search.mock.calls.at(-1)).toEqual([{ terms: '', continuation: null }]);
+  expect(host.querySelector('li')).toBeNull();
 });

@@ -260,7 +260,7 @@ describe('goal agent session through the normal desktop shell', () => {
       view.button('Previously verified openings').click(); await flush();
       const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
       const live = view.root.querySelector(':scope > [role=status]')!;
-      expect(live.textContent).toContain('Showing openings 1–1.');
+      expect(live.textContent).toContain('Showing opening 1.');
       expect(view.root.querySelector('.verified-opening-status')?.getAttribute('aria-live')).toBe('off');
       input.value = 'Firmware'; input.form!.requestSubmit(); await flush();
       view.button(fault === 'stale preview' ? 'Review opening' : 'Next page of verified openings').click(); await flush();
@@ -283,6 +283,81 @@ describe('goal agent session through the normal desktop shell', () => {
       expect(live.textContent).not.toContain('The current applicant could not be confirmed');
     });
   });
+  describe.each(['direct', 'agent'] as const)('reading through a delayed page failure from %s', surface => {
+    it.each([['wheel', 'success'], ['touchmove', 'success'], ['PageUp', 'stale'], ['selection', 'success']] as const)
+      ('preserves later %s while Next remains focused and the retry is %s', async (movement, retry) => {
+        const rows = Array.from({ length: 20 }, (_, index) => ({
+          reference: String(index + 1).padStart(64, '0'), title: 'Firmware engineer', employer: 'Example Circuits',
+          identity: { authority: 'greenhouse', tenant: 'example-circuits', postingId: String(4200 + index) },
+          verificationId: applicationId, apiUrl: 'https://example.test/api/jobs/4200', sourceUrl: 'https://example.test/jobs/4200',
+          responseSha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64),
+          observedAt: 1797068000, originGoalLabel: null,
+        }));
+        const cursor = { offset: 20, seal: 'a'.repeat(64) };
+        let reject!: (error: unknown) => void;
+        const pending = new Promise((_, fail) => { reject = fail; });
+        const requests: unknown[] = [];
+        let nextReads = 0;
+        const caller: Call = async (command, args) => {
+          if (command === 'open_saved_goal_entry') return { goal: earlier, entry: requestId };
+          if (command === 'enter_person_agent') return { entry: applicationId, session: empty() };
+          if (command === 'enter_verified_openings') return mandateId;
+          if (command === 'return_from_verified_openings') return operationId;
+          if (command === 'leave_saved_goal_entry') return null;
+          if (command === 'goal_campaign_search') {
+            const request = (args?.input as { request: { continuation?: unknown } }).request;
+            requests.push(args?.input);
+            if (!request.continuation) return { openings: rows, next: cursor, unavailableSources: ['expired', 'provenance_unavailable'] };
+            if (++nextReads === 1) return pending;
+            if (retry === 'stale') throw 'stale_parent';
+            return { openings: [], next: null, unavailableSources: [] };
+          }
+          throw new Error(command);
+        };
+        const view = setup(async command => { if (command === 'get_goal_agent_session') return empty(); throw new Error(command); },
+          undefined, { retainedInvoke: caller });
+        if (surface === 'agent') { await view.open(); view.button('Choose a source').click(); }
+        else { await flush(); view.action('toggle-earlier-goals').click(); await flush(); view.action('open-earlier-goal').click(); await flush(); }
+        view.button('Previously verified openings').click(); await flush();
+        const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+        input.value = 'Firmware'; input.form!.requestSubmit(); await flush();
+        const mixedStatus = 'Showing openings 1–20. Some other stored postings were withheld because their verification expired. '
+          + 'Some other stored postings were withheld because their original verification could not be confirmed.';
+        expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe(mixedStatus);
+        expect(view.root.querySelector(':scope > [role=status]')?.textContent).toBe(mixedStatus);
+        const next = view.button('Next page of verified openings');
+        const middle = view.root.querySelectorAll('li')[10];
+        const position = Object.getOwnPropertyDescriptor(window, 'scrollY')!;
+        next.focus(); next.click(); await flush();
+        try {
+          Object.defineProperty(window, 'scrollY', { configurable: true, value: 640 });
+          if (movement === 'PageUp') window.dispatchEvent(new KeyboardEvent('keydown', { key: movement }));
+          else if (movement === 'selection') document.getSelection()!.selectAllChildren(middle);
+          else window.dispatchEvent(new Event(movement));
+          window.dispatchEvent(new Event('scroll'));
+          const text = document.getSelection()!.toString();
+          reject('review_unavailable'); await flush();
+          expect(view.root.querySelectorAll('li')[10]).toBe(middle);
+          expect(document.activeElement).toBe(next);
+          expect(window.scrollY).toBe(640);
+          expect(document.getSelection()!.toString()).toBe(text);
+          expect(input.value).toBe('Firmware');
+          expect(next.hidden).toBe(false);
+          expect(view.root.querySelector('.verified-opening-status')?.textContent).toContain('The next page could not be read');
+          next.click(); await flush();
+          expect(requests.slice(-2)).toEqual(Array(2).fill({ action: 'current_verified_opening', entry: mandateId,
+            request: { action: 'search', terms: 'Firmware', continuation: cursor } }));
+          expect(view.root.querySelector('.verified-openings li')).toBeNull();
+          expect(next.hidden).toBe(true);
+          if (retry === 'stale') {
+            expect(input.readOnly).toBe(true);
+            expect(view.root.querySelector('.verified-opening-status')?.textContent).toContain('Career profile');
+          } else expect(view.root.querySelector('.verified-opening-status')?.textContent).toContain('No verified openings match');
+          view.button(surface === 'agent' ? 'Back to agent session' : 'Back to goal').click(); await flush();
+          expect(document.activeElement?.textContent).toBe('Previously verified openings');
+        } finally { Object.defineProperty(window, 'scrollY', position); }
+      });
+  });
   it.each(['direct', 'agent'] as const)('pages and reopens the exact verified posting from the %s goal entry', async surface => {
     const rows = Array.from({ length: 21 }, (_, index) => {
       const postingId = String(4200 + index);
@@ -300,7 +375,7 @@ describe('goal agent session through the normal desktop shell', () => {
       if (!request.terms) return { openings: [], next: null, unavailableSources: [] };
       expect(request.terms).toBe('Firmware');
       if (request.continuation) expect(request.continuation).toEqual(continuation);
-      return request.continuation ? { openings: [final], next: null, unavailableSources: [] }
+      return request.continuation ? { openings: [final], next: null, unavailableSources: ['expired' as const] }
         : { openings: rows.slice(0, 20), next: continuation, unavailableSources: [] };
     });
     const preview = vi.fn(async (request: { reference: string }) => {
@@ -338,6 +413,7 @@ describe('goal agent session through the normal desktop shell', () => {
     await flush();
     expect(document.activeElement?.textContent).toBe('Search results');
     expect(rowButtons()).toHaveLength(1);
+    expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe('Showing opening 21. Some other stored postings were withheld because their verification expired.');
     expect(rowButtons()[0].getAttribute('aria-label')).toContain('4220');
     rowButtons()[0].focus(); rowButtons()[0].click();
     await flush();
@@ -347,6 +423,7 @@ describe('goal agent session through the normal desktop shell', () => {
     view.button('Back to search results').click();
     await flush();
     expect(input.value).toBe('Firmware');
+    expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe('Showing opening 21. Some other stored postings were withheld because their verification expired.');
     expect(document.activeElement).toBe(rowButtons()[0]);
     expect(search.mock.calls.at(-1)?.[0]).toEqual({ terms: 'Firmware', continuation });
     view.button(surface === 'agent' ? 'Back to agent session' : 'Back to goal').click();

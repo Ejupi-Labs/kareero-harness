@@ -35,6 +35,13 @@ const holds: Record<SourceHold, string> = {
   provenance_unavailable: 'The original verification could not be confirmed.',
 };
 
+const withheldReasons: Record<SourceHold, string> = {
+  newer_verified: 'a newer revision was verified.',
+  expired: 'their verification expired.',
+  refresh_inconclusive: 'the latest source check was inconclusive.',
+  provenance_unavailable: 'their original verification could not be confirmed.',
+};
+
 function observed(seconds: number) {
   return new Date(seconds * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC');
 }
@@ -109,7 +116,10 @@ export function mountVerifiedOpenings(
   results.setAttribute('aria-labelledby', resultsHeading.id);
   const list = element('ul');
   list.className = 'vacancy-list';
-  const more = button('Next page of verified openings', () => void getPage(true));
+  const more = button('Next page of verified openings', () => {
+    if (restartFromNext) resultsHeading.focus();
+    void getPage(!restartFromNext);
+  });
   const resultStatus = element('p');
   resultStatus.setAttribute('role', 'status');
   resultStatus.setAttribute('aria-atomic', 'true');
@@ -132,6 +142,7 @@ export function mountVerifiedOpenings(
   let pageCursor: Cursor | null = null;
   let next: Cursor | null = null;
   let busy = false;
+  let restartFromNext = false;
   let previewing = false;
   let focusGeneration = 0;
   const onFocus = () => { focusGeneration++; };
@@ -155,6 +166,7 @@ export function mountVerifiedOpenings(
     busy = false;
     previewing = false;
     pageCursor = next = null;
+    restartFromNext = false;
     originals.clear();
     const active = doc.activeElement;
     const losesFocus = list.contains(active) || previewView.contains(active) || active === more || active === submit;
@@ -198,6 +210,8 @@ export function mountVerifiedOpenings(
     terms = input.value;
     busy = true;
     if (!continuing) {
+      restartFromNext = false;
+      more.textContent = 'Next page of verified openings';
       submit.textContent = 'Search verified openings';
       next = null;
       list.replaceChildren();
@@ -208,11 +222,12 @@ export function mountVerifiedOpenings(
     resultStatus.textContent = 'Reading verified openings…';
     reading.trackFocus(doc.activeElement instanceof HTMLElement ? doc.activeElement : null);
     const stillReading = reading.capture();
+    const laterReading = () => (focusGeneration !== focusAtRequest && list.contains(doc.activeElement)) || !stillReading();
     try {
       if (!reader) throw new VerifiedOpeningEntryUnavailable();
       const page = await reader.search({ terms, continuation });
       if (!current(ticket)) return;
-      if (continuing && ((focusGeneration !== focusAtRequest && list.contains(doc.activeElement)) || !stillReading())) {
+      if (continuing && laterReading()) {
         outcome(resultStatus, 'Current page retained. Choose Next page of verified openings to continue.');
         return;
       }
@@ -220,21 +235,34 @@ export function mountVerifiedOpenings(
       pageCursor = continuation;
       showRows(page.openings);
       next = page.next;
-      const summary = page.openings.length
-        ? 'Showing openings ' + (offset + 1) + '–' + (offset + page.openings.length) + '.'
+      const summary = page.openings.length === 1 ? 'Showing opening ' + (offset + 1) + '.'
+        : page.openings.length ? 'Showing openings ' + (offset + 1) + '–' + (offset + page.openings.length) + '.'
         : page.unavailableSources.length ? 'No current openings could be shown. Some sources are unavailable.'
           : 'No verified openings match this search.';
       const missing = returningTo && !page.openings.some(row => row.reference === returningTo);
+      const withheld = page.openings.length ? 'Some other stored postings were withheld because ' : 'Some stored postings were withheld because ';
       outcome(resultStatus, [missing ? 'Your selected opening is no longer available on this page.' : '', summary,
-        ...new Set(page.unavailableSources.map(reason => holds[reason]))].filter(Boolean).join(' '));
+        ...new Set(page.unavailableSources.map(reason => withheld + withheldReasons[reason]))].filter(Boolean).join(' '));
     } catch (error) {
       if (error instanceof VerifiedOpeningEntryUnavailable) { retireEntry(); return; }
       if (!current(ticket)) return;
-      next = null;
       if (continuing) {
+        const preserveReading = laterReading();
+        if (preserveReading && error !== 'stale_revision') {
+          outcome(resultStatus, 'The next page could not be read. Retry Next or search again.');
+          return;
+        }
+        if (preserveReading && doc.activeElement === more) {
+          restartFromNext = true;
+          more.textContent = 'Restart search from first page';
+          outcome(resultStatus, 'The next page could not be read. Restart search to check the current results.');
+          return;
+        }
+        next = null;
         submit.textContent = 'Restart search';
         outcome(resultStatus, 'The next page could not be read. Restart search to check the current results.');
       } else {
+        next = null;
         list.replaceChildren();
         outcome(resultStatus, 'Verified openings could not be read for this goal. Search again to check.');
       }
@@ -337,6 +365,8 @@ export function mountVerifiedOpenings(
     if (retired) return;
     clearPublication();
     submit.textContent = 'Search verified openings';
+    restartFromNext = false;
+    more.textContent = 'Next page of verified openings';
     ++version;
     busy = false;
     next = null;
