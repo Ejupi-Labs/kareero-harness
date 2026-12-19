@@ -46,3 +46,11 @@ On the MSVC Windows target only, attach the existing compiled desktop resource t
 The compact dark desktop sometimes exposed the correct focused heading while the reader dropped both focus events. Two consecutive 24-opening replies produced the Return echo alone. Avoid tearing down and rebuilding the entire accessible list when its evidence is unchanged. Keep one screen-local representation of the current list and its exact values, separate from the new summary and actions. Resolve currency from the actual fresh response. Do not cache a decision or skip a command.
 
 Keep ordinary WebKit keyboard arrival and native selection behavior except where an existing multiline editing position was demonstrably reset. Cancel any pending adjustment before newer input or navigation. Preserve the controls intended for supplied and created definitions.
+
+## Keep the trial responsive during the check
+
+On the installed Linux ARM64 desktop a three-opening first check and a changed 24-opening result each showed a focused heading. Their separate audio recordings captured the Return echo alone. During the shorter case the reader processed a paragraph addition and then discarded focus events after accessibility queries stopped receiving timely replies. No long key hold preceded that failure. These observations do not establish which process caused the delay.
+
+Keep the command name, caller and envelope checks, size bounds, parser, serialized result and permission unchanged. Validate the main window and a bounded request before retaining any work. Keep expensive interpretation and result serialization away from the window thread. Turn a worker failure into the existing unavailable outcome. Apply the same eligibility checks at presentation for an immediate result and a genuinely delayed one. Use the existing request lifetime and release condition. Avoid adding and withdrawing a temporary accessible paragraph within one paint. Preserve pending layout and document position, including on an identical repeat. Cancel scheduled work on invalidation. Do not use timed speech retries or a fixed wait for a particular reader.
+
+Test presentation and native responsiveness separately. Observe the installed result before attributing any improvement to a particular change. A visible heading, a focus event or a successful command alone cannot qualify speech.

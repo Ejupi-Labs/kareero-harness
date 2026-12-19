@@ -47,3 +47,9 @@
 
 - [ ] Separate the earlier labeled list from fresh answers. Cover identical and differing evidence, ordinary focus, selection, scrolling, removal on editing and long-result speech in both palettes.
 - [ ] Confirm retained positions in an intentionally enlarged editor, and cancel a pending restoration on a later action. Repeat locked build, mounted, installed and hosted comparisons.
+
+## Check a new definition and a changed result
+
+- [ ] Reproduce a missing answer on an ordinary first trial or changed evidence. Independently author and compare two revisions with equal counts.
+- [ ] Verify bounded native admission, responsiveness and unavailable results. Cover immediate and held progress, single arrival, later reading and cancellation with focused tests before implementation.
+- [ ] Compare both layouts on the installed build with real speech, accurate metadata, durable goal readback and independent review. Repeat the workspace and hosted checks.

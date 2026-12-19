@@ -48,3 +48,7 @@ The input consists of authorized public examples. This trial covers the first ex
 ## Hear the entire answer on a repeated trial
 
 The visible form, focus order and reader must agree about [which mode is active](contracts/reading-the-preview.md#check-the-active-mode-and-a-wrapped-result). I can repeat the same trial after reviewing the answer, hear the full explanation again, then correct the input or copy the generated definition. Inspect the [installed evidence](quickstart.md#compare-real-field-visibility-and-a-spoken-repeat) separately from the form state.
+
+## Hear the first answer and a change of evidence
+
+After I check a new source, I hear the complete [current answer](contracts/reading-the-preview.md#give-the-answer-a-single-arrival) once. This also applies after I change the definition or sample without changing its size. I can distinguish two revisions by their visible field names, publisher, version and actual openings. When I move on during the check, I can return and read that same answer on my own terms.

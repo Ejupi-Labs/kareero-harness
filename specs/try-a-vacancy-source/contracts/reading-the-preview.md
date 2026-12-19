@@ -41,3 +41,11 @@ For a deliberate repeat on the same form, the earlier list of openings can stay 
 Create one fresh answer for each completed check. If every opening, observation, status, position and displayed total agrees with the fresh response, the same list can become current in place. Otherwise replace it with the new result, including smaller, empty, unavailable and missing replies. Give each waiting reader the new heading once. No automatic check, temporary loss of keyboard navigation, second voice channel or delayed focus. Keep the real list, including every individual entry, useful at doubled text size.
 
 Keyboard return to the same unchanged multiline editor keeps the caret or backward selection even when the desktop resets it during entry. Retire a pending restoration on a later gesture, input, different selection, changed value, hidden page or departure. A manual resize must survive. Do not retain the contents beyond the source screen.
+
+## Give the answer a single arrival
+
+A reader who submits **Check sample** can keep using the desktop during interpretation. The control becomes busy immediately. Show the pending state in place while work or the initiating key release is outstanding. A result already ready for the first paint needs no extra progress frame. Never expose a superseded progress message after a result, a later edit or Back.
+
+Preserve a single visible result heading, the next action and the distinction between previous and current evidence. Keep one deliberate arrival at the complete outcome when the reader still owns the request. This includes first use, an unchanged repeat, a new mapping and a changed posting with the same counts. Do not retry focus or speak the answer from another channel. Preserve the existing quiet outcome after subsequent focus, scroll, selection or departure even when the answer arrives between events. Editing, changing mode or leaving retires any pending presentation.
+
+For a new definition, verify the supplied version and every literal field name. An older site or qualifier must disappear when the corresponding evidence changes. Page references, a repeat, the separate closed posting and the other posting with the same title must survive a valid revision. No sample or new permission persists.
