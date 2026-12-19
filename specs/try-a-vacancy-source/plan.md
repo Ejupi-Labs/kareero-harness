@@ -62,3 +62,9 @@ Use the existing trial-specific frame and workspace geometry. Measure the painte
 ## Coordinate a native drag with result presentation
 
 Limit the change to the trial that owns an existing opening list. Use the existing request controller to scope gesture listeners and completion to that request. Leave the native pointer and selection behavior available to the browser. Preserve the exact list node and existing scroll witness for equal evidence. A released or canceled gesture may never activate a new request. Include an independent check of actual copied text using a synthetic fixture only.
+
+## Bound the work to present a changed list
+
+A compact physical trial with a long held activation and a later wheel left the previous answer quiet as intended. A subsequent ordinary change from Lausanne to Denens retained the correct 24 opening count and visible heading but produced only the Return echo. Reproduction with independently timed release and no synchronous inspection during the hold also dropped the focus events. These records establish the symptom without assigning the stall to a particular process.
+
+Measure the difference between constructing a new multi-page result and retaining an identical one. Separate the bounded local preparation from input handling. Use ordinary browser task or rendering turns to allow other work, with no delay tied to assumed speech duration. Keep the existing command and one visible publication. Carry the original reader and pending ownership through this work, including native reply before release, selection across the previous list and retirement by a newer edit. No partial stale content, cache of a decision, unbounded new task queue, repeated focus, synthetic second status, additional transport, storage or permission.
