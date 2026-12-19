@@ -1111,3 +1111,149 @@ it('keeps pending progress through the initiating key release even for a fast re
     expect(call).toHaveBeenCalledTimes(1);
   } finally { schedule.mockRestore(); cancel.mockRestore(); }
 });
+
+
+function trialPointer(target: EventTarget, type: string, buttons: number, pointerId = 7) {
+  const event = new MouseEvent(type, { button: 0, buttons, bubbles: true, cancelable: true });
+  Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true } });
+  target.dispatchEvent(event);
+  return event;
+}
+
+it('keeps the previous ID and both native selection endpoints through a fast reply and held key release', async () => {
+  const { call } = await mount();
+  call.mockResolvedValueOnce(result).mockResolvedValueOnce(structuredClone(result));
+  fromSettings(); run(); await flush();
+  const list = select('ul[role=list]');
+  const id = list.querySelector('.source-trial-opening-id')!;
+  const start = id.firstChild!;
+  const end = id.querySelector('bdi')!.firstChild!;
+  const frames: FrameRequestCallback[] = [];
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    check().focus(); activateKey(check(), 'keydown'); check().click(); await flush();
+    const down = trialPointer(id, 'pointerdown', 1);
+    expect(down.defaultPrevented).toBe(false);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    frames.shift()?.(0);
+    expect(select<HTMLElement>('.source-trial-progress').hidden).toBe(true);
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(end, end.textContent!.length, start, 0);
+    document.dispatchEvent(new Event('selectionchange'));
+    activateKey(check(), 'keyup');
+    const copy = new Event('copy', { bubbles: true, cancelable: true }); id.dispatchEvent(copy);
+    expect(copy.defaultPrevented).toBe(false);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(selection.toString()).toBe('Opening ID MT-101');
+    trialPointer(document.body, 'pointerup', 0);
+    for (const frame of frames.splice(0)) frame(1);
+    await flush();
+    expect(select('ul[role=list]')).toBe(list);
+    expect(selection.anchorNode).toBe(end);
+    expect(selection.anchorOffset).toBe(end.textContent!.length);
+    expect(selection.focusNode).toBe(start);
+    expect(selection.focusOffset).toBe(0);
+    expect(selection.toString()).toBe('Opening ID MT-101');
+    expect(outcome().textContent).toContain('Partial sample');
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+    expect(document.activeElement).not.toBe(outcome());
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally { schedule.mockRestore(); cancel.mockRestore(); }
+});
+
+it('settles changed evidence after the native drag ends without retaining the obsolete list selection', async () => {
+  const { call } = await mount();
+  const held = deferred(); call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise);
+  fromSettings(); run(); await flush();
+  const list = select('ul[role=list]');
+  const id = list.querySelector('.source-trial-opening-id')!;
+  const frames: FrameRequestCallback[] = [];
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    run(); trialPointer(id, 'pointerdown', 1);
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(id); document.dispatchEvent(new Event('selectionchange'));
+    const changed = structuredClone(result); changed.openings[0].id = 'MT-104';
+    held.resolve(changed); await flush();
+    expect(list.isConnected).toBe(true);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    trialPointer(id, 'pointerup', 0);
+    for (const frame of frames.splice(0)) frame(1);
+    await flush();
+    expect(list.isConnected).toBe(false);
+    expect(select('ul[role=list]').textContent).toContain('MT-104');
+    expect(selection.toString()).not.toContain('MT-101');
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally { schedule.mockRestore(); cancel.mockRestore(); }
+});
+
+
+it.each(['ordinary click', 'cancel', 'lost capture', 'lost primary release', 'outside press', 'blur', 'hidden', 'edit', 'Back'] as const)(
+  'finishes a held previous-list gesture after %s without stranding another trial', async interruption => {
+    const { call } = await mount();
+    const held = deferred(); call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise).mockResolvedValueOnce(result);
+    fromSettings(); run(); await flush();
+    const list = select('ul[role=list]');
+    const id = list.querySelector('.source-trial-opening-id')!;
+    const frames: FrameRequestCallback[] = [];
+    const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      check().focus(); activateKey(check(), 'keydown'); check().click(); trialPointer(id, 'pointerdown', 1);
+      held.resolve(structuredClone(result)); await flush();
+      expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+      if (interruption === 'ordinary click') trialPointer(id, 'pointerup', 0);
+      if (interruption === 'cancel') trialPointer(document.body, 'pointercancel', 0);
+      if (interruption === 'lost capture') trialPointer(id, 'lostpointercapture', 0);
+      if (interruption === 'lost primary release') trialPointer(document.body, 'pointermove', 0);
+      if (interruption === 'outside press') trialPointer(back(), 'pointerdown', 1, 8);
+      if (interruption === 'blur') window.dispatchEvent(new Event('blur'));
+      if (interruption === 'hidden') document.dispatchEvent(new Event('visibilitychange'));
+      if (interruption === 'edit') input('pages', 'changed');
+      if (interruption === 'Back') back().click();
+      for (const frame of frames.splice(0)) frame(1);
+      await flush();
+      if (interruption === 'edit' || interruption === 'Back') {
+        expect(list.isConnected).toBe(false);
+        expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+        expect(call).toHaveBeenCalledTimes(2);
+        return;
+      }
+      expect(select('ul[role=list]')).toBe(list);
+      expect(outcome().textContent).toContain('Partial sample');
+      expect(check().hasAttribute('aria-disabled')).toBe(false);
+      expect(document.activeElement).not.toBe(outcome());
+      activateKey(check(), 'keyup');
+      run(); await flush();
+      expect(call).toHaveBeenCalledTimes(3);
+      expect(check().hasAttribute('aria-disabled')).toBe(false);
+    } finally { schedule.mockRestore(); cancel.mockRestore(); }
+  });
+
+it('resumes deferred visible progress after a drag if the trial is still genuinely pending', async () => {
+  const { call } = await mount();
+  const held = deferred(); call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise);
+  fromSettings(); run(); await flush();
+  const list = select('ul[role=list]');
+  const id = list.querySelector('.source-trial-opening-id')!;
+  const frames: FrameRequestCallback[] = [];
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    run(); trialPointer(id, 'pointerdown', 1);
+    frames.shift()?.(0);
+    const progress = select<HTMLElement>('.source-trial-progress');
+    expect(progress.hidden).toBe(true);
+    trialPointer(id, 'pointerup', 0);
+    for (const frame of frames.splice(0)) frame(1);
+    expect(progress.hidden).toBe(false);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    held.resolve(structuredClone(result)); await flush();
+    expect(progress.hidden).toBe(true);
+    expect(select('ul[role=list]')).toBe(list);
+    expect(document.activeElement).not.toBe(outcome());
+  } finally { schedule.mockRestore(); cancel.mockRestore(); }
+});
