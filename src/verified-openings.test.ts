@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { mountVerifiedOpenings, VerifiedOpeningEntryUnavailable, type VerifiedOpening, type VerifiedOpeningReader } from './verified-openings';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
@@ -340,13 +340,14 @@ it('keeps the focused control in place but restarts instead of retrying an expli
 
 it.each(['field', 'button'] as const)('names the settled explicit search from the %s and uses only the focused outcome', async source => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  onTestFinished(() => { vi.useRealTimers(); });
   const { host, input, button } = mount({ search: async () => page(Array.from({ length: 20 }, () => opening), cursor) });
-  await flush();
-  expect(host.querySelectorAll('li')).toHaveLength(0);
-  expect(host.querySelector('[role=status]')?.textContent).toBe('Reading verified openings…');
-  await vi.runAllTimersAsync();
-  expect(host.querySelectorAll('li')).toHaveLength(20);
+  try {
+    await flush();
+    expect(host.querySelectorAll('li')).toHaveLength(0);
+    expect(host.querySelector('[role=status]')?.textContent).toBe('Reading verified openings…');
+    for (let turn = 0; turn < 4; turn++) await vi.advanceTimersToNextTimerAsync();
+    expect(host.querySelectorAll('li')).toHaveLength(20);
+  } finally { vi.useRealTimers(); }
   const heading = host.querySelector('#verified-opening-results-heading')!;
   const status = host.querySelector('[role=status]')!;
   expect(document.activeElement?.textContent).toBe('Previously verified openings');
@@ -904,6 +905,32 @@ it('builds twenty rows in five bounded tasks and publishes the complete page in 
     expect((changes.mock.calls[0][0] as MutationRecord[])[0].addedNodes).toHaveLength(20);
     expect(host.querySelector('[role=status]')?.textContent).toContain('Showing 20 openings');
   } finally { observer.disconnect(); create.mockRestore(); vi.useRealTimers(); }
+});
+
+it('replaces an initial page still being prepared when the person immediately searches', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const search = vi.fn<VerifiedOpeningReader['search']>()
+      .mockResolvedValueOnce(page(Array.from({ length: 20 }, () => opening), cursor))
+      .mockResolvedValueOnce(page([{ ...opening, title: 'New exact result' }]));
+    const { host, input } = mount({ search });
+    await flush();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(host.querySelectorAll('li')).toHaveLength(0);
+    expect(host.querySelector('[role=status]')?.textContent).toBe('Reading verified openings…');
+    input.focus();
+    input.value = 'Firmware';
+    input.form!.requestSubmit();
+    await flush();
+    await vi.runAllTimersAsync();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenLastCalledWith({ terms: 'Firmware', continuation: null });
+    expect(host.querySelectorAll('li')).toHaveLength(1);
+    expect(host.querySelector('li h3')?.textContent).toBe('New exact result');
+    expect(document.activeElement).toBe(host.querySelector('#verified-opening-results-heading'));
+    expect(host.querySelector('[role=status]')?.textContent).not.toContain('20 openings');
+    expect(host.querySelector<HTMLButtonElement>('.verified-opening-results > button')!.hidden).toBe(true);
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(['edit', 'new search', 'dispose', 'withdrawal'] as const)('withdraws bounded preparation after %s without stale paint', async reason => {

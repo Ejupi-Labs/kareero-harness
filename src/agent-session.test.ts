@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { verifyUnsavedOmissionAndPlacement } from './campaign-cv-omission.test-fixture';
 import { verifySectionDrag } from './campaign-cv-section-drag-route.test-fixture';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { agentToolOutcome, createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
 import type { BrowserListing } from './browser-listings';
@@ -54,42 +54,28 @@ const withApplication = (status: AgentApplication['status'], revision: number): 
 
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
-// Only the zero-delay opening preparation turns need a controlled clock.
-// Keep other workspace timers and the native promise path ordinary.
-function verifiedOpeningPreparationClock() {
-  const schedule = globalThis.setTimeout.bind(globalThis);
-  const clear = globalThis.clearTimeout.bind(globalThis);
-  const tasks = new Map<number, () => void>();
-  let nextId = -1;
-  const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, delay, ...args) => {
-    if (delay !== 0 || typeof handler !== 'function' || handler.name !== 'nextTurn') return schedule(handler, delay, ...args);
-    const id = nextId--;
-    tasks.set(id, () => handler(...args));
-    return id as unknown as ReturnType<typeof globalThis.setTimeout>;
-  });
-  const cancel = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(id => {
-    if (typeof id === 'number' && id < 0) { tasks.delete(id); return; }
-    clear(id);
-  });
-  onTestFinished(() => { timer.mockRestore(); cancel.mockRestore(); });
-  return async (root: HTMLElement) => {
+// A page of twenty is prepared in five groups. Only control the clock
+// while the first page is being constructed, before later navigation.
+async function publishFirstOpeningPage(root: HTMLElement, open: () => void, pendingFocus?: HTMLElement) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    open();
+    await flush();
     const list = root.querySelector('.verified-openings ul')!;
     const status = root.querySelector('.verified-opening-status')!;
     const next = root.querySelector<HTMLButtonElement>('.verified-opening-results > button')!;
     for (let turn = 0; turn < 4; turn++) {
+      if (pendingFocus) expect(document.activeElement).toBe(pendingFocus);
       expect(list.children).toHaveLength(0);
       expect(status.textContent).toBe('Reading verified openings…');
       expect(next.hidden).toBe(true);
-      expect(tasks.size).toBe(1);
-      const [id, callback] = tasks.entries().next().value!;
-      tasks.delete(id);
-      callback();
-      await flush();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersToNextTimerAsync();
     }
-    expect(tasks.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
     expect(list.children).toHaveLength(20);
     expect(next.hidden).toBe(false);
-  };
+  } finally { vi.useRealTimers(); }
 }
 
 const deferred = () => {
@@ -361,9 +347,7 @@ describe('goal agent session through the normal desktop shell', () => {
           undefined, { retainedInvoke: caller });
         if (surface === 'agent') { await view.open(); view.button('Choose a source').click(); }
         else { await flush(); view.action('toggle-earlier-goals').click(); await flush(); view.action('open-earlier-goal').click(); await flush(); }
-        const publishPage = verifiedOpeningPreparationClock();
-        view.button('Previously verified openings').click(); await flush();
-        await publishPage(view.root);
+        await publishFirstOpeningPage(view.root, () => view.button('Previously verified openings').click());
         const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
         input.value = 'Firmware'; input.form!.requestSubmit(); await flush();
         const mixedStatus = 'Showing 20 openings, numbers 1 to 20. Some other stored postings were withheld because their verification expired. '
@@ -448,11 +432,8 @@ describe('goal agent session through the normal desktop shell', () => {
     const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
     input.value = 'Firmware';
     input.dispatchEvent(new Event('input'));
-    const publishPage = verifiedOpeningPreparationClock();
-    input.focus(); input.form!.requestSubmit();
-    await flush();
-    expect(document.activeElement).toBe(input);
-    await publishPage(view.root);
+    input.focus();
+    await publishFirstOpeningPage(view.root, () => input.form!.requestSubmit(), input);
     const heading = view.root.querySelector('#verified-opening-results-heading')!;
     expect(document.activeElement).toBe(heading);
     expect(heading.getAttribute('aria-describedby')).toBe('verified-opening-results-status');
