@@ -337,7 +337,7 @@ impl Entries {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn change_feature(
         &self,
         caller: &Caller,
