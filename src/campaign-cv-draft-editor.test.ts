@@ -447,6 +447,47 @@ describe('shared campaign CV order editor', () => {
     expect(focus()).toBe(`section-${fixtureId(220)}`);
   });
 
+  it('compares shortened passages before choosing a distinguishing line for a section', () => {
+    const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
+    const first = 'Completed a shift.';
+    const common = 'Recorded the temperature at the end of the';
+    const words = ['Check-in', 'Handover', 'Restocking'];
+    view.review.draft.facts.forEach((fact, i) => {
+      fact.contribution = [first, `${common} ${words[i]}.`, words[i]].join('\n');
+      fact.source = 'Shift report';
+    });
+    fixture.mount(root, view);
+    const checkLabels = () => view.review.draft.facts.forEach((fact, i) => {
+      const expected = `${first} · ${words[i]}`;
+      expect(control(root, `section-${fact.id}`).textContent).toBe(expected);
+      expect(control(root, `down-${fact.id}`).getAttribute('aria-label')).toBe(`Move down ${expected}`);
+      const omit = control(root, `omit-${fact.id}`);
+      expect(omit.getAttribute('aria-label')).toContain(expected);
+      expect(omit.closest('.profile-fact')?.querySelector('small')?.textContent).toContain(fact.revision);
+    });
+    checkLabels();
+    activate(root, `down-${view.head.order[0].id}`);
+    checkLabels();
+    expect(fixture.service.stage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same section cue after moving a heading that also contains a source label', () => {
+    const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
+    const [intake, dispatch] = view.review.draft.facts;
+    Object.assign(intake, { contribution: 'Dispatch work', source: 'Warehouse · Night register' });
+    Object.assign(dispatch, { contribution: 'Dispatch work · Warehouse', source: 'Night register' });
+    fixture.mount(root, view);
+    const labels = () => [intake, dispatch].map(({ id }) =>
+      control(root, `omit-${id}`).getAttribute('aria-label')!.split(' · Position ')[0]);
+    const before = labels();
+    expect(before[0]).not.toBe(before[1]);
+    expect(before.every(name => name.includes('Dispatch work · Warehouse · Night register'))).toBe(true);
+    activate(root, `down-${intake.id}`);
+    expect(control(root, `omit-${intake.id}`).getAttribute('aria-label')).toContain('Position 2 of 3');
+    expect(labels()).toEqual(before);
+    expect(fixture.service.stage).not.toHaveBeenCalled();
+  });
+
   it('gives composed delimiter collisions unique labels across directions and both orders', async () => {
     const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
     const words = ['Warehouse intake.\nNight audit.', 'Warehouse intake.\nDay audit.', 'Warehouse intake. · Night audit.'];

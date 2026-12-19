@@ -198,8 +198,8 @@ export function sectionRecovery(view: DraftView, workspace?: CvDraftWorkspace) {
 
 // A read may outlive its initiating control. Keep the actual nodes available
 // for a press that becomes a range, and honor a wheel trip back to the same offset.
-export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = false) {
-  const keepsOrderReader = key === 'order-save' || reapplyingOrder;
+export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = false, preservesReader = false) {
+  const keepsOrderReader = key === 'order-save' || reapplyingOrder || preservesReader;
   const origin = watchDocumentRecoveryFocus(host, '[data-cv-focus="' + key + '"]');
   const controller = new AbortController();
   const reading = observeReviewText(host);
@@ -216,20 +216,28 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
     later = true; position = undefined; arrival = undefined; tab = undefined;
   };
   const displacement = () => { orderReaderMoved = true; interrupt(); };
+  const readElsewhere = (event: Event) => {
+    if (preservesReader && !isCvDecisionRepeat(event)) orderReaderMoved = true;
+    interrupt(event);
+  };
   const scroll = watchOrderReading(doc, signal, displacement, () => { if (!arrival?.()) displacement(); });
   let orderReaderPosition = keepsOrderReader ? scroll.afterFocus() : undefined;
   for (const event of ['pointerdown', 'keydown', 'wheel', 'compositionstart', 'visibilitychange', 'copy']) {
-    doc.addEventListener(event, interrupt, { capture: true, signal });
+    doc.addEventListener(event, readElsewhere, { capture: true, signal });
   }
+  if (preservesReader) doc.addEventListener('input', readElsewhere, { capture: true, signal });
   if (keepsOrderReader) doc.addEventListener('wheel', () => { orderReaderMoved = true; }, { capture: true, signal });
   doc.addEventListener('focusout', event => {
     const source = tab;
     interrupt();
     if (source?.target === event.target) tab = source;
   }, { capture: true, signal });
-  doc.defaultView?.addEventListener('blur', interrupt, { signal });
+  doc.defaultView?.addEventListener('blur', readElsewhere, { signal });
   doc.addEventListener('selectionchange', () => {
-    if (doc.getSelection()?.isCollapsed === false) interrupt();
+    if (doc.getSelection()?.isCollapsed === false) {
+      if (preservesReader) orderReaderMoved = true;
+      interrupt();
+    }
   }, { signal });
   if (key === 'keep-saved' || keepsOrderReader) {
     // Capture the buttons on this original comparison, never a similarly
@@ -286,10 +294,13 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
       const before = position?.() ? chosen.getBoundingClientRect() : undefined;
       return { key: chosen.dataset.cvFocus!, before };
     },
-    wait() {
+    wait(canRestore?: () => boolean) {
       if (signal.aborted) return;
-      const selection = reading.waitForRelease();
-      if (selection) { interrupt(); release = selection.controller; }
+      const selection = reading.waitForRelease(undefined, canRestore);
+      if (selection) {
+        if (preservesReader) orderReaderMoved = true;
+        interrupt(); release = selection.controller;
+      }
       return selection?.released;
     },
     owned: () => !signal.aborted && !later && origin.unchanged(),
@@ -311,6 +322,20 @@ function fullOutline(element: HTMLElement, box: DOMRect) {
   const view = element.ownerDocument.defaultView;
   const top = view?.visualViewport?.offsetTop ?? 0;
   return !!view && box.top >= top + 6 && box.bottom <= top + (view.visualViewport?.height ?? view.innerHeight) - 6;
+}
+
+export function keepSectionReaderVisible(element: HTMLElement) {
+  const doc = element.ownerDocument, view = doc.defaultView;
+  const before = element.getBoundingClientRect();
+  if (!view || before.height <= 0 || !fullOutline(element, before)) return;
+  return () => {
+    if (!doc.hasFocus() || doc.hidden || doc.activeElement !== element || doc.getSelection()?.isCollapsed === false) return;
+    const after = element.getBoundingClientRect(), viewport = view.visualViewport;
+    const top = viewport?.offsetTop ?? 0, height = viewport?.height ?? view.innerHeight;
+    if (after.height <= 0 || after.height + 12 > height || fullOutline(element, after)) return;
+    const adjust = after.top < top + 6 ? Math.floor(after.top - top - 6) : Math.ceil(after.bottom - top - height + 6);
+    (doc.scrollingElement ?? doc.documentElement).scrollTop += adjust;
+  };
 }
 
 // Only compensate for clipping introduced by the synchronous replacement.

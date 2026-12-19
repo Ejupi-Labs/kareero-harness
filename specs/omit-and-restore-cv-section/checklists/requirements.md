@@ -20,3 +20,5 @@ Reviewers mark these items against the exact written candidate. Marks assess req
 - [ ] Does a checked superseded order release only its own membership hold after an explicit verified Keep or a confirmed deliberate Reapply, with no inference from another receipt, an unproved descendant or a cold reopen?
 - [ ] Can a listener distinguish keeping the winning revision from saving a fresh order, then check the original again without hearing a repeated comparison or losing a separate pending request?
 - [ ] Does a vanished action recover only its own original Check, keeping later input, visible focus, pending work and history intact?
+
+- [ ] Can a waiting reader [hear the local change and its save state](../contracts/section-membership.md#hear-each-deliberate-local-change-once) without hearing stale progress, losing a later reading position or creating a second operation? Does an identical newer publication survive?

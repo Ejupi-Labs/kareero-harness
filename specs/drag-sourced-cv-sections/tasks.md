@@ -29,3 +29,13 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 - [ ] T008j Reproduce [late progress after Reapply](quickstart.md#retire-progress-after-reapply) in `src/campaign-cv-order-feedback.test.ts` through both ordinary routes. Extend [progress retirement](contracts/section-drag.md#retire-order-progress) to deliberate Reapply and check every settled outcome including disposal and a newer identical publication. Keep the ordinary Save and exact recovery call controls green, then verify visible outcome, accessible status, speech and closed native custody on the installed candidate. [FR-07–FR-09, SC-04, SC-05]
 
 - [ ] T008k First reproduce [the clipped heading](quickstart.md#find-the-keyboard-destination-after-a-drop) across both routes. Add the passing ownership and selection controls. Reveal only an eligible clipped destination in `src/campaign-cv-draft-editor.ts`. Check the installed outline, quiet interval, spoken result, next keyboard action, one Undo and closed originals.
+
+## End progress when a Check settles
+
+- [ ] Reproduce stale Check progress and cover a newer identical publication before changing the [shared read lifetime](contracts/section-drag.md#retire-the-matching-check). Verify both routes, waiting and later readers, the usual movement feedback and native request counts.
+
+## Check a pending order without losing the comparison
+
+- [ ] Reproduce first, renewed and neighboring pending comparisons across the installed layouts. Add failing focus, outcome and later-reader controls for both entries. Align the existing quiet keyboard assertions with the approved progress retirement contract, including a positive in-flight check.
+- [ ] Carry exact focus ownership and the ordinary outcome through changing comparison geometry while preserving real later input.
+- [ ] Repeat the [installed Check and Keep journey](quickstart.md#repeat-check-after-a-failed-keep) with recorded sound and cold custody.

@@ -7,6 +7,7 @@ import { validHistoricalMaterial } from './campaign-reviewed-material';
 
 afterEach(() => {
   vi.restoreAllMocks(); document.getSelection()?.removeAllRanges(); document.documentElement.scrollTop = 0;
+  vi.unstubAllGlobals();
   document.body.replaceChildren(); localStorage.clear();
 });
 
@@ -15,6 +16,85 @@ function routeFixture(entry: typeof entries[number]) {
   const { campaignId: _campaign, ...shared } = draftContext;
   return sectionRestoreFixture(entry === 'Direct' ? draftContext : { ...shared, pantaContextId: fixtureId(938) });
 }
+
+it.each(entries.flatMap(entry => [true, false].map(collision => ({ entry, collision }))))(
+  'keeps concise distinct headings and full placement evidence on $entry with repeated source $collision', async ({ entry, collision }) => {
+    const { root, before, target } = routeFixture(entry);
+    const [neighbor] = before.head.order;
+    const common = 'I checked 12 deliveries on 8 March 2024.';
+    for (const [ref, source] of [[target, 'Project shift log'], [neighbor, collision ? 'Project shift log' : 'Inventory shift log']] as const) {
+      const fact = root.draft.facts.find(fact => fact.id === ref.id)!;
+      fact.source = source; fact.contribution = common;
+      root.draft.request.facts.find(fact => fact.id === ref.id)!.wording = common;
+      for (const review of ref === neighbor ? [root, before.review] : [root]) {
+        const index = review.draft.paragraphs.findIndex(p => p.provenance.kind === 'fact' && p.provenance.id === ref.id);
+        review.draft.paragraphs.splice(index, ref === neighbor ? 2 : 1,
+          { text: common, provenance: { kind: 'fact', id: ref.id, revision: ref.revision } });
+      }
+    }
+    const { host, dispose } = await openSectionRestoreRoute(entry, root, () => before, async () => ({ facts: root.draft.facts }));
+    try {
+      const omitted = host.querySelector('[data-cv-text="omitted-list"]')!;
+      const exactHeading = omitted.querySelector('h3')!.textContent!;
+      const restore = 'restore-section-' + target.id;
+      const name = cvControl(host, restore).getAttribute('aria-label')!;
+      expect(exactHeading).toContain(common);
+      expect(exactHeading).not.toContain(target.revision);
+      expect(exactHeading).not.toBe(cvControl(host, 'section-' + neighbor.id).textContent);
+      expect(name).toBe(`Restore section · ${exactHeading} · position 2 of 3`);
+      expect(omitted.textContent).toContain(target.revision);
+      expect(cvControl(host, restore).previousElementSibling?.textContent).toContain(neighbor.revision);
+      activateCv(host, restore); await flushRestore();
+      expect(document.activeElement?.textContent).toBe(exactHeading);
+      activateCv(host, 'undo-restoration');
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(name);
+    } finally { dispose(); }
+  });
+
+it.each(entries.flatMap(entry => ['verified', 'refused', 'one-pixel scroll', 'copy'].map(mode => ({ entry, mode }))))(
+  'keeps the later exact Check focused through $entry Restore reflow with $mode', async ({ entry, mode }) => {
+    const { root, before, target } = routeFixture(entry);
+    const receipt: OrderSave = { request: { binding: before.binding, requestId: fixtureId(9085), parent: before.previous!.operation,
+      order: before.head.order, intent: { kind: 'omit_section', target } }, payloadDigest: 'a'.repeat(64),
+      outcome: { state: 'committed', revision: before.head } };
+    before.requests.saves = [receipt];
+    let finish!: (value: unknown) => void;
+    const facts = vi.fn<() => Promise<unknown>>(async () => ({ facts: root.draft.facts }));
+    const { host, call, dispose } = await openSectionRestoreRoute(entry, root, () => before, facts);
+    const page = document.documentElement;
+    try {
+      vi.stubGlobal('innerHeight', 480);
+      page.scrollTop = 50;
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.cvFocus !== 'order-check') return new DOMRect();
+        const checking = host.textContent?.includes('Checking original CV sources…');
+        return new DOMRect(59, (checking ? 418 : 2103) - page.scrollTop, 315, 97);
+      });
+      vi.spyOn(window, 'scrollTo').mockImplementation((options?: number | ScrollToOptions) => {
+        if (typeof options === 'object' && options.top !== undefined) page.scrollTop = options.top;
+      });
+      facts.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const restore = `restore-section-${target.id}`;
+      activateCv(host, restore);
+      cvControl(host, restore).dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+      const check = cvControl(host, 'order-check');
+      check.focus(); check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+      const name = check.getAttribute('aria-label');
+      const refocus = vi.spyOn(HTMLElement.prototype, 'focus');
+      if (mode === 'one-pixel scroll') { page.scrollTop++; document.dispatchEvent(new Event('scroll')); }
+      if (mode === 'copy') check.dispatchEvent(new Event('copy', { bubbles: true }));
+      finish({ facts: mode === 'refused' ? [] : root.draft.facts }); await flushRestore();
+      expect.soft(document.activeElement).toBe(check);
+      expect.soft(cvControl(host, 'order-check')).toBe(check);
+      expect.soft(refocus).not.toHaveBeenCalled();
+      expect(cvControl(host, 'order-check').getAttribute('aria-label')).toBe(name);
+      expect(name).toContain(receipt.request.requestId);
+      if (mode === 'one-pixel scroll' || mode === 'copy') expect(page.scrollTop).toBe(mode === 'copy' ? 50 : 51);
+      else expect.soft(cvControl(host, 'order-check').getBoundingClientRect().bottom + 6).toBe(480);
+      expect(!!cvControl(host, 'save-restoration')).toBe(mode !== 'refused');
+      expect(call.mock.calls.filter(([cmd]) => /check_campaign_cv_order_save|stage_campaign_cv_order_save|save_campaign_cv_order/.test(cmd))).toEqual([]);
+    } finally { dispose(); }
+  });
 
 it.each(entries.flatMap(entry => ['source', 'included heading', 'result heading', 'narrative source',
   'source to heading', 'source to heading on refusal'].map(selection => ({ entry, selection }))))(
@@ -59,7 +139,7 @@ it.each(entries.flatMap(entry => ['source', 'included heading', 'result heading'
       expect(cvControl(host, 'save-restoration')).toBeNull();
     } else {
       expect(feedback.textContent).toBe('Section restored to position 2 of 3. Unsaved change.');
-      expect(announcement.textContent).toContain(`${target.revision} restored to position 2 of 3, after`);
+      expect(announcement.textContent).toBe('');
       const save = cvControl(host, 'save-restoration');
       expect(save.getAttribute('aria-disabled')).toBeNull();
       expect(save.previousElementSibling?.textContent).toContain(`${target.revision} · position 2 of 3, after`);
@@ -336,7 +416,9 @@ it.each(entries)('distinguishes same-title Omit controls by exact source, revisi
     const name = omit.getAttribute('aria-label')!;
     expect(name).toContain('Omit from this CV · Checked stock.');
     expect(name).toContain(cvControl(host, `section-${ref.id}`).textContent);
-    expect(name).toContain(`${index ? 'Weekend shift' : 'Synthetic work log'} · Revision ${ref.revision} · Position ${index + 1} of 2`);
+    expect(name).toContain(`${index ? 'Weekend shift' : 'Synthetic work log'} · Position ${index + 1} of 2`);
+    expect(name).not.toContain(ref.revision);
+    expect(omit.closest('.profile-fact')?.querySelector('small')?.textContent).toContain(`Revision ${ref.revision}`);
   }
   dispose();
 });
@@ -401,7 +483,8 @@ it.each(['Direct', 'Agent'] as const)('adjusts the reviewed placement from %s an
   });
   const first = await openSectionRestoreRoute(entry, root, () => active, material);
   const { host } = first, restore = `restore-section-${target.id}`;
-  expect(cvControl(host, restore).getAttribute('aria-label')).toContain(target.revision);
+  expect(cvControl(host, restore).getAttribute('aria-label')).not.toContain(target.revision);
+  expect(cvControl(host, restore).previousElementSibling?.previousElementSibling?.textContent).toContain(target.revision);
   expect(cvControl(host, restore).getAttribute('aria-label')).toContain('position 2 of 3');
   expect(cvControl(host, 'omitted-sections').parentElement?.textContent).toContain('Printed labels for this vacancy.');
   const initialCalls = first.call.mock.calls.length;
@@ -506,46 +589,58 @@ it('retains a later sourced selection and Back focus while the exact original so
   dispose();
 });
 
-it.each(['Direct', 'Agent'] as const)('names both same-title saved omissions by their own source and revision on %s and its cold counterpart', async entry => {
-  const { campaignId: _campaign, ...shared } = draftContext;
-  const context = entry === 'Direct' ? draftContext : { ...shared, pantaContextId: fixtureId(938) };
-  const { root, before } = sectionRestoreFixture(context);
-  const [inventory, project, training] = before.review.draft.sectionMembership!.original;
-  const labels = ['Night register', 'Day register'];
-  for (const [index, ref] of [project, training].entries()) {
-    const fact = root.draft.facts.find(fact => fact.id === ref.id)!;
-    fact.contribution = 'Dispatch work'; fact.source = labels[index];
-    root.draft.request.facts.find(fact => fact.id === ref.id)!.wording = fact.contribution;
-    root.draft.paragraphs.find(p => p.provenance.kind === 'fact' && p.provenance.id === ref.id)!.text = fact.contribution;
-  }
-  const membership = before.review.draft.sectionMembership!;
-  const prior = before.previous!;
-  prior.order = [inventory, training]; prior.sectionMembershipDigest = '9'.repeat(64);
-  membership.included = [inventory]; before.head.order = [inventory];
-  membership.omitted = [
-    { source: project, capturedFrom: before.root, orderAtOmission: membership.original, effectiveParagraphs: ['Dispatch work'] },
-    { source: training, capturedFrom: prior.operation, orderAtOmission: prior.order, effectiveParagraphs: ['Dispatch work'] },
-  ];
-  delete prior.authoredWordingDigest; delete before.head.authoredWordingDigest; delete before.review.draft.authoredWording;
-  before.review.draft.facts = before.review.draft.facts.filter(fact => fact.id === inventory.id);
-  before.review.draft.request.facts = before.review.draft.request.facts.filter(fact => fact.id === inventory.id);
-  before.review.draft.paragraphs = root.draft.paragraphs.filter(p => p.provenance.kind !== 'fact' || p.provenance.id === inventory.id);
-  const calls = vi.fn(async (command: string) => {
-    expect(command).toBe('list_profile_facts'); return { facts: root.draft.facts };
-  });
-  for (const route of [entry, entry === 'Direct' ? 'Agent' : 'Direct'] as const) {
-    const { host, dispose } = await openSectionRestoreRoute(route, root, () => before, calls);
+const savedPairs = [
+  { title: 'matching titles', words: ['Dispatch work', 'Dispatch work'], labels: ['Night register', 'Day register'] },
+  { title: 'heading also starting with a source', words: ['Dispatch work', 'Dispatch work · Night register'],
+    labels: ['Night register', 'Dispatch work'] },
+  { title: 'the same combined heading and source', words: ['Dispatch work', 'Dispatch work · Warehouse'],
+    labels: ['Warehouse · Night register', 'Night register'] },
+];
+it.each(entries.flatMap(entry => savedPairs.map(pair => ({ entry, ...pair }))))(
+  'distinguishes both saved omissions with $title on $entry and cold return', async ({ entry, words, labels }) => {
+    const { root, before } = routeFixture(entry);
+    const [inventory, project, training] = before.review.draft.sectionMembership!.original;
     for (const [index, ref] of [project, training].entries()) {
-      const action = cvControl(host, `restore-section-${ref.id}`); action.focus();
-      expect(document.activeElement).toBe(action);
-      const name = action.getAttribute('aria-label')!;
-      expect(name).toContain(`Dispatch work · ${labels[index]} · Revision ${ref.revision}`);
-      expect(name).not.toContain(labels[1 - index]);
-      expect(name).toContain('position 2 of 2');
+      const fact = root.draft.facts.find(fact => fact.id === ref.id)!;
+      fact.contribution = words[index]; fact.source = labels[index];
+      root.draft.request.facts.find(fact => fact.id === ref.id)!.wording = fact.contribution;
+      root.draft.paragraphs.find(p => p.provenance.kind === 'fact' && p.provenance.id === ref.id)!.text = fact.contribution;
     }
-    dispose();
-  }
-});
+    const membership = before.review.draft.sectionMembership!;
+    const prior = before.previous!;
+    prior.order = [inventory, training]; prior.sectionMembershipDigest = '9'.repeat(64);
+    membership.included = [inventory]; before.head.order = [inventory];
+    membership.omitted = [
+      { source: project, capturedFrom: before.root, orderAtOmission: membership.original, effectiveParagraphs: [words[0]] },
+      { source: training, capturedFrom: prior.operation, orderAtOmission: prior.order, effectiveParagraphs: [words[1]] },
+    ];
+    delete prior.authoredWordingDigest; delete before.head.authoredWordingDigest; delete before.review.draft.authoredWording;
+    before.review.draft.facts = before.review.draft.facts.filter(fact => fact.id === inventory.id);
+    before.review.draft.request.facts = before.review.draft.request.facts.filter(fact => fact.id === inventory.id);
+    before.review.draft.paragraphs = root.draft.paragraphs.filter(p => p.provenance.kind !== 'fact' || p.provenance.id === inventory.id);
+    const calls = vi.fn(async (command: string) => {
+      expect(command).toBe('list_profile_facts'); return { facts: root.draft.facts };
+    });
+    const names = new Map<string, string>();
+    for (const route of [entry, entry === 'Direct' ? 'Agent' : 'Direct'] as const) {
+      const { host, dispose } = await openSectionRestoreRoute(route, root, () => before, calls);
+      for (const [index, ref] of [project, training].entries()) {
+        const action = cvControl(host, `restore-section-${ref.id}`); action.focus();
+        expect(document.activeElement).toBe(action);
+        const name = action.getAttribute('aria-label')!;
+        expect(name).toContain(words[index]);
+        expect(name).toContain(labels[index]);
+        if (names.has(ref.id)) expect(name).toBe(names.get(ref.id));
+        names.set(ref.id, name);
+        expect(name).not.toContain(ref.revision);
+        expect(action.previousElementSibling?.previousElementSibling?.textContent).toContain(`Revision ${ref.revision}`);
+        if (words[0] === words[1]) expect(name).not.toContain(labels[1 - index]);
+        expect(name).toContain('position 2 of 2');
+      }
+      expect(new Set(names.values()).size).toBe(2);
+      dispose();
+    }
+  });
 
 it('rejects crossed restored siblings and a committed restore whose request lacks the exact returned section', () => {
   const { root, before, after, target } = sectionRestoreFixture();
