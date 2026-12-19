@@ -231,6 +231,58 @@ describe('goal agent session through the normal desktop shell', () => {
       expect(timeline.some(([name]) => name.includes('panta') || name.includes('assess'))).toBe(false);
     });
   });
+  describe.each(['direct', 'agent'] as const)('public opening recovery from %s', surface => {
+    it.each(['stale page', 'stale preview', 'domain failure'] as const)('handles %s through the existing child', async fault => {
+      const row = { reference: '7'.repeat(64), title: 'Firmware engineer', employer: 'Example Circuits',
+        identity: { authority: 'greenhouse', tenant: 'example-circuits', postingId: '4201' },
+        verificationId: applicationId, apiUrl: 'https://example.test/api/jobs/4201', sourceUrl: 'https://example.test/jobs/4201',
+        responseSha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64),
+        observedAt: 1797068000, originGoalLabel: null };
+      const requests: unknown[] = [];
+      const caller: Call = async (command, args) => {
+        if (command === 'open_saved_goal_entry') return { goal: earlier, entry: requestId };
+        if (command === 'enter_person_agent') return { entry: applicationId, session: empty() };
+        if (command === 'enter_verified_openings') return mandateId;
+        if (command === 'return_from_verified_openings') return fault === 'domain failure' ? operationId : null;
+        if (command === 'leave_saved_goal_entry') return null;
+        if (command === 'goal_campaign_search') {
+          const request = (args?.input as { request: { action: string; continuation?: unknown } }).request;
+          requests.push(args?.input);
+          if (request.continuation || request.action === 'preview') throw fault === 'domain failure' ? 'review_unavailable' : 'stale_parent';
+          return { openings: [row], next: { offset: 20, seal: 'a'.repeat(64) }, unavailableSources: [] };
+        }
+        throw new Error(command);
+      };
+      const view = setup(async command => { if (command === 'get_goal_agent_session') return empty(); throw new Error(command); },
+        undefined, { retainedInvoke: caller });
+      if (surface === 'agent') { await view.open(); view.button('Choose a source').click(); }
+      else { await flush(); view.action('toggle-earlier-goals').click(); await flush(); view.action('open-earlier-goal').click(); await flush(); }
+      view.button('Previously verified openings').click(); await flush();
+      const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+      const live = view.root.querySelector(':scope > [role=status]')!;
+      expect(live.textContent).toContain('Showing openings 1–1.');
+      expect(view.root.querySelector('.verified-opening-status')?.getAttribute('aria-live')).toBe('off');
+      input.value = 'Firmware'; input.form!.requestSubmit(); await flush();
+      view.button(fault === 'stale preview' ? 'Review opening' : 'Next page of verified openings').click(); await flush();
+      if (fault === 'domain failure') {
+        expect(view.root.textContent).toContain('The next page could not be read');
+        view.button('Restart search').click(); await flush();
+        expect(requests).toHaveLength(4);
+        expect(view.root.textContent).toContain('Firmware engineer');
+      } else {
+        expect(view.root.textContent).toContain('The current applicant could not be confirmed');
+        expect(live.textContent).toContain('The current applicant could not be confirmed');
+        expect(view.root.textContent).not.toContain('Firmware engineer');
+        expect(input.readOnly).toBe(true);
+        expect(input.value).toBe('Firmware');
+        input.form!.requestSubmit(); await flush();
+        expect(requests).toHaveLength(3);
+      }
+      view.button(surface === 'agent' ? 'Back to agent session' : 'Back to goal').click(); await flush();
+      expect(document.activeElement?.textContent).toBe('Previously verified openings');
+      expect(live.textContent).not.toContain('The current applicant could not be confirmed');
+    });
+  });
   it.each(['direct', 'agent'] as const)('pages and reopens the exact verified posting from the %s goal entry', async surface => {
     const rows = Array.from({ length: 21 }, (_, index) => {
       const postingId = String(4200 + index);

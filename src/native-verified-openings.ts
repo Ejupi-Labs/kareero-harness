@@ -87,14 +87,24 @@ function receipt(value: unknown): value is VerifiedAssessmentReceipt {
 export function nativeVerifiedOpenings(entry: SavedGoalFeatureEntry<'verified_openings'> | undefined,
   call: Invoke = invoke, controlledHistory = false): VerifiedOpeningReader | undefined {
   if (!entry) return;
+  let retired = false;
   const read = async (action: 'search' | 'preview' | 'history' | 'check', request: object) => {
+    if (retired) throw new VerifiedOpeningEntryUnavailable();
     let admitted = false;
-    const result = await entry.useCurrent(child => {
-      admitted = true;
-      return call('goal_campaign_search', { input: { action: 'current_verified_opening', entry: child, request: { action, ...request } } });
-    });
-    if (!admitted) throw new VerifiedOpeningEntryUnavailable();
-    return result;
+    try {
+      const result = await entry.useCurrent(child => {
+        admitted = true;
+        return call('goal_campaign_search', { input: { action: 'current_verified_opening', entry: child, request: { action, ...request } } });
+      });
+      if (!admitted || retired) throw new VerifiedOpeningEntryUnavailable();
+      return result;
+    } catch (error) {
+      if (error === 'stale_parent' || error instanceof VerifiedOpeningEntryUnavailable || retired) {
+        retired = true;
+        throw new VerifiedOpeningEntryUnavailable();
+      }
+      throw error;
+    }
   };
   return {
     history: controlledHistory ? {

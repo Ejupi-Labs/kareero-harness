@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { mountVerifiedOpenings, type VerifiedOpening, type VerifiedOpeningReader } from './verified-openings';
+import { mountVerifiedOpenings, VerifiedOpeningEntryUnavailable, type VerifiedOpening, type VerifiedOpeningReader } from './verified-openings';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
@@ -227,4 +227,83 @@ it('excludes native assessment capabilities and origin-private observations from
   await expect(native.search({ terms: '', continuation: null })).rejects.toThrow('unavailable');
   await expect(native.preview({ reference: opening.reference })).rejects.toThrow('unavailable');
   expect(call).toHaveBeenCalledTimes(2);
+});
+
+
+it('retires the native reader after a serialized stale refusal, even if an earlier read succeeds later', async () => {
+  const child: SavedGoalFeatureEntry<'verified_openings'> = { feature: 'verified_openings',
+    useCurrent: work => work('child'), returnToParent: () => undefined, close: () => {} };
+  const earlier = deferred<ReturnType<typeof page>>();
+  const call = vi.fn().mockReturnValueOnce(earlier.promise).mockRejectedValueOnce('stale_parent');
+  const reader = nativeVerifiedOpenings(child, call)!;
+  const old = reader.search({ terms: 'first', continuation: null });
+  await expect(reader.search({ terms: 'second', continuation: null })).rejects.toBeInstanceOf(VerifiedOpeningEntryUnavailable);
+  earlier.resolve(page());
+  await expect(old).rejects.toBeInstanceOf(VerifiedOpeningEntryUnavailable);
+  await expect(reader.search({ terms: 'retry', continuation: null })).rejects.toBeInstanceOf(VerifiedOpeningEntryUnavailable);
+  expect(call).toHaveBeenCalledTimes(2);
+});
+
+it('retires the mounted evidence when an older request reports the entry lost', async () => {
+  let reject!: () => void;
+  const old = new Promise<ReturnType<typeof page>>((_, fail) => { reject = () => fail(new VerifiedOpeningEntryUnavailable()); });
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockReturnValueOnce(old).mockResolvedValueOnce(page([opening], cursor));
+  const { host, input, button } = mount({ search });
+  input.value = 'Firmware'; input.form!.requestSubmit(); await flush();
+  expect(host.querySelector('li')).not.toBeNull();
+  reject(); await flush();
+  expect(host.querySelector('li')).toBeNull();
+  expect(host.textContent).toContain('Career profile');
+  expect(input.value).toBe('Firmware');
+  expect(input.readOnly).toBe(true);
+  expect(button('Search verified openings').hidden).toBe(true);
+  input.form!.requestSubmit(); await flush();
+  expect(search).toHaveBeenCalledTimes(2);
+});
+
+it.each(['wheel', 'touchmove', 'PageUp'] as const)('retains the page after later %s reading intent', async event => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page([]));
+  const { host, button } = mount({ search });
+  await flush();
+  const next = button('Next page of verified openings'); next.focus(); next.click();
+  if (event === 'PageUp') window.dispatchEvent(new KeyboardEvent('keydown', { key: event }));
+  else window.dispatchEvent(new Event(event));
+  pending.resolve(page([])); await flush();
+  expect(host.querySelector('li')).not.toBeNull();
+  expect(next.hidden).toBe(false);
+  expect(document.activeElement).toBe(next);
+  next.click(); await flush();
+  expect(search.mock.calls.at(-1)).toEqual([{ terms: '', continuation: cursor }]);
+  expect(host.querySelector('li')).toBeNull();
+});
+
+it('does not restore the old selected row after the reader wheels while returning from preview', async () => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockReturnValueOnce(pending.promise);
+  const { button } = mount({ search });
+  await flush(); button('Review opening').click(); await flush(); button('Back to search results').click();
+  window.dispatchEvent(new Event('wheel'));
+  pending.resolve(page()); await flush();
+  expect(document.activeElement?.textContent).toBe('Search results');
+});
+
+it.each([false, true])('distinguishes unchanged scroll notification from an away-and-back movement (%s)', async moved => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockReturnValueOnce(pending.promise);
+  const { host, button } = mount({ search });
+  await flush();
+  const next = button('Next page of verified openings'); next.focus(); next.click();
+  const position = Object.getOwnPropertyDescriptor(window, 'scrollY')!;
+  try {
+    if (moved) Object.defineProperty(window, 'scrollY', { configurable: true, value: 64 });
+    window.dispatchEvent(new Event('scroll'));
+    if (moved) Object.defineProperty(window, 'scrollY', position);
+    window.dispatchEvent(new Event('scroll'));
+    pending.resolve(page([])); await flush();
+    expect(next.hidden).toBe(!moved);
+    expect(!!host.querySelector('li')).toBe(moved);
+  } finally { Object.defineProperty(window, 'scrollY', position); }
 });
