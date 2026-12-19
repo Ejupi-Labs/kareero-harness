@@ -6,7 +6,7 @@ import { RetainedSearchEntry } from './retained-search-entry';
 import { createAgentAdapter } from './local-agent-session';
 import { mountVerifiedOpeningAssessment, mountVerifiedOpeningHistory, type OriginalAssessment, type VerifiedAssessmentEntry, type VerifiedAssessmentReceipt } from './verified-opening-assessment';
 import type { MatchingPlan } from './campaign-matching';
-import type { VerifiedOpeningReader } from './verified-openings';
+import { VerifiedOpeningEntryUnavailable, type VerifiedOpeningReader } from './verified-openings';
 import type { Fact } from './local-profile-facts';
 
 const goal = { id: '10d08edf-92aa-43e9-97de-41d4d370e1d3', title: 'Electrical engineering', aim: null, createdAt: '2026-03-05T12:00:00Z' };
@@ -373,8 +373,7 @@ for (const surface of ['direct', 'agent'] as const) {
       if (stage === 'rejected next page' || stage === 'final page') {
         const next = find(host, 'Next page of verified openings');
         click('Next page of verified openings');
-        outside.focus();
-        if (focus !== 'outside') next.focus();
+        if (focus === 'outside') outside.focus();
         blur(); release(); await ready();
         expect(next.hidden).toBe(true);
         const target = host.querySelector('h2');
@@ -452,6 +451,78 @@ for (const surface of ['direct', 'agent'] as const) {
           ? 'Requirements and evidence for ' + goal.title : 'Matching criteria'));
         expect(document.activeElement).toBe(focus === 'outside' ? outside : heading);
       }
+    } finally { app.dispose(); }
+  });
+}
+
+
+for (const surface of ['direct', 'agent'] as const) {
+  it.each(['final page', 'busy', 'stale', 'withdrawal', 'unchanged'] as const)(
+    'settles a delayed %s after keyboard movement through the ' + surface + ' opening reader', async outcome => {
+      const opening = { ...source, reference, employer: 'Example Circuits', originGoalLabel: null };
+      const cursor = { offset: 20, seal: 'a'.repeat(64) };
+      const firstPage = { openings: [opening], next: cursor, unavailableSources: [] };
+      const finalPage = { ...firstPage, openings: [], next: null };
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(firstPage)
+        .mockImplementationOnce(async () => {
+          await pending;
+          if (outcome === 'withdrawal') throw new VerifiedOpeningEntryUnavailable();
+          if (outcome === 'stale') throw 'stale_revision';
+          if (outcome === 'busy') throw 'review_unavailable';
+          return finalPage;
+        }).mockResolvedValue(finalPage);
+      const reader: VerifiedOpeningReader = { search, preview: async () => ({ status: 'available', opening, observation: source }) };
+      const { host, app, click, ready, openShelf } = mountedGoal(() => reader);
+      try {
+        await openShelf(surface);
+        const next = find(host, 'Next page of verified openings');
+        const outside = find(host, surface === 'direct' ? 'Back to goal' : 'Back to agent session');
+        const row = find(host, 'Review opening');
+        click('Next page of verified openings');
+        if (outcome !== 'unchanged') {
+          next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); outside.focus();
+          outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })); next.focus();
+        }
+        release(); await ready();
+        if (outcome === 'withdrawal') {
+          expect(row.isConnected).toBe(false);
+          expect(next.hidden).toBe(true);
+          expect(host.textContent).toContain('Career profile');
+          return;
+        }
+        if (outcome === 'unchanged') {
+          expect(next.hidden).toBe(true);
+          expect(document.activeElement?.getAttribute('aria-labelledby')).toContain('verified-opening-results-status');
+          return;
+        }
+        expect(document.activeElement).toBe(next);
+        expect(next.hidden).toBe(false);
+        expect(row.isConnected).toBe(true);
+        expect(host.querySelector('.verified-opening-status')?.getAttribute('aria-live')).toBe('polite');
+        expect(next.textContent).toBe(outcome === 'stale' ? 'Restart search from first page' : 'Next page of verified openings');
+        next.click(); await ready();
+        expect(search.mock.calls.at(-1)?.[0].continuation).toEqual(outcome === 'stale' ? null : cursor);
+        expect(next.hidden).toBe(true);
+      } finally { app.dispose(); }
+    });
+
+  it.each([false, true])('respects direction movement (%s) during preview Back through the ' + surface + ' opening reader', async moved => {
+    const opening = { ...source, reference, employer: 'Example Circuits', originGoalLabel: null };
+    const firstPage = { openings: [opening], next: null, unavailableSources: [] };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(firstPage)
+      .mockImplementationOnce(async () => { await pending; return firstPage; });
+    const reader: VerifiedOpeningReader = { search, preview: async () => ({ status: 'available', opening, observation: source }) };
+    const { host, app, click, ready, openShelf } = mountedGoal(() => reader);
+    try {
+      await openShelf(surface); click('Review opening'); await ready(); click('Back to search results');
+      const heading = host.querySelector('#verified-opening-results-heading')!;
+      if (moved) heading.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+      release(); await ready();
+      expect(document.activeElement).toBe(moved ? heading : find(host, 'Review opening'));
     } finally { app.dispose(); }
   });
 }

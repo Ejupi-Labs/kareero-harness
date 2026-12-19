@@ -150,9 +150,11 @@ export function mountVerifiedOpenings(
   let restartFromNext = false;
   let previewing = false;
   let focusGeneration = 0;
+  let focusArrivals = 0;
   let directionGeneration = 0;
   let composing = false;
-  const onFocus = () => { focusGeneration++; };
+  const onFocus = () => { focusArrivals++; focusGeneration++; };
+  const onBlur = () => { focusGeneration++; };
   const onDirection = (event: KeyboardEvent) => {
     if (event.isComposing || ['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)) directionGeneration++;
   };
@@ -160,7 +162,7 @@ export function mountVerifiedOpenings(
   const endComposition = () => { composing = false; directionGeneration++; };
   doc.addEventListener('focusin', onFocus);
   doc.addEventListener('keydown', onDirection, true);
-  doc.defaultView?.addEventListener('blur', onFocus);
+  doc.defaultView?.addEventListener('blur', onBlur);
   input.addEventListener('compositionstart', startComposition);
   input.addEventListener('compositionend', endComposition);
   for (const control of [input, submit]) control.addEventListener('focus', () => {
@@ -234,6 +236,7 @@ export function mountVerifiedOpenings(
     const ticket = ++version;
     const continuation = returningTo ? pageCursor : continuing ? next : null;
     const focusAtRequest = focusGeneration;
+    const arrivalsAtRequest = focusArrivals;
     const directionAtRequest = directionGeneration;
     terms = input.value;
     busy = true;
@@ -249,8 +252,10 @@ export function mountVerifiedOpenings(
     resetResult('Reading verified openings…');
     reading.trackFocus(doc.activeElement instanceof HTMLElement ? doc.activeElement : null);
     const stillReading = reading.capture();
-    const laterReading = () => (focusGeneration !== focusAtRequest && list.contains(doc.activeElement)) || !stillReading();
-    const ownsResult = () => doc.hasFocus() && focusGeneration === focusAtRequest && directionGeneration === directionAtRequest && !composing && stillReading();
+    const ownsReadingPosition = () => focusArrivals === arrivalsAtRequest && directionGeneration === directionAtRequest && !composing && stillReading();
+    const laterReading = () => !stillReading() ||
+      ((doc.activeElement === more || list.contains(doc.activeElement)) && !ownsReadingPosition());
+    const ownsResult = () => doc.hasFocus() && focusGeneration === focusAtRequest && ownsReadingPosition();
     const settle = (message: string, ownsReading = ownsResult()) => {
       const active = doc.activeElement;
       const handoff = ownsReading && (submittedFrom === active || (continuing && !next && active === more));
@@ -305,7 +310,7 @@ export function mountVerifiedOpenings(
         busy = false;
         if (!next && doc.activeElement === more) {
           focus.replace(more, resultsHeading, () => current(ticket));
-        } else if (returningTo && doc.activeElement === resultsHeading && focusGeneration === focusAtRequest && stillReading()) {
+        } else if (returningTo && doc.activeElement === resultsHeading && ownsResult()) {
           const row = Array.from(list.querySelectorAll('button')).find(item => item.dataset.reference === returningTo);
           (row ?? resultsHeading).focus();
         }
@@ -428,6 +433,6 @@ export function mountVerifiedOpenings(
     doc.removeEventListener('keydown', onDirection, true);
     input.removeEventListener('compositionstart', startComposition);
     input.removeEventListener('compositionend', endComposition);
-    doc.defaultView?.removeEventListener('blur', onFocus);
+    doc.defaultView?.removeEventListener('blur', onBlur);
   } };
 }
