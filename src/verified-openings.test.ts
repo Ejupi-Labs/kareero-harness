@@ -784,3 +784,47 @@ it('does not move the review control during pointer focus before the deliberate 
     expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: -110, behavior: 'instant' });
   } finally { scroll.mockRestore(); groupBounds.mockRestore(); actionBounds.mockRestore(); }
 });
+
+it('withdraws the previous review control immediately and refuses a captured detached action', async () => {
+  const preview = vi.fn<VerifiedOpeningReader['preview']>().mockResolvedValue({ status: 'held', reason: 'expired' });
+  const { host, input, button } = mount({ preview });
+  await flush();
+  const withdrawn = button('Review opening');
+  input.value = 'Firmware'; input.dispatchEvent(new Event('input'));
+  expect(host.querySelector('li')).toBeNull();
+  expect(withdrawn.isConnected).toBe(false);
+  withdrawn.click(); await flush();
+  expect(preview).not.toHaveBeenCalled();
+  expect(host.querySelector('li')).toBeNull();
+});
+
+it('reuses the exact ordered row after a fresh search with a new continuation', async () => {
+  const freshCursor = { offset: 20, seal: 'b'.repeat(64) };
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockResolvedValueOnce(page([{ ...opening, identity: { ...opening.identity } }], freshCursor))
+    .mockResolvedValueOnce(page([]));
+  const { host, input, button } = mount({ search });
+  await flush();
+  const prior = host.querySelector('li');
+  const review = button('Review opening');
+  input.value = 'Firmware'; input.dispatchEvent(new Event('input'));
+  expect(prior?.isConnected).toBe(false);
+  input.form!.requestSubmit(); await flush();
+  expect(host.querySelector('li')).toBe(prior);
+  expect(button('Review opening')).toBe(review);
+  button('Next page of verified openings').click(); await flush();
+  expect(search).toHaveBeenLastCalledWith({ terms: 'Firmware', continuation: freshCursor });
+});
+
+it('keeps construction of a changed page detached and bounded before another task', async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({ ...opening, reference: String(i).padStart(64, '0') }));
+  const pending = deferred<ReturnType<typeof page>>();
+  const { host } = mount({ search: () => pending.promise });
+  const create = vi.spyOn(document, 'createElement');
+  try {
+    pending.resolve(page(rows)); await flush();
+    expect(create.mock.calls.filter(([tag]) => tag === 'li').length).toBeLessThanOrEqual(4);
+    expect(host.querySelectorAll('li')).toHaveLength(0);
+    expect(host.querySelector('[role=status]')?.textContent).toContain('Reading verified openings');
+  } finally { create.mockRestore(); }
+});
