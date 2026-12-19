@@ -417,7 +417,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         };
         verifiedOpenings = page.history
           ? mountVerifiedOpeningHistory(content, page.goal, reader?.history ?? reader?.assessment, 'Back to goal', back)
-          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal), announce);
+          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal));
       }
       return;
     }
@@ -840,7 +840,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       render();
     }
     if (tool.kind === 'verified-openings') return mountVerifiedOpenings(content, from.goal,
-      options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke), 'Back to agent session', () => back(), pendingAssessments(from.goal), announce);
+      options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke), 'Back to agent session', () => back(), pendingAssessments(from.goal));
     if (tool.kind === 'online-discovery') return mountOnlineDiscovery(content, {
       goal: from.goal, service: onlineDiscovery, makeId, back,
       profile: options.profileAdapter, readShortlist: options.readCampaignShortlist,

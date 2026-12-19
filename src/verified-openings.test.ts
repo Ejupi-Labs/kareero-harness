@@ -314,7 +314,7 @@ it('separates withheld source reasons from the displayed current rows', async ()
   await flush();
   expect(host.querySelector('li')).not.toBeNull();
   const status = host.querySelector('[role=status]')?.textContent;
-  expect(status).toBe('Showing opening 1. Some other stored postings were withheld because their verification expired. '
+  expect(status).toBe('Showing 1 opening, number 1. Some other stored postings were withheld because their verification expired. '
     + 'Some other stored postings were withheld because their original verification could not be confirmed.');
 });
 
@@ -335,4 +335,91 @@ it('keeps the focused control in place but restarts instead of retrying an expli
   next.click(); await flush();
   expect(search.mock.calls.at(-1)).toEqual([{ terms: '', continuation: null }]);
   expect(host.querySelector('li')).toBeNull();
+});
+
+
+it.each(['field', 'button'] as const)('names the settled explicit search from the %s and uses only the focused outcome', async source => {
+  const { host, input, button } = mount({ search: async () => page(Array.from({ length: 20 }, () => opening), cursor) });
+  await flush();
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  const status = host.querySelector('[role=status]')!;
+  expect(document.activeElement?.textContent).toBe('Previously verified openings');
+  expect(status.getAttribute('aria-live')).toBe('polite');
+  const submit = button('Search verified openings');
+  (source === 'field' ? input : submit).focus();
+  if (source === 'field') input.form!.requestSubmit(); else submit.click();
+  await flush();
+  expect(document.activeElement).toBe(heading);
+  expect(heading.getAttribute('aria-labelledby')).toContain(status.id);
+  expect(status.textContent).toContain('20 openings');
+  expect(status.textContent).toContain('1 to 20');
+  expect(status.getAttribute('aria-live')).toBe('off');
+  const region = host.querySelector('[role=region]')!;
+  expect(region.getAttribute('aria-labelledby')).not.toBe(heading.id);
+});
+
+it('names the final continuation outcome when its focused action disappears', async () => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockResolvedValueOnce(page([opening]));
+  const { host, button } = mount({ search });
+  await flush();
+  const next = button('Next page of verified openings');
+  next.focus(); next.click(); await flush();
+  const destination = host.querySelector('#verified-opening-results-heading');
+  const status = host.querySelector('[role=status]')!;
+  expect(document.activeElement).toBe(destination);
+  expect(destination?.getAttribute('aria-labelledby')).toContain(status.id);
+  expect(status.textContent).toContain('1 opening');
+  expect(status.textContent).toContain('21');
+  expect(status.getAttribute('aria-live')).toBe('off');
+});
+
+
+it.each(['focus and return', 'selection', 'wheel', 'Tab', 'composition'] as const)('leaves a later %s in control of a delayed explicit search', async activity => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockReturnValueOnce(pending.promise);
+  const { host, input, button } = mount({ search });
+  await flush();
+  input.value = 'Firmware';
+  input.focus(); input.form!.requestSubmit();
+  if (activity === 'focus and return') { button('Back to goal').focus(); input.focus(); }
+  if (activity === 'selection') input.setSelectionRange(0, 3);
+  if (activity === 'wheel') window.dispatchEvent(new Event('wheel'));
+  if (activity === 'Tab') input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+  if (activity === 'composition') input.dispatchEvent(new CompositionEvent('compositionstart'));
+  pending.resolve(page([])); await flush();
+  expect(document.activeElement).toBe(input);
+  const status = host.querySelector('[role=status]')!;
+  expect(status.textContent).toBe('No verified openings match this search.');
+  expect(status.getAttribute('aria-live')).toBe('polite');
+  expect(host.querySelector('#verified-opening-results-heading')?.hasAttribute('aria-labelledby')).toBe(false);
+  if (activity === 'selection') expect(input.selectionEnd).toBe(3);
+});
+
+it('names the retryable domain failure at an uninterrupted deliberate search', async () => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockRejectedValueOnce('review_unavailable');
+  const { host, input } = mount({ search });
+  await flush(); input.value = 'Firmware'; input.focus(); input.form!.requestSubmit(); await flush();
+  const status = host.querySelector('[role=status]')!;
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  expect(document.activeElement).toBe(heading);
+  expect(heading.getAttribute('aria-labelledby')).toContain(status.id);
+  expect(status.textContent).toContain('could not be read');
+  expect(status.getAttribute('aria-live')).toBe('off');
+  expect(input.value).toBe('Firmware');
+});
+
+
+it('retires unresolved spoken search feedback and ignores a disposed form', async () => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page()).mockReturnValueOnce(pending.promise);
+  const { host, input, close } = mount({ search });
+  await flush(); input.focus(); input.form!.requestSubmit();
+  close();
+  pending.resolve(page([])); await flush();
+  input.form!.requestSubmit(); await flush();
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('off');
+  expect(host.textContent).not.toContain('No verified openings match');
+  expect(document.activeElement).toBe(input);
 });

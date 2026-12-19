@@ -698,11 +698,12 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .verified-openings { max-width: 46rem; min-inline-size: 0; }
 .verified-openings .intro { max-inline-size: 66ch; margin-block-start: 1.15rem; }
 .verified-openings :focus-visible { scroll-margin-block: .75rem; }
+.verified-openings :is(h1, h2, label, .verified-opening-status) { overflow-wrap: anywhere; }
 .verified-opening-search { margin-block-start: 1.65rem; }
-.verified-opening-search-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 1rem; margin-block-start: .75rem; }
+.verified-opening-search-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 1rem; margin-block-start: .9rem; }
 .verified-opening-search-controls input { flex: 1 1 16rem; min-inline-size: 0; }
 .verified-opening-results { margin-block-start: 2rem; padding-block-start: 1.4rem; border-block-start: 1px solid var(--border); }
-.verified-opening-status { margin-block-start: .85rem; max-inline-size: 66ch; }
+.verified-opening-status { margin-block-start: 1rem; max-inline-size: 66ch; }
 .verified-openings .vacancy-list:empty, .verified-opening-preview:empty { display: none; }
 .verified-openings .vacancy-list { list-style: none; margin-block: 1rem; padding: 0; }
 .verified-openings .vacancy-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.2rem; padding-block: 1rem; border-block-end: 1px solid var(--border); }
