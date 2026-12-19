@@ -183,3 +183,11 @@ The [specification](spec.md), [inspection contract](contracts/saved-cv-inspectio
 | `src-tauri/src/campaign/tests.rs`, `tests/application-delivery/` and existing desktop test suites | Reuse the existing synthetic fixture and verification patterns. Add targeted identity, evidence, decision, accessibility, restart and zero-effect controls. |
 
 The plan uses the existing desktop and native boundaries and adds separate inspection state under the app-owned profile. Preserve the existing custody schema, packet behavior and service boundaries.
+
+## A deliberate comparison after file confirmation
+
+Build on the verified historical reader. Keep its three entry shapes, positive lineage and private token. Share the opening observation and final evidence check and retain a bounded copy of the exact source document and retained review only for the comparison lifetime. Do not initialize any store. Keep the existing binding command and response unchanged.
+
+Expose the portable ordered DOCX reader through the existing native module structure. Separate the production content reader from test-only layout, conversion, page coverage, authority and decision code. Preserve the supported format and canonical comparison, and project actual decoded strings separately from expected strings. Reuse the current dependencies. Register the single version-bound comparison command and permission. Keep native state off the renderer thread.
+
+Extend the shared saved receipt model and view for immediate, retained and History entries. Reuse the latest verified selection, existing interaction and retirement rules, focus treatment and scoped theme styles. No new editor writer, browser operation, provider or delivery. Coordinate the shared command registrations with pending desktop integrations. Verify the [read contract](contracts/saved-cv-inspection.md#compare-saved-text) on both sides and [test the integrated desktop](acceptance.md#read-what-the-saved-docx-contains).

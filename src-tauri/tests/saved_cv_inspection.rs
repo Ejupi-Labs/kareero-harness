@@ -16,6 +16,8 @@ mod contract_tests;
 mod fault_controls;
 #[path = "../src/saved_cv_inspection/ordered_content.rs"]
 mod ordered_content;
+#[path = "../src/saved_cv_inspection/plain_content.rs"]
+mod plain_content;
 #[path = "../src/saved_cv_inspection/saved_file.rs"]
 mod saved_file;
 #[path = "../src/saved_cv_inspection/tests/saved_file.rs"]

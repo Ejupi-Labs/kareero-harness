@@ -1,11 +1,17 @@
-//! Passive file identification. This read creates no inspection or admission state.
+//! Passive file identification and comparison with the retained review.
 use super::{
     ExportReceipt, HistoricalSavedCv, HistoryAnchor, METADATA_LIMIT, Operation, SavedCvEntry,
-    read_historical_saved_cv, valid_id, validate_operation,
+    historical_file::read_saved_cv, read_historical_saved_cv, valid_id, validate_operation,
 };
 use crate::{
-    career_document_db::check_read_snapshot, career_documents::StoredDocument,
-    goal_store::GoalStore, goals::Goal, saved_cv_inspection::contract::SavedBinding,
+    career_document_db::check_read_snapshot,
+    career_documents::StoredDocument,
+    goal_store::GoalStore,
+    goals::Goal,
+    saved_cv_inspection::{
+        contract::SavedBinding,
+        plain_content::{self, ContentError, Provenance, Style, TextIssue},
+    },
     store_file::StoreFile,
 };
 use serde::{Deserialize, Serialize};
@@ -54,6 +60,57 @@ pub(crate) enum Readback {
     Unconfirmed { reason: Reason },
 }
 
+const RESPONSE_LIMIT: usize = 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ComparisonReason {
+    UnsupportedDocument,
+    #[serde(untagged)]
+    Unavailable(Reason),
+}
+
+#[derive(Serialize)]
+pub(crate) struct ComparedParagraph {
+    style: Style,
+    text: String,
+    source: Provenance,
+    equivalent: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum Comparison {
+    Matches {
+        binding: Box<SavedBinding>,
+        paragraphs: Vec<ComparedParagraph>,
+    },
+    Different {
+        binding: Box<SavedBinding>,
+        issue: TextIssue,
+        paragraph: usize,
+    },
+    Unavailable {
+        reason: ComparisonReason,
+    },
+}
+
+impl Comparison {
+    pub(crate) fn unavailable(reason: Reason) -> Self {
+        Self::Unavailable {
+            reason: ComparisonReason::Unavailable(reason),
+        }
+    }
+
+    fn bounded(self) -> Self {
+        let mut output = vec![0; RESPONSE_LIMIT];
+        if serde_json::to_writer(output.as_mut_slice(), &self).is_err() {
+            return Self::unavailable(Reason::Evidence);
+        }
+        self
+    }
+}
+
 impl Reference {
     fn parse(input: &Value) -> Result<Self, Reason> {
         // Allow one full draft scope plus its receipt. Stop before decoding an
@@ -93,7 +150,7 @@ impl Reference {
         }
     }
 
-    fn resolve(&self, root: &Path) -> Result<HistoricalSavedCv, Reason> {
+    fn resolve(&self, root: &Path, include_content: bool) -> Result<HistoricalSavedCv, Reason> {
         let anchor;
         let entry = match self {
             Self::DraftReceipt { receipt, .. } => SavedCvEntry::Receipt(receipt),
@@ -118,7 +175,12 @@ impl Reference {
             }
         };
         // A missing draft claim cannot establish the route of an earlier Save.
-        let saved = read_historical_saved_cv(root, entry).map_err(|_| Reason::Evidence)?;
+        let saved = if include_content {
+            read_saved_cv(root, entry, true)
+        } else {
+            read_historical_saved_cv(root, entry)
+        }
+        .map_err(|_| Reason::Evidence)?;
         let binding = saved.version.binding();
         if !binding.valid() || binding.opportunity.goal_id != self.goal().to_string() {
             return Err(Reason::Evidence);
@@ -172,13 +234,32 @@ impl Lookup {
         }
     }
 
+    pub(crate) fn compare(self, root: &Path) -> Comparison {
+        match self.observe_content(root) {
+            Ok(observation) => observation.finish_comparison(),
+            Err(reason) => Comparison::unavailable(reason),
+        }
+    }
+
+    pub(super) fn observe_content(self, root: &Path) -> Result<Observation<'_>, Reason> {
+        self.observe_saved_file(root, true)
+    }
+
     #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
     pub(crate) fn inspection_observation(self, root: &Path) -> Result<Observation<'_>, Reason> {
-        self.observe(root)
+        self.observe_content(root)
+    }
+
+    pub(super) fn observe(self, root: &Path) -> Result<Observation<'_>, Reason> {
+        self.observe_saved_file(root, false)
     }
 
     // Retain path witnesses only. No database lock crosses into another store owner.
-    pub(super) fn observe(self, root: &Path) -> Result<Observation<'_>, Reason> {
+    fn observe_saved_file(
+        self,
+        root: &Path,
+        include_content: bool,
+    ) -> Result<Observation<'_>, Reason> {
         let reference = self.0;
         let sources = SOURCES
             .into_iter()
@@ -188,7 +269,7 @@ impl Lookup {
             .collect::<Result<Vec<_>, _>>()?;
         verify_sources(root, &sources)?;
         let goal = read_goal(root, &reference)?;
-        let saved = reference.resolve(root)?;
+        let saved = reference.resolve(root, include_content)?;
         Ok(Observation {
             root,
             reference,
@@ -200,41 +281,15 @@ impl Lookup {
 }
 
 impl Observation<'_> {
-    fn recheck(self) -> Result<SavedBinding, Reason> {
+    fn recheck(&self) -> Result<HistoricalSavedCv, Reason> {
         verify_sources(self.root, &self.sources)?;
-        let saved = self.reference.resolve(self.root)?;
+        let saved = self
+            .reference
+            .resolve(self.root, self.saved.content.is_some())?;
         if saved.token != self.saved.token
             || saved.version.binding() != self.saved.version.binding()
             || saved.adoption != self.saved.adoption
-        {
-            return Err(Reason::Evidence);
-        }
-        if read_goal(self.root, &self.reference)? != self.goal {
-            return Err(Reason::Workspace);
-        }
-        verify_sources(self.root, &self.sources)?;
-        Ok(saved.version.binding().clone())
-    }
-
-    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
-    pub(crate) fn inspection_input(
-        &self,
-    ) -> crate::saved_cv_inspection::controlled_render::Input<'_> {
-        crate::saved_cv_inspection::controlled_render::Input {
-            original: &self.saved.version,
-            bytes: &self.saved.inspection_input.0,
-            review: &self.saved.inspection_input.1,
-        }
-    }
-
-    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
-    pub(crate) fn recheck_inspection_source(&self) -> Result<HistoricalSavedCv, Reason> {
-        verify_sources(self.root, &self.sources)?;
-        let saved = self.reference.resolve(self.root)?;
-        if saved.token != self.saved.token
-            || saved.version.binding() != self.saved.version.binding()
-            || saved.adoption != self.saved.adoption
-            || saved.inspection_input != self.saved.inspection_input
+            || saved.content != self.saved.content
         {
             return Err(Reason::Evidence);
         }
@@ -245,10 +300,73 @@ impl Observation<'_> {
         Ok(saved)
     }
 
+    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn inspection_input(
+        &self,
+    ) -> crate::saved_cv_inspection::controlled_render::Input<'_> {
+        let content = self
+            .saved
+            .content
+            .as_ref()
+            .expect("inspection retains document content");
+        crate::saved_cv_inspection::controlled_render::Input {
+            original: &self.saved.version,
+            bytes: &content.bytes,
+            review: &content.review,
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn recheck_inspection_source(&self) -> Result<HistoricalSavedCv, Reason> {
+        self.recheck()
+    }
+
+    pub(super) fn finish_comparison(self) -> Comparison {
+        let Some(content) = &self.saved.content else {
+            return Comparison::unavailable(Reason::Evidence);
+        };
+        let compared = plain_content::compare(&self.saved.version, &content.bytes, &content.review);
+        let matches = compared.map(|paragraphs| {
+            paragraphs
+                .into_iter()
+                .zip(content.review.paragraphs())
+                .map(|(actual, (source, expected))| ComparedParagraph {
+                    style: actual.style,
+                    equivalent: actual.text != expected.text,
+                    text: actual.text,
+                    source: source.clone(),
+                })
+                .collect()
+        });
+        let saved = match self.recheck() {
+            Ok(saved) => saved,
+            Err(reason) => return Comparison::unavailable(reason),
+        };
+        let binding = || Box::new(saved.version.binding().clone());
+        let reply = match matches {
+            Ok(paragraphs) => Comparison::Matches {
+                binding: binding(),
+                paragraphs,
+            },
+            Err(ContentError::Different { issue, index }) => Comparison::Different {
+                binding: binding(),
+                issue,
+                paragraph: index + 1,
+            },
+            Err(ContentError::UnsupportedDocument) => Comparison::Unavailable {
+                reason: ComparisonReason::UnsupportedDocument,
+            },
+            Err(ContentError::BindingUnconfirmed | ContentError::UnreadableDocument) => {
+                Comparison::unavailable(Reason::Evidence)
+            }
+        };
+        reply.bounded()
+    }
+
     pub(super) fn finish(self) -> Readback {
         match self.recheck() {
-            Ok(binding) => Readback::Confirmed {
-                binding: Box::new(binding),
+            Ok(saved) => Readback::Confirmed {
+                binding: Box::new(saved.version.binding().clone()),
             },
             Err(reason) => Readback::Unconfirmed { reason },
         }

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-compare-saved-campaign-cv-text"
+description = "Compare the original local CV text with its retained review for an exact saved receipt or History entry."
+commands.allow = ["compare_saved_campaign_cv_text"]

@@ -1,7 +1,8 @@
 import { isCvDecisionRepeat } from './campaign-cv-decision-key';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
-import type { SavedCvReceipts } from './saved-cv-receipt';
+import type { SavedCvReceipts, TextComparison } from './saved-cv-receipt';
+import type { SavedBinding } from './saved-cv-inspection-contract';
 import type { SavedDocument } from './career-documents';
 
 export function unconfirmedCvFile(last: SavedDocument | undefined, recorded?: SavedDocument) {
@@ -12,6 +13,12 @@ export function unconfirmedCvFile(last: SavedDocument | undefined, recorded?: Sa
 
 type Selection = NonNullable<ReturnType<SavedCvReceipts['select']>>;
 const inspect = 'Inspect exported CV';
+const compareText = 'Compare saved text';
+const returnToFile = 'Back to file check';
+const textPending = 'Comparing the saved text…';
+const textScope = 'Page layout and CV approval require separate checks.';
+const comparisonUnavailable = 'Could not compare saved text.';
+const receiptRepeat = new WeakSet<Event>();
 const reasons = {
   reference_unavailable: 'The original receipt could not be matched.',
   evidence_unavailable: 'The original save could not be verified.',
@@ -64,14 +71,53 @@ export function watchCvFilePointer(doc: Document) {
   };
 }
 
+// A held activation can outlive a label or focus handoff. Own the repeat
+// inside this receipt even when the editor's decision-key guard is absent.
+function watchReceiptKeys(panel: HTMLElement) {
+  const doc = panel.ownerDocument, controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  const pressed = new Map<string, { modifierChanged: boolean }>();
+  const modifier = (event: KeyboardEvent) => /^(Shift|Control|Alt|AltGraph|Meta)$/.test(event.key);
+  const activation = (event: KeyboardEvent) => {
+    if (event.key === 'Enter') {
+      return event.code === 'NumpadEnter' || event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD
+        ? 'NumpadEnter' : 'Enter';
+    }
+    if (event.key === ' ' || event.code === 'Space') return 'Space';
+  };
+  function markModifier() {
+    for (const press of pressed.values()) press.modifierChanged = true;
+  }
+  doc.addEventListener('keydown', event => {
+    if (modifier(event)) { markModifier(); return; }
+    const key = activation(event);
+    if (!key || !(event.target instanceof Node) || !panel.contains(event.target) || event.isComposing) return;
+    const previous = pressed.get(key);
+    const button = event.target instanceof HTMLButtonElement;
+    if ((button || previous) && (event.repeat || previous?.modifierChanged)) {
+      if (previous) receiptRepeat.add(event);
+      event.preventDefault();
+    } else if (button) pressed.set(key, { modifierChanged: false });
+  }, options);
+  doc.addEventListener('keyup', event => {
+    if (modifier(event)) markModifier();
+    const key = activation(event);
+    if (key) pressed.delete(key);
+  }, options);
+  doc.addEventListener('visibilitychange', () => pressed.clear(), options);
+  doc.defaultView?.addEventListener('blur', () => pressed.clear(), { signal: controller.signal });
+  return () => controller.abort();
+}
+
 function trackReceiptPointer(panel: HTMLElement, action: HTMLButtonElement, close: () => void) {
   const pointer = watchCvFilePointer(panel.ownerDocument);
+  const stopKeys = watchReceiptKeys(panel);
   // Callers insert the card during this render. Release both the pointer
   // observation and any held read when the card or its parent is replaced.
   const detached = new MutationObserver(check);
   function check() {
     if (panel.isConnected && panel.contains(action)) return true;
-    detached.disconnect(); pointer.dispose(); close();
+    detached.disconnect(); pointer.dispose(); stopKeys(); close();
     return false;
   }
   queueMicrotask(() => {
@@ -85,10 +131,10 @@ function trackReceiptPointer(panel: HTMLElement, action: HTMLButtonElement, clos
 
 // The browser can report the same focused element and scroll coordinates
 // after someone leaves and returns. Relinquish this handoff permanently.
-export function watchCvFileReader(action: HTMLButtonElement | null, panel: HTMLElement, parked?: MousePoint) {
+export function watchCvFileReader(action: HTMLButtonElement | null, panel: HTMLElement, parked?: MousePoint, quiet = false) {
   const doc = panel.ownerDocument;
   const position = captureDocumentScroll(doc);
-  const reading = observeReviewText(panel);
+  const reading = observeReviewText(quiet ? doc.body : panel);
   const changed = reading.checkpoint();
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
@@ -99,7 +145,7 @@ export function watchCvFileReader(action: HTMLButtonElement | null, panel: HTMLE
   const leave = (event?: Event) => {
     // The mounted editor can recognize the press that started this decision.
     // Repeats alone convey no such ownership in a standalone receipt.
-    if (event?.type === 'keydown' && event.target === action && isCvDecisionRepeat(event)) return;
+    if (event?.type === 'keydown' && event.target === action && (isCvDecisionRepeat(event) || receiptRepeat.has(event))) return;
     waiting = false;
   };
   for (const event of ['keydown', 'pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'copy', 'visibilitychange']) {
@@ -124,68 +170,213 @@ export function watchCvFileReader(action: HTMLButtonElement | null, panel: HTMLE
   }, options);
   return {
     waiting: () => waiting && atAction() && position.unchanged() && !changed(),
-    waitForRelease: reading.waitForRelease,
+    waitForRelease: (status?: HTMLElement, canRestore?: () => boolean) =>
+      reading.waitForRelease(status, canRestore, !quiet),
     dispose() { controller.abort(); reading.dispose(); },
+  };
+}
+
+function namedResult(doc: Document, field: 'savedCvResult' | 'savedCvComparisonResult') {
+  const group = doc.createElement('div'), status = doc.createElement('p');
+  status.dataset[field] = '';
+  status.id = `saved-cv-result-${++receiptNumber}`;
+  group.tabIndex = -1;
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-labelledby', status.id);
+  group.append(status);
+  return { group, status };
+}
+
+function retainResultSpace(panel: HTMLElement, outcome: HTMLElement, messages: readonly string[]) {
+  // At the current type size and width, reserve space for a wrapped reply.
+  const sample = panel.ownerDocument.createElement('p');
+  sample.setAttribute('aria-hidden', 'true');
+  sample.style.visibility = 'hidden';
+  panel.append(sample);
+  const heights = messages.map(message => {
+    sample.textContent = message;
+    return sample.getBoundingClientRect().height;
+  });
+  sample.remove();
+  outcome.style.minHeight = `${Math.ceil(Math.max(...heights))}px`;
+}
+
+function supportingDetails(doc: Document, title: string) {
+  const block = doc.createElement('div'), heading = doc.createElement('h3'), list = doc.createElement('dl');
+  block.className = 'saved-cv-supporting-details';
+  heading.textContent = title;
+  block.append(heading, list);
+  function add(label: string, value: string) {
+    const row = doc.createElement('div'), term = doc.createElement('dt'), definition = doc.createElement('dd');
+    term.textContent = label;
+    definition.textContent = value;
+    definition.dir = 'auto';
+    row.append(term, definition); list.append(row);
+  }
+  return { block, add };
+}
+
+function fileDetails(doc: Document, binding: SavedBinding) {
+  const { add, block } = supportingDetails(doc, 'Confirmed file details');
+  add('Size', `${binding.byteLength} bytes`);
+  add('SHA-256', binding.contentDigest);
+  const { lineage } = binding;
+  if (lineage.kind === 'draft') {
+    add('Save-time lineage', 'Saved from a reviewed CV draft');
+    add('Draft', lineage.draftId);
+    add('Saved revision and export claim', lineage.revisionId);
+    if (lineage.parentRevisionId) add('Parent revision', lineage.parentRevisionId);
+    add('Original review', lineage.root.operationId);
+    add('Original review digest', lineage.root.reviewDigest);
+    add('Exported review digest', lineage.exportedReview.reviewDigest);
+  } else {
+    add('Save-time lineage', lineage.proof === 'saved_under_v1' ? 'Original version 1 save' : 'Generic version 2 review save');
+  }
+  return block;
+}
+
+function savedText(doc: Document, language: string, compared: Extract<TextComparison, { state: 'matches' }>) {
+  const content = doc.createElement('div'), passages = doc.createElement('ol');
+  content.className = 'saved-cv-text';
+  const details = supportingDetails(doc, 'Text sources');
+  const facts = new Map<string, string>();
+  let narrative = false;
+  for (const { style, text, source, equivalent } of compared.paragraphs) {
+    let sourceLabel = 'Opportunity';
+    if (source.kind === 'fact') {
+      const key = `${source.id}/${source.revision}`;
+      const known = facts.get(key);
+      sourceLabel = known ?? `Profile fact ${facts.size + 1}`;
+      if (!known) {
+        facts.set(key, sourceLabel);
+        details.add(sourceLabel, source.id);
+        details.add('Fact revision', source.revision);
+      }
+    } else if (source.kind === 'narrative') {
+      sourceLabel = 'Selected narrative';
+      if (!narrative) {
+        narrative = true;
+        details.add('Narrative version', source.fileVersionId);
+        details.add('Narrative SHA-256', source.contentDigest);
+      }
+    }
+    const item = doc.createElement('li'), words = doc.createElement('p'), attribution = doc.createElement('small');
+    words.dataset.savedCvParagraph = style;
+    words.textContent = text;
+    words.lang = language;
+    words.dir = 'auto';
+    attribution.textContent = equivalent ? `${sourceLabel} · Equivalent Unicode text` : sourceLabel;
+    item.append(words, attribution);
+    passages.append(item);
+  }
+  content.append(passages);
+  if (facts.size || narrative) content.append(details.block);
+  return content;
+}
+
+const difference = {
+  changed: 'changed.',
+  missing: 'is missing.',
+  unexpected: 'is extra.',
+};
+
+function comparisonMessage(result: TextComparison) {
+  if (result.state === 'matches') {
+    const count = result.paragraphs.length;
+    return `Text matches · ${count} ${count === 1 ? 'paragraph' : 'paragraphs'}. ${textScope}`;
+  }
+  if (result.state === 'different') {
+    return `Saved text differs · Paragraph ${result.paragraph} ${difference[result.issue]} ${textScope}`;
+  }
+  if (result.reason === 'unsupported_document') {
+    return `${comparisonUnavailable} This DOCX contains unsupported content. Choose Back to file check.`;
+  }
+  return `${comparisonUnavailable} Choose Back to check the file again.`;
+}
+
+// Keep a later visible reader anchored across the insertion of the text.
+function preserveOtherReader(doc: Document, panel: HTMLElement, details?: HTMLElement) {
+  const position = captureDocumentScroll(doc);
+  const selected = doc.getSelection();
+  const current = selected && !selected.isCollapsed ? selected.focusNode?.parentElement : doc.activeElement;
+  const viewport = doc.defaultView?.visualViewport;
+  const top = viewport?.offsetTop ?? 0;
+  const height = viewport?.height ?? doc.defaultView?.innerHeight ?? 0;
+  const middle = (viewport?.offsetLeft ?? 0) + (viewport?.width ?? doc.defaultView?.innerWidth ?? 0) / 2;
+  function visibleAnchor(element: Element | null | undefined) {
+    // The file details survive insertion of the comparison above them.
+    // The changing outcome and its own controls are not reading anchors.
+    if (!element || element.contains(panel) || (panel.contains(element) && !details?.contains(element))) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.height && rect.bottom > top && rect.top < top + height) return { element, top: rect.top };
+  }
+  // A wheel may stop with the gap above the file details at the top
+  // edge. Keep those details when they occupy the reading area.
+  const evidence = visibleAnchor(details);
+  const anchor = visibleAnchor(current) ?? visibleAnchor(doc.elementFromPoint?.(middle, top + 12)) ??
+    (evidence && evidence.top < top + height / 2 ? evidence : undefined);
+  return () => {
+    position.restore();
+    if (!anchor?.element.isConnected) return;
+    const scroll = doc.scrollingElement ?? doc.documentElement;
+    scroll.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
   };
 }
 
 // The disclosure stays in the source view. Back uses the same keyboard
 // position and cancels presentation of an outstanding passive response.
 export function savedCvReceiptControl(doc: Document, selection: Selection, current: () => boolean) {
-  const panel = doc.createElement('div'), action = doc.createElement('button'), status = doc.createElement('p');
+  const panel = doc.createElement('div'), action = doc.createElement('button'), compare = doc.createElement('button');
+  const { group: outcome, status } = namedResult(doc, 'savedCvResult');
+  const { group: textOutcome, status: textStatus } = namedResult(doc, 'savedCvComparisonResult');
   panel.dataset.savedCvReceipt = '';
   const { filename, fileVersionId } = selection.document;
   const file = `${filename} · Version ${fileVersionId}`;
   const confirmed = `File confirmed · ${file}. This check verifies the file only.`;
   const unconfirmed = (reason: string) => `Unconfirmed · ${file}. ${reason} Choose Back to check the receipt again.`;
-  action.type = 'button'; action.className = 'button button-secondary';
-  const outcome = doc.createElement('div');
-  status.dataset.savedCvResult = '';
-  status.id = `saved-cv-result-${++receiptNumber}`;
-  outcome.tabIndex = -1;
-  outcome.setAttribute('role', 'group');
-  outcome.setAttribute('aria-labelledby', status.id);
-  outcome.append(status);
+  for (const control of [action, compare]) {
+    control.type = 'button';
+    control.className = 'button button-secondary';
+  }
+  compare.dataset.savedCvCompare = '';
   panel.append(action);
   let open = false, generation = 0, stopReading: (() => void) | undefined;
-  function label(value: string) {
-    action.textContent = value;
-    action.setAttribute('aria-label', `${value} · ${file}`);
+  let comparison: AbortController | undefined, words: HTMLElement | undefined, details: HTMLElement | undefined;
+  function label(control: HTMLButtonElement, value: string) {
+    control.textContent = value;
+    control.setAttribute('aria-label', `${value} · ${file}`);
+  }
+  function closeComparison() {
+    comparison?.abort(); comparison = undefined;
+    textOutcome.remove(); textStatus.textContent = ''; textOutcome.style.minHeight = '';
+    words?.remove(); words = undefined;
+    label(compare, compareText);
   }
   function close() {
-    generation++; stopReading?.();
+    generation++; stopReading?.(); selection.retire();
+    closeComparison(); compare.remove(); details?.remove(); details = undefined;
     if (!open) return;
     open = false;
     outcome.remove(); status.textContent = ''; outcome.style.minHeight = '';
-    action.style.minWidth = ''; action.style.minHeight = ''; label(inspect);
+    action.style.minWidth = ''; action.style.minHeight = ''; label(action, inspect);
   }
   function owned() {
     return current() && action.isConnected && panel.contains(action) &&
       !action.disabled && !action.closest('[hidden], [inert], [aria-disabled="true"]');
   }
   const pointer = trackReceiptPointer(panel, action, close);
-  label(inspect);
-  action.onclick = async () => {
-    if (!owned()) return;
+  label(action, inspect);
+  label(compare, compareText);
+  action.onclick = async event => {
+    if (event.defaultPrevented || !owned()) return;
     if (open) { close(); revealSavedCvControl(action); return; }
     const request = ++generation;
     open = true;
     const button = action.getBoundingClientRect();
     action.style.minWidth = `min(100%, ${button.width}px)`;
     action.style.minHeight = `max(3rem, ${button.height}px)`;
-    // Measure with the current width and type size before starting the read.
-    // A longer reply must not move a later focused control below this panel.
-    const sample = doc.createElement('p');
-    sample.setAttribute('aria-hidden', 'true');
-    sample.style.visibility = 'hidden';
-    panel.append(sample);
-    const heights = [confirmed, ...Object.values(reasons).map(unconfirmed)].map(message => {
-      sample.textContent = message;
-      return sample.getBoundingClientRect().height;
-    });
-    sample.remove();
-    outcome.style.minHeight = `${Math.ceil(Math.max(...heights))}px`;
-    label('Back'); status.textContent = `Checking the saved file… ${file}`;
+    retainResultSpace(panel, outcome, [confirmed, ...Object.values(reasons).map(unconfirmed)]);
+    label(action, 'Back'); status.textContent = `Checking the saved file… ${file}`;
     const parked = pointer();
     panel.append(outcome);
     revealSavedCvControl(action, outcome);
@@ -207,11 +398,68 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     stop();
     if (!active()) return;
     const position = captureDocumentScroll(doc);
+    const restoreReader = preserveOtherReader(doc, panel);
     status.textContent = result.state === 'confirmed' ? confirmed : unconfirmed(reasons[result.reason]);
-    if (!handoff) { position.restore(); return; }
+    if (result.state === 'confirmed') {
+      details = fileDetails(doc, result.binding);
+      panel.append(compare, details);
+    }
+    if (!handoff) { restoreReader(); return; }
     outcome.style.minHeight = '';
     outcome.focus({ preventScroll: true });
     if (active() && position.unchanged()) revealSavedCvControl(action, outcome, outcome);
+  };
+
+  compare.onclick = async event => {
+    if (event.defaultPrevented || !open || !owned() || !panel.contains(compare)) return;
+    if (comparison) {
+      // Evidence can be retired while a selected progress message delays paint.
+      const checkAgain = !selection.canCompare();
+      if (checkAgain) close();
+      else closeComparison();
+      const target = checkAgain ? action : compare;
+      target.focus({ preventScroll: true });
+      revealSavedCvControl(target);
+      return;
+    }
+
+    const request = new AbortController();
+    comparison = request;
+    const active = () => comparison === request && owned() && panel.contains(compare) && !request.signal.aborted;
+    label(compare, returnToFile);
+    textStatus.textContent = textPending;
+    retainResultSpace(panel, textOutcome, [
+      comparisonMessage({ state: 'unavailable', reason: 'unsupported_document' }),
+      comparisonMessage({ state: 'different', issue: 'unexpected', paragraph: 64 }),
+      `Text matches · 64 paragraphs. ${textScope}`,
+    ]);
+    const parked = pointer();
+    compare.after(textOutcome);
+    revealSavedCvControl(compare, textOutcome);
+    const reading = watchCvFileReader(compare, panel, parked(), true);
+    request.signal.addEventListener('abort', reading.dispose, { once: true });
+    const result = await selection.compare(active, request.signal);
+    const pending = active() && reading.waitForRelease();
+    if (pending) await pending.released;
+    const handoff = !pending && reading.waiting();
+    reading.dispose();
+    request.signal.removeEventListener('abort', reading.dispose);
+    if (!active()) return;
+
+    const restoreReader = preserveOtherReader(doc, panel, details);
+    if (!selection.canCompare()) {
+      status.textContent = unconfirmed('The comparison could not recheck the original save.');
+      details?.remove();
+    }
+    textStatus.textContent = comparisonMessage(result);
+    if (result.state === 'matches') {
+      words = savedText(doc, selection.language, result);
+      textOutcome.after(words);
+    }
+    if (!handoff) { restoreReader(); return; }
+    textOutcome.style.minHeight = '';
+    textOutcome.focus({ preventScroll: true });
+    if (active()) revealSavedCvControl(compare, textOutcome, textOutcome);
   };
   return { panel, action, close };
 }

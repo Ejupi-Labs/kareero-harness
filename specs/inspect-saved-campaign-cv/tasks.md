@@ -74,3 +74,10 @@ description: "Proposed implementation tasks for exact saved campaign CV inspecti
 ## Dependencies & Execution Order
 
 T002–T005 can be authored in parallel from the written contract after T001, using typed substitutes in disjoint files. Assemble and verify the isolated test targets as those files come together. T006 coordinates the shared paths after T001 and gates integration. T007 follows the isolated verification and T006. It registers production modules and commands and joins the read boundary to the receipts and history. T008 uses T002–T004 and T007 for ordinary integration. Its controlled Linux native comparison uses the exact saved-source and existing controlled custody interfaces while ordinary issuance remains open. T009 joins T005 to T007–T008. T010 settles operations across those same records and views. T011 and T012 verify the combined integration after T007–T010 and precede the full portable run in T013. T014 also depends on both installed evidence gates. T015 uses evidence for the exact candidate and claimed scope.
+
+## Read saved words as part of T007
+
+- [ ] Before source changes, review the [separate comparison](contracts/saved-cv-inspection.md#compare-saved-text) and [controlled and installed checks](acceptance.md#read-what-the-saved-docx-contains) with the file, interaction and integration owners. Reproduce the earlier file-only path and identify independently proven versions.
+- [ ] Cover actual decoded occurrences, retained groups, closed comparison responses, native command exposure and revalidation. Introduce only the portable content projection and its explicit passive command.
+- [ ] Cover receipt ownership and speech, presentation of selectable document text, failure, cancellation, focus, selection, stale response and return. Integrate the shared control without a second file-state authority.
+- [ ] Run the native, mounted, installed and cold comparisons on the exact combined candidate and review independent findings. Keep recorded inspection and wider platform acceptance open.

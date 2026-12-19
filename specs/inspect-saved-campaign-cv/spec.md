@@ -125,3 +125,11 @@ A person reopens the original version after a restart, checks an interrupted Sta
 The native material and file contracts own Save and custody. [Campaign CV editing](https://github.com/Ejupi-Labs/kareero-harness/issues/38) supplies the written draft-lineage contract where applicable. [Rendering qualification](https://github.com/Ejupi-Labs/kareero-harness/issues/37) and [ordinary Windows launch](https://github.com/Ejupi-Labs/kareero-harness/issues/40) are prerequisites for installed Windows ARM64 evidence. Portable verification can exercise the feature contracts independently. A qualification result cannot approve a person's individual file. [Implementation plan](plan.md#dependencies-and-source-basis) · [Acceptance and evidence methods](acceptance.md)
 
 Fresh written project owner and independent QA approval of this exact revised package, Architecture review and Product Design review, and a subsequent separate implementation assignment are prerequisites for code. [Constitution Check](plan.md#constitution-check)
+
+## Compare the saved text with its review
+
+I saved a CV for an opening and changed it again later. I want to read the words in the earlier file and see whether they match the review for that same file. Two sections can have identical words. A new copy can even have identical bytes. Each occurrence and version still matters.
+
+**Bounded increment of FR-001, FR-002 and FR-008.** Keep the passive file result. For a confirmed generated plain DOCX, make its stored evidence readable and offer **Compare saved text**. A deliberate comparison checks the same saved version again and presents its actual text in order. Preserve the exact text of every matching occurrence, including the final one. Distinguish a proved difference from an unavailable comparison. Retain the receipt even when confirmation is lost.
+
+This is an additional content read within T007. It supplies no page or visual evidence. It never describes layout, required coverage or the person's review as complete. No Start, automatic repair, replacement, inspection status, case record, authority or side effect is implied. The remaining recorded inspection and release obligations are unchanged. Apply the [saved text contract](contracts/saved-cv-inspection.md#compare-saved-text) and [independent acceptance](acceptance.md#read-what-the-saved-docx-contains).
