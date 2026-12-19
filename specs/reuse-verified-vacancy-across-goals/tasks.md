@@ -13,3 +13,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Review the [consumer contract](contracts/public-observation-reuse.md#ordinary-linux-search-and-preview) with the enrollment changes before code. Include producer evidence, goal privacy, current authority, accessible recovery, true empty results and unrelated native operations.
 - [ ] Connect local search and preview, with tests for both parents, exact continuation, stale delivery, failure and Back. Recheck the existing controlled history, assessment, ordinary enrollment and saved-goal behavior.
 - [ ] Complete the [installed walkthrough](quickstart.md#two-saved-goals-in-an-ordinary-linux-workspace) and independent visual, functional and source review. Record any outstanding platform or producer qualifications separately from this read.
+
+## Recovery after a successful page
+
+- [ ] Reproduce loss of the original with a previously valid child and later movement during paging and Back. Record the separate control for a genuine recoverable store failure.
+- [ ] Verify the typed native outcome and shared renderer recovery on both parents. Protect the current reader and discard obsolete replies. Keep every observer bounded to this view.
+- [ ] Verify installed entry, typing, submission, speech, selection, reading position and Back with original custody and no new effects. Record exact code, design and independent test decisions.
