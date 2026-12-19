@@ -26,7 +26,8 @@ mod advance;
 mod verify;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use verify::public_openings::entry::{
-    ComputedPublicRead, public_read_fixture, public_read_fixture_bytes,
+    ComputedPublicRead, add_public_read_fixture_opening, complete_read, public_read_fixture,
+    public_read_fixture_bytes, read_error,
 };
 pub(crate) mod worker;
 

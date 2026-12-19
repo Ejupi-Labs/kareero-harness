@@ -71,6 +71,22 @@ fn project(
     .map_err(|_| Error::StoreUnavailable)
 }
 
+/// Only a positively verified existing Campaign snapshot can close a cursor.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum PublicReadOutcome {
+    Answer(String),
+    StaleCursor,
+}
+
+impl PublicReadOutcome {
+    fn into_wire(self) -> Result<String> {
+        match self {
+            Self::Answer(wire) => Ok(wire),
+            Self::StaleCursor => Err(Error::StaleRevision),
+        }
+    }
+}
+
 mod supported {
     use super::*;
     use crate::applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity;
@@ -147,18 +163,31 @@ mod supported {
             &self,
             held: &HeldSavedGoal<'_>,
             request: &Read,
-            expected: Option<&str>,
-        ) -> std::result::Result<String, Unavailable> {
+            expected: Option<&PublicReadOutcome>,
+        ) -> std::result::Result<PublicReadOutcome, Unavailable> {
             self.with_snapshot(
                 held.profile,
                 held.original_profile,
                 || held.check_current(),
                 |original| {
-                    let wire = project(held, request, original).map_err(|_| Unavailable)?;
-                    if expected.is_some_and(|previous| previous != wire) {
+                    let outcome = match project(held, request, original) {
+                        Ok(wire) => PublicReadOutcome::Answer(wire),
+                        Err(Error::StaleRevision)
+                            if original.is_some()
+                                && matches!(request, Read::Search(input) if input.continuation.is_some()) =>
+                        {
+                            PublicReadOutcome::StaleCursor
+                        }
+                        Err(_) => return Err(Unavailable),
+                    };
+                    // A newly closed cursor can safely request an explicit restart.
+                    // A different positive result cannot replace the original computation.
+                    if outcome != PublicReadOutcome::StaleCursor
+                        && expected.is_some_and(|previous| previous != &outcome)
+                    {
                         return Err(Unavailable);
                     }
-                    Ok(wire)
+                    Ok(outcome)
                 },
             )
         }
@@ -228,7 +257,7 @@ mod supported {
 pub(crate) struct ComputedPublicRead {
     original: supported::OriginalCampaign,
     request: Read,
-    wire: String,
+    outcome: PublicReadOutcome,
 }
 
 impl ComputedPublicRead {
@@ -239,19 +268,19 @@ impl ComputedPublicRead {
             return Err(Unavailable);
         }
         let original = supported::OriginalCampaign::pin(held)?;
-        let wire = original.read(held, &request, None)?;
+        let outcome = original.read(held, &request, None)?;
         Ok(Self {
             original,
             request,
-            wire,
+            outcome,
         })
     }
 
     pub(crate) fn release(
         self,
         held: &HeldSavedGoal<'_>,
-    ) -> std::result::Result<String, Unavailable> {
-        self.original.read(held, &self.request, Some(&self.wire))
+    ) -> std::result::Result<PublicReadOutcome, Unavailable> {
+        self.original.read(held, &self.request, Some(&self.outcome))
     }
 
     #[cfg(test)]
@@ -267,11 +296,23 @@ impl ComputedPublicRead {
 }
 
 #[cfg(test)]
-pub(crate) fn public_read_fixture(profile: &std::path::Path) -> Vec<u8> {
-    use super::tests::{goal, unverified_public_attempt, verify_public_fixture};
-    let source = goal(profile, "Synthetic producer goal must stay private");
+pub(crate) fn public_read_fixture(profile: &std::path::Path) -> (Uuid, Vec<u8>) {
+    let source = super::tests::goal(profile, "Synthetic producer goal must stay private");
+    for posting in 1..=21 {
+        add_public_read_fixture_opening(profile, source, posting);
+    }
+    (source, public_read_fixture_bytes(profile).unwrap())
+}
+
+#[cfg(test)]
+pub(crate) fn add_public_read_fixture_opening(
+    profile: &std::path::Path,
+    source: Uuid,
+    posting: u32,
+) {
+    use super::tests::{unverified_public_attempt, verify_public_fixture};
     let at = campaign::now();
-    let input = unverified_public_attempt(profile, source, "public-reader-fixture", 42, at);
+    let input = unverified_public_attempt(profile, source, "public-reader-fixture", posting, at);
     tauri::async_runtime::block_on(verify_public_fixture(
         profile,
         input,
@@ -280,7 +321,6 @@ pub(crate) fn public_read_fixture(profile: &std::path::Path) -> Vec<u8> {
         "<h2>Requirements</h2><p>Verified public example.</p>",
     ))
     .unwrap();
-    public_read_fixture_bytes(profile).unwrap()
 }
 
 #[cfg(test)]
@@ -288,7 +328,7 @@ pub(crate) fn public_read_fixture_bytes(profile: &std::path::Path) -> std::io::R
     std::fs::read(profile.join(campaign::FILE))
 }
 
-fn read_error(purpose: ApplicantPurpose, failure: FeatureReadFailure) -> Error {
+pub(crate) fn read_error(purpose: ApplicantPurpose, failure: FeatureReadFailure) -> Error {
     match (purpose, failure) {
         (
             ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings),
@@ -296,6 +336,15 @@ fn read_error(purpose: ApplicantPurpose, failure: FeatureReadFailure) -> Error {
         ) => Error::StaleParent,
         _ => Error::ReviewUnavailable,
     }
+}
+
+pub(crate) fn complete_read(
+    purpose: ApplicantPurpose,
+    outcome: std::result::Result<PublicReadOutcome, FeatureReadFailure>,
+) -> Result<String> {
+    outcome
+        .map_err(|failure| read_error(purpose, failure))?
+        .into_wire()
 }
 
 pub(crate) async fn read(window: WebviewWindow, child: Uuid, request: Read) -> Result<Response> {
@@ -314,11 +363,13 @@ pub(crate) async fn read(window: WebviewWindow, child: Uuid, request: Read) -> R
                 ComputedPublicRead::compute(held, request)
             })
             .map_err(|failure| read_error(purpose, failure))?;
-        entries
-            .release_feature(&window, feature, purpose, pending, |held, computed| {
-                computed.release(held).map(Response::new)
-            })
-            .map_err(|failure| read_error(purpose, failure))
+        complete_read(
+            purpose,
+            entries.release_feature(&window, feature, purpose, pending, |held, computed| {
+                computed.release(held)
+            }),
+        )
+        .map(Response::new)
     })
     .await
     .map_err(|_| Error::ReviewUnavailable)?

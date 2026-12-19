@@ -423,16 +423,26 @@ pub(crate) fn assert_first_public_routes(
     };
     let root = Entries::default();
     let feature = SavedGoalFeature::VerifiedOpenings;
-    use crate::campaign::{ComputedPublicRead, public_read_fixture, public_read_fixture_bytes};
+    use crate::campaign::{
+        ComputedPublicRead, Error as CampaignError, add_public_read_fixture_opening, complete_read,
+        public_read_fixture, public_read_fixture_bytes, read_error,
+    };
     use serde_json::{Value, json};
     let search = json!({"action":"search","terms":"firmware","continuation":null});
+    let purpose = ApplicantPurpose::Feature(feature);
     let run = |child, request| {
-        let pending = root.compute_read_for(caller.clone(), child, feature, issuer, |held| {
-            ComputedPublicRead::compute_json(held, request)
-        })?;
-        root.release_read_for(&caller, feature, pending, issuer, |held, computed| {
-            serde_json::from_str::<Value>(&computed.release(held)?).map_err(|_| Unavailable)
-        })
+        let pending = root
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(held, request)
+            })
+            .map_err(|failure| read_error(purpose, failure))?;
+        let wire = complete_read(
+            purpose,
+            root.release_read_for(&caller, feature, pending, issuer, |held, computed| {
+                computed.release(held)
+            }),
+        )?;
+        serde_json::from_str::<Value>(&wire).map_err(|_| CampaignError::ReviewUnavailable)
     };
     // Missing store is unavailable on the active ordinary path, never an empty page.
     let initial = Uuid::new_v4();
@@ -452,14 +462,14 @@ pub(crate) fn assert_first_public_routes(
     assert!(public_read_fixture_bytes(profile).is_err());
     assert_eq!(
         run(child, search.clone()),
-        Err(FeatureReadFailure::DomainUnavailable)
+        Err(CampaignError::ReviewUnavailable)
     );
     assert!(public_read_fixture_bytes(profile).is_err());
     assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
     root.leave(&caller, child).unwrap();
     // Produce a completed official observation under a different saved goal
     // before native reads. The fixture never contacts a provider.
-    let campaign_before = public_read_fixture(profile);
+    let (producer, mut campaign_before) = public_read_fixture(profile);
     for agent in [false, true] {
         let goal = Uuid::new_v4();
         GoalStore::new(profile)
@@ -518,7 +528,7 @@ pub(crate) fn assert_first_public_routes(
         with_busy_campaign(profile, || {
             assert_eq!(
                 run(child, search.clone()),
-                Err(FeatureReadFailure::DomainUnavailable)
+                Err(CampaignError::ReviewUnavailable)
             );
         });
         let pending = root
@@ -536,8 +546,81 @@ pub(crate) fn assert_first_public_routes(
         assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
         let page = run(child, search.clone()).unwrap();
         let rows = page["openings"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 20);
         let reference = rows[0]["reference"].as_str().unwrap();
+        let continuation = page["next"].clone();
+        assert_eq!(continuation["offset"], 20);
+        let next_request =
+            json!({"action":"search","terms":"firmware","continuation":continuation});
+        assert_eq!(
+            run(child, next_request.clone()).unwrap()["openings"]
+                .as_array()
+                .unwrap()
+                .len(),
+            if agent { 2 } else { 1 }
+        );
+        let pending_next = root
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(held, next_request.clone())
+            })
+            .unwrap();
+        // Produce an additional completed public observation through the real
+        // controlled producer, outside the held read. This invalidates an actual
+        // previously valid cursor, keeping the query, child and applicant fixed.
+        add_public_read_fixture_opening(profile, producer, if agent { 23 } else { 22 });
+        campaign_before = public_read_fixture_bytes(profile).unwrap();
+        assert_eq!(
+            complete_read(
+                purpose,
+                root.release_read_for(&caller, feature, pending_next, issuer, |held, computed| {
+                    computed.release(held)
+                })
+            ),
+            Err(CampaignError::StaleRevision)
+        );
+        assert_eq!(
+            run(child, next_request.clone()),
+            Err(CampaignError::StaleRevision)
+        );
+        with_busy_campaign(profile, || {
+            assert_eq!(
+                run(child, next_request.clone()),
+                Err(CampaignError::ReviewUnavailable)
+            );
+        });
+        let pending_stale_busy = root
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(held, next_request.clone())
+            })
+            .unwrap();
+        with_busy_campaign(profile, || {
+            assert_eq!(
+                complete_read(
+                    purpose,
+                    root.release_read_for(
+                        &caller,
+                        feature,
+                        pending_stale_busy,
+                        issuer,
+                        |held, computed| computed.release(held)
+                    )
+                ),
+                Err(CampaignError::ReviewUnavailable)
+            );
+        });
+        assert_eq!(
+            run(child, next_request.clone()),
+            Err(CampaignError::StaleRevision)
+        );
+        let restarted = run(child, search.clone()).unwrap();
+        assert_ne!(restarted["next"], page["next"]);
+        assert!(
+            run(
+                child,
+                json!({"action":"search","terms":"firmware","continuation":restarted["next"]})
+            )
+            .is_ok()
+        );
         assert!(
             !page
                 .to_string()
@@ -582,6 +665,11 @@ pub(crate) fn assert_first_public_routes(
                 ComputedPublicRead::compute_json(held, search.clone())
             })
             .unwrap();
+        let stale_pending = root
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(held, next_request)
+            })
+            .unwrap();
         let returned = root
             .change_feature(&caller, child, feature, true, issuer)
             .unwrap();
@@ -593,6 +681,15 @@ pub(crate) fn assert_first_public_routes(
             root.release_read_for::<_, ()>(&caller, feature, pending, issuer, |_, _| panic!(
                 "retired child reached native release"
             )) == Err(FeatureReadFailure::StaleParent)
+        );
+        assert_eq!(
+            complete_read(
+                purpose,
+                root.release_read_for(&caller, feature, stale_pending, issuer, |held, computed| {
+                    computed.release(held)
+                })
+            ),
+            Err(CampaignError::StaleParent)
         );
         assert_eq!(
             std::fs::read(profile.join("goals.sqlite3")).unwrap(),
@@ -647,10 +744,7 @@ pub(crate) fn assert_first_public_routes(
             Err(FeatureReadFailure::StaleParent)
         );
         assert_eq!(root.get(&caller, child).unwrap().applicant, None);
-        assert_eq!(
-            run(child, search.clone()),
-            Err(FeatureReadFailure::StaleParent)
-        );
+        assert_eq!(run(child, search.clone()), Err(CampaignError::StaleParent));
         assert!(
             root.compute_for::<()>(caller.clone(), child, feature, issuer, |_| panic!(
                 "retired selection was recovered on the old child"
@@ -670,15 +764,9 @@ pub(crate) fn assert_first_public_routes(
             .unwrap();
         assert!(run(child, search.clone()).is_ok());
         std::fs::rename(displaced_between_admissions, &displaced).unwrap();
-        assert_eq!(
-            run(child, search.clone()),
-            Err(FeatureReadFailure::StaleParent)
-        );
+        assert_eq!(run(child, search.clone()), Err(CampaignError::StaleParent));
         std::fs::rename(&displaced, displaced_between_admissions).unwrap();
-        assert_eq!(
-            run(child, search.clone()),
-            Err(FeatureReadFailure::StaleParent)
-        );
+        assert_eq!(run(child, search.clone()), Err(CampaignError::StaleParent));
         root.leave(&caller, child).unwrap();
         assert_eq!(
             std::fs::read(profile.join("goals.sqlite3")).unwrap(),
