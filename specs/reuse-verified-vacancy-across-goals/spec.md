@@ -36,3 +36,47 @@ From the exact preview, choose **Assess for Electrical engineering**. An Agent c
 ## Acceptance and scope
 
 A counted Greenhouse acquisition of posting 4201 supplies one original native source. From its completion through search, preview, one deliberate destination assessment and cold History, the additional native dispatch count and independent receiver-arrival count are both zero. Measure every protected store before and after each stage. The permitted Assess write is one destination decision and reference. The exact origin decision and its protected state stay equal; raw shared database bytes may change during the destination commit, so compare origin rows and identified related artifacts directly. Run person and authorized Agent from matching frozen baseline copies and compare their results and write sets. Keep prior eligibility, application safety and wider discovery outside this slice. See the [walkthrough](quickstart.md) for positive and refusal cases.
+
+## Read in a second saved goal on Linux
+
+Having confirmed the first local applicant, I open another saved goal and choose **Previously verified openings**. I can also reach the same local list while operating the goal’s Agent myself. I can tell which goal I am in, search for a title or employer, move to the next page, choose between similar postings, inspect one exact source and return to what I was reading. After closing and reopening Kareero, I can repeat that journey without confirming the applicant again.
+
+This increment covers the [first current selection](../enroll-applicant-profile/contracts/applicant-enrollment.md#existing-only-custody-for-the-first-public-opening-reader). Permit only the existing normalized public evidence of an attributable, positively completed official Greenhouse producer in that exact workspace. No origin-private fields, decisions, unchecked goal labels or inherited ownership. A previous manual, browser, unsupported, partial or unattributed record remains outside this projection.
+
+The person sees a real empty result, an unavailable local store, an unconfirmed applicant and a source that can no longer be used as different outcomes. Keep search terms through recoverable failures. Show an actionable route back to the original parent. Keep a person’s newer focus, selection and reading position through late responses. No default enrollment, repair, assessment, history access, model call, source contact, writing, decision or delivery is part of opening, paging, reading or returning. Later explicit assessment and autonomous action still require independent permission.
+
+## Recover an unavailable reading session and preserve later reading
+
+When the current applicant or saved-goal entry can no longer be confirmed, retire the protected view. Offer an ordinary return to saved work and explain how to review Career profile and reopen the goal. Do this even if the person had already seen a page or a posting. Never leave a stale result or a restart action that cannot work on that entry. A current entry with a local read failure still offers a deliberate retry. A source change while paging can require a new search.
+
+If I move back through the current results while a later page loads, let me keep reading. If I scroll while returning from a source, do not move me to the previous button after I have moved elsewhere. Apply those rules from both parent routes and at either window size.
+
+## Hear and refine the public opening search
+
+This correction belongs only to the local public-opening reader reached from **Previously verified openings** in either parent. Its current installed behavior with Orca reports the Enter key and then silence after a title query; after the last Next it speaks the generic Search results heading without the answer. Entry speaks the feature title alone. A person must hear one complete, truthful settled answer (the count on the page and its ordinal range, an empty result, a live retry, an unavailable entry or a source-change explanation). No total is inferred from a page that has a continuation.
+
+When I deliberately submit Search from its labelled field, including Enter while typing, or activate its named button, carry me to the visible settled results heading if I still own that reading point. A disappearing final Next uses the same named destination. The answer is part of the spoken heading, with the settled content available visibly. Use a single delivery route for that outcome. Ordinary automatic entry retains its existing entry-heading focus and announces the actual status once without a second focus. If a reader has subsequently moved focus (including away and back), selection, reading position or keyboard direction, is composing or editing, or has left the view, do not take focus for the delayed search answer. Publish the current local status once without disturbing the current focus; a retired or superseded view must not speak a stale answer. Applicant retirement still removes protected content and leaves a safe, named return. Preserve the existing deliberate preview and Back behavior and the exact-invoking-row return.
+
+The result heading and status wrap with increased text at both supported viewports, without overlapping the outlines or adjacent controls. From the settled result, returning to the same query to refine it is a short keyboard movement; the terms remain available. This behavior does not alter saved-vacancy search, other local searches, or their focus policies.
+
+## Hear the status when entering and reading the list
+
+From a saved goal or its person-operated session I can hear where I arrived and what the first page contains. Keep the existing feature and results titles. Present the visible settled status with the relevant heading on the same focus arrival. A title alone or a count available only by navigating to another element is insufficient. The page number and the number of openings shown are different facts.
+
+Render the feature and its controls immediately. Give the first heading its single automatic focus arrival with the first answer only while the person still owns that arrival. Until then keep the visible pending status and an ordinary keyboard route into the form. Never make a reader wait for the first answer to type, leave or start their own search. Preserve the active field, selected text and reading position if the person has moved on, including a return to the same point. Withdrawing permission must still retire all retained evidence.
+
+After Search or a final Next, read the results heading with its actual answer through the same single arrival. Retain the short keyboard path back to the search terms. An earlier heading must never describe a later search, preview or another goal. Preserve the normal next tab stop and one visible complete answer. A later deliberate return can read that current answer again.
+
+## Refine a search with no matching openings
+
+After an explicit title or employer query with no matching verified postings, I hear the complete empty answer once and can move forward to **Edit search**. That action takes me to my existing terms for revision without searching or selecting a posting. I can still move back through the submit control. A completed search with no matches is different from a source or account that cannot be read. The new action belongs only to a successful empty search with terms.
+
+## Read an opening and act on it in the same view
+
+On a short desktop at enlarged text I want to recognize the results and the exact opening I am about to review. After entering the list I can see the heading and current status together when they fit. After a search with no matches I can see how to edit the query. When I move to **Review opening** or come back from the source I can identify the selected role, employer and posting without scrolling back above the action.
+
+## Hear the current search even when the page looks the same
+
+I can open twenty verified postings, type a term they all share and submit it. I need one complete answer for that search even if the same twenty rows return. I can check the first two postings with no supplied employer, read a long title, inspect the source and find the same posting again. Count, omitted-source explanation, keyboard focus and the actual page must agree.
+
+A 960 × 700 session showed the result and outlined its heading, but only the Return key was audible for the next 20 seconds. The accessibility reader deferred and dropped the heading event amid a burst of row changes. Treat the silent outcome as a failed comparison. Replaying a second announcement or inferring speech from the visible heading would hide the defect.

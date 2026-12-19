@@ -538,6 +538,19 @@ fn ordinary_return_rejects_each_contradictory_namespace_binding_under_b() {
         db.execute_batch("COMMIT;").unwrap();
     });
 
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        saved_goal_entries::ApplicantAuthority,
+    };
+    let public = FirstApplicantAuthority::new(config.clone());
+    let proof_held = || {
+        public
+            .with_hold(&location, Uuid::new_v4(), &mut |_| {
+                panic!("a later applicant reached first reader")
+            })
+            .is_err()
+    };
+    assert!(proof_held());
     let (_, historical_a, a_code) = fresh_choice(&a_page, &config, &location);
     let b_page = ApplicantSetupReviews::default();
     let (_, b_visit, _) = fresh_choice(&b_page, &config, &location);
@@ -677,6 +690,7 @@ fn ordinary_return_rejects_each_contradictory_namespace_binding_under_b() {
         fs::read(registry.join("applicant-registry.sqlite3")).unwrap(),
         fs::read(registry.join("applicant-registry.sqlite3-journal")).unwrap(),
     ];
+    assert!(proof_held());
     let (_, newer_a, _) = fresh_choice(&a_page, &config, &location);
     assert_history(&a_page, &config, &location, newer_a, &a_code);
     let after = [
@@ -855,4 +869,206 @@ fn interruption_during_completion_leaves_an_unproved_publication() {
 #[test]
 fn interruption_after_verified_completion_preserves_the_exact_published_evidence() {
     compare_interruption("complete", 86, Some(PUBLISHED), true);
+}
+
+/// Confirm once through the real review owner. Neither warm nor newly created
+/// public-reader issuers need a prior historical Check.
+#[test]
+fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        saved_goal_entries::{
+            ApplicantAuthority, ApplicantPurpose, ApplicantSelection, SavedGoalFeature,
+            assert_first_public_routes,
+        },
+    };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let issuer = FirstApplicantAuthority::new(config.clone());
+    assert!(issuer.permits(ApplicantPurpose::Capture));
+    assert!(issuer.permits(ApplicantPurpose::Feature(
+        SavedGoalFeature::VerifiedOpenings
+    )));
+    assert!(!issuer.permits(ApplicantPurpose::AssessmentHistory));
+    assert!(!issuer.permits(ApplicantPurpose::PriorApplicationHistory));
+    assert!(!issuer.permits(ApplicantPurpose::Feature(
+        SavedGoalFeature::FollowedCompanies
+    )));
+    let goal = Uuid::new_v4();
+    assert!(
+        issuer
+            .with_hold(&location, goal, &mut |_| panic!(
+                "unenrolled reader reached callback"
+            ))
+            .is_err()
+    );
+    assert!(!config.exists());
+    let reviews = ApplicantSetupReviews::default();
+    let (_, original) = begin_named_window(&reviews, &location, &config);
+    assert!(
+        issuer
+            .with_hold(&location, goal, &mut |_| panic!(
+                "unconfirmed review reached callback"
+            ))
+            .is_err()
+    );
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = reviews.confirm_named(&config, &location, original.review_id)
+    else {
+        panic!("expected independently settled enrollment");
+    };
+    let expected = ApplicantSelection {
+        applicant_id: receipt.applicant_id,
+        enrollment_generation: receipt.enrollment_generation,
+        selection_generation: receipt.selection_generation,
+    };
+    let registry = reserved_child(&config, &location);
+    let settlement_path = config.join("applicant-enrollment").join(PUBLISHED);
+    let body = completed_body(&settlement_path).unwrap();
+    let writing_child =
+        Uuid::parse_str(body["enrollment"]["writing_child"].as_str().unwrap()).unwrap();
+    let writing = registry.join(format!("applicant-writing-{}", writing_child.simple()));
+    let snapshot = || {
+        (
+            original_bytes(&config),
+            fs::read(&settlement_path).unwrap(),
+            fs::read(registry.join("applicant-registry.sqlite3")).unwrap(),
+            fs::read(registry.join("applicant-registry.sqlite3-journal")).unwrap(),
+            fs::read_dir(&writing).unwrap().count(),
+        )
+    };
+    let before = snapshot();
+    for native in [&issuer, &FirstApplicantAuthority::new(config.clone())] {
+        native
+            .with_hold(&location, goal, &mut |held| {
+                assert_eq!(held.selection()?, expected);
+                assert_eq!(
+                    ObjectWitness::original(held.original_profile(), true).unwrap(),
+                    ObjectWitness::original(&File::open(&location).unwrap(), true).unwrap()
+                );
+                for fenced in [
+                    &config,
+                    &config
+                        .join("applicant-enrollment")
+                        .join("applicant-preparation.log"),
+                ] {
+                    let other = File::open(fenced).unwrap();
+                    assert_eq!(
+                        unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                        -1
+                    );
+                    assert_eq!(
+                        std::io::Error::last_os_error().kind(),
+                        std::io::ErrorKind::WouldBlock
+                    );
+                }
+                held.selection().map(|_| ())
+            })
+            .unwrap();
+    }
+    let account = File::open(&config).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(account.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    assert!(
+        issuer
+            .with_hold(&location, goal, &mut |_| panic!(
+                "blocked selection reached callback"
+            ))
+            .is_err()
+    );
+    drop(account);
+    for original in [
+        writing.clone(),
+        registry.join("applicant-registry.sqlite3"),
+        registry.join("applicant-registry.sqlite3-journal"),
+    ] {
+        let moved = registry.join("temporarily-displaced");
+        assert!(
+            issuer
+                .with_hold(&location, goal, &mut |held| {
+                    assert_eq!(held.selection()?, expected);
+                    fs::rename(&original, &moved).unwrap();
+                    fs::rename(&moved, &original).unwrap();
+                    assert!(held.selection().is_err());
+                    Ok(())
+                })
+                .is_err()
+        );
+        issuer
+            .with_hold(&location, goal, &mut |held| {
+                assert_eq!(held.selection()?, expected);
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert_eq!(snapshot(), before);
+    assert_first_public_routes(
+        &location,
+        &issuer,
+        expected,
+        &registry.join("applicant-registry.sqlite3"),
+        &config,
+    );
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn a_warm_only_enrollment_cannot_lend_first_selected_public_custody() {
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        saved_goal_entries::ApplicantAuthority,
+    };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("closed", 82);
+    let issuer = FirstApplicantAuthority::new(config);
+    assert!(
+        issuer
+            .with_hold(&location, Uuid::new_v4(), &mut |_| panic!(
+                "unsettled predecessor reached public reader"
+            ))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_check() {
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        saved_goal_entries::{ApplicantAuthority, ApplicantSelection, assert_first_public_routes},
+    };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("complete", 86);
+    let body = completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).unwrap();
+    let receipt: crate::applicant_enrollment_commands::EnrollmentReceipt =
+        serde_json::from_value(body["enrollment"]["receipt"].clone()).unwrap();
+    let expected = ApplicantSelection {
+        applicant_id: receipt.applicant_id,
+        enrollment_generation: receipt.enrollment_generation,
+        selection_generation: receipt.selection_generation,
+    };
+    let registry = reserved_child(&config, &location);
+    let issuer = FirstApplicantAuthority::new(config.clone());
+    issuer
+        .with_hold(&location, Uuid::new_v4(), &mut |held| {
+            assert_eq!(held.selection()?, expected);
+            Ok(())
+        })
+        .unwrap();
+    assert_first_public_routes(
+        &location,
+        &issuer,
+        expected,
+        &registry.join("applicant-registry.sqlite3-journal"),
+        &config,
+    );
 }

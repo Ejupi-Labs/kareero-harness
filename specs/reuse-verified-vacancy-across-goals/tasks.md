@@ -7,3 +7,43 @@
 - [ ] T005 Compare controlled results and ordinary installed evidence against the complete walkthrough. Freeze the exact independent evidence for present, older and unproved sources, history/current authority split and actual visible keyboard paths. Preserve existing application and kept-route regressions.
 
 T001 precedes implementation. T002 precedes the guarded write and T003 precedes ordinary entry integration. T005 remains a separate verification step.
+
+## Current first applicant in the ordinary Linux application
+
+- [ ] Review the [consumer contract](contracts/public-observation-reuse.md#ordinary-linux-search-and-preview) with the enrollment changes before code. Include producer evidence, goal privacy, current authority, accessible recovery, true empty results and unrelated native operations.
+- [ ] Connect local search and preview, with tests for both parents, exact continuation, stale delivery, failure and Back. Recheck the existing controlled history, assessment, ordinary enrollment and saved-goal behavior.
+- [ ] Complete the [installed walkthrough](quickstart.md#two-saved-goals-in-an-ordinary-linux-workspace) and independent visual, functional and source review. Record any outstanding platform or producer qualifications separately from this read.
+
+## Recovery after a successful page
+
+- [ ] Reproduce loss of the original with a previously valid child and later movement during paging and Back. Record the separate control for a genuine recoverable store failure.
+- [ ] Verify the typed native outcome and shared renderer recovery on both parents. Protect the current reader and discard obsolete replies. Keep every observer bounded to this view.
+- [ ] Verify installed entry, typing, submission, speech, selection, reading position and Back with original custody and no new effects. Record exact code, design and independent test decisions.
+
+## Public-opening result speech
+
+- [ ] Reproduce the current title submission and final-page focus in renderer tests, with the original installed Orca evidence retained separately. Obtain independent written approval before implementation.
+- [ ] Add renderer controls for the exclusive named-heading versus current status routes, deliberate keyboard or button search, automatic entry, count/range and distinct failure outcomes. Protect later focus and focus return, selection, reading, direction keys, composition, query changes, disposal, retirement, and both ordinary entry routes.
+- [ ] Verify ordinary installed speech and outline clearance at both viewport sizes, increased text and both themes with the existing no-reader comparison. Confirm exact query refinement, final Next, preview and Back, and unchanged saved-vacancy search. Record scoped renderer test results and independent installed and source decisions against the candidate revision.
+
+## Verify the first and subsequent spoken answers
+
+- [ ] Reproduce the generic heading or missing answer on the installed public-opening reader. Compare the exposed heading, description, visible status and actual speech on the same engine.
+- [ ] Cover the first response, earlier user activity, supersession, held activation, both deliberate Search routes, final Next and Back before changing presentation. Retain the current retirement behavior and no automatic second focus.
+- [ ] Verify ordinary direct and person-operated sessions, the exact source, reading order, visible focus, custody and spoken output on the assembled desktop. Retest the production renderer and native workspace.
+
+## Give a no-match answer a forward correction path
+
+- [ ] Preserve the installed silent-empty comparison. Check the current visible answer, one described arrival and retained terms without relying on a later navigation event to release speech.
+- [ ] Exercise the bounded forward and reverse correction paths, old controls after replacement, current ownership, mixed activation and held or superseded answers. Compare both ordinary installed entries with actual speech, positive pages and unchanged original records.
+
+## Restore visual context on return
+
+- [ ] Reproduce the compact title-only entry, below-fold empty correction and separated review action. Check the representative title, employer and posting identity as a group at each owned arrival.
+- [ ] Cover ordinary and oversized content, optional employer, reverse navigation, a retained selection, page and source identity, actual Back and later movement. Compare both installed layouts before and after the change with independent design and functional review.
+
+## Recheck a full page after an explicit search
+
+- [ ] Reproduce connected row construction and prove immediate input invalidation, one native call, complete same-result readback, equality boundaries and absence of stale Review or Next. Test retirement, supersession, held keys, delayed errors and later reading while a changed page is prepared.
+- [ ] Publish a bounded current page atomically, retaining only an exact eligible local projection. Preserve the existing one-answer path, keyboard reading, correction, return and attribution.
+- [ ] Recheck fresh installed sessions, unchanged and different responses, compact controls, source return, raw audio and visible frames. Review the exact integrated tree and retain unmatched outcomes separately.

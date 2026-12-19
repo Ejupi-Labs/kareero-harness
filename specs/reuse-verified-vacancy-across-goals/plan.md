@@ -8,3 +8,41 @@ Read the [specification](spec.md), [native contract](contracts/public-observatio
 4. Verify replay, failure, stale and historical paths with local synthetic fixtures. Compare the same native receipts and protected stores from distinct person and Agent copies. Keep native attempted dispatch evidence and external loopback receiver observations independent. Installed keyboard and renderer acceptance follow the controlled implementation evidence.
 
 Compatibility includes old goal-scoped retained records and existing saved history. A legacy source that cannot support the new typed proof stays on its current route. Confirm any storage change on a copy of existing supported data and keep passive absence checks from creating stores.
+
+## First connection to a confirmed applicant on Linux
+
+Use the existing saved goal and person-operated Agent transitions with the existing main-window Campaign command. Admit the named search and preview request only under the [current first selection](../enroll-applicant-profile/contracts/applicant-enrollment.md#existing-only-custody-for-the-first-public-opening-reader). Keep continuity through short synchronous guarded callbacks and independently repeat admission for release. No writing transaction or new command is required. Preserve denied or unsupported consumers. A failed child transition retains the ordinary parent and provides an explanation at the protected action.
+
+Use the existing renderer reader, named search, paging, source preview and Back interactions. Restrict its ordinary operations to those actually available. Revalidate the existing page and selected source. Separate native command failure from failure to establish the applicant-scoped entry. Project only the appropriate public fields and neutral messages. Preserve the controlled readers used by history and assessment tests. Test both direct and person-operated routes and the existing desktop’s saved work and profile return.
+
+## Distinguish loss of the original from a domain failure
+
+Keep the existing command and closed request. Use the existing typed campaign refusal for an expired parent. Preserve the distinction through both native read stages and the ordinary renderer adapter. Never infer the distinction from arbitrary human-readable text. Hold or retire an uncertain entry without a new grant. On withdrawal discard any earlier presentation and pending continuation. Track reader intent during the bounded wait in the shared openings view and retire listeners at disposal. No new storage or externally facing capability.
+
+## Deliver one spoken public-opening search answer
+
+In the shared public-opening renderer, distinguish automatic entry, explicit search, page continuation and preview return. Retain the labelled search field and the named action. Use the actual settled result as the accessible heading name when a deliberate search owns the current focus and reading, or when the focused final Next disappears. Use a single status publication for current outcomes that cannot or should not take focus, including uninterrupted automatic entry and subsequent reader activity. Clear owned publication at supersession and disposal. Do not copy the same answer into two live channels. Preserve existing retirement authority and the source of the current status.
+
+Use the existing reading witness and explicit keyboard/editing/selection checks so only a current deliberate request may transfer focus. Preserve later focus, including a return to the same control, keyboard direction, input composition, text selection and intentional viewport movement. Ensure the focus outline and complete wrapped outcome are visible with a short return to refine the same query. Keep implementation local to the public-opening view; saved-vacancy search and the global announcing policy are out of scope.
+
+## Announce the visible answer with its heading
+
+On the installed Linux desktop the new page, empty search, employer search, title search and final page retained the right positions. The screen reader still gave the heading alone or echoed Enter. In a separate WebKitGTK comparison, joining two labels on a heading dropped the second string. Associating the visible answer as its description before the one focus arrival spoke both strings. Updating the relation only after focus missed the answer. The first page in the installed app is a separate check.
+
+Keep the local current status visible. Associate it as a description of the heading for one owned arrival. Set the relationship and the text before moving focus. Avoid a concurrent live update for the same arrival. Retire the relationship before a new read, a replacement, an edit, retirement or disposal. Handle a safe retirement explanation without retaining the previous source. While another person-directed action owns the screen, keep the current status available without a delayed focus transfer. Do not retry speech, infer actual speech from the description property alone, or change global navigation.
+
+Check the initial reader position while the first response is pending. Preserve natural keyboard access from the previous action. A key release, a focus departure and return, scrolling, typing, selection or composition can straddle the reply. A genuine activation must not cause duplicate requests or introduce a second reading position. Keep the owned first arrival separate from an explicit search and from revalidating a page for Back. Subsequent reading wins on all three paths.
+
+## Bound the empty response to the current query
+
+Present a settled empty result with a real forward correction action. Establish its accessible relationships before the owned focus arrival, using the existing request, reading and lifecycle checks. Keep query processing, page identity, native access, stored material, existing positive rows and other searches unchanged. Compare a cold installed view with a local WebKitGTK control that makes no native request. Use real release evidence for acceptance.
+
+## Keep reading context at enlarged text
+
+Confine the layout and focus adjustment to the verified-opening renderer and its scoped styles. Group the primary identity with its action ahead of secondary details in a compact flow, retaining direct access to every original fact. Keep the wide rhythm and existing spacing conventions. Reuse the workspace focus geometry at owned arrivals. Do not add a focus retry, scroll watcher or delayed reclamation of an earlier action. Maintain the existing order and source identity across continuation, preview and Back.
+
+## Compare the returned verified list in the running desktop
+
+Limit the change to verified-opening presentation and its tests. Reproduce the connected-row burst, then prepare a bounded page outside the visible list and publish once. Keep the existing live rules and keyboard model. Reuse an exactly matching detached projection only under the full current-response contract. Remeasure the actual reader before claiming improvement. The missed heading event coincided with delayed accessibility processing. The timing alone does not establish a single cause.
+
+Keep the current reader, native time limit, permissions, source proofs, saved goals, campaign stores and browser transfer behavior unchanged. Coordinate this change after the accepted compact identity layout and current source trial. Recheck the separate company shelf where a shared focus path is exercised.
