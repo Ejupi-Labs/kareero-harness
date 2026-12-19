@@ -189,6 +189,14 @@ impl HeldSavedGoal<'_> {
     }
 }
 
+/// A live original entry can independently report a failed feature read.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FeatureReadFailure {
+    StaleParent,
+    DomainUnavailable,
+}
+
 /// No serializer or public constructor. Only this process can return the original result.
 #[cfg(target_os = "linux")]
 pub(crate) struct PendingFeatureRead<T> {
@@ -260,6 +268,8 @@ impl Entries {
                 if !current() {
                     return Err(Unavailable);
                 }
+                let action_invoked = Cell::new(false);
+                let action_succeeded = Cell::new(false);
                 let outcome = original
                     .goal
                     .read_with_file_check(current, |goal, check_file| {
@@ -270,18 +280,25 @@ impl Entries {
                             if !current() {
                                 return Err(Unavailable);
                             }
-                            check_file()
+                            check_file().inspect_err(|_| lost.set(true))
                         };
                         recheck()?;
-                        action(
+                        action_invoked.set(true);
+                        let result = action(
                             entry,
                             selected,
                             &goal,
                             held.original_profile(),
                             &recheck,
                             continuity.clone(),
-                        )
+                        );
+                        action_succeeded.set(result.is_ok());
+                        recheck()?;
+                        result
                     });
+                if outcome.is_err() && (!action_invoked.get() || action_succeeded.get()) {
+                    lost.set(true);
+                }
                 // A retryable domain failure does not invalidate an otherwise
                 // current selection. Recheck even when the domain returned failure.
                 if !current() {
@@ -420,6 +437,23 @@ impl Entries {
         )
     }
 
+    fn read_issuer(
+        &self,
+        window: &WebviewWindow,
+        caller: &Caller,
+        child: Uuid,
+        purpose: ApplicantPurpose,
+    ) -> Result<Arc<dyn ApplicantAuthority>, FeatureReadFailure> {
+        if let Some(issuer) = applicant_issuer(window, purpose) {
+            return Ok(issuer);
+        }
+        if purpose == ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings) {
+            self.retire_applicant(caller, child)
+                .map_err(|_| FeatureReadFailure::StaleParent)?;
+        }
+        Err(FeatureReadFailure::StaleParent)
+    }
+
     pub(crate) fn compute_feature<T>(
         &self,
         window: &WebviewWindow,
@@ -427,19 +461,27 @@ impl Entries {
         feature: SavedGoalFeature,
         purpose: ApplicantPurpose,
         compute: impl FnOnce(&HeldSavedGoal<'_>) -> Result<T, Unavailable>,
-    ) -> Result<PendingFeatureRead<T>, Unavailable> {
-        let caller = Caller::from_window(window)?;
-        let mut pending = self.compute_for(
-            caller,
-            child,
-            feature,
-            applicant_issuer(window, purpose)
-                .as_deref()
-                .ok_or(Unavailable)?,
-            compute,
-        )?;
+    ) -> Result<PendingFeatureRead<Result<T, Unavailable>>, FeatureReadFailure> {
+        let caller = Caller::from_window(window).map_err(|_| FeatureReadFailure::StaleParent)?;
+        let issuer = self.read_issuer(window, &caller, child, purpose)?;
+        let mut pending =
+            self.compute_read_for(caller, child, feature, issuer.as_ref(), compute)?;
         pending.purpose = purpose;
         Ok(pending)
+    }
+
+    fn compute_read_for<T>(
+        &self,
+        caller: Caller,
+        child: Uuid,
+        feature: SavedGoalFeature,
+        issuer: &dyn ApplicantAuthority,
+        compute: impl FnOnce(&HeldSavedGoal<'_>) -> Result<T, Unavailable>,
+    ) -> Result<PendingFeatureRead<Result<T, Unavailable>>, FeatureReadFailure> {
+        // Keep a domain failure inside the protected operation so that its
+        // original goal, applicant and final release are still rechecked.
+        self.compute_for(caller, child, feature, issuer, |held| Ok(compute(held)))
+            .map_err(|_| FeatureReadFailure::StaleParent)
     }
 
     fn compute_for<T>(
@@ -469,21 +511,30 @@ impl Entries {
         window: &WebviewWindow,
         feature: SavedGoalFeature,
         purpose: ApplicantPurpose,
-        pending: PendingFeatureRead<T>,
+        pending: PendingFeatureRead<Result<T, Unavailable>>,
         release: impl FnOnce(&HeldSavedGoal<'_>, T) -> Result<R, Unavailable>,
-    ) -> Result<R, Unavailable> {
-        if pending.purpose != purpose {
-            return Err(Unavailable);
+    ) -> Result<R, FeatureReadFailure> {
+        let caller = Caller::from_window(window).map_err(|_| FeatureReadFailure::StaleParent)?;
+        if pending.purpose != purpose || pending.caller != caller || pending.feature != feature {
+            return Err(FeatureReadFailure::StaleParent);
         }
-        self.release_for(
-            &Caller::from_window(window)?,
-            feature,
-            pending,
-            applicant_issuer(window, purpose)
-                .as_deref()
-                .ok_or(Unavailable)?,
-            release,
-        )
+        let issuer = self.read_issuer(window, &caller, pending.child, purpose)?;
+        self.release_read_for(&caller, feature, pending, issuer.as_ref(), release)
+    }
+
+    fn release_read_for<T, R>(
+        &self,
+        caller: &Caller,
+        feature: SavedGoalFeature,
+        pending: PendingFeatureRead<Result<T, Unavailable>>,
+        issuer: &dyn ApplicantAuthority,
+        release: impl FnOnce(&HeldSavedGoal<'_>, T) -> Result<R, Unavailable>,
+    ) -> Result<R, FeatureReadFailure> {
+        self.release_for(caller, feature, pending, issuer, |held, computed| {
+            Ok(computed.and_then(|value| release(held, value)))
+        })
+        .map_err(|_| FeatureReadFailure::StaleParent)?
+        .map_err(|_| FeatureReadFailure::DomainUnavailable)
     }
 
     fn release_for<T, R>(

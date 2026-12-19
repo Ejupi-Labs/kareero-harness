@@ -3,7 +3,9 @@ use super::super::public_opening_request::Read;
 use super::{PageOwner, assessment, page_from_snapshot, preview_from_snapshot};
 use crate::{
     campaign::{self, Error, Result},
-    saved_goal_entries::{ApplicantPurpose, Entries, HeldSavedGoal, SavedGoalFeature, Unavailable},
+    saved_goal_entries::{
+        ApplicantPurpose, Entries, FeatureReadFailure, HeldSavedGoal, SavedGoalFeature, Unavailable,
+    },
 };
 use std::sync::Arc;
 use tauri::{Manager, WebviewWindow, ipc::Response};
@@ -286,28 +288,59 @@ pub(crate) fn public_read_fixture_bytes(profile: &std::path::Path) -> std::io::R
     std::fs::read(profile.join(campaign::FILE))
 }
 
+fn read_error(purpose: ApplicantPurpose, failure: FeatureReadFailure) -> Error {
+    match (purpose, failure) {
+        (
+            ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings),
+            FeatureReadFailure::StaleParent,
+        ) => Error::StaleParent,
+        _ => Error::ReviewUnavailable,
+    }
+}
+
 pub(crate) async fn read(window: WebviewWindow, child: Uuid, request: Read) -> Result<Response> {
-    let state = window
-        .try_state::<Arc<Entries>>()
-        .ok_or(Error::ReviewUnavailable)?;
-    let entries = Arc::clone(state.inner());
     let feature = SavedGoalFeature::VerifiedOpenings;
     let purpose = match &request {
         Read::Search(_) | Read::Preview(_) => ApplicantPurpose::Feature(feature),
         Read::History { .. } | Read::Check { .. } => ApplicantPurpose::AssessmentHistory,
     };
+    let state = window
+        .try_state::<Arc<Entries>>()
+        .ok_or_else(|| read_error(purpose, FeatureReadFailure::StaleParent))?;
+    let entries = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let pending = entries
             .compute_feature(&window, child, feature, purpose, |held| {
                 ComputedPublicRead::compute(held, request)
             })
-            .map_err(|_| Error::ReviewUnavailable)?;
+            .map_err(|failure| read_error(purpose, failure))?;
         entries
             .release_feature(&window, feature, purpose, pending, |held, computed| {
                 computed.release(held).map(Response::new)
             })
-            .map_err(|_| Error::ReviewUnavailable)
+            .map_err(|failure| read_error(purpose, failure))
     })
     .await
     .map_err(|_| Error::ReviewUnavailable)?
+}
+
+#[cfg(test)]
+#[test]
+fn public_read_refusal_preserves_the_existing_typed_wire_only_for_this_role() {
+    let public = ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings);
+    assert_eq!(
+        serde_json::to_string(&read_error(public, FeatureReadFailure::StaleParent)).unwrap(),
+        "\"stale_parent\""
+    );
+    assert_eq!(
+        serde_json::to_string(&read_error(public, FeatureReadFailure::DomainUnavailable)).unwrap(),
+        "\"review_unavailable\""
+    );
+    assert_eq!(
+        read_error(
+            ApplicantPurpose::AssessmentHistory,
+            FeatureReadFailure::StaleParent
+        ),
+        Error::ReviewUnavailable
+    );
 }

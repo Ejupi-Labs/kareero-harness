@@ -427,10 +427,10 @@ pub(crate) fn assert_first_public_routes(
     use serde_json::{Value, json};
     let search = json!({"action":"search","terms":"firmware","continuation":null});
     let run = |child, request| {
-        let pending = root.compute_for(caller.clone(), child, feature, issuer, |held| {
+        let pending = root.compute_read_for(caller.clone(), child, feature, issuer, |held| {
             ComputedPublicRead::compute_json(held, request)
         })?;
-        root.release_for(&caller, feature, pending, issuer, |held, computed| {
+        root.release_read_for(&caller, feature, pending, issuer, |held, computed| {
             serde_json::from_str::<Value>(&computed.release(held)?).map_err(|_| Unavailable)
         })
     };
@@ -450,7 +450,10 @@ pub(crate) fn assert_first_public_routes(
         .change_feature(&caller, parent, feature, false, issuer)
         .unwrap();
     assert!(public_read_fixture_bytes(profile).is_err());
-    assert!(run(child, search.clone()).is_err());
+    assert_eq!(
+        run(child, search.clone()),
+        Err(FeatureReadFailure::DomainUnavailable)
+    );
     assert!(public_read_fixture_bytes(profile).is_err());
     assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
     root.leave(&caller, child).unwrap();
@@ -510,6 +513,27 @@ pub(crate) fn assert_first_public_routes(
         let child = root
             .change_feature(&caller, parent, feature, false, issuer)
             .unwrap();
+        // A genuine competing SQLite process wins before computation, then
+        // separately before release. Both failures retain the same live child.
+        with_busy_campaign(profile, || {
+            assert_eq!(
+                run(child, search.clone()),
+                Err(FeatureReadFailure::DomainUnavailable)
+            );
+        });
+        let pending = root
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(held, search.clone())
+            })
+            .unwrap();
+        with_busy_campaign(profile, || {
+            assert_eq!(
+                root.release_read_for(&caller, feature, pending, issuer, |held, computed| computed
+                    .release(held)),
+                Err(FeatureReadFailure::DomainUnavailable)
+            );
+        });
+        assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
         let page = run(child, search.clone()).unwrap();
         let rows = page["openings"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
@@ -554,8 +578,8 @@ pub(crate) fn assert_first_public_routes(
         );
         assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
         let pending = root
-            .compute_for(caller.clone(), child, feature, issuer, |held| {
-                Ok(held.applicant)
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(held, search.clone())
             })
             .unwrap();
         let returned = root
@@ -566,10 +590,9 @@ pub(crate) fn assert_first_public_routes(
             Route::Direct | Route::Agent { .. }
         ));
         assert!(
-            root.release_for::<_, ()>(&caller, feature, pending, issuer, |_, _| panic!(
+            root.release_read_for::<_, ()>(&caller, feature, pending, issuer, |_, _| panic!(
                 "retired child reached native release"
-            ))
-            .is_err()
+            )) == Err(FeatureReadFailure::StaleParent)
         );
         assert_eq!(
             std::fs::read(profile.join("goals.sqlite3")).unwrap(),
@@ -584,10 +607,16 @@ pub(crate) fn assert_first_public_routes(
             .change_feature(&caller, fresh, feature, false, issuer)
             .unwrap();
         let pending = root
-            .compute_for(caller.clone(), child, feature, issuer, |held| {
-                Ok(held.applicant)
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(held, search.clone())
             })
             .unwrap();
+        let failed_pending = with_busy_campaign(profile, || {
+            root.compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(held, search.clone())
+            })
+            .unwrap()
+        });
         // The account fence can be acquired by another operation while the
         // response is pending. Monitoring retains no shared lock across the gap.
         use std::os::fd::AsRawFd;
@@ -603,17 +632,52 @@ pub(crate) fn assert_first_public_routes(
         std::fs::rename(displaced_between_admissions, &displaced).unwrap();
         std::fs::rename(&displaced, displaced_between_admissions).unwrap();
         assert!(
-            root.release_for::<_, ()>(&caller, feature, pending, issuer, |_, _| panic!(
+            root.release_read_for::<_, ()>(&caller, feature, pending, issuer, |_, _| panic!(
                 "a displaced original reached release after restoration"
-            ))
-            .is_err()
+            )) == Err(FeatureReadFailure::StaleParent)
+        );
+        assert_eq!(
+            root.release_read_for::<_, ()>(
+                &caller,
+                feature,
+                failed_pending,
+                issuer,
+                |_, _| panic!("a domain failure cannot hide proof withdrawal")
+            ),
+            Err(FeatureReadFailure::StaleParent)
         );
         assert_eq!(root.get(&caller, child).unwrap().applicant, None);
+        assert_eq!(
+            run(child, search.clone()),
+            Err(FeatureReadFailure::StaleParent)
+        );
         assert!(
             root.compute_for::<()>(caller.clone(), child, feature, issuer, |_| panic!(
                 "retired selection was recovered on the old child"
             ))
             .is_err()
+        );
+        assert!(
+            root.change_feature(&caller, child, feature, true, issuer)
+                .is_err()
+        );
+        root.leave(&caller, child).unwrap();
+        let fresh = root.begin_open().unwrap();
+        root.accept_goal_with_applicant(&caller, fresh, goal, Some(issuer))
+            .unwrap();
+        let child = root
+            .change_feature(&caller, fresh, feature, false, issuer)
+            .unwrap();
+        assert!(run(child, search.clone()).is_ok());
+        std::fs::rename(displaced_between_admissions, &displaced).unwrap();
+        assert_eq!(
+            run(child, search.clone()),
+            Err(FeatureReadFailure::StaleParent)
+        );
+        std::fs::rename(&displaced, displaced_between_admissions).unwrap();
+        assert_eq!(
+            run(child, search.clone()),
+            Err(FeatureReadFailure::StaleParent)
         );
         root.leave(&caller, child).unwrap();
         assert_eq!(
@@ -621,4 +685,61 @@ pub(crate) fn assert_first_public_routes(
             before
         );
     }
+}
+
+/// The test child owns an actual SQLite exclusive lock on its marked disposable fixture.
+#[test]
+#[ignore = "launched by the ordinary public reader contention fixture"]
+fn hold_disposable_campaign_exclusive() {
+    use std::io::{Read, Write};
+    let root = std::path::PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
+    assert!(root.join("owned-test-case").is_file());
+    let db = root.join("data/com.ejupilabs.kareero/campaigns.sqlite3");
+    assert!(db.is_file());
+    let connection =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap();
+    connection.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    println!("DISPOSABLE_CAMPAIGN_EXCLUSIVE");
+    std::io::stdout().flush().unwrap();
+    std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+    connection.execute_batch("ROLLBACK").unwrap();
+}
+
+fn with_busy_campaign<T>(profile: &Path, action: impl FnOnce() -> T) -> T {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
+    assert_eq!(profile, root.join("data/com.ejupilabs.kareero"));
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "saved_goal_entries::feature::tests::hold_disposable_campaign_exclusive",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert_ne!(
+            stdout.read_line(&mut line).unwrap(),
+            0,
+            "exclusive lock fixture did not start"
+        );
+        if line.contains("DISPOSABLE_CAMPAIGN_EXCLUSIVE") {
+            break;
+        }
+    }
+    let result = action();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    result
 }
