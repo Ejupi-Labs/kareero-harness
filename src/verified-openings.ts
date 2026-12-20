@@ -94,10 +94,13 @@ export function mountVerifiedOpenings(
 
   const section = element('section');
   section.className = 'detail verified-openings';
-  section.setAttribute('aria-labelledby', 'verified-openings-heading');
-  const heading = element('h1', 'Previously verified openings');
+  const heading = element('h1');
   heading.tabIndex = -1;
   heading.id = 'verified-openings-heading';
+  const headingName = element('span', 'Previously verified openings');
+  headingName.id = 'verified-openings-name';
+  heading.append(headingName);
+  section.setAttribute('aria-labelledby', headingName.id);
   const exit = button(backLabel, back);
   const search = element('form');
   search.className = 'verified-opening-search';

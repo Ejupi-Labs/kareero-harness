@@ -446,6 +446,16 @@ it('prepares the visible first answer before its only feature-heading focus', as
   expect(arrivals).toEqual([[status.id, 'Showing 1 opening, number 1.']]);
   expect(heading.textContent).toBe('Previously verified openings');
   expect(status.getAttribute('aria-live')).toBe('off');
+  const section = host.querySelector('.verified-openings')!;
+  const title = heading.querySelector(':scope > span');
+  expect(section.getAttribute('aria-labelledby')).not.toBe(heading.id);
+  expect(title?.id).toBe(section.getAttribute('aria-labelledby'));
+  expect(title?.textContent).toBe('Previously verified openings');
+  expect(title?.hasAttribute('tabindex')).toBe(false);
+  expect(heading.hasAttribute('aria-labelledby')).toBe(false);
+  expect(heading.nextElementSibling).toBe(status);
+  expect(section.querySelectorAll('[role=status]')).toHaveLength(1);
+  expect(section.querySelector('.verified-opening-results')?.getAttribute('aria-labelledby')).toBe('verified-opening-results-name');
 });
 
 it('uses Tab while the first answer is pending and never steals the newer field', async () => {
