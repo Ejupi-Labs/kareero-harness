@@ -198,3 +198,11 @@ Firefox, the existing paired XPI, the installed Harness and a loopback-only synt
 Ordinary Firefox launch and native discovery in this environment still need observation. Other
 browsers, spoken screen-reader status, live recruiting websites and application delivery have
 separate qualification. Verification and any new diagnostic require separate execution approval.
+
+## Status after a retry with no observed reply
+
+When I check a listing again I need the desktop to identify that listing, even if a different listing now occupies the inbox. My check must leave earlier assignments alone. Only a separate, deliberate Retry may send a listing again.
+
+**FR-010** For a known, uncommitted attempt in an empty inbox, a new Firefox status request may provide a fresh retry exchange for that operation. An earlier exchange must no longer authorize submission. A retry already accepted by the desktop must remain attributable to its own operation, digest, committed exchange and receipt. After a retry encounters a different occupant, a check while that occupant remains must neither claim its receipt nor offer a retry.
+
+**SC-006** In three isolated native histories, compare the ordinary responses with the stored operations, exchanges, receipts, pending item and original goal assignment before and after the check. Reopen through a fresh inbox instance. Verify no submission or new listing is caused by status alone. Keep this controlled result separate from the installed Firefox recovery in SC-004.
