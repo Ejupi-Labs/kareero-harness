@@ -755,6 +755,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const check = button('Check saved CV wording', 'wording-check', () => openWording(), wordingHeld);
       if (priorOrders.length) check.setAttribute('aria-describedby', comparisonId);
       check.classList.add('campaign-cv-wording-action');
+      const label = doc.createElement('span');
+      label.className = 'campaign-cv-wording-label';
+      label.append(...check.childNodes);
+      check.append(label);
       actions.append(check);
     }
     section.append(actions);

@@ -340,6 +340,81 @@ export function keepSectionReaderVisible(element: HTMLElement) {
   };
 }
 
+// The button's border and the text's actual line boxes need not share a
+// fractional origin. Measure text without selecting it or changing its content.
+function wordingLettering(element: HTMLElement) {
+  const label = element.querySelector<HTMLElement>(':scope > .campaign-cv-wording-label');
+  const node = label?.firstChild, view = element.ownerDocument.defaultView;
+  if (!label || !node || node.nodeType !== Node.TEXT_NODE || label.childNodes.length !== 1 || !view) return;
+  const range = element.ownerDocument.createRange();
+  if (typeof range.getClientRects !== 'function') return;
+  range.selectNodeContents(node);
+  const lines = Array.from(range.getClientRects());
+  if (!lines.length || lines.some(rect => rect.width <= 0 || rect.height <= 0)) return;
+  const style = view.getComputedStyle(label);
+  return { label, node, text: node.textContent, lines, font: [style.fontFamily, style.fontSize, style.fontWeight,
+    style.fontStyle, style.fontStretch, style.fontVariant, style.lineHeight, style.letterSpacing, style.wordSpacing,
+    style.whiteSpace, style.overflowWrap, style.wordBreak, style.textTransform, style.direction, style.writingMode] };
+}
+
+type WordingViewport = { left: number; top: number; width: number; height: number };
+const wordingOffsets = ['--cv-wording-frame-x', '--cv-wording-frame-y', '--cv-wording-label-x', '--cv-wording-label-y'] as const;
+
+function preserveWordingLettering(element: HTMLElement, before: DOMRect, earlier: NonNullable<ReturnType<typeof wordingLettering>>,
+  bounds: WordingViewport, scale: number) {
+  const after = element.getBoundingClientRect(), current = wordingLettering(element);
+  const epsilon = 0.02; // WebKit exposes fractional layout in subpixel units.
+  const near = (a: number, b: number) => Math.abs(a - b) <= epsilon;
+  const sameSize = (a: DOMRect, b: DOMRect) => near(a.width, b.width) && near(a.height, b.height);
+  if (!current || current.label !== earlier.label || current.node !== earlier.node || current.text !== earlier.text ||
+      !sameValue(current.font, earlier.font) || !sameSize(before, after) || current.lines.length !== earlier.lines.length ||
+      current.lines.some((line, index) => !sameSize(line, earlier.lines[index])) ||
+      wordingOffsets.some(key => element.style.getPropertyValue(key))) return;
+  const pixels = (rect: DOMRect) => [rect.left - bounds.left, rect.top - bounds.top,
+    rect.right - bounds.left, rect.bottom - bounds.top].map(edge => Math.round(edge * scale));
+  const samePixels = (a: DOMRect, b: DOMRect) => sameValue(pixels(a), pixels(b));
+  if (samePixels(before, after) && current.lines.every((line, index) => samePixels(line, earlier.lines[index]))) return;
+  const frameX = before.left - after.left, frameY = before.top - after.top;
+  const labelX = earlier.lines[0].left - current.lines[0].left - frameX;
+  const labelY = earlier.lines[0].top - current.lines[0].top - frameY;
+  const offsets = [frameX, frameY, labelX, labelY];
+  // Correct only the residual of one physical grid step. A different shape,
+  // wrap or large displacement belongs to the existing viewport-fit path.
+  if (offsets.some(value => !Number.isFinite(value) || Math.abs(value) > 1 / scale + epsilon) ||
+      current.lines.some((line, i) => !near(line.left + frameX + labelX, earlier.lines[i].left) ||
+        !near(line.top + frameY + labelY, earlier.lines[i].top))) return;
+  const shift = (rect: DOMRect, x: number, y: number) => new DOMRect(rect.left + x, rect.top + y, rect.width, rect.height);
+  const contained = (outer: DOMRect, inner: DOMRect, margin = 0) => inner.left >= outer.left + margin &&
+    inner.top >= outer.top + margin && inner.right <= outer.right - margin && inner.bottom <= outer.bottom - margin;
+  const viewportRect = new DOMRect(bounds.left, bounds.top, bounds.width, bounds.height);
+  const safe = (frame: DOMRect, lines: DOMRect[]) => {
+    if (!contained(viewportRect, frame, 6) || lines.some(line => !contained(frame, line))) return false;
+    const neighbours = [...(element.parentElement?.children ?? [])].filter(node => node !== element);
+    return neighbours.every(node => {
+      const box = node.getBoundingClientRect();
+      return box.width <= 0 || box.height <= 0 || box.right <= frame.left - 6 || box.left >= frame.right + 6 ||
+        box.bottom <= frame.top - 6 || box.top >= frame.bottom + 6;
+    });
+  };
+  if (!safe(shift(after, frameX, frameY), current.lines.map(line => shift(line, frameX + labelX, frameY + labelY)))) return;
+  const page = element.ownerDocument.scrollingElement ?? element.ownerDocument.documentElement;
+  const scrollLeft = page.scrollLeft, scrollTop = page.scrollTop;
+  for (const [index, key] of wordingOffsets.entries()) {
+    if (Math.abs(offsets[index]) > epsilon / 10) element.style.setProperty(key, `${offsets[index]}px`);
+  }
+  // Read actual layout after these local insets, also checking that the
+  // parent layout and complete pointer target still fit. A failed trial is
+  // undone in this render, not repaired by another scroll or a later event.
+  const fitted = element.getBoundingClientRect(), lettering = wordingLettering(element);
+  if (page.scrollLeft !== scrollLeft || page.scrollTop !== scrollTop || !lettering || !safe(fitted, lettering.lines) ||
+      !sameSize(before, fitted) || !samePixels(before, fitted) ||
+      !near(fitted.left, before.left) || !near(fitted.top, before.top) || lettering.lines.length !== earlier.lines.length ||
+      lettering.lines.some((line, i) => !sameSize(line, earlier.lines[i]) || !samePixels(line, earlier.lines[i]) ||
+        !near(line.left, earlier.lines[i].left) || !near(line.top, earlier.lines[i].top))) {
+    for (const key of wordingOffsets) element.style.removeProperty(key);
+  }
+}
+
 // A later wording action can remain fully visible while the order result
 // moves it on either axis. Preserve its established viewport position when
 // possible, without transferring focus or changing the native action.
@@ -353,9 +428,14 @@ export function keepWordingActionPosition(element: HTMLElement) {
       width: visual?.width ?? view.innerWidth, height: visual?.height ?? view.innerHeight };
   };
   const before = element.getBoundingClientRect(), bounds = viewport();
+  const lettering = wordingLettering(element);
+  const effectiveScaleBefore = view.devicePixelRatio * (view.visualViewport?.scale ?? 1);
   if (before.width <= 0 || before.height <= 0 || before.left < bounds.left + outline || before.top < bounds.top + outline ||
       before.right > bounds.left + bounds.width - outline || before.bottom > bounds.top + bounds.height - outline) return;
+  let pending = true;
   return (next: HTMLElement) => {
+    if (!pending) return;
+    pending = false;
     if (next !== element || !next.isConnected || !doc.hasFocus() || doc.hidden || doc.activeElement !== next ||
         doc.getSelection()?.isCollapsed === false) return;
     const after = next.getBoundingClientRect(), available = viewport();
@@ -392,6 +472,9 @@ export function keepWordingActionPosition(element: HTMLElement) {
       before.left, after.left, available.left, available.width, after.width);
     adjust('scrollTop', scroll.scrollHeight - scroll.clientHeight,
       before.top, after.top, available.top, available.height, after.height);
+    if (lettering && effectiveScaleBefore === effectiveScale && Number.isFinite(effectiveScaleBefore) && effectiveScaleBefore > 0 &&
+        sameValue(bounds, viewport()) && doc.hasFocus() && doc.activeElement === next && !doc.hidden &&
+        doc.getSelection()?.isCollapsed !== false) preserveWordingLettering(next, before, lettering, bounds, scale);
   };
 }
 

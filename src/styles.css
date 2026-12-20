@@ -312,7 +312,8 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-cv-draft > .campaign-cv-actions[hidden], .campaign-cv-file[hidden] { display: none; }
 .campaign-cv-actions .button { max-width: 100%; }
 .campaign-cv-actions > p { flex-basis: 100%; margin: 0; }
-.campaign-cv-actions > .campaign-cv-wording-action { margin-inline-start: auto; }
+.campaign-cv-actions > .campaign-cv-wording-action { margin-inline-start: auto; position: relative; left: var(--cv-wording-frame-x, 0px); top: var(--cv-wording-frame-y, 0px); }
+.campaign-cv-wording-action > .campaign-cv-wording-label { position: relative; left: var(--cv-wording-label-x, 0px); top: var(--cv-wording-label-y, 0px); }
 .campaign-cv-file { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; margin-top: 1rem; scroll-margin-block: 12px; }
 .campaign-cv-file > .button { justify-self: start; }
 .campaign-cv-file > .feedback { margin: 0; }
