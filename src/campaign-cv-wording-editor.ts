@@ -48,6 +48,10 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   let leave: { discard: () => void; keep?: () => void } | null = null;
   let profile: ReturnType<OpenCareerProfile> | undefined;
   let sourceCurrent = true;
+  let comparingRefusal: object | null = null;
+  let firstStageInFlight = false, retainedRefusalReview = false;
+  let refusedParent = false, verifiedCurrentWords: string | undefined, earlierComparedWords: string | undefined;
+  const baseline = () => refusedParent ? verifiedCurrentWords : source?.effective;
   const identity = 'campaign-cv-wording';
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, value?: string) => {
     const node = doc.createElement(tag);
@@ -108,7 +112,8 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const actions = make('div'); actions.className = 'campaign-cv-actions';
   const reviewButton = control('Review wording', () => void reviewProposal());
   const undo = markCvWordingOpener(control('Undo wording change', () => {
-    change(source?.effective ?? ''); focusWordingControl(proposal);
+    const current = baseline();
+    if (current !== undefined) { change(current); focusWordingControl(proposal); }
   }));
   const restore = markCvWordingOpener(control('Restore original wording', () => {
     change(source?.original.text ?? ''); focusWordingControl(proposal);
@@ -135,10 +140,14 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const checkButton = control('Check this save', () => void check());
   const continueButton = control('Continue this save', () => { if (continuation) void settle(continuation); });
   const reapplyButton = control('Reapply to current revision', () => {
-    if (!reapply) return;
-    const next = reapply; reapply = null; pending = null; continuation = null; view = next.view;
-    source = target ? occurrence(view, target) : null;
-    showSource(); change(next.proposed); void reviewProposal();
+    if (!reapply || reapply.proposed !== proposal.value) return;
+    const next = reapply; reapply = null; pending = null; continuation = null;
+    if (refusedParent) {
+      retireRefusedComparison(); void reviewProposal(next.view); return;
+    }
+    view = next.view; source = target ? occurrence(view, target) : null;
+    if (source) showComparison(`Current saved wording · Revision ${view.head.ordinal}`, source.effective);
+    resetReview(); void reviewProposal();
   });
   const openButton = control('Open saved wording', () => { if (saved) options.openSaved(saved, true); });
   openButton.setAttribute('aria-describedby', `${occurrenceLabel.id} ${live.id}`);
@@ -192,6 +201,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (changed && (selected(currentHeading) || selected(currentText) || selected(previousCheck))) {
       deferredComparison = { heading, text };
       previousCheck.hidden = false;
+      if (earlier.hidden && previousCheck.parentElement !== facts && !selected(previousCheck)) facts.append(previousCheck);
       currentHeading.setAttribute('aria-describedby', previousCheck.id);
       currentText.setAttribute('aria-describedby', previousCheck.id);
       return;
@@ -209,7 +219,10 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (target && settled && !selected(savedHeading) && savedHeading.textContent !== 'Wording before this save') {
       savedHeading.textContent = 'Wording before this save';
     }
-    if (deferredComparison) showComparison(deferredComparison.heading, deferredComparison.text);
+    if (deferredComparison) {
+      showComparison(deferredComparison.heading, deferredComparison.text);
+      setDisabled(reapplyButton, busy || retainedRefusalReview || !!deferredComparison);
+    }
     if (!selectedSettlement.hidden && !selected(live)) {
       live.textContent = selectedSettlement.textContent; selectedSettlement.hidden = true;
     }
@@ -240,25 +253,27 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     facts.hidden = !source;
     proposalField.hidden = !target;
     proposal.readOnly = !!pending || !!settled;
-    comparison.hidden = !reviewed;
+    comparison.hidden = !reviewed && !retainedRefusalReview;
+    accuracyRow.hidden = retainedRefusalReview;
+    saveButton.hidden = retainedRefusalReview;
     saveButton.tabIndex = settled ? -1 : 0;
-    setDisabled(reviewButton, busy || !!pending || !!settled || !sourceCurrent || !source || !validProposedParagraph(proposal.value) || proposal.value === source.effective);
-    setDisabled(undo, busy || !!pending || !!settled || !source || proposal.value === source.effective);
-    restore.hidden = !source || source.original.text === source.effective;
+    setDisabled(reviewButton, busy || retainedRefusalReview || !!pending || !!settled || !sourceCurrent || !source || !validProposedParagraph(proposal.value) || proposal.value === baseline());
+    setDisabled(undo, busy || !!pending || !!settled || baseline() === undefined || proposal.value === baseline());
+    restore.hidden = !source || source.original.text === baseline();
     setDisabled(restore, busy || !!pending || !!settled);
     const cancelLabel = target ? 'Cancel edit' : 'Back to CV draft';
     if (cancel.textContent !== cancelLabel) cancel.textContent = cancelLabel;
-    setDisabled(cancel, busy);
+    setDisabled(cancel, busy && !comparingRefusal);
     correct.hidden = !source || !options.correctSource;
     setDisabled(correct, busy || !!pending || !!settled);
     accuracy.disabled = busy || !!pending || !!settled;
     setDisabled(saveButton, busy || !reviewed || !accuracy.checked || !!pending || !!settled);
-    checkButton.hidden = !pending && !!target && !settled;
+    checkButton.hidden = firstStageInFlight || (!pending && !!target && !settled);
     setDisabled(checkButton, busy);
     continueButton.hidden = !continuation;
     setDisabled(continueButton, busy);
     reapplyButton.hidden = !reapply;
-    setDisabled(reapplyButton, busy);
+    setDisabled(reapplyButton, busy || retainedRefusalReview || !!deferredComparison);
     openButton.hidden = !saved;
     leavePanel.hidden = !leave;
   }
@@ -270,25 +285,27 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (accuracy.matches(':focus-visible')) revealWorkspaceControl(accuracy, accuracyLabel);
   });
   panel.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !busy) { event.preventDefault(); requestLeave(returnToDraft); }
+    if (event.key === 'Escape' && (!busy || comparingRefusal)) { event.preventDefault(); requestLeave(returnToDraft); }
   });
   function returnToDraft() {
     if (saved) options.openSaved(saved, true);
     else options.close(target, checkedHead);
   }
-  const dirty = () => !pending && !settled && !!source && proposal.value !== source.effective;
+  const dirty = () => !pending && !settled && !!source && proposal.value !== baseline();
   function requestLeave(next: () => void, keepEditing?: () => void) {
-    if (busy || leave || profile) { keepEditing?.(); return; }
+    if ((busy && !comparingRefusal) || leave || profile) { keepEditing?.(); return; }
+    if (comparingRefusal) { comparingRefusal = null; busy = false; update(); }
     if (dirty()) {
       leave = { discard: next, keep: keepEditing }; update(); focusWordingControl(keep);
     } else next();
   }
   function beforeLeave(): true | Promise<boolean> {
     if (disposed) return true;
-    if (busy || leave || profile) return Promise.resolve(false);
+    if ((busy && !comparingRefusal) || leave || profile) return Promise.resolve(false);
     if (!dirty()) return true;
     return new Promise(resolve => requestLeave(() => {
-      if (source) change(source.effective);
+      const current = baseline();
+      if (current !== undefined) change(current);
       resolve(true);
     }, () => resolve(false)));
   }
@@ -308,20 +325,34 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     } else announce('The confirmed source could not be verified. Your wording is retained.');
   }
 
-  async function reviewProposal() {
+  async function reviewProposal(reapplyView?: DraftView) {
     if (!target || !source || !sourceCurrent || busy || pending || !validProposedParagraph(proposal.value)
-        || proposal.value === source.effective) return;
-    const request = { binding: view.binding, requestId: options.makeId(), parent: view.head.operation, target, proposed: proposal.value };
+        || proposal.value === baseline()) return;
+    if (refusedParent && !reapplyView) {
+      const message = refusal('stale_parent');
+      announce(message); await compareCurrent(message, true); return;
+    }
+    const requestView = reapplyView ?? view;
+    const requestSource = reapplyView ? occurrence(requestView, target) : source;
+    if (!requestSource || proposal.value === requestSource.effective) { update(); return; }
+    const request = { binding: requestView.binding, requestId: options.makeId(), parent: requestView.head.operation, target, proposed: proposal.value };
     const owns = interaction(), changeCount = textChanges;
     busy = true; update();
     const response = await options.service.review(request);
     if (disposed) return;
     busy = false;
     if (changeCount !== textChanges) { update(); return; }
-    if (!response.ok || !validWordingReview(response.value, view, request)) {
+    if (!response.ok || !validWordingReview(response.value, requestView, request)) {
       resetReview();
-      await compareCurrent(response.ok ? 'The exact wording review could not be verified.' : refusal(response.reason));
+      const message = response.ok ? 'The exact wording review could not be verified.' : refusal(response.reason);
+      if (reapplyView) announce(message);
+      await compareCurrent(message, !!reapplyView);
       return;
+    }
+    if (reapplyView) {
+      view = requestView; source = requestSource;
+      refusedParent = false; verifiedCurrentWords = undefined; earlierComparedWords = undefined;
+      showComparison(`Current saved wording · Revision ${view.head.ordinal}`, source.effective);
     }
     reviewed = response.value; frozen.textContent = request.proposed; accuracy.checked = false;
     update(); announce('Wording is ready to review. Confirm its accuracy before saving.');
@@ -329,47 +360,99 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   }
 
   function refusal(reason: string) {
-    if (reason === 'stale_evidence' || reason === 'stale_occurrence') return 'The confirmed source changed. Your wording is retained.';
+    if (reason === 'stale_evidence') return 'The current confirmed source could not be verified. Your wording is retained.';
+    if (reason === 'stale_occurrence') return 'The confirmed source changed. Your wording is retained.';
     if (reason === 'stale_parent') return 'The saved CV changed. Your wording is retained.';
     return 'This wording could not be verified. Your wording is retained.';
   }
 
-  async function compareCurrent(message: string) {
-    const changeCount = textChanges, selected = target;
+  function retireRefusedComparison() {
+    verifiedCurrentWords = undefined; reapply = null;
+    if (source) showComparison('Earlier saved wording', earlierComparedWords ?? source.effective);
+  }
+
+  async function compareCurrent(message: string, refusedFirstStage = false) {
+    const changeCount = textChanges, anchor = target;
+    const token = {};
+    const comparisonIsCurrent = () => !disposed && (!refusedFirstStage || comparingRefusal === token);
+    if (refusedFirstStage) {
+      comparingRefusal = token;
+      retireRefusedComparison();
+    }
     busy = true; update();
     const current = await options.readCurrent();
-    if (disposed) return;
+    if (!comparisonIsCurrent()) return;
     busy = false;
-    if (changeCount !== textChanges) { update(); return; }
     const sameDraft = current && sameValue(current.binding, view.binding) && exactOperation(current.root, view.root);
-    const replacement = sameDraft && selected ? occurrence(current, selected) : null;
+    if (refusedFirstStage) checkedHead = sameDraft ? current : null;
+    if (changeCount !== textChanges) { comparingRefusal = null; update(); return; }
+    const replacement = sameDraft && anchor ? occurrence(current, anchor) : null;
     reapply = null;
-    if (replacement && source && current && selected && !exactOperation(current.head.operation, view.head.operation)
-        && sameValue(replacement.fact, source.fact) && validProposedParagraph(proposal.value) && proposal.value !== replacement.effective) {
+    const matching = replacement && source && current && anchor && current.head.ordinal > view.head.ordinal
+        && !exactOperation(current.head.operation, view.head.operation) && sameValue(replacement.fact, source.fact);
+    if (refusedFirstStage && matching && proposal.value === replacement.effective) {
+      verifiedCurrentWords = earlierComparedWords = replacement.effective;
+      showComparison(`Current saved wording · Revision ${current.head.ordinal}`, replacement.effective);
+    } else if (matching && validProposedParagraph(proposal.value) && proposal.value !== replacement.effective) {
       const request = { binding: current.binding, requestId: options.makeId(), parent: current.head.operation,
-        target: selected, proposed: proposal.value };
+        target: anchor, proposed: proposal.value };
       busy = true; update();
       const check = await options.service.review(request);
-      if (disposed) return;
+      if (!comparisonIsCurrent()) return;
       busy = false;
-      if (changeCount !== textChanges) { update(); return; }
+      if (changeCount !== textChanges) { comparingRefusal = null; update(); return; }
       if (check.ok && validWordingReview(check.value, current, request)) {
-        savedText.textContent = replacement.effective;
-        label.textContent = 'Your unsaved wording';
+        if (refusedFirstStage) verifiedCurrentWords = earlierComparedWords = replacement.effective;
+        showComparison(`Current saved wording · Revision ${current.head.ordinal}`, replacement.effective);
+        if (!selected(label)) label.textContent = 'Your unsaved wording';
         reapply = { view: current, proposed: proposal.value };
         announce('The saved CV changed. Compare the current saved wording with your unsaved wording before reapplying.');
-      } else announce(check.ok ? message : refusal(check.reason));
-    } else announce(message);
-    update();
+      } else {
+        const outcome = check.ok ? message : refusal(check.reason);
+        if (!refusedFirstStage || outcome !== message) announce(outcome);
+      }
+    } else if (!refusedFirstStage) announce(message);
+    comparingRefusal = null; update();
   }
 
   async function submit() {
     if (!reviewed || !accuracy.checked || busy || pending || reviewed.wording.request.proposed !== proposal.value) return;
     const original = reviewed, owns = interaction();
-    pending = original; busy = true; update();
+    pending = original; busy = true; firstStageInFlight = true; update();
     const result = await options.service.stage(original);
     if (disposed) return;
-    busy = false;
+    busy = false; firstStageInFlight = false;
+    if (!result.ok && (result.reason === 'stale_parent' || result.reason === 'stale_evidence')) {
+      const uninterrupted = owns();
+      const originalFocus = doc.activeElement, focusCount = focusChanges;
+      const returnFocus = doc.hasFocus() && comparison.contains(originalFocus);
+      const reading = textInteraction.waitForRelease(undefined, () => !selected(panel), false);
+      retainedRefusalReview = !!reading;
+      const laterScroll = uninterrupted ? undefined : captureDocumentScroll(doc);
+      pending = null; continuation = null; resetReview();
+      sourceCurrent = result.reason !== 'stale_evidence';
+      refusedParent = sourceCurrent; verifiedCurrentWords = undefined; earlierComparedWords = undefined;
+      if (sourceCurrent) checkedHead = null;
+      else if (source) showComparison('Earlier saved wording', source.effective);
+      const message = refusal(result.reason);
+      update(); announce(message);
+      if (reading) void reading.released.then(() => {
+        if (disposed) return;
+        const scroll = captureDocumentScroll(doc);
+        const stillOwned = doc.hasFocus() && (comparison.contains(doc.activeElement)
+          || returnFocus && focusChanges === focusCount && doc.activeElement === doc.body);
+        retainedRefusalReview = false; update();
+        if (stillOwned) reviewButton.focus({ preventScroll: true });
+        scroll.restore();
+      });
+      else if (returnFocus) {
+        if (uninterrupted) focusWordingControl(reviewButton);
+        else reviewButton.focus({ preventScroll: true });
+      }
+      laterScroll?.restore();
+      if (sourceCurrent) await compareCurrent(message, true);
+      return;
+    }
     if (!result.ok || !validWordingReceipt(result.value, view, original)) {
       update(); announce('This wording save is unconfirmed. Check this save to recover its exact outcome.'); return;
     }

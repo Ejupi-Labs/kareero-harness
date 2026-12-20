@@ -34,6 +34,7 @@ function setup(usePageAnnouncer = true, context = draftContext) {
   let view = draftFixture(context, identity), next = 280;
   let exact: WordingReceipt | null = null;
   let sourceChanged = false, stagedReplyLost = false, postpone: Promise<void> | null = null;
+  let refuseFirstStage = false, stageBarrier: Promise<void> | null = null;
   const announce = vi.fn(), back = vi.fn();
   const service: CvDraftService & { wording: NonNullable<CvDraftService['wording']> } = {
     read: vi.fn(async () => ready(view)), takeover: vi.fn(async () => ready(view)),
@@ -52,6 +53,11 @@ function setup(usePageAnnouncer = true, context = draftContext) {
         } });
       }),
       stage: vi.fn(async (review: WordingReview) => {
+        if (stageBarrier) await stageBarrier;
+        if (refuseFirstStage && sourceChanged) return { ok: false as const, reason: 'stale_evidence' };
+        if (refuseFirstStage && review.wording.request.parent.operationId !== view.head.operation.operationId) {
+          return { ok: false as const, reason: 'stale_parent' };
+        }
         exact = { ...review, accuracyConfirmed: true, outcome: { state: 'pending' } };
         return stagedReplyLost ? unknown() : ready(exact);
       }),
@@ -81,6 +87,7 @@ function setup(usePageAnnouncer = true, context = draftContext) {
   });
   return { mount, service, announce, back, exact: () => exact, view: (): DraftView => view,
     loseStage() { stagedReplyLost = true; },
+    refuseBeforeAdmission(barrier?: Promise<void>) { refuseFirstStage = true; stageBarrier = barrier ?? null; },
     changeSource() { sourceChanged = true; },
     installBarrier(barrier: Promise<void>) { postpone = barrier; },
     advanceOrder() {
@@ -747,6 +754,453 @@ describe('shared CV wording review and exact recovery', () => {
     expect(visible.textContent).toContain('CV wording saved in revision 2');
     expect((visible.nextElementSibling as HTMLElement).hidden).toBe(true);
     expect(fixture.announce.mock.calls.filter(([text]) => text.startsWith('CV wording saved in revision 2.'))).toHaveLength(1);
+  });
+
+  it.each(['Direct', 'Agent'])('recovers a refused first Stage from %s with a new review and separate Save', async entry => {
+    const { assessmentId, selection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+    field.setSelectionRange(2, 8, 'backward');
+    fixture.refuseBeforeAdmission(); fixture.advanceOrder();
+    const winner = fixture.view();
+    dispatch(root, 'Save CV wording'); await wait();
+    expect(fixture.exact()).toBeNull();
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    expect(fixture.view()).toBe(winner);
+    expect(field.readOnly).toBe(false);
+    expect(field.value).toBe(first.proposed);
+    expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    expect(root.textContent).toContain('The saved CV changed.');
+    expect(document.activeElement?.closest('[hidden]')).toBeNull();
+    expect(root.contains(document.activeElement)).toBe(true);
+    expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Check this save')?.hidden).toBe(true);
+    dispatch(root, 'Cancel edit'); expect(button(root, 'Discard unsaved wording')).toBeTruthy();
+    dispatch(root, 'Keep editing');
+    const comparison = vi.mocked(fixture.service.wording.review).mock.calls.at(-1)![0];
+    dispatch(root, 'Reapply to current revision'); await wait();
+    const fresh = vi.mocked(fixture.service.wording.review).mock.calls.at(-1)![0];
+    expect(fresh).toEqual(expect.objectContaining({ parent: winner.head.operation, target: first.target, proposed: first.proposed }));
+    expect(new Set([first.requestId, comparison.requestId, fresh.requestId]).size).toBe(3);
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+    dispatch(root, 'Save CV wording'); await wait();
+    expect(fixture.view().head.ordinal).toBe(3);
+    expect(occurrence(fixture.view(), first.target)?.effective).toBe(first.proposed);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['Direct', 'Agent'])('retains a source refusal before admission from %s without claiming a fact was edited', async entry => {
+    const { assessmentId, selection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    field.setSelectionRange(2, 8, 'backward');
+    fixture.refuseBeforeAdmission(); fixture.changeSource();
+    dispatch(root, 'Save CV wording'); await wait();
+    expect(fixture.exact()).toBeNull();
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    expect(field.readOnly).toBe(false);
+    expect(field.value).toBe('Recorded a later delivery.');
+    expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+    expect(root.textContent).toContain('The current confirmed source could not be verified. Your wording is retained.');
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('true');
+    expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
+    expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Check this save')?.hidden).toBe(true);
+    change(field, 'Recorded another delivery.');
+    dispatch(root, 'Cancel edit'); expect(button(root, 'Discard unsaved wording')).toBeTruthy();
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps focus, later scroll and selected source when a first Stage refusal replies', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; }));
+    const field = await review(root, 'Recorded a later delivery.');
+    fixture.advanceOrder(); dispatch(root, 'Save CV wording'); await wait();
+    const outside = button(root, 'Back to document preparation'); outside.focus();
+    const source = root.querySelector('.campaign-cv-wording .profile-text')!.firstChild!;
+    document.getSelection()!.setBaseAndExtent(source, 7, source, 1);
+    document.documentElement.scrollTop = 73;
+    release(); await wait();
+    expect(field.readOnly).toBe(false);
+    expect(document.activeElement).toBe(outside);
+    expect(document.getSelection()?.toString()).toBe('hecked');
+    expect(document.documentElement.scrollTop).toBe(73);
+    expect(button(root, 'Reapply to current revision')).toBeTruthy();
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+  });
+
+  it('cannot offer reapply after a later edit during the refused first Stage comparison', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    let release!: () => void;
+    const read = new Promise<Result<DraftView>>(resolve => { release = () => resolve(ready(fixture.view())); });
+    vi.mocked(fixture.service.read).mockImplementationOnce(() => read);
+    fixture.refuseBeforeAdmission(); fixture.advanceOrder();
+    dispatch(root, 'Save CV wording'); await wait();
+    expect(field.readOnly).toBe(false);
+    change(field, 'Recorded another delivery.');
+    field.focus(); field.setSelectionRange(3, 10, 'backward');
+    release(); await wait();
+    expect(document.activeElement).toBe(field);
+    expect([field.value, field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual(['Recorded another delivery.', 3, 10, 'backward']);
+    expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'foreign vacancy', 'different root', 'unverified review'] as const)(
+    'retains a refused first Stage proposal without unsupported reapply on %s', async mode => {
+      const root = el(), fixture = setup(); fixture.mount(root);
+      const field = await review(root, 'Recorded a later delivery.');
+      fixture.refuseBeforeAdmission(); fixture.advanceOrder();
+      const current = structuredClone(fixture.view());
+      if (mode === 'foreign vacancy') current.binding.scope.context.selection.vacancyId = '9'.repeat(64);
+      if (mode === 'different root') current.root.operationId = fixtureId(999);
+      if (mode !== 'unverified review') {
+        vi.mocked(fixture.service.read).mockResolvedValueOnce(mode === 'unavailable' ? unknown() : ready(current));
+      } else vi.mocked(fixture.service.wording.review).mockResolvedValueOnce(unknown());
+      dispatch(root, 'Save CV wording'); await wait();
+      expect(field.readOnly).toBe(false);
+      expect(field.value).toBe('Recorded a later delivery.');
+      expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps an uncertain first Stage key through null Check and a later exact receipt', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    fixture.loseStage();
+    const field = await review(root, 'Recorded a later delivery.');
+    dispatch(root, 'Save CV wording'); await wait();
+    const original = fixture.exact()!;
+    vi.mocked(fixture.service.wording.check).mockResolvedValueOnce(ready(null));
+    dispatch(root, 'Check this save'); await wait();
+    expect(field.readOnly).toBe(true);
+    expect(fixture.service.wording.check).toHaveBeenLastCalledWith(wordingKey(original));
+    expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Continue this save')?.hidden).toBe(true);
+    dispatch(root, 'Check this save'); await wait();
+    expect(fixture.service.wording.check).toHaveBeenLastCalledWith(wordingKey(original));
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    dispatch(root, 'Continue this save'); await wait();
+    expect(fixture.service.wording.commit).toHaveBeenCalledExactlyOnceWith(wordingKey(original));
+  });
+
+  it.each(['stale_parent', 'stale_evidence'] as const)('keeps selected refused review text visible until release for %s', async reason => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; }));
+    const field = await review(root, 'Recorded a later delivery.');
+    if (reason === 'stale_parent') fixture.advanceOrder(); else fixture.changeSource();
+    dispatch(root, 'Save CV wording'); await wait();
+    const text = root.querySelector('#campaign-cv-wording-frozen')!.firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 8, text, 1);
+    release(); await wait();
+    expect(field.readOnly).toBe(false);
+    expect((text.parentElement as HTMLElement).closest('[hidden]')).toBeNull();
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, 8, text, 1]);
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.closest('[hidden]')).not.toBeNull();
+    text.parentElement!.dispatchEvent(new Event('copy', { bubbles: true }));
+    expect(selection.toString()).toBe('ecorded');
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+    expect(text.parentElement!.closest('[hidden]')).not.toBeNull();
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+  });
+
+  it('keeps a press in the refused reviewed proposal readable before it makes a selection', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; }));
+    await review(root, 'Recorded a later delivery.'); fixture.advanceOrder();
+    dispatch(root, 'Save CV wording'); await wait();
+    const frozen = root.querySelector<HTMLElement>('#campaign-cv-wording-frozen')!;
+    const pointer = (kind: string) => Object.assign(new Event(kind, { bubbles: true }), { button: 0, pointerId: 1, isPrimary: true });
+    frozen.dispatchEvent(pointer('pointerdown'));
+    release(); await wait();
+    expect(frozen.closest('[hidden]')).toBeNull();
+    const text = frozen.firstChild!, selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 8, text, 1);
+    frozen.dispatchEvent(pointer('pointerup')); await wait();
+    expect(frozen.closest('[hidden]')).toBeNull();
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+    expect(frozen.closest('[hidden]')).not.toBeNull();
+  });
+
+  it('keeps exact Check out of first unanswered Stage and announces an unavailable comparison once', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; }));
+    await review(root, 'Recorded a later delivery.'); fixture.advanceOrder();
+    vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
+    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
+    const check = Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Check this save')!;
+    expect(check.closest('[hidden]') !== null || check.tabIndex === -1).toBe(true);
+    const back = button(root, 'Back to document preparation'); back.focus();
+    release(); await wait();
+    expect(document.activeElement).toBe(back);
+    expect(fixture.announce.mock.calls).toEqual([['The saved CV changed. Your wording is retained.']]);
+    expect(check.hidden).toBe(true);
+  });
+
+  it.each(['unavailable', 'foreign vacancy'])('announces the first parent refusal once for %s comparison', async mode => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    await review(root, 'Recorded a later delivery.'); fixture.advanceOrder(); fixture.refuseBeforeAdmission();
+    const current = structuredClone(fixture.view());
+    current.binding.scope.context.selection.vacancyId = '9'.repeat(64);
+    vi.mocked(fixture.service.read).mockResolvedValueOnce(mode === 'unavailable' ? unknown() : ready(current));
+    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
+    expect(fixture.announce.mock.calls).toEqual([['The saved CV changed. Your wording is retained.']]);
+  });
+
+  it('does not reparent the selected previous comparison notice', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.'); fixture.advanceOrder();
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; }));
+    dispatch(root, 'Save CV wording'); await wait();
+    const current = root.querySelector('#campaign-cv-wording-current')!.firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(current, 8, current, 1);
+    release(); await wait();
+    expect(field.readOnly).toBe(false);
+    const notice = root.querySelector('#campaign-cv-wording-previous')!;
+    const text = notice.firstChild!;
+    expect(notice.closest('[hidden]')).toBeNull();
+    selection.setBaseAndExtent(text, 8, text, 1);
+    document.dispatchEvent(new Event('selectionchange'));
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, 8, text, 1]);
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+    expect(notice.closest('[hidden]')).not.toBeNull();
+    expect(button(root, 'Reapply to current revision').getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it.each(['Direct', 'Agent'])('uses a competing wording winner as the baseline for changed proposal in %s', async entry => {
+    const { assessmentId, selection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context); fixture.mount(root);
+    const field = await review(root, 'Recorded proposal C.');
+    const earlier = 'Recorded the count.', winnerText = 'Recorded winner B.';
+    const competingRoot = el(), competingEditor = fixture.mount(competingRoot);
+    dispatch(competingRoot, action); change(competingRoot.querySelector<HTMLTextAreaElement>('textarea')!, winnerText);
+    dispatch(competingRoot, 'Review wording'); await wait();
+    competingRoot.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+    dispatch(competingRoot, 'Save CV wording'); await wait();
+    const winner = fixture.view(); competingEditor.dispose(); competingRoot.remove();
+    fixture.refuseBeforeAdmission(); dispatch(root, 'Save CV wording'); await wait();
+    expect(root.querySelector('#campaign-cv-wording-current')?.textContent).toBe(winnerText);
+    expect(fixture.view()).toBe(winner);
+    change(field, earlier);
+    expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('false');
+    expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('false');
+    dispatch(root, 'Cancel edit'); expect(button(root, 'Discard unsaved wording')).toBeTruthy();
+    dispatch(root, 'Keep editing');
+    dispatch(root, 'Review wording'); await wait();
+    const comparison = vi.mocked(fixture.service.wording.review).mock.calls.at(-1)![0];
+    expect(comparison).toEqual(expect.objectContaining({ parent: winner.head.operation, proposed: earlier }));
+    expect(button(root, 'Reapply to current revision')).toBeTruthy();
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    change(field, winnerText);
+    expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('true');
+    expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
+    change(field, earlier); dispatch(root, 'Undo wording change');
+    expect(field.value).toBe(winnerText);
+    expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('true');
+    expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
+    expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
+    dispatch(root, 'Cancel edit');
+    expect(root.querySelector('.campaign-cv-wording')).toBeNull();
+    expect(fixture.view()).toBe(winner);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires explicit reapply with a new identity before restoring earlier words over a competing wording winner', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    const field = await review(root, 'Recorded proposal C.');
+    const competingRoot = el(), competingEditor = fixture.mount(competingRoot);
+    dispatch(competingRoot, action); change(competingRoot.querySelector<HTMLTextAreaElement>('textarea')!, 'Recorded winner B.');
+    dispatch(competingRoot, 'Review wording'); await wait();
+    competingRoot.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+    dispatch(competingRoot, 'Save CV wording'); await wait();
+    const winner = fixture.view(); competingEditor.dispose(); competingRoot.remove();
+    fixture.refuseBeforeAdmission(); dispatch(root, 'Save CV wording'); await wait();
+    const staleComparison = vi.mocked(fixture.service.wording.review).mock.calls.at(-1)![0];
+    change(field, 'Recorded the count.'); dispatch(root, 'Review wording'); await wait();
+    const comparison = vi.mocked(fixture.service.wording.review).mock.calls.at(-1)![0];
+    expect(comparison.requestId).not.toBe(staleComparison.requestId);
+    dispatch(root, 'Reapply to current revision'); await wait();
+    const reapplied = vi.mocked(fixture.service.wording.review).mock.calls.at(-1)![0];
+    expect(reapplied.requestId).not.toBe(comparison.requestId);
+    expect(reapplied).toEqual(expect.objectContaining({ parent: winner.head.operation, proposed: 'Recorded the count.' }));
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+    root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click(); dispatch(root, 'Save CV wording'); await wait();
+    expect(fixture.view().head.ordinal).toBe(winner.head.ordinal + 1);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(2);
+  });
+
+  it('labels earlier wording honestly when the refused parent comparison cannot be verified', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    await review(root, 'Recorded proposal C.'); fixture.advanceOrder(); fixture.refuseBeforeAdmission();
+    vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
+    dispatch(root, 'Save CV wording'); await wait();
+    const current = root.querySelector('#campaign-cv-wording-current')!;
+    expect(current.previousElementSibling?.textContent).toBe('Earlier saved wording');
+    expect(current.textContent).toBe('Recorded the count.');
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+  });
+
+  it.each(['head read', 'read-only review', 'failed read', 'dismissed read'] as const)(
+    'retires the previous verified baseline during a %s for another competing wording winner', async phase => {
+      const root = el(), fixture = setup(); fixture.mount(root);
+      const field = await review(root, 'Recorded proposal C.');
+      const saveCompeting = async (text: string) => {
+        const competingRoot = el(), editor = fixture.mount(competingRoot);
+        dispatch(competingRoot, action); change(competingRoot.querySelector<HTMLTextAreaElement>('textarea')!, text);
+        dispatch(competingRoot, 'Review wording'); await wait();
+        competingRoot.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+        dispatch(competingRoot, 'Save CV wording'); await wait();
+        editor.dispose(); competingRoot.remove();
+      };
+      const wordsB = 'Recorded winner B.', wordsD = 'Recorded winner D.';
+      await saveCompeting(wordsB);
+      fixture.refuseBeforeAdmission(); dispatch(root, 'Save CV wording'); await wait();
+      expect(root.querySelector('#campaign-cv-wording-current')?.textContent).toBe(wordsB);
+      change(field, wordsB);
+      expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('true');
+      change(field, 'Recorded the count.');
+      await saveCompeting(wordsD);
+      const winner = fixture.view();
+      let release!: () => void;
+      if (phase === 'read-only review') {
+        const service = vi.mocked(fixture.service.wording.review), nativeReview = service.getMockImplementation()!;
+        service.mockImplementationOnce(async request => {
+          await new Promise<void>(resolve => { release = resolve; }); return nativeReview(request);
+        });
+      } else vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => {
+        release = () => resolve(phase === 'failed read' ? unknown() : ready(winner));
+      }));
+      dispatch(root, 'Review wording'); await wait();
+      change(field, wordsB); field.focus(); field.setSelectionRange(2, 8, 'backward');
+      if (phase === 'dismissed read') {
+        dispatch(root, 'Cancel edit'); expect(button(root, 'Discard unsaved wording')).toBeTruthy();
+        dispatch(root, 'Keep editing');
+      }
+      release(); await wait();
+      expect(field.value).toBe(wordsB);
+      expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+      expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('false');
+      expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
+      expect(root.querySelector('#campaign-cv-wording-current')?.textContent).toBe(wordsB);
+      expect(root.querySelector('#campaign-cv-wording-current')?.previousElementSibling?.textContent).toBe('Earlier saved wording');
+      expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
+      dispatch(root, 'Cancel edit'); expect(button(root, 'Discard unsaved wording')).toBeTruthy();
+      dispatch(root, 'Keep editing');
+      if (phase === 'failed read') {
+        change(field, wordsD); dispatch(root, 'Review wording'); await wait();
+        expect(root.querySelector('#campaign-cv-wording-current')?.textContent).toBe(wordsD);
+        expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('true');
+        expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
+        expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
+        change(field, wordsB);
+      }
+      dispatch(root, 'Review wording'); await wait();
+      expect(root.querySelector('#campaign-cv-wording-current')?.textContent).toBe(wordsD);
+      expect(button(root, 'Reapply to current revision')).toBeTruthy();
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(3);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(2);
+      dispatch(root, 'Reapply to current revision'); await wait();
+      expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(3);
+      expect(fixture.view()).toBe(winner);
+    },
+  );
+
+  it('does not make the earlier winner clean when another writer changes it during an explicit reapply review', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    const field = await review(root, 'Recorded proposal C.');
+    const saveCompeting = async (text: string) => {
+      const competingRoot = el(), editor = fixture.mount(competingRoot);
+      dispatch(competingRoot, action); change(competingRoot.querySelector<HTMLTextAreaElement>('textarea')!, text);
+      dispatch(competingRoot, 'Review wording'); await wait();
+      competingRoot.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+      dispatch(competingRoot, 'Save CV wording'); await wait();
+      editor.dispose(); competingRoot.remove();
+    };
+    await saveCompeting('Recorded winner B.'); fixture.refuseBeforeAdmission();
+    dispatch(root, 'Save CV wording'); await wait();
+    const service = vi.mocked(fixture.service.wording.review), nativeReview = service.getMockImplementation()!;
+    let release!: () => void;
+    service.mockImplementationOnce(async request => {
+      await new Promise<void>(resolve => { release = resolve; }); return nativeReview(request);
+    });
+    dispatch(root, 'Reapply to current revision'); await wait();
+    await saveCompeting('Recorded winner D.');
+    const winner = fixture.view();
+    change(field, 'Recorded winner B.'); field.focus(); field.setSelectionRange(2, 8, 'backward');
+    release(); await wait();
+    expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('false');
+    expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    expect(root.querySelector('#campaign-cv-wording-current')?.previousElementSibling?.textContent).toBe('Earlier saved wording');
+    dispatch(root, 'Cancel edit'); expect(button(root, 'Discard unsaved wording')).toBeTruthy();
+    dispatch(root, 'Keep editing'); dispatch(root, 'Review wording'); await wait();
+    expect(root.querySelector('#campaign-cv-wording-current')?.textContent).toBe('Recorded winner D.');
+    expect(button(root, 'Reapply to current revision')).toBeTruthy();
+    expect(fixture.view()).toBe(winner);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(3);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels a delayed comparison when the person dismisses the refused proposal', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    await review(root, 'Recorded a later delivery.');
+    let release!: () => void;
+    vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(ready(fixture.view()));
+    }));
+    fixture.refuseBeforeAdmission(); fixture.advanceOrder();
+    dispatch(root, 'Save CV wording'); await wait();
+    dispatch(root, 'Cancel edit'); dispatch(root, 'Discard unsaved wording');
+    const laterFocus = document.activeElement;
+    release(); await wait();
+    expect(root.querySelector('.campaign-cv-wording')).toBeNull();
+    expect(document.activeElement).toBe(laterFocus);
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+  });
+
+  it.each(['Enter', 'NumpadEnter'])('does not reapply or review automatically when the refused Save key %s stays held', async code => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    await review(root, 'Recorded a later delivery.');
+    fixture.refuseBeforeAdmission(); fixture.advanceOrder();
+    const save = button(root, 'Save CV wording');
+    save.focus();
+    save.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code, bubbles: true, cancelable: true }));
+    save.click(); await wait();
+    const handoff = document.activeElement as HTMLElement;
+    expect(handoff.textContent).toBe('Review wording');
+    expect(handoff.closest('[hidden]')).toBeNull();
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', code, repeat: true, bubbles: true, cancelable: true });
+    handoff.dispatchEvent(repeat);
+    expect(repeat.defaultPrevented).toBe(true);
+    handoff.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code, bubbles: true }));
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
   });
 
   it('requires positive review of the later parent and deliberate reapply while preserving entered text', async () => {
