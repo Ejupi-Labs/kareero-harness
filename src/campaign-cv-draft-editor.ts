@@ -39,6 +39,8 @@ type Options = {
 };
 
 type ReadReflow = { keepVisible?: boolean; waitingCheck?: OrderRequest };
+type SaveControlIdentity = Pick<OrderRequest, 'binding' | 'parent' | 'order'> & { generation: number };
+type OrdinarySaveEntry = { trigger: HTMLButtonElement; section: HTMLElement; request: OrderRequest; parent: OrderRevision; generation: number };
 
 export function moveCvSection(order: FactReference[], moved: FactReference, next: FactReference[]) {
   if (!validOrder(order) || !validOrder([moved]) || !validOrder(next) ||
@@ -87,8 +89,10 @@ function validLocalOrder(intent: LocalOrderIntent, view: DraftView) {
 export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument, service = options.service, binding = options.initial.binding;
   let mountedSection: HTMLElement | null = null;
+  let renderGeneration = 0;
   const releaseKeys = watchCvDecisionKeys(host, () => mountedSection, () => saveRead?.keepsOrderReader === true);
-  const actionsFor = new WeakMap<HTMLButtonElement, { action(): void; disabled: boolean }>();
+  const actionsFor = new WeakMap<HTMLButtonElement, { action(trigger: HTMLButtonElement): void; disabled: boolean }>();
+  const saveControlIdentity = new WeakMap<HTMLButtonElement, SaveControlIdentity>();
   const controlIdentity = new WeakMap<HTMLElement, OrderRequest | FactReference | ExportReference>();
   const receiptActions = new WeakMap<HTMLElement, ExportReceipt>();
   let removeFinishedCheck: (() => void) | undefined;
@@ -429,6 +433,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (active instanceof HTMLButtonElement && next instanceof HTMLButtonElement) {
         const action = actionsFor.get(next);
         if (action) actionsFor.set(active, action); else actionsFor.delete(active);
+        const saveIdentity = saveControlIdentity.get(next);
+        if (saveIdentity) saveControlIdentity.set(active, saveIdentity); else saveControlIdentity.delete(active);
       }
       if (active.textContent !== next.textContent) active.replaceChildren(...next.childNodes);
     }
@@ -474,8 +480,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reader' | 'reveal' | 'drop',
-    orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false) {
+    orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false, ordinarySaveEntry?: OrdinarySaveEntry) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
+    const generation = ++renderGeneration;
     retireDrag?.(); retireDrag = undefined;
     removeFinishedCheck?.();
     feedback.clearCheckName();
@@ -510,7 +517,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (identity) element.dataset.cvText = identity;
       return element;
     };
-    const button = (label: string, key: string, action: () => void, disabled = false, name?: string) => {
+    const button = (label: string, key: string, action: (trigger: HTMLButtonElement) => void, disabled = false, name?: string) => {
       const control = doc.createElement('button');
       control.type = 'button'; control.className = 'button button-secondary';
       control.textContent = label; control.dataset.cvFocus = key;
@@ -522,7 +529,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       control.onclick = event => {
         const current = actionsFor.get(control);
         if (!event.defaultPrevented && current && !current.disabled && !control.hasAttribute('aria-disabled') &&
-            !disposed && mountedSection === section && section.parentElement === host && section.contains(control)) current.action();
+            !disposed && mountedSection === section && section.parentElement === host && section.contains(control)) current.action(control);
       };
       return control;
     };
@@ -729,8 +736,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         actions.append(button('Undo restoration', 'undo-restoration', undoRestoration, editHeld, `Undo restoration · ${actionCue(target)}`));
       }
     } else {
-      actions.append(button('Save order', 'order-save', () => void start(order, view.head, { kind: 'reorder' }, 'order-save'),
-        editHeld || !dirty()));
+      const save = button('Save order', 'order-save', trigger => void start(order, view.head, { kind: 'reorder' }, 'order-save', trigger),
+        editHeld || !dirty());
+      saveControlIdentity.set(save, structuredClone({ binding: view.binding, parent: view.head.operation, order, generation }));
+      actions.append(save);
     }
     if (view.previous && sameGroups(view.previous.order, view.head.order) && !confirming) actions.append(button('Restore previous order', 'restore', () => {
       confirming = true; render('confirm-restore');
@@ -1147,6 +1156,35 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     section.append(files);
     for (const control of files.querySelectorAll<HTMLElement>('[data-cv-focus]')) controlIdentity.set(control, exportReference());
+    if (ordinarySaveEntry && foreground && doc.getSelection()?.isCollapsed && busy && pending &&
+        generation === ordinarySaveEntry.generation + 1 && mountedSection === ordinarySaveEntry.section &&
+        mountedSection.parentElement === host && host.isConnected &&
+        mountedSection.querySelectorAll('button[data-cv-focus="order-save"]').length === 1 &&
+        doc.activeElement === ordinarySaveEntry.trigger && mountedSection.contains(ordinarySaveEntry.trigger) &&
+        !ordinarySaveEntry.trigger.closest('[hidden], [inert]') &&
+        sameValue(pending.request, ordinarySaveEntry.request) && sameValue(view.head, ordinarySaveEntry.parent) &&
+        sameValue(view.binding, ordinarySaveEntry.request.binding) && sameOrder(order, ordinarySaveEntry.request.order)) {
+      const { trigger, request } = ordinarySaveEntry;
+      const targets = section.querySelectorAll<HTMLButtonElement>('button[data-cv-focus="order-save"]');
+      const next = targets.length === 1 ? targets[0] : undefined;
+      const originalIdentity = saveControlIdentity.get(trigger), nextIdentity = next && saveControlIdentity.get(next);
+      if (next && originalIdentity && nextIdentity &&
+          sameValue(originalIdentity.binding, request.binding) && exactOperation(originalIdentity.parent, request.parent) &&
+          originalIdentity.generation === ordinarySaveEntry.generation && nextIdentity.generation === generation &&
+          sameOrder(originalIdentity.order, request.order) && sameValue(nextIdentity.binding, request.binding) &&
+          exactOperation(nextIdentity.parent, request.parent) && sameOrder(nextIdentity.order, request.order) &&
+          actionsFor.get(trigger)?.disabled === false && !trigger.hasAttribute('aria-disabled') &&
+          actionsFor.get(next)?.disabled === true && next.hasAttribute('aria-disabled') &&
+          !next.closest('[hidden], [inert]') && keepOrderReader(mountedSection, section, trigger, next)) {
+        section = mountedSection;
+        groups = section.querySelector<HTMLOListElement>('.campaign-cv-sections')!;
+        enableDrag();
+        // Keep the already active native Save and its ancestor path. Its
+        // controls and pending state are current; reveal without refocusing.
+        if (doc.activeElement === trigger && doc.hasFocus() && doc.getSelection()?.isCollapsed) revealWorkspaceControl(trigger);
+        return trigger;
+      }
+    }
     if (orderSettlement || reflow && doc.getSelection()?.isCollapsed !== false) {
       const root = mountedSection;
       const reader = root?.isConnected && doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement)
@@ -1961,13 +1999,26 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     render(undefined, undefined, false, owned ? undefined : 'preserve');
   }
 
-  async function start(next: FactReference[], parent: OrderRevision, intent: OrderIntent, origin: string) {
+  async function start(next: FactReference[], parent: OrderRevision, intent: OrderIntent, origin: string, trigger?: HTMLButtonElement) {
     if (busy || recovery.holdsEdits() || (changesMembership(intent) && membershipHeld()) ||
         (pending && origin !== 'reapply') || !draftAllows(intent, parent, next) ||
         (origin === 'save-restoration' && (!restoration || intent.kind !== 'restore_section' || !sameSection(restoration, intent.target))) ||
         (origin === 'save-omission' && (!omission || !sameOrder(omission.orderAtOmission, parent.order)))) return;
     const request = { binding, requestId: options.makeId(), parent: parent.operation, order: [...next], intent };
     if (recovery.used(request.requestId) || terminalSaves.has(request.requestId)) return;
+    const triggerIdentity = trigger && saveControlIdentity.get(trigger);
+    const ordinarySaveEntry: OrdinarySaveEntry | undefined = origin === 'order-save' && intent.kind === 'reorder' &&
+      trigger && triggerIdentity && mountedSection?.parentElement === host && host.isConnected &&
+      doc.hasFocus() && !doc.hidden && doc.activeElement === trigger && doc.getSelection()?.isCollapsed &&
+      mountedSection.contains(trigger) && trigger.dataset.cvFocus === 'order-save' &&
+      mountedSection.querySelectorAll('button[data-cv-focus="order-save"]').length === 1 &&
+      actionsFor.get(trigger)?.disabled === false && !trigger.hasAttribute('aria-disabled') &&
+      !!request.binding.draftId && !!request.parent.operationId && !!request.parent.reviewDigest &&
+      sameValue(binding, view.binding) && sameValue(parent, view.head) && sameOrder(next, order) &&
+      triggerIdentity.generation === renderGeneration && sameValue(triggerIdentity.binding, request.binding) &&
+      exactOperation(triggerIdentity.parent, request.parent) &&
+      sameOrder(triggerIdentity.order, request.order)
+      ? { trigger, section: mountedSection, request, parent: structuredClone(parent), generation: renderGeneration } : undefined;
     const original = origin === 'reapply' && pending?.request.intent.kind === 'reorder' && pending.digest &&
       orderComparison?.ready && sameValue(orderComparison.head, parent) && sameValue(view.head, parent) &&
       sameOrder(next, pending.request.order) && maySubmit(pending) ? pending : undefined;
@@ -1984,7 +2035,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const publish = feedback.begin();
     orderProgress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…' : 'Saving order…');
     const reapplyingOrder = origin === 'reapply';
-    render(recoveryFocus, origin);
+    render(recoveryFocus, origin, false, undefined, undefined, undefined, false, ordinarySaveEntry);
     watchSectionSave(recoveryFocus, undefined, reapplyingOrder);
     const result = await service.stage(request);
     if (disposed) return;

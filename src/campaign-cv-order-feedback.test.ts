@@ -1149,22 +1149,22 @@ it.each([12, 208, 424].flatMap(start =>
       const before = cvControl(host, 'order-save');
       vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         const box = (y: number, height: number) => new DOMRect(48, y - page.scrollTop, 420, height);
-        if (this.dataset.cvFocus === 'order-save') return box(top + start + (this === before ? 0 : 72), 40);
+        if (this.dataset.cvFocus === 'order-save') return box(top + start + (this.hasAttribute('aria-disabled') ? 72 : 0), 40);
         if (this.dataset.cvFocus === 'result') return box(145, 94);
         if (this.classList.contains('feedback')) return box(this.previousElementSibling === cvControl(host, 'result') ? 252 : 702, 48);
         return new DOMRect();
       });
+      before.focus();
       const focus = vi.spyOn(HTMLElement.prototype, 'focus');
       const scroll = () => document.dispatchEvent(new Event('scroll'));
       invoke.mockClear().mockResolvedValue(later === 'unsupported' ? 'unsupported' : 'dispatched');
-      click('order-save');
+      before.click();
       const pending = cvControl(host, 'order-save');
       const established = pending.getBoundingClientRect();
-      expect(pending).not.toBe(before);
+      expect(pending).toBe(before);
       expect(document.activeElement).toBe(pending);
       expect(pending.getAttribute('aria-disabled')).toBe('true');
-      const index = focus.mock.contexts.indexOf(pending);
-      if (!focus.mock.calls[index]?.[0]?.preventScroll && established.bottom > 480) page.scrollTop += 304;
+      expect(focus.mock.contexts).not.toContain(pending);
       scroll();
       await flushRestore();
       expect(service[boundary]).toHaveBeenCalledTimes(1);
@@ -1575,3 +1575,144 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry =>
       drag?.dispose(); dispose(); page.scrollLeft = 0;
     }
   });
+
+it.each(['Direct', 'Agent'] as const)('keeps the original focused Save and connected ancestors when an ordinary request starts in %s', async entry => {
+  const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId,
+    selection: draftContext.selection, pantaContextId: fixtureId(938) };
+  const initial = draftFixture(context);
+  let head = initial, save!: OrderSave, release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const transport = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+    if (name === 'stage_campaign_cv_order_save') {
+      save = { request: args!.input as OrderSave['request'], payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+      return save;
+    }
+    if (name === 'save_campaign_cv_order') {
+      await waiting;
+      head = draftFixture(context, draftIdentity, 2, save.request.order, initial.head);
+      save = { ...save, outcome: { state: 'committed', revision: head.head } };
+      head.requests.saves.push(save);
+      return save;
+    }
+    if (name === 'campaign_cv_wording') return null;
+    throw new Error('Unexpected operation ' + name);
+  });
+  const { host, dispose } = await openSectionRestoreRoute(entry, initial.review, () => head, transport);
+  const lifetime = new AbortController();
+  const focusEvents: EventTarget[] = [];
+  const page = document.documentElement;
+  const removed: Node[] = [];
+  const mutations = new MutationObserver(records => records.forEach(record => removed.push(...record.removedNodes)));
+  try {
+    activateCv(host, 'down-' + a);
+    const original = cvControl(host, 'order-save');
+    original.focus();
+    expect(original.getAttribute('aria-disabled')).toBeNull();
+    expect(host.querySelectorAll('[data-cv-grip]')).toHaveLength(3);
+    const ancestry: Node[] = [];
+    for (let node: Node | null = original; node && node !== host; node = node.parentNode) ancestry.push(node);
+    mutations.observe(host, { childList: true, subtree: true });
+    document.addEventListener('focusin', event => { if (event.target) focusEvents.push(event.target); }, { signal: lifetime.signal });
+    document.addEventListener('focusout', event => { if (event.target) focusEvents.push(event.target); }, { signal: lifetime.signal });
+    const nativeFocus = vi.spyOn(HTMLElement.prototype, 'focus');
+    vi.stubGlobal('innerHeight', 480);
+    const start = 100;
+    page.scrollTop = start;
+    vi.stubGlobal('scrollY', start);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+      if (typeof options === 'object' && options.top !== undefined) {
+        page.scrollTop = options.top; vi.stubGlobal('scrollY', page.scrollTop);
+      }
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.cvFocus === 'order-save') return new DOMRect(30,
+        start + 424 + (this.hasAttribute('aria-disabled') ? 72 : 0) - page.scrollTop, 200, 40);
+      return new DOMRect(30, 30, 180, 40);
+    });
+    invoke.mockClear();
+    original.click();
+    await flushRestore();
+    expect(original.isConnected).toBe(true);
+    expect(cvControl(host, 'order-save')).toBe(original);
+    expect(ancestry.every(node => node.isConnected && !removed.includes(node))).toBe(true);
+    expect(document.activeElement).toBe(original);
+    expect(focusEvents).toEqual([]);
+    expect(nativeFocus.mock.contexts).not.toContain(original);
+    expect(original.getAttribute('aria-disabled')).toBe('true');
+    expect(host.querySelectorAll('[data-cv-grip]')).toHaveLength(0);
+    expect(scroll).toHaveBeenCalled();
+    expect(original.getBoundingClientRect().bottom).toBeLessThanOrEqual(474);
+    expect(web(host)).toContain('Saving order…');
+    original.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true }));
+    original.click();
+    original.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+    original.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+    original.click();
+    original.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }));
+    expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save').map(([,args]) => args!.input))
+      .toEqual([save.request]);
+    expect(save.request.binding).toEqual(initial.binding);
+    expect(save.request.parent).toEqual(initial.head.operation);
+    expect(save.request.order.map(ref => ref.id)).toEqual([b,a,c]);
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
+    original.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+    const later = cvControl(host, 'wording-check');
+    later.focus(); later.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+    release(); await flushRestore();
+    expect(document.activeElement).toBe(later);
+    expect(cvControl(host, 'wording-check')).toBe(later);
+    expect(later.getAttribute('aria-disabled')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
+  } finally { release(); mutations.disconnect(); lifetime.abort(); dispose(); vi.unstubAllGlobals(); page.scrollTop = 0; }
+});
+
+it.each((['Direct', 'Agent'] as const).flatMap(entry => ['outside', 'selection', 'duplicate'].map(ownership => ({ entry, ownership }))))(
+  'does not retain an unowned, ambiguous or stale ordinary Save trigger in $entry with $ownership', async ({ entry, ownership }) => {
+  const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId,
+    selection: draftContext.selection, pantaContextId: fixtureId(938) };
+  const initial = draftFixture(context);
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  let save!: OrderSave;
+  const transport = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+    if (name === 'stage_campaign_cv_order_save') {
+      save = { request: args!.input as OrderSave['request'], payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+      return save;
+    }
+    if (name === 'save_campaign_cv_order') {
+      await waiting;
+      return { ...save, outcome: { state: 'refused', reason: 'invalid_order' } };
+    }
+    throw new Error('Unexpected operation ' + name);
+  });
+  const { host, dispose } = await openSectionRestoreRoute(entry, initial.review, () => initial, transport);
+  const external = document.body.appendChild(document.createElement('button'));
+  try {
+    activateCv(host, 'down-' + a);
+    const stale = cvControl(host, 'order-save');
+    activateCv(host, 'undo');
+    activateCv(host, 'down-' + a);
+    stale.click();
+    expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save' || name === 'save_campaign_cv_order')).toEqual([]);
+    const current = cvControl(host, 'order-save');
+    current.focus();
+    let selected = '';
+    if (ownership === 'outside') external.focus();
+    else if (ownership === 'selection') {
+      const paragraph = host.querySelector('[data-cv-paragraph]')!.firstChild!;
+      document.getSelection()!.setBaseAndExtent(paragraph, 5, paragraph, 1);
+      selected = document.getSelection()!.toString();
+    } else current.after(current.cloneNode(true));
+    current.click();
+    await flushRestore();
+    expect(current.isConnected).toBe(false);
+    if (ownership === 'outside') expect(document.activeElement).toBe(external);
+    if (ownership === 'selection') expect(document.getSelection()!.toString()).toBe(selected);
+    expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save')).toHaveLength(1);
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
+    dispose(); release(); await flushRestore();
+    if (ownership === 'outside') expect(document.activeElement).toBe(external);
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
+  } finally { release(); dispose(); external.remove(); }
+});
