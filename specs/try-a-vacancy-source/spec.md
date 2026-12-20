@@ -72,3 +72,9 @@ Keep the desktop responsive while a new long list is prepared. Never display a p
 While another sample check is pending, I can put the primary mouse button down on a previous opening, pause before moving, then drag and copy an ID. The first click can leave just a caret. If the desktop delivers the mouse press without a preceding pointer event, the previous list still stays in place. Pressing or releasing the original Check key during the selection must not replace the list. When I release the mouse, the answer can appear without moving my selected line or changing what Copy will put on the clipboard, provided the list is unchanged.
 
 This protection begins while the check is still pending and the previous list is visible. A normal click outside the list, a different mouse button or a different pointer must not acquire or extend it. Do not recover a displaced selection by moving focus back or by recreating a selection after the fact. Retain the existing rules for changed lists, a lost session and a later check.
+
+## Hear the first answer on a long sample
+
+When I check a new example with many openings, I can hear the result once, including how to continue, and then read or copy each opening. I get the same service when I check again, whether the details have changed or stayed the same. A visible result with no spoken answer to an uninterrupted keyboard check is a failure.
+
+Keep each opening identifiable by title and ID. Include every observation in the supplied order, including differences, with an explicit employer, location, status and all page and item references. Keep the existing rules for copying exact ranges and leaving the person in control while reading.

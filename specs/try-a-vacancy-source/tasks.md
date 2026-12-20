@@ -74,3 +74,9 @@
 - [ ] Show the premature publication with only a mouse press while the range is still collapsed. Verify the matched pointer and mouse sequence separately.
 - [ ] Extend the current gesture rules to cover that press and verify release, interruption, cancellation, unchanged text and unrelated input.
 - [ ] Compare the exact installed sample with the earlier held selection and review its real clipboard, reading position, speech and lifecycle independently.
+
+## Read fresh results as well as unchanged lists
+
+- [ ] Add failing structure, order, mixed text, conflict and selection checks against the existing result. Keep the first unanswered installed observations.
+- [ ] Present a selectable paragraph for each observation without changing the source definition, preparation or publication paths. Check the real exposed names and available reading actions.
+- [ ] Complete [fresh and repeated result checks](quickstart.md#compare-fresh-evidence-and-equal-repeats) on the same candidate as the copy, input, recovery, native and hosted tests. Keep each unanswered ordinary check open.
