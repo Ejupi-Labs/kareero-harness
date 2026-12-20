@@ -663,6 +663,197 @@ describe('shared CV wording review and exact recovery', () => {
     expect(fixture.service.wording.stage).not.toHaveBeenCalled();
   });
 
+  const accuracyInstruction = 'Wording is ready to review. Confirm its accuracy before saving.';
+  const readyToSave = 'CV wording is ready to save.';
+  const feedback = (root: HTMLElement) => root.querySelector<HTMLElement>('#campaign-cv-wording-result')!;
+
+  it.each(['Direct', 'Agent'])('reports the current accuracy decision without saving in %s', async entry => {
+    const { assessmentId, selection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context); fixture.mount(root);
+    dispatch(root, action);
+    const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+    change(field, 'Recorded the spring count.');
+    dispatch(root, 'Review wording'); await wait();
+    const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const save = button(root, 'Save CV wording');
+    expect(checkbox.checked).toBe(false);
+    expect(feedback(root).textContent).toBe(accuracyInstruction);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    fixture.announce.mockClear();
+
+    checkbox.focus(); checkbox.click();
+    expect(document.activeElement).toBe(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect(save.getAttribute('aria-disabled')).toBe('false');
+    expect(feedback(root).textContent).toBe(readyToSave);
+    expect(fixture.announce).toHaveBeenLastCalledWith(readyToSave);
+    expect(root.querySelector('#campaign-cv-wording-frozen')?.textContent).toBe(field.value);
+    expect(checkbox.labels?.[0]?.textContent).toBe('I confirm this wording accurately reflects the confirmed source.');
+
+    checkbox.click();
+    expect(document.activeElement).toBe(checkbox);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(feedback(root).textContent).toBe(accuracyInstruction);
+    expect(fixture.announce.mock.calls).toEqual([[readyToSave], [accuracyInstruction]]);
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    expect(fixture.service.saveFile).not.toHaveBeenCalled();
+
+    checkbox.click(); change(field, 'Recorded a later delivery.');
+    expect(checkbox.checked).toBe(false);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(feedback(root).textContent).not.toMatch(/Confirm its accuracy|ready to save/);
+    const announcements = fixture.announce.mock.calls.length;
+    change(field, 'Recorded a later delivery today.');
+    expect(fixture.announce).toHaveBeenCalledTimes(announcements);
+    checkbox.checked = true; checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(fixture.announce).toHaveBeenCalledTimes(announcements);
+    expect(feedback(root).textContent).not.toMatch(/Confirm its accuracy|ready to save/);
+
+    dispatch(root, 'Review wording'); await wait();
+    expect(checkbox.checked).toBe(false);
+    expect(feedback(root).textContent).toBe(accuracyInstruction);
+    dispatch(root, 'Undo wording change');
+    expect(feedback(root).textContent).not.toMatch(/Confirm its accuracy|ready to save/);
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('keeps selected accuracy feedback through decisions, editing and release (host announcer %s)', async hostAnnouncer => {
+    const root = el(), fixture = setup(hostAnnouncer); fixture.mount(root);
+    dispatch(root, action);
+    const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+    change(field, 'Recorded a later delivery.');
+    dispatch(root, 'Review wording'); await wait();
+    const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const visible = feedback(root), text = visible.firstChild!, selection = document.getSelection()!;
+    const fallback = visible.parentElement!.querySelector('[role="status"]');
+    expect(!!fallback).toBe(!hostAnnouncer);
+    expect(visible.textContent).toBe(accuracyInstruction);
+    selection.setBaseAndExtent(text, 7, text, 1);
+    fixture.announce.mockClear();
+    checkbox.click();
+    expect(visible.textContent).toBe(accuracyInstruction);
+    expect(visible.nextElementSibling?.textContent).toBe(readyToSave);
+    expect(visible.nextElementSibling?.getAttribute('aria-hidden')).toBe('true');
+    if (!hostAnnouncer) expect(fallback?.textContent).toBe(readyToSave);
+    checkbox.click(); checkbox.click();
+    expect(visible.nextElementSibling?.textContent).toBe(readyToSave);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, 7, text, 1]);
+    if (hostAnnouncer) expect(fixture.announce.mock.calls).toEqual([[readyToSave], [accuracyInstruction], [readyToSave]]);
+
+    change(field, 'Recorded another delivery.');
+    expect(visible.textContent).toBe(accuracyInstruction);
+    expect(visible.nextElementSibling?.textContent).not.toMatch(/Confirm its accuracy|ready to save/);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, 7, text, 1]);
+    const announcements = fixture.announce.mock.calls.length;
+    const lastSpoken = fallback?.textContent;
+    change(field, 'Recorded another delivery today.');
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    expect(visible.textContent).not.toMatch(/Confirm its accuracy|ready to save/);
+    expect((visible.nextElementSibling as HTMLElement).hidden).toBe(true);
+    expect(fixture.announce).toHaveBeenCalledTimes(announcements);
+    if (!hostAnnouncer) expect(fallback?.textContent).toBe(lastSpoken);
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('retires superseded review progress after editing during a repeated review (selected %s)', async select => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    const visible = feedback(root), text = visible.firstChild!, selection = document.getSelection()!;
+    const reviewButton = button(root, 'Review wording');
+    const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const save = button(root, 'Save CV wording');
+    expect(visible.textContent).toBe(readyToSave);
+    const reviewService = vi.mocked(fixture.service.wording.review);
+    const implementation = reviewService.getMockImplementation()!;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    reviewService.mockImplementationOnce(async request => { await barrier; return implementation(request); });
+    fixture.announce.mockClear();
+    reviewButton.focus();
+    if (select) selection.setBaseAndExtent(text, 8, text, 1);
+    reviewButton.click(); await wait();
+    const currentMessage = () => select ? visible.nextElementSibling?.textContent : visible.textContent;
+    expect(currentMessage()).toBe('Reviewing CV wording.');
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+
+    change(field, 'Recorded another delivery.');
+    release(); await wait();
+    expect(field.value).toBe('Recorded another delivery.');
+    expect(checkbox.checked).toBe(false);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(reviewButton.getAttribute('aria-disabled')).toBe('false');
+    expect(currentMessage()).not.toMatch(/Reviewing CV wording|ready to save|Confirm its accuracy/);
+    if (select) {
+      expect(visible.textContent).toBe(readyToSave);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, 8, text, 1]);
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+      expect(visible.textContent).not.toMatch(/Reviewing CV wording|ready to save|Confirm its accuracy/);
+      expect((visible.nextElementSibling as HTMLElement).hidden).toBe(true);
+    }
+    expect(fixture.announce).not.toHaveBeenCalled();
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    dispatch(root, 'Review wording'); await wait();
+    expect(visible.textContent).toBe(accuracyInstruction);
+    expect(checkbox.checked).toBe(false);
+    expect(root.querySelector('#campaign-cv-wording-frozen')?.textContent).toBe(field.value);
+  });
+
+  it('retires superseded review progress when a delayed refusal comparison is invalidated by editing', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    const visible = feedback(root);
+    vi.mocked(fixture.service.wording.review).mockResolvedValueOnce({ ok: false, reason: 'stale_parent' });
+    let release!: () => void;
+    vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(ready(fixture.view()));
+    }));
+    fixture.announce.mockClear();
+    dispatch(root, 'Review wording'); await wait();
+    change(field, 'Recorded a different delivery.');
+    release(); await wait();
+    expect(field.value).toBe('Recorded a different delivery.');
+    expect(visible.textContent).not.toMatch(/Reviewing CV wording|ready to save|Confirm its accuracy/);
+    expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('false');
+    expect(button(root, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+    expect(fixture.announce).not.toHaveBeenCalled();
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+  });
+
+  it('retires ready feedback on entry to pending and ignores retired accuracy events through exact recovery', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; }));
+    fixture.loseStage();
+    const field = await review(root, 'Recorded a later delivery.');
+    const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    fixture.announce.mockClear();
+    const status = feedback(root);
+    const retiredEvent = () => checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+    dispatch(root, 'Save CV wording'); await wait();
+    expect(status.textContent).not.toMatch(/Confirm its accuracy|ready to save/);
+    retiredEvent(); expect(fixture.announce).not.toHaveBeenCalled();
+    release(); await wait();
+    expect(status.textContent).toContain('This wording save is unconfirmed.');
+    retiredEvent(); expect(fixture.announce).toHaveBeenCalledTimes(1);
+    dispatch(root, 'Check this save'); await wait();
+    expect(status.textContent).toBe('This exact wording save is pending. You can continue it.');
+    retiredEvent(); expect(fixture.announce).toHaveBeenCalledTimes(2);
+    const continueButton = button(root, 'Continue this save');
+    const back = button(root, 'Back to document preparation');
+    let finish!: () => void;
+    fixture.installBarrier(new Promise<void>(resolve => { finish = resolve; }));
+    press(continueButton); await wait(); back.focus(); finish(); await wait();
+    expect(status.textContent).toMatch(/^CV wording saved in revision 2/);
+    retiredEvent(); expect(fixture.announce).toHaveBeenCalledTimes(3);
+    expect(status.textContent).toMatch(/^CV wording saved in revision 2/);
+    expect(field.value).toBe('Recorded a later delivery.');
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+  });
+
   it('reconfirms changed text and saves just the chosen occurrence before any file effect', async () => {
     const root = el(), fixture = setup(); fixture.mount(root);
     expect(new Set(Array.from(root.querySelectorAll<HTMLButtonElement>('[data-cv-focus^="edit-wording"]'), item => item.textContent)).size).toBe(4);
@@ -741,14 +932,14 @@ describe('shared CV wording review and exact recovery', () => {
     fixture.installBarrier(new Promise<void>(resolve => { release = resolve; }));
     await review(root, 'Recorded the spring count.'); dispatch(root, 'Save CV wording'); await wait();
     const laterBack = button(root, 'Back to document preparation'); laterBack.focus();
-    const visible = root.querySelector('.campaign-cv-wording .feedback p')!;
-    const range = document.createRange(); range.setStart(visible.firstChild!, 0); range.setEnd(visible.firstChild!, 7);
+    const visible = feedback(root);
+    const range = document.createRange(); range.setStart(visible.firstChild!, 0); range.setEnd(visible.firstChild!, 6);
     document.getSelection()!.removeAllRanges(); document.getSelection()!.addRange(range);
-    expect(document.getSelection()?.toString()).toBe('Wording');
+    expect(document.getSelection()?.toString()).toBe('Saving');
     release(); await wait();
     expect(document.activeElement).toBe(laterBack);
-    expect(document.getSelection()?.toString()).toBe('Wording');
-    expect(visible.textContent).toContain('Wording is ready to review');
+    expect(document.getSelection()?.toString()).toBe('Saving');
+    expect(visible.textContent).toBe('Saving CV wording.');
     expect(visible.nextElementSibling?.textContent).toContain('CV wording saved in revision 2');
     document.getSelection()!.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
     expect(visible.textContent).toContain('CV wording saved in revision 2');
@@ -774,6 +965,12 @@ describe('shared CV wording review and exact recovery', () => {
     expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
     expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
     expect(root.textContent).toContain('The saved CV changed.');
+    const retired = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const refusalFeedback = feedback(root).textContent;
+    const refusalAnnouncements = fixture.announce.mock.calls.length;
+    retired.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(feedback(root).textContent).toBe(refusalFeedback);
+    expect(fixture.announce).toHaveBeenCalledTimes(refusalAnnouncements);
     expect(document.activeElement?.closest('[hidden]')).toBeNull();
     expect(root.contains(document.activeElement)).toBe(true);
     expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Check this save')?.hidden).toBe(true);
@@ -785,6 +982,7 @@ describe('shared CV wording review and exact recovery', () => {
     expect(fresh).toEqual(expect.objectContaining({ parent: winner.head.operation, target: first.target, proposed: first.proposed }));
     expect(new Set([first.requestId, comparison.requestId, fresh.requestId]).size).toBe(3);
     expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    expect(feedback(root).textContent).toBe(accuracyInstruction);
     expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
     expect(fixture.service.wording.commit).not.toHaveBeenCalled();
     root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
@@ -810,7 +1008,12 @@ describe('shared CV wording review and exact recovery', () => {
     expect(field.value).toBe('Recorded a later delivery.');
     expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
     expect(root.textContent).toContain('The current confirmed source could not be verified. Your wording is retained.');
-    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    const retired = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    expect(retired.checked).toBe(false);
+    const refusalAnnouncements = fixture.announce.mock.calls.length;
+    retired.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(feedback(root).textContent).toBe('The current confirmed source could not be verified. Your wording is retained.');
+    expect(fixture.announce).toHaveBeenCalledTimes(refusalAnnouncements);
     expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('true');
     expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
     expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Check this save')?.hidden).toBe(true);

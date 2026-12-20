@@ -191,6 +191,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       && range[0] === proposal.selectionStart && range[1] === proposal.selectionEnd && range[2] === proposal.selectionDirection;
   }
   let deferredComparison: { heading: string; text: string } | undefined;
+  let accuracyStatus: string | null = null;
   function selected(element: HTMLElement) {
     const selection = doc.getSelection();
     return !!selection && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(element);
@@ -228,15 +229,35 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     }
   }
   doc.addEventListener('selectionchange', settleVisibleStatus, { signal: guard.signal });
-  function announce(message: string) {
+  function showStatus(message: string) {
     statusArea.className = 'feedback';
     if (selected(live)) {
       selectedSettlement.textContent = message; selectedSettlement.hidden = false;
     } else {
       live.hidden = false; live.textContent = message; selectedSettlement.hidden = true;
     }
+  }
+  function announce(message: string) {
+    accuracyStatus = null;
+    showStatus(message);
     if (options.announce) options.announce(message);
     else fallbackAnnouncer.textContent = message;
+  }
+  function announceAccuracy() {
+    const message = accuracy.checked ? 'CV wording is ready to save.'
+      : 'Wording is ready to review. Confirm its accuracy before saving.';
+    if (accuracyStatus === message) return;
+    announce(message); accuracyStatus = message;
+  }
+  function replaceAccuracyStatus(message: string) {
+    if (accuracyStatus === null) return;
+    accuracyStatus = message;
+    showStatus(message);
+    fallbackAnnouncer.textContent = '';
+  }
+  function retireAccuracyStatus(message: string) {
+    replaceAccuracyStatus(message);
+    accuracyStatus = null;
   }
   function describeOccurrence(anchor: ParagraphTarget, fact: Fact) {
     return `Paragraph ${anchor.emittedOrdinal} · ${fact.source} · Revision ${anchor.factRevision}`;
@@ -277,10 +298,18 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     openButton.hidden = !saved;
     leavePanel.hidden = !leave;
   }
-  function resetReview() { reviewed = null; reapply = null; accuracy.checked = false; }
+  function resetReview() {
+    reviewed = null; reapply = null; accuracy.checked = false;
+    retireAccuracyStatus('The previous review no longer applies.');
+  }
   function change(text: string) { proposal.value = text; textChanges++; resetReview(); update(); }
   proposal.addEventListener('input', () => { textChanges++; resetReview(); update(); });
-  accuracy.addEventListener('change', update);
+  accuracy.addEventListener('change', () => {
+    if (disposed || busy || pending || settled || !reviewed || !sourceCurrent || accuracy.disabled
+        || panel.hidden || comparison.hidden || accuracyRow.hidden || reviewed.wording.request.proposed !== proposal.value) return;
+    update();
+    if (accuracyStatus !== null) announceAccuracy();
+  });
   accuracy.addEventListener('focus', () => {
     if (accuracy.matches(':focus-visible')) revealWorkspaceControl(accuracy, accuracyLabel);
   });
@@ -337,7 +366,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (!requestSource || proposal.value === requestSource.effective) { update(); return; }
     const request = { binding: requestView.binding, requestId: options.makeId(), parent: requestView.head.operation, target, proposed: proposal.value };
     const owns = interaction(), changeCount = textChanges;
-    busy = true; update();
+    busy = true; replaceAccuracyStatus('Reviewing CV wording.'); update();
     const response = await options.service.review(request);
     if (disposed) return;
     busy = false;
@@ -355,7 +384,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       showComparison(`Current saved wording · Revision ${view.head.ordinal}`, source.effective);
     }
     reviewed = response.value; frozen.textContent = request.proposed; accuracy.checked = false;
-    update(); announce('Wording is ready to review. Confirm its accuracy before saving.');
+    update(); announceAccuracy();
     if (owns()) reviewHeading.focus({ preventScroll: true });
   }
 
@@ -418,7 +447,8 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   async function submit() {
     if (!reviewed || !accuracy.checked || busy || pending || reviewed.wording.request.proposed !== proposal.value) return;
     const original = reviewed, owns = interaction();
-    pending = original; busy = true; firstStageInFlight = true; update();
+    pending = original; busy = true; firstStageInFlight = true;
+    retireAccuracyStatus('Saving CV wording.'); update();
     const result = await options.service.stage(original);
     if (disposed) return;
     busy = false; firstStageInFlight = false;
