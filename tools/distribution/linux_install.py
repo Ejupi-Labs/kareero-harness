@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import re
 import subprocess
+import stat
 import sys
 import tempfile
 import uuid
@@ -21,6 +22,34 @@ SECRET_HELPER = "kareero-connection-secret"
 LEGACY_FILES = {"kareero": 0o700, "kareero-cli": 0o700, "kareero-listing-host": 0o700,
                 "linux_install.py": 0o700, "pair_listing_browser.py": 0o700, "kareero-mark.png": 0o600}
 FILES = {**LEGACY_FILES, SECRET_HELPER: 0o700}
+SOURCE_FILES = {**FILES, "LICENSE": 0o600, "SOURCE.json": 0o600, "INSTALL.txt": 0o600}
+FORMAT_FILES = {1: LEGACY_FILES, 2: FILES, 3: SOURCE_FILES}
+SOURCE_LIMITS = {"LICENSE": 34523, "SOURCE.json": 16384, "INSTALL.txt": 65536}
+LICENSE_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+REPOSITORY = "https://github.com/Ejupi-Labs/kareero-harness"
+COUNTER_REPOSITORY = "https://github.com/ggml-org/llama.cpp"
+COUNTER_REVISION = "44d50873b56b568c28ef2ad8d6445069feaa9fbd"
+COUNTER_TREE = "d9a0286da91d6acebcd27f80712561a2ede99699"
+COUNTER_DIR = "src-tauri/native/local-letter-counter/"
+LINUX_OVERLAY = "src-tauri/tauri.linux.conf.json"
+SOURCE_INPUTS = {
+    "LICENSE", "package.json", "package-lock.json", "src-tauri/Cargo.toml",
+    "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json",
+    "src-tauri/crates/listing-inbox/Cargo.toml",
+    "src-tauri/crates/provider-connections/Cargo.toml",
+    "tools/distribution/package_unix.py", "tools/distribution/linux_install.py",
+    "tools/distribution/linux-install.txt", "tools/pair_listing_browser.py",
+    "src/assets/NOTICE.md", "src/assets/kareero-mark.png",
+    "src/assets/vortex.png", "src/assets/vortex-static.png", "src-tauri/icons/icon.ico",
+}
+COUNTER_INPUTS = {COUNTER_DIR + name for name in (
+    "NOTICE.txt", "CMakeLists.txt", "assemble_archive.cmake", "letter_counter.cpp", "letter_counter.h",
+)}
+NATIVE_MEMBERS = {
+    "kareero": "src-tauri/Cargo.toml", "kareero-cli": "src-tauri/Cargo.toml",
+    "kareero-listing-host": "src-tauri/crates/listing-inbox/Cargo.toml",
+    SECRET_HELPER: "src-tauri/crates/provider-connections/Cargo.toml",
+}
 NATIVE = {"kareero", "kareero-cli", "kareero-listing-host", SECRET_HELPER}
 LIMIT = 160 * 1024 * 1024
 MAGIC = b"Kareero Linux installation v1\n"
@@ -34,31 +63,138 @@ def read(path, limit=LIMIT):
     return read_file(path, limit)[0]
 
 
-def manifest(directory, pin=None, installed=False):
-    raw = read_file(directory / "release.json", 16384, 0o600 if installed else None)[0]
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON member.")
+        result[key] = value
+    return result
+
+
+def file_identity(data):
+    return {"bytes": len(data), "sha256": hashed(data)}
+
+
+def valid_identity(value):
+    return (isinstance(value, dict) and set(value) == {"bytes", "sha256"}
+            and type(value["bytes"]) is int and value["bytes"] > 0
+            and isinstance(value["sha256"], str)
+            and re.fullmatch(r"[a-f0-9]{64}", value["sha256"]) is not None)
+
+
+def valid_revision(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{40}", value) is not None
+
+
+def remove_notice(body, expected):
+    size = expected["bytes"]
+    if size >= len(body) or file_identity(body[-size:]) != expected or not body[:-size].endswith(b"\n\n"):
+        raise ValueError("The package notice does not match its source record.")
+    return body[:-size-2]
+
+
+def verify_source_record(release, members):
+    raw = members["SOURCE.json"]
+    source = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    fields = {"schema", "repository", "revision", "tree", "sourceUrl", "platform",
+              "variant", "license", "inputs", "nativeMembers", "install", "counterSource"}
+    if (not isinstance(source, dict) or set(source) != fields
+            or type(source["schema"]) is not int or source["schema"] != 1
+            or raw != (json.dumps(source, indent=2, sort_keys=True) + "\n").encode()
+            or source["repository"] != REPOSITORY or source["revision"] != release["revision"]
+            or not valid_revision(source["tree"])
+            or source["sourceUrl"] != REPOSITORY + "/tree/" + release["revision"]
+            or source["platform"] != {"os": "linux", "architecture": release["architecture"], "version": release["version"]}
+            or source["variant"] not in ("default", "local-letter-counter")
+            or source["nativeMembers"] != NATIVE_MEMBERS):
+        raise ValueError("The Linux source record does not match its package.")
+    pinned_license = {"bytes": 34523, "sha256": LICENSE_SHA256}
+    if (file_identity(members["LICENSE"]) != pinned_license
+            or not isinstance(source["license"], dict)
+            or type(source["license"].get("bytes")) is not int
+            or source["license"] != {"spdx": "AGPL-3.0-only", "scope": "Kareero Harness first-party code",
+                                     "path": "LICENSE", **pinned_license}):
+        raise ValueError("The Linux code license does not match its pinned text.")
+    counter = source["variant"] == "local-letter-counter"
+    upstream = {"repository": COUNTER_REPOSITORY, "revision": COUNTER_REVISION,
+                "tree": COUNTER_TREE, "sourceUrl": COUNTER_REPOSITORY + "/tree/" + COUNTER_REVISION}
+    if (counter and (release["architecture"] != "aarch64" or source["counterSource"] != upstream)
+            or not counter and source["counterSource"] is not None):
+        raise ValueError("The Linux counter source does not match the declared variant.")
+    inputs = source["inputs"]
+    if not isinstance(inputs, dict):
+        raise ValueError("Invalid Linux source inputs.")
+    expected_paths = SOURCE_INPUTS | (COUNTER_INPUTS if counter else set())
+    if set(inputs) not in (expected_paths, expected_paths | {LINUX_OVERLAY}) or not all(
+            valid_identity(value) for value in inputs.values()):
+        raise ValueError("Invalid Linux source input identities.")
+    copies = {"LICENSE": "LICENSE", "linux_install.py": "tools/distribution/linux_install.py",
+              "pair_listing_browser.py": "tools/pair_listing_browser.py", "kareero-mark.png": "src/assets/kareero-mark.png"}
+    for name, path in copies.items():
+        if file_identity(members[name]) != inputs[path]:
+            raise ValueError(f"Package member differs from its source record: {name}")
+    body = members["INSTALL.txt"]
+    if not valid_identity(source["install"]) or source["install"] != file_identity(body):
+        raise ValueError("Installation instructions differ from their source record.")
+    counter_heading = b"Local letter counter third-party notices"
+    if counter:
+        size = inputs[COUNTER_DIR + "NOTICE.txt"]["bytes"]
+        if not body[-size:].startswith(counter_heading + b"\n"):
+            raise ValueError("The declared counter notice is missing.")
+        body = remove_notice(body, inputs[COUNTER_DIR + "NOTICE.txt"])
+    if counter_heading in body:
+        raise ValueError("Unexpected counter notice in installation instructions.")
+    body = remove_notice(body, inputs["src/assets/NOTICE.md"])
+    if not body or body != body.rstrip() or file_identity(body + b"\n") != inputs["tools/distribution/linux-install.txt"]:
+        raise ValueError("Installation instructions do not match their source composition.")
+
+
+def checked_manifest(directory, pin=None, installed=False):
+    raw, manifest_info = read_file(directory / "release.json", 16384, 0o600 if installed else None)
     if pin and hashed(raw) != pin:
         raise ValueError("The installed manifest changed.")
-    obj = json.loads(raw)
-    if (set(obj) != {"format", "revision", "version", "architecture", "files"}
-            or type(obj["format"]) is not int or obj["format"] not in ((1, 2) if installed else (2,))
-            or not re.fullmatch(r"[a-f0-9]{40}", obj["revision"])
-            or not re.fullmatch(r"\d+\.\d+\.\d+", obj["version"])
+    obj = json.loads(raw, object_pairs_hook=unique_object)
+    if (not isinstance(obj, dict) or set(obj) != {"format", "revision", "version", "architecture", "files"}
+            or type(obj["format"]) is not int or obj["format"] not in ((1, 2, 3) if installed else (2, 3))
+            or not valid_revision(obj["revision"])
+            or not isinstance(obj["version"], str) or not re.fullmatch(r"\d+\.\d+\.\d+", obj["version"])
+            or obj["architecture"] not in ("x86_64", "aarch64")
             or obj["architecture"] != platform.machine()):
         raise ValueError("The distribution does not match this host or package format.")
-    files = LEGACY_FILES if obj["format"] == 1 else FILES
-    if set(obj["files"]) != set(files) or (obj["format"] == 1 and os.path.lexists(directory / SECRET_HELPER)):
+    files = FORMAT_FILES[obj["format"]]
+    if (not isinstance(obj["files"], dict) or set(obj["files"]) != set(files)
+            or (obj["format"] == 1 and os.path.lexists(directory / SECRET_HELPER))):
         raise ValueError("The distribution does not match its package format.")
-    machine = {"x86_64": 62, "aarch64": 183}.get(obj["architecture"])
+    modern = obj["format"] == 3
+    if modern and {item.name for item in directory.iterdir()} != set(files) | {"release.json"}:
+        raise ValueError("Unexpected format-3 package members.")
+    if modern and not installed and (manifest_info.st_uid != os.getuid() or stat.S_IMODE(manifest_info.st_mode) & 0o7133):
+        raise ValueError("Unsafe format-3 manifest permissions.")
+    machine = {"x86_64": 62, "aarch64": 183}[obj["architecture"]]
+    source_members = {}
     for name, mode in files.items():
-        content = read_file(directory / name, LIMIT, mode if installed else None)[0]
+        content, info = read_file(directory / name, SOURCE_LIMITS.get(name, LIMIT), mode if installed else None)
         expected = obj["files"][name]
-        if (set(expected) != {"sha256", "bytes"} or len(content) != expected["bytes"]
-                or hashed(content) != expected["sha256"]):
+        if not valid_identity(expected) or file_identity(content) != expected:
             raise ValueError(f"Changed package component: {name}")
+        if modern and not installed and (
+                info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o7022
+                or bool(info.st_mode & stat.S_IXUSR) != bool(mode & stat.S_IXUSR)
+                or (not mode & stat.S_IXUSR and info.st_mode & 0o111)):
+            raise ValueError(f"Unsafe format-3 package component permissions: {name}")
         if name in NATIVE and (
                 content[:6] != b"\x7fELF\x02\x01" or int.from_bytes(content[18:20], "little") != machine):
             raise ValueError(f"Wrong executable architecture: {name}")
-    return {"revision": obj["revision"], "manifest": hashed(raw)}
+        if modern and name not in NATIVE:
+            source_members[name] = content
+    if modern:
+        verify_source_record(obj, source_members)
+    return {"revision": obj["revision"], "manifest": hashed(raw)}, files
+
+
+def manifest(directory, pin=None, installed=False):
+    return checked_manifest(directory, pin, installed)[0]
 
 
 def checked_release(root, ref):
@@ -149,14 +285,14 @@ def paths():
 
 
 def install(root, here, old, bin_dir, apps):
-    new = manifest(here)
+    new, files = checked_manifest(here)
     dest = root / "releases" / new["revision"]
     if not os.path.lexists(dest):
         with tempfile.TemporaryDirectory(prefix=".staged-", dir=dest.parent) as tmp:
             stage = Path(tmp) / "release"
             stage.mkdir(mode=0o700)
-            for name, mode in {**FILES, "release.json": 0o600}.items():
-                write_new(stage / name, read(here / name), mode)
+            for name, mode in {**files, "release.json": 0o600}.items():
+                write_new(stage / name, read(here / name, 16384 if name == "release.json" else SOURCE_LIMITS.get(name, LIMIT)), mode)
             manifest(stage, new["manifest"], installed=True)
             flush_directory(stage)
             stage.rename(dest)

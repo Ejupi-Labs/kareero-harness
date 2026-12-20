@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -20,7 +21,12 @@ import uuid
 NAMES = {"kareero", "kareero-cli", "kareero-listing-host", "linux_install.py",
          "pair_listing_browser.py", "kareero-mark.png", "release.json", "INSTALL.txt"}
 SECRET_HELPER = "kareero-connection-secret"
+SOURCE_MEMBERS = {"LICENSE", "SOURCE.json"}
 ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+WINDOW_TIMEOUT = 40
+WINDOW_RESULT_LIMIT = 4096
+WINDOW_OBSERVED = {"menuLaunch": "observed", "ownedKareeroWindow": True,
+                   "windowManagerClose": "window and executable absent"}
 
 
 def check(ok, message):
@@ -42,23 +48,40 @@ def unpack(archive, root):
     root.mkdir(mode=0o700)
     with tarfile.open(archive, "r:gz") as tar:
         seen = set()
+        archive_modes = {}
         for item in tar:
             parts = item.name.split("/")
-            check(len(parts) == 2 and parts[0] == archive.name[:-7] and parts[1] in NAMES | {SECRET_HELPER} and
+            check(len(parts) == 2 and parts[0] == archive.name[:-7] and parts[1] in NAMES | {SECRET_HELPER} | SOURCE_MEMBERS and
                   parts[1] not in seen and item.isfile() and 0 < item.size <= 160 * 1024 * 1024, "Unexpected archive member.")
             seen.add(parts[1])
+            archive_modes[parts[1]] = item.mode
             target = root / parts[1]
             with tar.extractfile(item) as source, target.open("xb") as file:
                 shutil.copyfileobj(source, file)
             target.chmod(0o700 if item.mode & 0o111 else 0o600)
         manifest = json.loads((root / "release.json").read_bytes())
         package_format = manifest["format"]
-        check(package_format in (1, 2) and seen == (NAMES if package_format == 1 else NAMES | {SECRET_HELPER}),
+        check(package_format in (1, 2, 3) and seen == (NAMES if package_format == 1 else NAMES | {SECRET_HELPER} | (SOURCE_MEMBERS if package_format == 3 else set())),
               "Unexpected package members for this format.")
+        if package_format == 3:
+            check(set(manifest["files"]) == seen - {"release.json"}, "Unexpected format-3 manifest members.")
+            programs = {"kareero", "kareero-cli", "kareero-listing-host", SECRET_HELPER, "linux_install.py", "pair_listing_browser.py"}
+            check(archive_modes == {name: 0o755 if name in programs else 0o644 for name in seen}, "Unexpected format-3 archive modes.")
+            for name, pin in manifest["files"].items():
+                file = root / name
+                check(pin == {"bytes": file.stat().st_size, "sha256": digest(file)}, "Changed format-3 member.")
+            license_digest = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+            check((root / "LICENSE").stat().st_size == 34523 and digest(root / "LICENSE") == license_digest,
+                  "Changed code license.")
+            source = json.loads((root / "SOURCE.json").read_bytes())
+            check(source["revision"] == manifest["revision"] and source["platform"]["architecture"] == manifest["architecture"]
+                  and source["platform"]["version"] == manifest["version"]
+                  and source["sourceUrl"] == "https://github.com/Ejupi-Labs/kareero-harness/tree/" + manifest["revision"],
+                  "Source record identity differs from archive.")
     return manifest["revision"]
 
 
-def window_child():
+def window_child(result_path):
     """Called exclusively under the isolated Xvfb/dbus created by this verifier."""
     env = os.environ.copy()
     runtime = Path(env["XDG_RUNTIME_DIR"])
@@ -109,8 +132,10 @@ def window_child():
             command(["wmctrl", "-ic", owner[0]], env)
             for _ in range(100):
                 if all(not row.startswith(owner[0] + " ") for row in windows()) and not Path(f"/proc/{owner[1]}/exe").exists():
-                    print(json.dumps({"menuLaunch": "observed", "ownedKareeroWindow": True,
-                                      "windowManagerClose": "window and executable absent"}))
+                    # The launcher streams also carry unrelated desktop service diagnostics.
+                    fd = os.open(result_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "wb") as result:
+                        result.write(json.dumps(WINDOW_OBSERVED).encode("utf-8"))
                     return
                 time.sleep(0.1)
             raise RuntimeError("Normal installed-window closure was unconfirmed.")
@@ -123,19 +148,100 @@ def window_child():
                 wm.wait(timeout=3)
 
 
-def optional_window(env):
-    # Keep launch support separate from the independent installer/data result.
-    p = subprocess.Popen(["xvfb-run", "-a", "dbus-run-session", "--", sys.executable, __file__, "--window-child"],
-                         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        out, err = p.communicate(timeout=40)
-        return json.loads(out) if p.returncode == 0 else {"menuLaunch": "unqualified", "diagnostic": err[-400:].decode(errors="replace")}
-    finally:
+def read_window_result(path):
+    # A missing, non-regular or incomplete dedicated result is never evidence.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as result:
+        info = os.fstat(result.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > WINDOW_RESULT_LIMIT):
+            raise ValueError("Invalid installed-window result file.")
+        raw = result.read(WINDOW_RESULT_LIMIT + 1)
+    if len(raw) > WINDOW_RESULT_LIMIT:
+        raise ValueError("Oversized installed-window result.")
+
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError("Repeated installed-window result field.")
+            fields[key] = value
+        return fields
+
+    observed = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    if (type(observed) is not dict or observed != WINDOW_OBSERVED
+            or observed["ownedKareeroWindow"] is not True):
+        raise ValueError("Unexpected installed-window result.")
+    return observed
+
+
+def clean_window_group(process):
+    # The launcher starts a fresh session. Reap its leader and stop the rest
+    # of that process group even when a result has already been written.
+    failed = False
+    for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(p.pid, signal.SIGTERM)
+            os.killpg(process.pid, sig)
         except ProcessLookupError:
             pass
-        p.wait(timeout=5)
+        except OSError:
+            failed = True
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            failed = True
+            continue
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return not failed
+            except OSError:
+                failed = True
+                break
+            time.sleep(0.05)
+    return False
+
+
+def optional_window(env):
+    # Keep launch support separate from the independent installer/data result.
+    def unqualified(diagnostic):
+        return {"menuLaunch": "unqualified", "diagnostic": diagnostic}
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="menu-result-", dir=env["XDG_RUNTIME_DIR"]) as directory:
+            path = Path(directory) / "observation.json"
+            try:
+                process = subprocess.Popen(["xvfb-run", "-a", "dbus-run-session", "--", sys.executable,
+                                            __file__, "--window-child", str(path)], env=env,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            except OSError:
+                return unqualified("Installed-window launcher could not start.")
+            failure = None
+            try:
+                if process.wait(timeout=WINDOW_TIMEOUT) != 0:
+                    failure = f"Installed-window launcher exited with status {process.returncode}."
+            except subprocess.TimeoutExpired:
+                failure = "Installed-window launcher timed out."
+            except OSError:
+                failure = "Installed-window launcher could not be observed."
+            finally:
+                try:
+                    if not clean_window_group(process):
+                        failure = "Installed-window process group cleanup was unconfirmed."
+                except OSError:
+                    failure = "Installed-window process group cleanup failed."
+            if failure:
+                return unqualified(failure)
+            try:
+                return read_window_result(path)
+            except (OSError, ValueError, RecursionError):
+                return unqualified("Dedicated installed-window result was missing or invalid.")
+    except OSError:
+        return unqualified("Private installed-window result location could not be used or cleaned.")
 
 
 def verify(earlier, later, window):
@@ -163,11 +269,23 @@ def verify(earlier, later, window):
                       "Credential helper did not resolve to the active release.")
             else:
                 check(installed is None, "A credential helper was exposed by a release without it.")
+        def verify_metadata(pkg, selected):
+            extracted = root / pkg
+            version = json.loads((extracted / "release.json").read_bytes())["format"]
+            active = Path(selected["cli"]).resolve().parent
+            if version == 3:
+                for name in ("LICENSE", "SOURCE.json", "INSTALL.txt"):
+                    file = active / name
+                    check(file.is_file() and not file.is_symlink() and file.stat().st_mode & 0o777 == 0o600
+                          and digest(file) == digest(extracted / name), "Installed source metadata differs.")
+            else:
+                check(not any((active / name).exists() for name in SOURCE_MEMBERS), "Legacy metadata was unexpectedly inserted.")
         def snapshot(path):
             inode = path.stat()
             return (inode.st_dev, inode.st_ino, digest(path))
         prior = install("older")
         verify_helper("older")
+        verify_metadata("older", prior)
         check(status()["revision"] == prior["revision"] == old, "Earlier release selection failed.")
         command(["desktop-file-validate", prior["menu"]], env)
         for name, key in [("kareero", "desktop"), ("kareero-cli", "cli")]:
@@ -211,8 +329,11 @@ def verify(earlier, later, window):
                   and answer["commitReceiptId"] == sent["commitReceiptId"], "The same listing receipt was not retained.")
         receiver()
         registration = snapshot(manifest)
-        across_formats = not (root / "older" / SECRET_HELPER).exists() and (root / "newer" / SECRET_HELPER).exists()
-        if across_formats:
+        across_helper = not (root / "older" / SECRET_HELPER).exists() and (root / "newer" / SECRET_HELPER).exists()
+        old_format = json.loads((root / "older/release.json").read_bytes())["format"]
+        new_format = json.loads((root / "newer/release.json").read_bytes())["format"]
+        across_formats = old_format < new_format
+        if across_helper:
             collision = home / ".local/bin" / SECRET_HELPER
             collision.write_bytes(b"foreign program")
             collision.chmod(0o755)
@@ -223,6 +344,7 @@ def verify(earlier, later, window):
             collision.unlink()
         next_ = install("newer")
         verify_helper("newer")
+        verify_metadata("newer", next_)
         check(next_["previous"]["revision"] == old and status()["revision"] == new and snapshot(db) == baseline and
               registration == snapshot(manifest) and draft() == first, "Upgrade lost program, draft, or pairing identity.")
         command(["desktop-file-validate", next_["menu"]], env)
@@ -234,6 +356,7 @@ def verify(earlier, later, window):
                   "Recovery target is outside the disposable release.")
             older = json.loads(command(["kareero-distribution", "rollback"], env))
             verify_helper("older")
+            verify_metadata("older", older)
             check(older["revision"] == old and older["previous"]["revision"] == new, "Clean rollback lost the retained release.")
             command(["kareero-distribution", "rollback"], env, ok=False)
             # Use a fresh extraction of the verified newer archive as the recovery entry point.
@@ -248,8 +371,19 @@ def verify(earlier, later, window):
             retained_manager.write_bytes(original)
             restored = json.loads(command(recovery, env))
             verify_helper("newer")
+            verify_metadata("newer", restored)
             check(restored["revision"] == status()["revision"] == new and snapshot(db) == baseline and
                   registration == snapshot(manifest), "Recovery lost the newer release or user data.")
+            receiver()
+        elif old_format == new_format == 3:
+            older = json.loads(command(["kareero-distribution", "rollback"], env))
+            verify_metadata("older", older)
+            check(older["revision"] == old and status()["revision"] == old and snapshot(db) == baseline,
+                  "Format-3 rollback lost the earlier release.")
+            restored = json.loads(command(["kareero-distribution", "rollback"], env))
+            verify_metadata("newer", restored)
+            check(restored["revision"] == new and status()["revision"] == new and snapshot(db) == baseline
+                  and registration == snapshot(manifest), "Format-3 recovery changed selection or data.")
             receiver()
         # Corrupt only the uniquely owned NEW executable, never data or any user's real installation.
         cli = Path(next_["cli"]).resolve(strict=True)
@@ -259,6 +393,7 @@ def verify(earlier, later, window):
         command(["kareero-distribution", "status"], env, ok=False)
         recovered = json.loads(command(["kareero-distribution", "rollback"], env))
         verify_helper("older")
+        verify_metadata("older", recovered)
         check(recovered["revision"] == status()["revision"] == old and snapshot(db) == baseline and draft() == first,
               "Rollback did not restore executable or data.")
         receiver()
@@ -275,16 +410,20 @@ def verify(earlier, later, window):
                 "installedWindow": graphics}
 
 
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) == 2 and argv[0] == "--window-child":
+        window_child(Path(argv[1]))
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("earlier", type=Path)
+    parser.add_argument("later", type=Path)
+    parser.add_argument("--window", action="store_true", help="Use a new private Xvfb/dbus desktop.")
+    args = parser.parse_args(argv)
+    result = verify(args.earlier, args.later, args.window)
+    print(json.dumps(result, indent=2), flush=True)
+    return int(args.window and result["installedWindow"].get("menuLaunch") != "observed")
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--window-child"]:
-        window_child()
-    else:
-        parser = argparse.ArgumentParser(description=__doc__)
-        parser.add_argument("earlier", type=Path)
-        parser.add_argument("later", type=Path)
-        parser.add_argument("--window", action="store_true", help="Use a new private Xvfb/dbus desktop.")
-        args = parser.parse_args()
-        result = verify(args.earlier, args.later, args.window)
-        print(json.dumps(result, indent=2), flush=True)
-        if args.window and result["installedWindow"].get("menuLaunch") != "observed":
-            sys.exit(1)
+    sys.exit(main())
