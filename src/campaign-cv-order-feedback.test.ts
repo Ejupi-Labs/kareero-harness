@@ -8,6 +8,7 @@ import { activateCv, cvControl, flushRestore, openSectionRestoreRoute, sectionRe
 import { validHistoricalMaterial } from './campaign-reviewed-material';
 import type { CvDraftService, DraftView, OrderSave, Result } from './campaign-cv-draft';
 import { createStatusPublisher } from './workspace-controls';
+import { keepWordingActionPosition } from './campaign-cv-section-recovery';
 
 const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async original => ({
@@ -774,7 +775,7 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry =>
 
 // Model the available action-row space and the lost pending status above it.
 // JSDOM does not lay out flex controls. The desktop outline is verified separately.
-function orderActionGeometry(host: HTMLElement, width: number, enlarged: boolean, start: number, horizontal = false) {
+function orderActionGeometry(host: HTMLElement, width: number, enlarged: boolean, start: number, horizontal = false, fractional = false) {
   const page = document.documentElement;
   const height = 480, gap = 10, buttonHeight = enlarged ? 96 : 49;
   vi.stubGlobal('innerWidth', width); vi.stubGlobal('innerHeight', height);
@@ -785,6 +786,7 @@ function orderActionGeometry(host: HTMLElement, width: number, enlarged: boolean
   vi.spyOn(window, 'scrollX', 'get').mockImplementation(() => page.scrollLeft);
   vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => page.scrollTop);
   page.scrollTop = start;
+  if (fractional) page.scrollLeft = 80;
   const widths: Record<string, number> = enlarged
     ? { undo: 250, 'order-save': 245, restore: 434, 'wording-check': 454 }
     : { undo: 125, 'order-save': 123, restore: 218, 'wording-check': 227 };
@@ -801,7 +803,8 @@ function orderActionGeometry(host: HTMLElement, width: number, enlarged: boolean
       // The modeled ordinary row honors the existing leading controls and
       // a logical automatic margin on the final wording action.
       if (child.classList.contains('campaign-cv-wording-action')) x = right - size;
-      layout.set(child, new DOMRect(x - page.scrollLeft, y, size, buttonHeight));
+      const fraction = fractional ? (host.textContent?.includes('Saved revision 2.') ? 0.51 : 0.49) : 0;
+      layout.set(child, new DOMRect(x - page.scrollLeft + fraction, y + fraction, size, buttonHeight));
       x += size + gap;
     }
     return layout;
@@ -814,9 +817,86 @@ function orderActionGeometry(host: HTMLElement, width: number, enlarged: boolean
   return { page, height, width };
 }
 
+// The DOM coordinates and the painted pixel coordinates are distinct. Model
+// the independent device grid and the actual scroll unit reported by the host.
+it.each([
+  { name: 'across the boundary toward the next pixel', before: 0.49, after: 0.51, scale: 1, unit: 1, expected: 1 },
+  { name: 'across the boundary toward the previous pixel', before: 0.51, after: 0.49, scale: 1, unit: 1, expected: -1 },
+  { name: 'different fractions on the same pixel', before: 0.51, after: 1.49, scale: 1, unit: 1, expected: 0 },
+  { name: 'doubled grid crossing', before: 0.24, after: 0.26, scale: 2, unit: 0.5, expected: 0.5 },
+  { name: 'fractional grid crossing', before: 0.39, after: 0.41, scale: 1.25, unit: 0.8, expected: 0.8 },
+  { name: 'fractional grid reverse crossing', before: 0.41, after: 0.39, scale: 1.25, unit: 0.8, expected: -0.8 },
+  { name: 'scaled visual viewport crossing', before: 0.32, after: 0.34, scale: 1.5, unit: 2 / 3, expected: 2 / 3, zoom: true },
+  { name: 'a newly clipped outline on the same painted pixel', before: 0.1, after: -0.1, scale: 1, unit: 1, expected: -1, clipping: true },
+  { name: 'a crossing at the actual scroll limit', before: 0.49, after: 0.51, scale: 1, unit: 1, expected: 0, limited: true },
+  { name: 'a feasible half pixel at the leading outline boundary', before: 0.1, after: 0.6, scale: 2, unit: 0.5, expected: 0.5, edge: 'leading' },
+  { name: 'a feasible half pixel at the trailing outline boundary', before: -0.1, after: -0.6, scale: 2, unit: 0.5, expected: -0.5, edge: 'trailing' },
+  { name: 'a clipped leading edge with half pixel scroll', before: 0.1, after: -0.1, scale: 2, unit: 0.5, expected: -0.5, edge: 'leading', clipping: true },
+  { name: 'a clipped trailing edge with half pixel scroll', before: -0.1, after: 0.1, scale: 2, unit: 0.5, expected: 0.5, edge: 'trailing', clipping: true },
+  { name: 'a clipped leading edge with whole CSS scroll', before: 0.1, after: -0.1, scale: 2, unit: 1, expected: -1, edge: 'leading', clipping: true, writes: 2 },
+  { name: 'a clipped trailing edge with whole CSS scroll', before: -0.1, after: 0.1, scale: 2, unit: 1, expected: 1, edge: 'trailing', clipping: true },
+  { name: 'a feasible grid target rounded outside the leading ring by the host', before: 0.1, after: 0.6, scale: 2, unit: 1, expected: 0, edge: 'leading', limitedGrid: true, writes: 2 },
+
+])('keeps independently painted wording edges $name', ({ before, after, scale, unit, expected, zoom, clipping, limited, edge, writes, limitedGrid }) => {
+  const button = document.body.appendChild(document.createElement('button'));
+  const page = document.documentElement;
+  let left = 80, top = 80, settled = false;
+  const originalLeft = Object.getOwnPropertyDescriptor(page, 'scrollLeft');
+  const originalTop = Object.getOwnPropertyDescriptor(page, 'scrollTop');
+  const assignLeft = vi.fn((value: number) => { left = Math.round(value / unit) * unit; });
+  const assignTop = vi.fn((value: number) => { top = Math.round(value / unit) * unit; });
+  Object.defineProperty(page, 'scrollLeft', { configurable: true, get: () => left, set: assignLeft });
+  Object.defineProperty(page, 'scrollTop', { configurable: true, get: () => top, set: assignTop });
+  vi.spyOn(page, 'scrollWidth', 'get').mockReturnValue(limited ? 680 : 1200);
+  vi.spyOn(page, 'clientWidth', 'get').mockReturnValue(600);
+  vi.spyOn(page, 'scrollHeight', 'get').mockReturnValue(limited ? 560 : 1000);
+  vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(480);
+  vi.stubGlobal('innerWidth', 600); vi.stubGlobal('innerHeight', 480);
+  vi.stubGlobal('devicePixelRatio', zoom ? 1 : scale);
+  if (zoom) vi.stubGlobal('visualViewport', { offsetLeft: 0, offsetTop: 0, width: 600, height: 480, scale });
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  vi.spyOn(button, 'getBoundingClientRect').mockImplementation(() => {
+    const fraction = settled ? after : before;
+    const originX = edge === 'trailing' ? 446 : edge === 'leading' || clipping ? 86 : 200;
+    const originY = edge === 'trailing' ? 506 : edge === 'leading' || clipping ? 86 : 240;
+    return new DOMRect(originX + fraction - left, originY + fraction - top, 228, 48);
+  });
+  const painted = () => {
+    const box = button.getBoundingClientRect();
+    return [box.left, box.top, box.right, box.bottom].map(edge => Math.round(edge * scale));
+  };
+  try {
+    button.focus();
+    const original = painted(), preserve = keepWordingActionPosition(button);
+    expect(preserve).toBeDefined();
+    settled = true;
+    preserve!(button);
+    const result = button.getBoundingClientRect();
+    expect(result.left).toBeGreaterThanOrEqual(6);
+    expect(result.top).toBeGreaterThanOrEqual(6);
+    expect(result.right).toBeLessThanOrEqual(594);
+    expect(result.bottom).toBeLessThanOrEqual(474);
+    if (limited || limitedGrid) expect(painted()).not.toEqual(original);
+    else if (!clipping) expect(painted()).toEqual(original);
+    expect(left).toBeCloseTo(80 + expected, 7);
+    expect(top).toBeCloseTo(80 + expected, 7);
+    expect(assignLeft).toHaveBeenCalledTimes(writes ?? (expected ? 1 : 0));
+    expect(assignTop).toHaveBeenCalledTimes(writes ?? (expected ? 1 : 0));
+  } finally {
+    button.remove();
+    if (originalLeft) Object.defineProperty(page, 'scrollLeft', originalLeft);
+    else Reflect.deleteProperty(page, 'scrollLeft');
+    if (originalTop) Object.defineProperty(page, 'scrollTop', originalTop);
+    else Reflect.deleteProperty(page, 'scrollTop');
+    vi.restoreAllMocks(); vi.unstubAllGlobals();
+  }
+});
+
 it.each((['Direct', 'Agent'] as const).flatMap(entry => [
   { width: 960, enlarged: false, start: 500, reader: 'stationary' },
   { width: 600, enlarged: true, start: 500, reader: 'stationary' },
+  { width: 600, enlarged: false, start: 500, reader: 'fractional' },
+  { width: 600, enlarged: false, start: 500, reader: 'fractional later scroll' },
   { width: 960, enlarged: false, start: 0, reader: 'limited scroll' },
   { width: 600, enlarged: true, start: 820, reader: 'limited scroll' },
   { width: 960, enlarged: false, start: 500, reader: 'later scroll' },
@@ -857,7 +937,8 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
     let foreground: { mockRestore(): void } | undefined;
     try {
       activateCv(host, 'down-' + a);
-      const { page, height } = orderActionGeometry(host, width, enlarged, start, reader === 'horizontal scroll');
+      const fractional = reader.startsWith('fractional');
+      const { page, height } = orderActionGeometry(host, width, enlarged, start, reader === 'horizontal scroll' || fractional, fractional);
       invoke.mockClear();
       activateCv(host, 'order-save'); await flushRestore();
       expect(web(host)).toContain('Saving order…');
@@ -877,7 +958,7 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
       const ancestors: Node[] = [];
       for (let node: Node | null = check; node && node !== document.body; node = node.parentNode) ancestors.push(node);
       let current: HTMLElement = check;
-      if (reader === 'later scroll' || reader === 'return trip') {
+      if (reader === 'later scroll' || reader === 'return trip' || reader === 'fractional later scroll') {
         page.scrollTop += 20; window.dispatchEvent(new Event('scroll'));
         if (reader === 'return trip') { page.scrollTop -= 20; window.dispatchEvent(new Event('scroll')); }
       }
@@ -911,7 +992,14 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
         expect(ancestors.every(node => node.isConnected)).toBe(true);
         expect(check.getAttribute('aria-disabled')).toBeNull();
       }
-      if (reader === 'stationary' || reader === 'limited scroll') {
+      if (reader === 'fractional') {
+        const after = check.getBoundingClientRect();
+        const pixels = (box: DOMRect) => [box.left, box.top, box.right, box.bottom].map(Math.round);
+        expect(pixels(after)).toEqual(pixels(before));
+        expect(page.scrollLeft).toBe(priorScroll[0] + 1);
+        expect(cvControl(host, 'restore').getAttribute('aria-disabled')).toBeNull();
+        await flushRestore(); expect(pixels(check.getBoundingClientRect())).toEqual(pixels(before));
+      } else if (reader === 'stationary' || reader === 'limited scroll') {
         const after = check.getBoundingClientRect();
         expect.soft(after.left).toBe(before.left);
         expect.soft(after.top).toBe(reader === 'stationary' ? before.top : before.top + (enlarged ? 24 : -82));

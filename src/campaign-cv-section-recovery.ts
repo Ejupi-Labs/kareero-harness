@@ -361,23 +361,37 @@ export function keepWordingActionPosition(element: HTMLElement) {
     const after = next.getBoundingClientRect(), available = viewport();
     if (after.width <= 0 || after.height <= 0) return;
     const scroll = doc.scrollingElement ?? doc.documentElement;
-    function position(current: number, maximum: number, from: number, to: number, start: number, extent: number, size: number) {
+    const effectiveScale = view.devicePixelRatio * (view.visualViewport?.scale ?? 1);
+    const scale = Number.isFinite(effectiveScale) && effectiveScale > 0 ? effectiveScale : 1;
+    function adjust(axis: 'scrollLeft' | 'scrollTop', maximum: number, from: number, to: number, start: number, extent: number, size: number) {
+      const current = scroll[axis];
       const lower = start + outline, upper = Math.max(lower, start + extent - size - outline);
       const desired = Math.min(upper, Math.max(lower, from));
-      const target = current + to - desired;
-      if (target === current) return current;
-      // When the browser rounds scroll to pixels, round toward full containment.
-      const firstFit = Math.ceil(current + to + size - start - extent + outline);
-      const lastFit = Math.floor(current + to - lower);
-      const fit = firstFit <= lastFit ? Math.min(lastFit, Math.max(firstFit, Math.round(target))) : target;
-      return Math.max(0, Math.min(maximum, fit));
+      // The visible edge can cross a device pixel even when the CSS delta
+      // rounds to zero. Snap the two positions independently on the same grid.
+      const painted = (edge: number) => Math.round((edge - start) * scale);
+      const target = current + (painted(to) - painted(desired)) / scale;
+      if (target === current && to >= lower && to + size + outline <= start + extent) return;
+      const minimum = current + to + size - start - extent + outline;
+      const maximumFit = current + to - lower;
+      const firstFit = current + Math.ceil((minimum - current) * scale) / scale;
+      const lastFit = current + Math.floor((maximumFit - current) * scale) / scale;
+      const clamp = (value: number) => Math.max(0, Math.min(maximum, value));
+      const fit = clamp(firstFit <= lastFit ? Math.min(lastFit, Math.max(firstFit, target)) : target);
+      if (fit !== current) scroll[axis] = fit;
+      // Some hosts round fractional scroll assignments to whole CSS pixels.
+      // Only if that actual readback clips a fitting outline, choose the
+      // nearest whole-CSS position before this same synchronous update ends.
+      const actual = scroll[axis], firstWhole = Math.ceil(minimum), lastWhole = Math.floor(maximumFit);
+      if (firstWhole <= lastWhole && (actual < minimum || actual > maximumFit)) {
+        const contained = clamp(Math.min(lastWhole, Math.max(firstWhole, actual)));
+        if (contained !== actual) scroll[axis] = contained;
+      }
     }
-    const left = position(scroll.scrollLeft, scroll.scrollWidth - scroll.clientWidth,
+    adjust('scrollLeft', scroll.scrollWidth - scroll.clientWidth,
       before.left, after.left, available.left, available.width, after.width);
-    const top = position(scroll.scrollTop, scroll.scrollHeight - scroll.clientHeight,
+    adjust('scrollTop', scroll.scrollHeight - scroll.clientHeight,
       before.top, after.top, available.top, available.height, after.height);
-    if (left !== scroll.scrollLeft) scroll.scrollLeft = left;
-    if (top !== scroll.scrollTop) scroll.scrollTop = top;
   };
 }
 
