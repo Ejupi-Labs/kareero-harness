@@ -60,6 +60,8 @@ I can hold Return or keypad Enter on **Restore previous order** and read the con
 
 - **FR-013** When I review wording, confirm or withdraw accuracy, or encounter a changed saved CV, I need to [hear the decision I can make now](contracts/sourced-cv-wording.md#read-the-current-wording-decision). Keep the exact source and text comparison available without making me listen to internal identifiers to find the next step. Keep a refusal understandable even if checking the newer revision finishes immediately.
 
+- **FR-014** When a reply arrives while I am selecting text, [keep the words I can copy unchanged](contracts/sourced-cv-wording.md#keep-the-selection-while-an-answer-changes). If the selection covers every safe place to show an update, distinguish the previous answer and show the latest applicable answer when there is room. A selected older message can never authorize Save.
+
 ## Success criteria
 
 - **SC-001** In a fixture with byte-identical paragraphs from the same and a second fact, only the selected native occurrence changes. Unedited text, source snapshots and their exact confirmed revisions compare equal.
