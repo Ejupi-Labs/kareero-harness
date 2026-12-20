@@ -71,3 +71,11 @@ For a refused fresh request, drop its pending state, obsolete review and confirm
 For a changed parent, compare only a newer revision of the same draft binding and root, with the same included occurrence and confirmed fact revision. Require a different effective wording from the proposal and a successful matching read-only review on that revision. Omission, changed or absent evidence, a different vacancy with the same title, unverifiable state and an edit during the read cannot grant reapplication. A delayed response must not overwrite more recent input or move a later selection, focus or scroll position. If the person is still on the disappearing Save control, return them to a visible, named control in this editor.
 
 **Reapply to current revision** requests a fresh review with a new identity. Only a separate confirmation and explicit Save can record it. Neither comparing nor reapplying calls Stage, Commit or file Save. A held key cannot approve the next action.
+
+## Show when the reviewed paragraph can be saved
+
+A fresh review starts unchecked. Explain how to confirm accuracy. A check on this exact review leaves focus on the checkbox and makes **Save CV wording** available. The feedback now says the paragraph is ready to save. Withdrawing the check disables Save and restores the instruction. A new review, including after reapplying a proposal, requires a fresh decision.
+
+Typing, undoing or restoring wording invalidates the old decision. Remove any obsolete instruction for the retired review. Avoid reading a status on every keystroke. Preserve a later source warning, comparison, refusal, pending request or verified receipt. A retired or unavailable checkbox cannot clear or replace that result. Keep the existing rules for copying feedback while it changes. Preserve selected text, surface the current message separately and settle it on release without repeating it.
+
+Keep the labelled native checkbox, current paragraph, source line and reviewed text available. Changing the checkbox never submits a request, creates a receipt, moves focus to Save or claims the wording has been saved.

@@ -56,6 +56,8 @@ I can hold Return or keypad Enter on **Restore previous order** and read the con
 
 - **FR-011** When the [first attempt to save the reviewed wording is refused](contracts/sourced-cv-wording.md#when-the-saved-cv-changes-after-review), keep the proposed paragraph editable and explain which information changed. Clear the old review and accuracy confirmation. Protect the unsaved wording on departure. Present a current comparison only for a verified matching paragraph. Require deliberate reapplication, a new review, fresh confirmation and a separate Save before writing a revision. Preserve exact receipt recovery whenever the outcome is uncertain or the request was admitted.
 
+- **FR-012** Make the [accuracy instruction](contracts/sourced-cv-wording.md#show-when-the-reviewed-paragraph-can-be-saved) agree with the current review. A person who has confirmed the exact paragraph can tell it is ready to save. Withdrawing confirmation or changing the words removes that assurance. Only a verified successful Save can report a saved revision.
+
 ## Success criteria
 
 - **SC-001** In a fixture with byte-identical paragraphs from the same and a second fact, only the selected native occurrence changes. Unedited text, source snapshots and their exact confirmed revisions compare equal.
