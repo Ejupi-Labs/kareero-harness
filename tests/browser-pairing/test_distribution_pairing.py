@@ -39,10 +39,11 @@ class InstalledBrowserPairing(unittest.TestCase):
             # Inspect both staged copies before the archive builder removes them.
             checked = []
             receiver_bytes = built_host.read_bytes()
+            revision = package.revision(ROOT, pinned=True)
 
             def inspect_program(binary, product, rev, enabled):
                 self.assertEqual(product, ROOT)
-                self.assertEqual(rev, "a" * 40)
+                self.assertEqual(rev, revision)
                 self.assertIs(enabled, False)
                 self.assertTrue(binary.is_file())
                 self.assertFalse(binary.is_symlink())
@@ -54,7 +55,7 @@ class InstalledBrowserPairing(unittest.TestCase):
                 patch.object(package, "check_linux_desktop_dbus") as inspect_desktop,
                 patch.object(package, "verify_linux_package_program", side_effect=inspect_program),
             ):
-                archive = package.linux_archive(ROOT, programs, scratch, "a" * 40, "0.1.0")
+                archive = package.linux_archive(ROOT, programs, scratch, revision, "0.1.0")
             inspect_desktop.assert_called_once_with(receiver_bytes)
             self.assertCountEqual(checked, ["kareero", "kareero-cli"])
             extracted = scratch / "extracted"

@@ -3,8 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 import plistlib
+import platform
 import shutil
 import sys
 import tarfile
@@ -42,6 +45,15 @@ class DesktopBuildTests(unittest.TestCase):
             context.enter_context(patch.object(package, "revision", return_value="a" * 40))
             context.enter_context(patch.object(package, "output", return_value=json.dumps({"target_directory": str(target_dir)})))
             invoked = context.enter_context(patch.object(package, "command"))
+            if system == "linux":
+                def source_snapshot(product, _rev, _counter):
+                    paths = {"src-tauri/tauri.conf.json": (product / "src-tauri/tauri.conf.json").read_bytes()}
+                    selected = product / package.LINUX_OVERLAY
+                    if selected.exists():
+                        paths[package.LINUX_OVERLAY] = selected.read_bytes()
+                    return "b" * 40, paths
+                context.enter_context(patch.object(package, "capture_linux_source", side_effect=source_snapshot))
+            context.enter_context(patch.object(package, "verify_counter_source"))
             archive = context.enter_context(patch.object(package, "linux_archive" if system == "linux" else "mac_archive", side_effect=stage))
             context.enter_context(patch("builtins.print"))
             file = config_dir / f"tauri.{target}.conf.json"
@@ -128,11 +140,32 @@ class DesktopBuildTests(unittest.TestCase):
                 package.verify_linux_package_program(binary, ROOT, rev, enabled=True)
 
 
+def committed_product(root):
+    """Small genuine Git fixture; no product checkout or application is used."""
+    product = root / "product"
+    product.mkdir()
+    for name in (*package.LINUX_SOURCE_INPUTS, *package.COUNTER_INPUTS):
+        target = product / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(product), *args], text=True).strip()
+    git("init", "--quiet")
+    git("add", ".")
+    git("-c", "user.name=Local fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "synthetic packaging fixture")
+    return product, git("rev-parse", "HEAD")
+
+
 class LinuxArchiveTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.product, self.rev = committed_product(self.root)
+        packager_location = patch.object(package, "HERE", self.product / "tools/distribution")
+        self.addCleanup(packager_location.stop)
+        packager_location.start()
         self.package_program = package.verify_linux_package_program
         verifier = patch.object(package, "verify_linux_package_program")
         self.addCleanup(verifier.stop)
@@ -145,7 +178,7 @@ class LinuxArchiveTests(unittest.TestCase):
 
     def archive(self):
         with patch.object(package.platform, "machine", return_value="x86_64"):
-            return package.linux_archive(ROOT, self.root, self.root, "a" * 40, "0.1.0")
+            return package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0")
 
     def test_archive_records_the_exact_executable_helper(self):
         archive = self.archive()
@@ -157,9 +190,398 @@ class LinuxArchiveTests(unittest.TestCase):
             manifest = json.load(tar.extractfile(f"{base}/release.json"))
         self.assertEqual(member.mode, 0o755)
         self.assertEqual(payload, (self.root / "kareero-connection-secret").read_bytes())
-        self.assertEqual(manifest["format"], 2)
+        self.assertEqual(manifest["format"], 3)
         self.assertEqual(manifest["files"]["kareero-connection-secret"],
                          {"sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)})
+
+    def test_archive_records_code_license_and_exact_source_inputs(self):
+        archive = self.archive()
+        with tarfile.open(archive, "r:gz") as payload:
+            base = archive.name[:-7]
+            license_bytes = payload.extractfile(f"{base}/LICENSE").read()
+            source = json.load(payload.extractfile(f"{base}/SOURCE.json"))
+            manifest = json.load(payload.extractfile(f"{base}/release.json"))
+            self.assertEqual(license_bytes, (ROOT / "LICENSE").read_bytes())
+            self.assertEqual(source["repository"], "https://github.com/Ejupi-Labs/kareero-harness")
+            self.assertEqual(source["license"]["spdx"], "AGPL-3.0-only")
+            self.assertEqual(source["variant"], "default")
+            self.assertEqual(source["revision"], self.rev)
+            self.assertEqual(source["tree"], package.output(["git", "rev-parse", "HEAD^{tree}"], self.product))
+            self.assertEqual(source["sourceUrl"], source["repository"]+"/tree/"+self.rev)
+            self.assertEqual(set(manifest["files"]), set(package.LINUX_BINS)|{"LICENSE","SOURCE.json","INSTALL.txt","linux_install.py","pair_listing_browser.py","kareero-mark.png"})
+            self.assertEqual(set(source["inputs"]), set(package.LINUX_SOURCE_INPUTS))
+            self.assertEqual({Path(member.name).name: member.mode for member in payload.getmembers()},
+                             {name: 0o755 if name in package.LINUX_BINS or name.endswith(".py") else 0o644
+                              for name in set(manifest["files"]) | {"release.json"}})
+            for name, pin in source["inputs"].items():
+                self.assertEqual(package.identity(package.git_source(["show", f"{self.rev}:{name}"], self.product, text=False)), pin)
+            self.assertEqual(source["inputs"]["LICENSE"], package.identity(license_bytes))
+            install = payload.extractfile(f"{base}/INSTALL.txt").read()
+            for name, body in (("LICENSE", license_bytes), ("INSTALL.txt", install)):
+                self.assertEqual(manifest["files"][name], {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()})
+
+    def test_dirty_source_holds_before_archive(self):
+        (self.product / "LICENSE").write_bytes(b"changed")
+        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+            self.archive()
+        self.assertEqual(list(self.root.glob("*.tar.gz")), [])
+
+    def test_committed_wrong_license_is_refused_even_when_clean(self):
+        (self.product / "LICENSE").write_bytes(b"x" * 34523)
+        subprocess.run(["git", "-C", str(self.product), "add", "LICENSE"], check=True)
+        subprocess.run(["git", "-C", str(self.product), "-c", "user.name=Local fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "commit", "--quiet", "-m", "wrong fixture license"], check=True)
+        self.rev = package.revision(self.product)
+        with self.assertRaisesRegex(ValueError, "root LICENSE"):
+            self.archive()
+        self.assertEqual(list(self.root.glob("*.tar.gz")), [])
+
+    def test_source_record_is_deterministic_and_does_not_use_checkout_remote(self):
+        tree, captured = package.capture_linux_source(self.product, self.rev, False)
+        subprocess.run(["git", "-C", str(self.product), "config", "remote.origin.url",
+                        "file:///synthetic/private/source"], check=True)
+        first = package.linux_source_record(self.rev, tree, "x86_64", "0.1.0", False, captured, b"example instructions")
+        self.assertEqual(first, package.linux_source_record(self.rev, tree, "x86_64", "0.1.0", False, captured, b"example instructions"))
+        self.assertNotIn(str(self.product).encode(), first)
+        self.assertNotIn(b"/synthetic/private", first)
+
+    def test_replacement_tree_cannot_change_public_commit_record(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(self.product), *args], text=True).strip()
+        original_tree = git("--no-replace-objects", "rev-parse", "HEAD^{tree}")
+        with (self.product / "package.json").open("ab") as file:
+            file.write(b"\n")
+        git("add", "package.json")
+        git("-c", "user.name=Local fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "replacement fixture")
+        replacement = git("rev-parse", "HEAD")
+        git("reset", "--hard", self.rev)
+        git("replace", self.rev, replacement)
+        git("read-tree", "--reset", "-u", "HEAD")
+        self.assertEqual(git("rev-parse", "HEAD"), self.rev)
+        self.assertEqual(git("status", "--porcelain"), "")
+        replacement_tree = git("rev-parse", "HEAD^{tree}")
+        self.assertNotEqual(replacement_tree, original_tree)
+        try:
+            archive = self.archive()
+        except (ValueError, subprocess.CalledProcessError):
+            self.assertEqual(list(self.root.glob("*.tar.gz")), [])
+        else:
+            with tarfile.open(archive, "r:gz") as payload:
+                base = archive.name[:-7]
+                record = json.load(payload.extractfile(f"{base}/SOURCE.json"))
+            self.fail(f"Published {record['revision']} with replacement tree {record['tree']} instead of {original_tree}")
+        # A local replacement reference is harmless when the actual selected
+        # checkout still exactly matches the unreplaced source.
+        git("--no-replace-objects", "read-tree", "--reset", "-u", "HEAD")
+        archive = self.archive()
+        with tarfile.open(archive, "r:gz") as payload:
+            base = archive.name[:-7]
+            record = json.load(payload.extractfile(f"{base}/SOURCE.json"))
+        self.assertEqual((record["revision"], record["tree"]), (self.rev, original_tree))
+
+    def test_pinned_source_ignores_external_repository_selection(self):
+        other_root = self.root / "other"
+        other_root.mkdir()
+        other, _ = committed_product(other_root)
+        with (other / "package.json").open("ab") as file:
+            file.write(b"\n")
+        subprocess.run(["git", "-C", str(other), "add", "package.json"], check=True)
+        subprocess.run(["git", "-C", str(other), "-c", "user.name=Local fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "commit", "--quiet", "-m", "different decoy tree"], check=True)
+        selected_tree = package.git_source(["rev-parse", "HEAD^{tree}"], self.product).strip()
+        self.assertNotEqual(package.git_source(["rev-parse", "HEAD^{tree}"], other).strip(), selected_tree)
+        injected = {
+            "GIT_DIR": str(other / ".git"),
+            "GIT_COMMON_DIR": str(other / ".git"),
+            "GIT_WORK_TREE": str(other),
+            "GIT_INDEX_FILE": str(other / ".git/index"),
+            "GIT_OBJECT_DIRECTORY": str(other / ".git/objects"),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.worktree",
+            "GIT_CONFIG_VALUE_0": str(other),
+        }
+        with patch.dict(os.environ, injected):
+            self.assertEqual(package.revision(self.product, pinned=True), self.rev)
+            tree, captured = package.capture_linux_source(self.product,self.rev,False)
+            self.assertEqual(tree, selected_tree)
+            self.assertEqual(captured["LICENSE"], (self.product / "LICENSE").read_bytes())
+        with self.assertRaisesRegex(ValueError, "actual Git checkout root"):
+            package.revision(self.product / "tools", pinned=True)
+
+    def test_counter_source_check_ignores_git_replacement(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(self.product), *args], text=True).strip()
+        original_tree=git("--no-replace-objects", "rev-parse", "HEAD^{tree}")
+        with (self.product / "package.json").open("ab") as file:
+            file.write(b"\n")
+        git("add", "package.json")
+        git("-c", "user.name=Local fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "replacement fixture")
+        replacement=git("rev-parse", "HEAD")
+        git("replace",self.rev,replacement)
+        self.assertNotEqual(git("rev-parse",self.rev+"^{tree}"),original_tree)
+        with patch.object(package,"COUNTER_REVISION",self.rev),patch.object(package,"COUNTER_TREE",original_tree):
+            package.verify_counter_source(self.product)
+
+    def test_noncanonical_tracked_instructions_tail_is_refused(self):
+        instructions = self.product / "tools/distribution/linux-install.txt"
+        with instructions.open("ab") as file:
+            file.write(b"\n")
+        subprocess.run(["git", "-C", str(self.product), "add", "tools/distribution/linux-install.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.product), "-c", "user.name=Local fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "commit", "--quiet", "-m", "noncanonical fixture instructions"], check=True)
+        self.rev = package.revision(self.product,pinned=True)
+        with self.assertRaisesRegex(ValueError, "exactly one LF"):
+            self.archive()
+        self.assertEqual(list(self.root.glob("*.tar.gz")), [])
+
+    def arm64_archive_reader(self):
+        for name in package.LINUX_BINS:
+            path = self.root / name
+            data = bytearray(path.read_bytes())
+            data[18:20] = b"\xb7\x00"
+            path.write_bytes(data)
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import linux_install
+        finally:
+            sys.path.pop(0)
+        return linux_install
+
+    def test_license_size_must_be_an_integer_even_with_a_rehashed_manifest(self):
+        linux_install = self.arm64_archive_reader()
+        with patch.object(package.platform, "machine", return_value="aarch64"):
+            for counter in (False, True):
+                with self.subTest(counter=counter):
+                    archive = package.linux_archive(
+                        self.product, self.root, self.root, self.rev, "0.1.0", local_letter_counter=counter,
+                    )
+                    directory = self.extracted(archive, f"license-size-{counter}")
+                    self.assertEqual(linux_install.manifest(directory)["revision"], self.rev)
+                    source = directory / "SOURCE.json"
+                    record = json.loads(source.read_bytes())
+                    record["license"]["bytes"] = float(record["license"]["bytes"])
+                    source.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
+                    self.rehash(directory, "SOURCE.json")
+                    with self.assertRaisesRegex(ValueError, "code license"):
+                        linux_install.manifest(directory)
+
+    def test_changed_instruction_prefix_with_rehashed_outer_records_is_refused(self):
+        linux_install = self.arm64_archive_reader()
+        with patch.object(package.platform, "machine", return_value="aarch64"):
+            for counter in (False, True):
+                with self.subTest(counter=counter):
+                    archive = package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0", local_letter_counter=counter)
+                    directory = self.extracted(archive, f"prefix-{counter}")
+                    self.assertEqual(linux_install.manifest(directory)["revision"], self.rev)
+                    record = json.loads((directory / "SOURCE.json").read_bytes())
+                    original_input = record["inputs"]["tools/distribution/linux-install.txt"].copy()
+                    instructions = (directory / "INSTALL.txt").read_bytes()
+                    altered = b"X" + instructions[1:]
+                    self.assertNotEqual(altered, instructions)
+                    self.assertEqual(len(altered), len(instructions))
+                    (directory / "INSTALL.txt").write_bytes(altered)
+                    record["install"] = package.identity(altered)
+                    self.assertEqual(record["inputs"]["tools/distribution/linux-install.txt"], original_input)
+                    (directory / "SOURCE.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
+                    self.rehash(directory, "INSTALL.txt")
+                    self.rehash(directory, "SOURCE.json")
+                    with self.assertRaisesRegex(ValueError, "source composition"):
+                        linux_install.manifest(directory)
+
+    def host_archive(self):
+        machine = platform.machine()
+        code = {"x86_64": 62, "aarch64": 183}[machine]
+        for name in package.LINUX_BINS:
+            path = self.root / name
+            data = bytearray(path.read_bytes())
+            data[18:20] = code.to_bytes(2, "little")
+            path.write_bytes(data)
+        return package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0")
+
+    def extracted(self, archive, name):
+        destination = self.root / name
+        destination.mkdir()
+        with tarfile.open(archive, "r:gz") as payload:
+            for member in payload:
+                target = destination / Path(member.name).name
+                target.write_bytes(payload.extractfile(member).read())
+                target.chmod(member.mode)
+        return destination
+
+    def installer_env(self):
+        home = self.root / "isolated-home"
+        home.mkdir()
+        home.chmod(0o700)
+        return {"HOME": str(home), "PATH": os.defpath, "XDG_DATA_HOME": str(home / "data"),
+                "XDG_CONFIG_HOME": str(home / "config"), "PYTHONDONTWRITEBYTECODE": "1"}
+
+    def install_command(self, manager, action, env, ok=True):
+        proc = subprocess.run([sys.executable, "-B", str(manager), action], env=env, capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode == 0, ok, proc.stderr.decode(errors="replace"))
+        return json.loads(proc.stdout) if ok else proc
+
+    def rehash(self, directory, name):
+        path = directory / "release.json"
+        obj = json.loads(path.read_bytes())
+        obj["files"][name] = package.identity((directory / name).read_bytes())
+        path.write_text(json.dumps(obj))
+
+    def test_format3_installed_metadata_and_rehashed_source_refusals(self):
+        archive = self.host_archive()
+        good = self.extracted(archive, "good")
+        env = self.installer_env()
+        installed = self.install_command(good / "linux_install.py", "install", env)
+        payload = Path(installed["cli"]).resolve().parent
+        for name in ("LICENSE", "SOURCE.json", "INSTALL.txt"):
+            self.assertEqual((payload/name).read_bytes(), (good/name).read_bytes())
+            self.assertEqual((payload/name).stat().st_mode & 0o777, 0o600)
+        profile = Path(env["XDG_DATA_HOME"]) / "synthetic-data"
+        profile.write_bytes(b"unchanged")
+        selection = os.readlink(Path(env["XDG_DATA_HOME"]) / "kareero-programs/current")
+        for i, change in enumerate(("wrong-license", "wrong-revision", "wrong-notice", "duplicate-key", "unknown-input", "wrong-link", "wrong-copied-input", "wrong-upstream", "wrong-schema", "missing-member", "extra-member", "unsafe-member")):
+            with self.subTest(change=change):
+                bad = self.extracted(archive, f"bad-{i}")
+                record = json.loads((bad/"SOURCE.json").read_bytes())
+                if change == "wrong-license":
+                    text = b"x"*34523
+                    (bad/"LICENSE").write_bytes(text)
+                    record["inputs"]["LICENSE"] = package.identity(text)
+                    record["license"].update(package.identity(text))
+                    self.rehash(bad, "LICENSE")
+                elif change == "wrong-revision":
+                    record["revision"] = "b"*40
+                    record["sourceUrl"] = record["repository"]+"/tree/"+record["revision"]
+                elif change == "wrong-notice":
+                    body = (bad/"INSTALL.txt").read_bytes()+b"x"
+                    (bad/"INSTALL.txt").write_bytes(body)
+                    record["install"] = package.identity(body)
+                    self.rehash(bad, "INSTALL.txt")
+                elif change == "unknown-input":
+                    record["inputs"]["/private/path"] = package.identity(b"x")
+                elif change == "wrong-link":
+                    record["sourceUrl"] = "file:///synthetic/private/source"
+                elif change == "wrong-copied-input":
+                    record["inputs"]["tools/pair_listing_browser.py"] = package.identity(b"x")
+                elif change == "wrong-upstream":
+                    record["counterSource"] = {"repository": "https://example.invalid"}
+                elif change == "wrong-schema":
+                    record["schema"] = True
+                elif change == "extra-member":
+                    (bad/"extra").write_bytes(b"x")
+                elif change == "unsafe-member":
+                    (bad/"LICENSE").chmod(0o666)
+                raw = (json.dumps(record, sort_keys=True, indent=2)+"\n").encode()
+                if change == "duplicate-key":
+                    raw = raw.replace(b'"schema": 1,', b'"schema": 1, "schema": 1,')
+                (bad/"SOURCE.json").write_bytes(raw)
+                self.rehash(bad, "SOURCE.json")
+                if change == "missing-member":
+                    (bad/"SOURCE.json").unlink()
+                self.install_command(bad/"linux_install.py", "install", env, ok=False)
+                self.assertEqual(os.readlink(Path(env["XDG_DATA_HOME"]) / "kareero-programs/current"), selection)
+                self.assertEqual(profile.read_bytes(), b"unchanged")
+        manager = Path(installed["cli"]).with_name("kareero-distribution")
+        original_license = payload/"LICENSE"
+        original_license.chmod(0o644)
+        self.install_command(manager, "status", env, ok=False)
+        original_license.chmod(0o600)
+        # A self-consistent different manifest at the same revision cannot
+        # replace the immutable release even when its schema is valid.
+        collision = self.extracted(archive, "same-revision")
+        record = json.loads((collision/"SOURCE.json").read_bytes())
+        record["inputs"][package.LINUX_OVERLAY] = package.identity(b"synthetic extra tracked overlay")
+        (collision/"SOURCE.json").write_text(json.dumps(record, sort_keys=True, indent=2)+"\n")
+        self.rehash(collision, "SOURCE.json")
+        self.install_command(collision/"linux_install.py", "install", env, ok=False)
+        shutil.rmtree(good)
+        self.assertEqual(self.install_command(manager, "status", env)["revision"], self.rev)
+
+    def test_new_verifier_accepts_format2_and_retained_format1_exact_members(self):
+        archive = self.host_archive()
+        old = self.extracted(archive, "legacy-format")
+        release = json.loads((old/"release.json").read_bytes())
+        release["format"] = 2
+        for name in ("LICENSE", "SOURCE.json", "INSTALL.txt"):
+            release["files"].pop(name)
+        (old/"LICENSE").unlink()
+        (old/"SOURCE.json").unlink()
+        (old/"release.json").write_text(json.dumps(release))
+        env = self.installer_env()
+        installed = self.install_command(old/"linux_install.py", "install", env)
+        folder = Path(installed["cli"]).resolve().parent
+        self.assertEqual(set(x.name for x in folder.iterdir()), set(release["files"])|{"release.json"})
+        sys.path.insert(0, str(ROOT/"tools"))
+        try:
+            import linux_install
+        finally:
+            sys.path.pop(0)
+        retained = self.root/"retained-v1"
+        retained.mkdir(mode=0o700)
+        release["format"] = 1
+        release["revision"] = "c"*40
+        release["files"].pop("kareero-connection-secret")
+        for name in release["files"]:
+            target=retained/name
+            shutil.copyfile(old/name,target)
+            target.chmod(linux_install.LEGACY_FILES[name])
+        (retained/"release.json").write_text(json.dumps(release))
+        (retained/"release.json").chmod(0o600)
+        self.assertEqual(linux_install.manifest(retained,installed=True)["revision"],release["revision"])
+        with self.assertRaises(ValueError):
+            linux_install.manifest(retained,installed=False)
+        (retained/"kareero-connection-secret").write_bytes(b"unexpected")
+        with self.assertRaises(ValueError):
+            linux_install.manifest(retained,installed=True)
+
+    def test_constructed_format2_to_format3_recovery_uses_verified_extracted_manager(self):
+        archive = self.host_archive()
+        old = self.extracted(archive, "old")
+        new = self.extracted(archive, "new")
+        old_release = json.loads((old/"release.json").read_bytes())
+        old_release["format"] = 2
+        old_release["revision"] = "b"*40
+        for name in ("LICENSE", "SOURCE.json", "INSTALL.txt"):
+            old_release["files"].pop(name)
+        (old/"LICENSE").unlink()
+        (old/"SOURCE.json").unlink()
+        # Construct the strict earlier reader boundary in this fixture. Actual
+        # historical-manager compatibility remains a native qualification.
+        old_manager = (ROOT / "tools/distribution/linux_install.py").read_bytes()
+        before = b"((1, 2, 3) if installed else (2, 3))"
+        self.assertEqual(old_manager.count(before), 1)
+        old_manager = old_manager.replace(before, b"((1, 2) if installed else (2,))")
+        (old/"linux_install.py").write_bytes(old_manager)
+        old_release["files"]["linux_install.py"] = package.identity(old_manager)
+        (old/"release.json").write_text(json.dumps(old_release))
+        env = self.installer_env()
+        self.install_command(old/"linux_install.py","install",env)
+        fresh = self.install_command(new/"linux_install.py","install",env)
+        manager = Path(fresh["cli"]).with_name("kareero-distribution")
+        target = Path(fresh["cli"]).resolve().parent
+        self.assertEqual(self.install_command(manager,"rollback",env)["revision"],"b"*40)
+        self.install_command(manager,"rollback",env,ok=False)
+        archive_pin = hashlib.sha256(archive.read_bytes()).hexdigest()
+        recovery = self.extracted(archive, "recovery")
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), archive_pin)
+        source = target/"SOURCE.json"
+        intact = source.read_bytes()
+        source.write_bytes(b"bad")
+        self.install_command(recovery/"linux_install.py","rollback",env,ok=False)
+        self.assertEqual(self.install_command(manager,"status",env)["revision"],"b"*40)
+        source.write_bytes(intact)
+        retained_manager = target/"linux_install.py"
+        manager_bytes = retained_manager.read_bytes()
+        retained_manager.write_bytes(b'#!/bin/sh\ntouch "$HOME/changed-manager-ran"\nexit 1\n')
+        self.install_command(recovery/"linux_install.py","rollback",env,ok=False)
+        self.assertFalse((Path(env["HOME"])/"changed-manager-ran").exists())
+        self.assertEqual(self.install_command(manager,"status",env)["revision"],"b"*40)
+        retained_manager.write_bytes(manager_bytes)
+        self.assertEqual(self.install_command(recovery/"linux_install.py","rollback",env)["revision"],self.rev)
 
     def test_incompatible_desktop_does_not_create_an_archive(self):
         self.check_dbus.side_effect = ValueError("incompatible desktop")
@@ -185,13 +607,23 @@ class LinuxArchiveTests(unittest.TestCase):
             data[18:20] = b"\xb7\x00"
             path.write_bytes(data)
         with patch.object(package.platform, "machine", return_value="aarch64"):
-            normal = package.linux_archive(ROOT, self.root, self.root, "a" * 40, "0.1.0")
-            enabled = package.linux_archive(ROOT, self.root, self.root, "a" * 40, "0.1.0", local_letter_counter=True)
+            normal = package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0")
+            enabled = package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0", local_letter_counter=True)
         self.assertTrue(enabled.name.endswith("-local-letter-counter.tar.gz"))
         with tarfile.open(normal, "r:gz") as default_tar, tarfile.open(enabled, "r:gz") as enabled_tar:
             default_base, enabled_base = (archive.name[:-7] for archive in [normal, enabled])
-            self.assertEqual(default_tar.extractfile(f"{default_base}/release.json").read(),
-                             enabled_tar.extractfile(f"{enabled_base}/release.json").read())
+            self.assertNotEqual(default_tar.extractfile(f"{default_base}/release.json").read(),
+                                enabled_tar.extractfile(f"{enabled_base}/release.json").read())
+            default_record = json.load(default_tar.extractfile(f"{default_base}/SOURCE.json"))
+            enabled_record = json.load(enabled_tar.extractfile(f"{enabled_base}/SOURCE.json"))
+            self.assertIsNone(default_record["counterSource"])
+            self.assertEqual(enabled_record["counterSource"]["revision"], package.COUNTER_REVISION)
+            self.assertEqual(enabled_record["counterSource"]["tree"], package.COUNTER_TREE)
+            self.assertEqual(set(enabled_record["inputs"]), set(package.LINUX_SOURCE_INPUTS) | set(package.COUNTER_INPUTS))
+            self.assertEqual(default_tar.extractfile(f"{default_base}/INSTALL.txt").read(),
+                             (self.product/"tools/distribution/linux-install.txt").read_bytes().rstrip()+b"\n\n"+(self.product/"src/assets/NOTICE.md").read_bytes())
+            self.assertEqual(enabled_tar.extractfile(f"{enabled_base}/INSTALL.txt").read(),
+                             default_tar.extractfile(f"{default_base}/INSTALL.txt").read()+b"\n\n"+(self.product/(package.COUNTER_DIR+"NOTICE.txt")).read_bytes())
             self.assertNotIn(b"Local letter counter third-party notices", default_tar.extractfile(f"{default_base}/INSTALL.txt").read())
             notices = enabled_tar.extractfile(f"{enabled_base}/INSTALL.txt").read()
             self.assertIn((ROOT / "src-tauri/native/local-letter-counter/NOTICE.txt").read_bytes(), notices)
@@ -215,7 +647,7 @@ class LinuxArchiveTests(unittest.TestCase):
         finish_default = Event()
 
         def verify(staged, _product, rev, counter):
-            self.assertEqual(rev, "a" * 40)
+            self.assertEqual(rev, self.rev)
             self.assertEqual(staged.parent.parent, self.root)
             self.assertNotEqual(staged, self.root / staged.name)
             if staged.name == "kareero" and not counter:
@@ -225,7 +657,7 @@ class LinuxArchiveTests(unittest.TestCase):
 
         self.verify.side_effect = verify
         with patch.object(package.platform, "machine", return_value="aarch64"), ThreadPoolExecutor() as pool:
-            args = (ROOT, self.root, dest, "a" * 40, "0.1.0")
+            args = (self.product, self.root, dest, self.rev, "0.1.0")
             default_archive = pool.submit(package.linux_archive, *args)
             try:
                 self.assertTrue(default_check.wait(timeout=5))
@@ -246,7 +678,8 @@ class LinuxArchiveTests(unittest.TestCase):
                     self.assertEqual(manifest["files"][program]["sha256"], hashlib.sha256(body).hexdigest())
 
     def test_mixed_desktop_and_cli_hold_before_writing_an_archive(self):
-        rev = "a" * 40
+        rev = self.rev
+        captured = package.capture_linux_source(self.product, rev, False)
 
         def report(args, **_kwargs):
             variant = "counter" if args[0].name == "kareero-cli" else "default"
@@ -254,6 +687,7 @@ class LinuxArchiveTests(unittest.TestCase):
 
         self.verify.side_effect = self.package_program
         with (
+            patch.object(package, "capture_linux_source", return_value=captured),
             patch.object(package.subprocess, "run", side_effect=report),
             patch.object(package, "output", return_value="Shared library: [libc.so.6]"),
         ):

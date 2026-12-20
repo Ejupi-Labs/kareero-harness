@@ -1120,6 +1120,247 @@ function trialPointer(target: EventTarget, type: string, buttons: number, pointe
   return event;
 }
 
+function trialMouse(target: EventTarget, type: 'mousedown' | 'mousemove' | 'mouseup' | 'mouseout' | 'mouseleave' | 'mouseover' | 'mouseenter', buttons: number, button = 0) {
+  const event = new MouseEvent(type, { button, buttons, bubbles: type !== 'mouseenter' && type !== 'mouseleave', cancelable: true });
+  target.dispatchEvent(event);
+  return event;
+}
+
+it.each(['ready', 'delayed'] as const)('protects the previous list on a mouse-only press before its range exists with a %s reply', async timing => {
+  const { call } = await mount();
+  const held = deferred();
+  call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise);
+  fromSettings(); run(); await flush();
+  const list = select('ul[role=list]');
+  const heading = select<HTMLHeadingElement>('#vacancy-source-openings-heading');
+  const id = list.querySelector('.source-trial-opening-id')!;
+  const start = id.firstChild!;
+  const end = id.querySelector('bdi')!.firstChild!;
+  let documentShift = 0;
+  const bounds = vi.spyOn(list, 'getBoundingClientRect').mockImplementation(() =>
+    new DOMRect(32, 150 + (heading.textContent === 'Sample openings' ? 300 : 0) - documentShift, 400, 180));
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((value?: ScrollToOptions | number) => {
+    if (typeof value === 'object') documentShift = value.top ?? 0;
+  });
+  const frames: FrameRequestCallback[] = [];
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    check().focus(); activateKey(check(), 'keydown'); check().click(); await flush();
+    if (timing === 'ready') { held.resolve(structuredClone(result)); await flush(); }
+    expect(heading.textContent).toBe('Previous sample openings');
+    expect(list.getBoundingClientRect().top).toBe(150);
+    const selection = document.getSelection()!;
+    selection.collapse(end, 0);
+    expect(selection.isCollapsed).toBe(true);
+    expect(trialMouse(end.parentElement!, 'mousedown', 1).defaultPrevented).toBe(false);
+    // Keep the document focused while transferring reader focus away from Check.
+    field('definition').focus();
+    expect(document.hasFocus()).toBe(true);
+    if (timing === 'delayed') { held.resolve(structuredClone(result)); await flush(); }
+    activateKey(document.body, 'keydown', 'Enter', true);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(heading.textContent).toBe('Previous sample openings');
+    expect(select('ul[role=list]')).toBe(list);
+    expect(id.textContent).toBe('Opening ID MT-101');
+    expect(list.getBoundingClientRect().top).toBe(150);
+    expect(selection.isCollapsed).toBe(true);
+    frames.shift()?.(0);
+    trialMouse(id, 'mousemove', 1);
+    selection.setBaseAndExtent(end, 3, end, 0);
+    document.dispatchEvent(new Event('selectionchange'));
+    activateKey(document.body, 'keyup');
+    expect(selection.toString()).toBe('MT-');
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    selection.setBaseAndExtent(end, end.textContent!.length, start, 0);
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(trialMouse(id, 'mousemove', 1).defaultPrevented).toBe(false);
+    const copy = new Event('copy', {bubbles: true, cancelable: true});
+    id.dispatchEvent(copy);
+    expect(copy.defaultPrevented).toBe(false);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    expect(trialMouse(document.body, 'mouseup', 0).defaultPrevented).toBe(false);
+    for (const frame of frames.splice(0)) frame(1);
+    await flush();
+    expect(select('ul[role=list]')).toBe(list);
+    expect(heading.textContent).toBe('Sample openings');
+    expect(list.getBoundingClientRect().top).toBe(150);
+    expect(scroll).toHaveBeenLastCalledWith({top: 300, behavior: 'instant'});
+    expect(selection.anchorNode).toBe(end);
+    expect(selection.anchorOffset).toBe(end.textContent!.length);
+    expect(selection.focusNode).toBe(start);
+    expect(selection.focusOffset).toBe(0);
+    expect(selection.toString()).toBe('Opening ID MT-101');
+    expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+    expect(document.activeElement).not.toBe(outcome());
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally { schedule.mockRestore(); cancel.mockRestore(); bounds.mockRestore(); scroll.mockRestore(); }
+});
+
+it('keeps pointer ownership through paired mouse events and unrelated releases', async () => {
+  const { call } = await mount();
+  const held = deferred(); call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise);
+  fromSettings(); run(); await flush();
+  const list = select('ul[role=list]');
+  const id = list.querySelector('.source-trial-opening-id')!;
+  const frames: FrameRequestCallback[] = [];
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    check().focus(); activateKey(check(), 'keydown'); check().click();
+    trialPointer(id, 'pointerdown', 1, 7);
+    trialMouse(id, 'mousedown', 1);
+    held.resolve(structuredClone(result)); await flush();
+    trialPointer(id, 'pointerdown', 1, 8);
+    trialPointer(id, 'pointerup', 0, 8);
+    trialMouse(id, 'mouseup', 1, 2);
+    trialMouse(id, 'mouseup', 0);
+    activateKey(document.body, 'keyup');
+    for (const frame of frames.splice(0)) frame(0);
+    expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+    trialPointer(id, 'pointerup', 0, 7);
+    trialMouse(id, 'mouseup', 0);
+    for (const frame of frames.splice(0)) frame(1);
+    await flush();
+    expect(select('ul[role=list]')).toBe(list);
+    expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+  } finally { schedule.mockRestore(); cancel.mockRestore(); }
+});
+
+it.each(['ordinary click', 'lost primary release', 'outside press', 'blur', 'hidden', 'edit', 'Back'] as const)(
+  'retires a mouse-only previous-list gesture after %s without affecting another check', async interruption => {
+    const { call } = await mount();
+    const held = deferred(); call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise).mockResolvedValueOnce(result);
+    fromSettings(); run(); await flush();
+    const list = select('ul[role=list]');
+    const id = list.querySelector('.source-trial-opening-id')!;
+    const bounds = vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(new DOMRect(32, 150, 400, 180));
+    const frames: FrameRequestCallback[] = [];
+    const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      check().focus(); activateKey(check(), 'keydown'); check().click();
+      trialMouse(id, 'mousedown', 1);
+      held.resolve(structuredClone(result)); await flush();
+      trialPointer(id, 'pointerup', 0, 8);
+      trialMouse(id, 'mousedown', 3, 2);
+      trialMouse(id, 'mouseup', 1, 2);
+      trialMouse(id, 'mousemove', 1);
+      activateKey(document.body, 'keyup');
+      expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+      if (interruption === 'ordinary click') trialMouse(document.body, 'mouseup', 0);
+      if (interruption === 'lost primary release') trialMouse(document.body, 'mousemove', 0);
+      if (interruption === 'outside press') trialMouse(back(), 'mousedown', 1);
+      if (interruption === 'blur') window.dispatchEvent(new Event('blur'));
+      if (interruption === 'hidden') document.dispatchEvent(new Event('visibilitychange'));
+      if (interruption === 'edit') input('pages', 'changed');
+      if (interruption === 'Back') back().click();
+      for (const frame of frames.splice(0)) frame(1);
+      await flush();
+      if (interruption === 'edit' || interruption === 'Back') {
+        expect(list.isConnected).toBe(false);
+        expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+        expect(call).toHaveBeenCalledTimes(2);
+        return;
+      }
+      expect(select('ul[role=list]')).toBe(list);
+      expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+      expect(check().hasAttribute('aria-disabled')).toBe(false);
+      expect(document.activeElement).not.toBe(outcome());
+      run(); await flush();
+      expect(call).toHaveBeenCalledTimes(3);
+      expect(check().hasAttribute('aria-disabled')).toBe(false);
+    } finally { schedule.mockRestore(); cancel.mockRestore(); bounds.mockRestore(); }
+  });
+
+it.each(['mouseout', 'mouseleave', 'mouseover', 'mouseenter'] as const)(
+  'finishes a mouse-only lost primary release reported by %s without requiring mouse movement', async boundary => {
+    const { call } = await mount();
+    const held = deferred(); call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise).mockResolvedValueOnce(result);
+    fromSettings(); run(); await flush();
+    const list = select('ul[role=list]');
+    const id = list.querySelector('.source-trial-opening-id')!;
+    const identifier = id.querySelector('bdi')!;
+    const bounds = vi.spyOn(list,'getBoundingClientRect').mockReturnValue(new DOMRect(32,150,400,180));
+    const frames: FrameRequestCallback[] = [];
+    const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      check().focus(); activateKey(check(),'keydown'); check().click();
+      trialMouse(identifier,'mousedown',1);
+      const selection = document.getSelection()!;
+      selection.selectAllChildren(identifier);
+      document.dispatchEvent(new Event('selectionchange'));
+      held.resolve(structuredClone(result)); await flush();
+      expect(trialMouse(identifier,boundary,1).defaultPrevented).toBe(false);
+      for (const frame of frames.splice(0)) frame(0);
+      expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+      // The mouse left/returned without a mouseup or movement delivery.
+      expect(trialMouse(document.body,boundary,0).defaultPrevented).toBe(false);
+      activateKey(document.body,'keyup');
+      const copy=new Event('copy',{bubbles:true,cancelable:true});
+      identifier.dispatchEvent(copy);
+      expect(copy.defaultPrevented).toBe(false);
+      for (const frame of frames.splice(0)) frame(1);
+      await flush();
+      expect(select('ul[role=list]')).toBe(list);
+      expect(selection.toString()).toBe('MT-101');
+      expect(check().hasAttribute('aria-disabled')).toBe(false);
+      expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+      expect(document.activeElement).not.toBe(outcome());
+      expect(call).toHaveBeenCalledTimes(2);
+      run(); await flush(); expect(call).toHaveBeenCalledTimes(3);
+    } finally { schedule.mockRestore(); cancel.mockRestore(); bounds.mockRestore(); }
+  });
+
+it.each(['mouseout', 'mouseleave', 'mouseover', 'mouseenter'] as const)(
+  'a compatibility %s with zero buttons does not terminate an existing pointer owner', async boundary => {
+    const { call } = await mount();
+    const held = deferred(); call.mockResolvedValueOnce(result).mockReturnValueOnce(held.promise);
+    fromSettings(); run(); await flush();
+    const list=select('ul[role=list]');
+    const id=list.querySelector('.source-trial-opening-id')!;
+    const frames: FrameRequestCallback[]=[];
+    const schedule=vi.spyOn(window,'requestAnimationFrame').mockImplementation(callback=>{frames.push(callback);return frames.length;});
+    const cancel=vi.spyOn(window,'cancelAnimationFrame').mockImplementation(()=>{});
+    try {
+      check().focus(); activateKey(check(),'keydown'); check().click();
+      trialPointer(id,'pointerdown',1,7); trialMouse(id,'mousedown',1);
+      held.resolve(structuredClone(result)); await flush();
+      trialMouse(id,boundary,1); trialMouse(document.body,boundary,0);
+      activateKey(document.body,'keyup');
+      for(const frame of frames.splice(0)) frame(0);
+      expect(root.querySelector('[data-vacancy-source-outcome]')).toBeNull();
+      trialPointer(id,'pointerup',0,7); trialMouse(id,'mouseup',0);
+      for(const frame of frames.splice(0)) frame(1);
+      await flush();
+      expect(select('ul[role=list]')).toBe(list);
+      expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+      expect(call).toHaveBeenCalledTimes(2);
+    } finally { schedule.mockRestore(); cancel.mockRestore(); }
+  });
+
+it.each(['outside', 'secondary'] as const)('does not acquire the old list from a %s mouse press', async press => {
+  const { call } = await mount();
+  call.mockResolvedValueOnce(result).mockResolvedValueOnce(structuredClone(result));
+  fromSettings(); run(); await flush();
+  const list=select('ul[role=list]');
+  const id=list.querySelector('.source-trial-opening-id')!;
+  const bounds=vi.spyOn(list,'getBoundingClientRect').mockReturnValue(new DOMRect(32,150,400,180));
+  try {
+    check().focus(); activateKey(check(),'keydown'); check().click(); await flush();
+    if (press==='outside') trialMouse(document.body,'mousedown',1);
+    else trialMouse(id,'mousedown',2,1);
+    activateKey(document.body,'keyup'); await flush();
+    expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+    expect(check().hasAttribute('aria-disabled')).toBe(false);
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally { bounds.mockRestore(); }
+});
+
 it('keeps the previous ID and both native selection endpoints through a fast reply and held key release', async () => {
   const { call } = await mount();
   call.mockResolvedValueOnce(result).mockResolvedValueOnce(structuredClone(result));

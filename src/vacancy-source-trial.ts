@@ -403,7 +403,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     let received = false;
     let reply: PreparedResult | undefined;
     let preparationTimer: number | undefined;
-    let drag: { pointerId: number } | undefined;
+    let drag: { kind: 'pointer'; pointerId: number } | { kind: 'mouse' } | undefined;
     let dragFrame: number | undefined;
     let progressDeferred = false;
     let readPreviousList = false;
@@ -448,12 +448,18 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
         });
       }
     }
+    function inPreviousList(target: EventTarget | null) {
+      return !!openingDisplay && target instanceof Node && openingDisplay.list.contains(target);
+    }
+    function beginDrag(owner: NonNullable<typeof drag>) {
+      cancelDragFrame();
+      readPreviousList = true;
+      drag = owner;
+    }
     function pointerDown(event: PointerEvent) {
-      if (event.button === 0 && event.isPrimary !== false) {
-        if (openingDisplay && event.target instanceof Node && openingDisplay.list.contains(event.target)) {
-          cancelDragFrame();
-          readPreviousList = true;
-          drag = { pointerId: event.pointerId };
+      if (event.button === 0 && event.isPrimary !== false && drag?.kind !== 'mouse') {
+        if (inPreviousList(event.target)) {
+          if (!drag) beginDrag({ kind: 'pointer', pointerId: event.pointerId });
         } else if (drag) {
           endDrag();
         }
@@ -461,10 +467,31 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       if (event.target !== check) releaseReading();
     }
     function pointerEnded(event: PointerEvent) {
-      if (drag && drag.pointerId === event.pointerId) endDrag();
+      if (drag?.kind === 'pointer' && drag.pointerId === event.pointerId) endDrag();
     }
     function observePrimaryRelease(event: PointerEvent) {
-      if (drag && drag.pointerId === event.pointerId && (event.buttons & 1) === 0) endDrag();
+      if (drag?.kind === 'pointer' && drag.pointerId === event.pointerId && (event.buttons & 1) === 0) endDrag();
+    }
+    function mouseDown(event: MouseEvent) {
+      // Pointer-capable browsers send this compatibility event as well.
+      // Keep that gesture's identity and matching release rules intact.
+      if (drag?.kind === 'pointer') return;
+      if (event.button === 0 && (event.buttons & 1) !== 0) {
+        if (inPreviousList(event.target)) {
+          if (!drag && openingDisplay && listReadingTop(openingDisplay.list, true) !== undefined) {
+            beginDrag({ kind: 'mouse' });
+          }
+        } else if (drag) {
+          endDrag();
+        }
+      }
+      if (event.target !== check) releaseReading();
+    }
+    function mouseEnded(event: MouseEvent) {
+      if (drag?.kind === 'mouse' && event.button === 0) endDrag();
+    }
+    function observeMouseRelease(event: MouseEvent) {
+      if (drag?.kind === 'mouse' && (event.buttons & 1) === 0) endDrag();
     }
     function interruptReading() {
       reading = false;
@@ -480,6 +507,13 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
 
     doc.addEventListener('focusin', releaseReading, signal);
     doc.addEventListener('pointerdown', pointerDown, signal);
+    doc.addEventListener('mousedown', mouseDown, signal);
+    view.addEventListener('mouseup', mouseEnded, signal);
+    // A native release outside the document need not deliver mouseup.
+    // The next mouse boundary also reports whether the primary remains held.
+    for (const event of ['mousemove', 'mouseout', 'mouseleave', 'mouseover', 'mouseenter'] as const) {
+      view.addEventListener(event, observeMouseRelease, { ...signal, passive: true });
+    }
     view.addEventListener('pointerup', pointerEnded, signal);
     view.addEventListener('pointercancel', pointerEnded, signal);
     view.addEventListener('lostpointercapture', pointerEnded, signal);
