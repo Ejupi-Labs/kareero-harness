@@ -91,3 +91,11 @@ Trace the existing decision, progress and reading owners through both entries. D
 ## Retain the ordinary Save at entry
 
 In the shared editor, prove the exact active Save against the mounted draft and the new ordinary reorder request before the pending render. Reuse the existing connected-path update only within that verified transition. Refresh the action guard and accessible state from the pending view. Reveal the retained button as needed before observing later reading. Keep the existing completion handling. Exercise the mounted editor through both routes, then compare the real desktop at the [original rapid keyboard transition](quickstart.md#tab-as-the-order-save-starts).
+
+## Record the reading position before progress ends
+
+A 960 by 480 light Campaign visit with doubled text moved the entire Check action down two physical pixels. A separate controlled desktop reproduced the same pixels. Its first visible focus was half a CSS pixel higher than the position sampled immediately before replacing the content. The existing adjustment preserved the second position. The document coordinates did not change between the two samples. This observation does not identify which step changed the viewport.
+
+Capture the first fully visible ordinary wording action on its original request and Tab arrival, including measured visual page coordinates, scale, frame and text lines. If the browser first needs to bring a clipped button into view, use the existing bounded arrival check. Before retiring progress, check that this reader still owns its position after the last selection or press has ended. Protect this earlier target through the same settlement and consume it once. Distinguish viewer movement without a scroll event, including a fractional visual page change, from layout work inside the owned update. Never ignore a small user scroll because it is smaller than the earlier movement.
+
+Use the earlier measured target to choose the nearest feasible scroll and check the actual readback. Keep the existing residual limit, neighbour and fit checks, bounds and changed-layout fallbacks. No timed correction, delayed focus transfer, extra release event, screenshot alignment or fixed pixel adjustment. Limit the change to the ordinary order-save reading path. Keep file, native payload, wording review, recovery and reapplication behavior unchanged.

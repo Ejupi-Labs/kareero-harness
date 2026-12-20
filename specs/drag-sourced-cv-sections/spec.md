@@ -61,3 +61,7 @@ Require [visible and audible recovery](contracts/section-drag.md#stay-at-the-cur
 ## Move straight from Save order to the wording check
 
 As a keyboard user, I can save the order and move immediately to the next action. When Save order remains the same action for this draft, starting the save keeps the focused button in the document. I can tell what I reached and whether I can use it. If I wait, Save stays visible and I hear the existing result once. This applies to an ordinary reorder in Campaign and retained Panta. Keep the existing rules for other decisions.
+
+## Keep the position I reached before the reply
+
+If I press Tab to **Check saved CV wording** while Save order is pending, the first fully visible position I reach is my reading position. The result should retain that position through the end of the progress message, the arrival of Restore and the following paint. Keep the whole outline and words stationary whenever there is room. If I scroll, select, leave the editor or move to something else, respect that later choice. A later save or a different draft cannot reuse the first position.

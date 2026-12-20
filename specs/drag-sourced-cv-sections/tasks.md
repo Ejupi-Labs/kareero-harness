@@ -49,3 +49,9 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 - [ ] T008m Reproduce the disconnected ordinary Save in mounted controls before changing rendering. Cover both routes, the exact binding, guarded repeat input, loss of ownership, and subsequent activation.
 - [ ] Retain the [focused Save](contracts/section-drag.md#keep-the-focused-save-when-an-ordinary-reorder-starts) only on the matching transition and preserve settlement and recovery behavior.
 - [ ] Verify [rapid Tab and deliberate reading](quickstart.md#tab-as-the-order-save-starts) against actual installed sound, focus, paint, write count and cold recovery.
+
+## Preserve the first visible focus on the wording check
+
+- [ ] Demonstrate the earlier measurement error and distinguish a later user scroll that preserves the integer readback.
+- [ ] Carry one still-owned reading position through progress cleanup and ordinary order settlement. Check both entry routes, actual text geometry, interruption and fallback without increasing the allowed local correction.
+- [ ] Review the exact integrated source and repeat the installed matrix against the original wider and compact failures. Require the complete label, focus indicator, keyboard and custody evidence before acceptance.
