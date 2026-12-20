@@ -65,3 +65,7 @@ As a keyboard user, I can save the order and move immediately to the next action
 ## Keep the position I reached before the reply
 
 If I press Tab to **Check saved CV wording** while Save order is pending, the first fully visible position I reach is my reading position. The result should retain that position through the end of the progress message, the arrival of Restore and the following paint. Keep the whole outline and words stationary whenever there is room. If I scroll, select, leave the editor or move to something else, respect that later choice. A later save or a different draft cannot reuse the first position.
+
+## Keep the wording check still when the page settles between pixels
+
+After I reach **Check saved CV wording** during an order save, the button and its lettering should stay where I saw them when the reply arrives. At increased text size the browser can show a page position between whole layout pixels. Preserve that position when it fits. If I have moved, selected text or changed the display, respect my later action. Verify the [actual painted result](quickstart.md#compare-a-fractional-page-position) at the same screen coordinates.

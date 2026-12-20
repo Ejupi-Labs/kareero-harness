@@ -55,3 +55,9 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 - [ ] Demonstrate the earlier measurement error and distinguish a later user scroll that preserves the integer readback.
 - [ ] Carry one still-owned reading position through progress cleanup and ordinary order settlement. Check both entry routes, actual text geometry, interruption and fallback without increasing the allowed local correction.
 - [ ] Review the exact integrated source and repeat the installed matrix against the original wider and compact failures. Require the complete label, focus indicator, keyboard and custody evidence before acceptance.
+
+## Check the fractional page position of the focused wording action
+
+- [ ] Reproduce the single-row movement after an apparently matching viewport fit. Include physical display scale, actual visual page readback and the line positions.
+- [ ] Preserve the measured fractional position when possible in the existing synchronous fit. Verify opposite signs, rounding, fallback, clipping and later reading on both entry paths.
+- [ ] Independently compare absolute outline and lettering through settlement on the fresh installed build. Keep the ordering, navigation, hearing and closed-receipt checks for the full matrix.

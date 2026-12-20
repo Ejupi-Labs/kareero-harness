@@ -171,3 +171,11 @@ For an ordinary reorder, when the keyboard focus still belongs to the enabled Sa
 Apply the real pending state, description and action guard immediately. Update the other controls and remove the drag grips normally. Keep the active Save fully visible if it moved during this layout change. Do not remove and reinsert it, call focus again on the retained button, delay Tab or publish another outcome. Never encode a role or unavailable state into a control name. Pending activation by pointer, Return or Space must not send another write. After completion a fresh eligible action still works.
 
 If the reader moves on, preserve the existing focus, result, painted-position and later-input rules. Keep the prior paths for section changes, recovery, Reapply, file work and an explicit Check. No change to native requests, stored data or announcement wording follows.
+
+## Preserve a visible fractional page position
+
+Measure the visible page offset separately from the integer document readback. For the same still-owned action with the same viewport and wrapping, preserve the original fractional part of the vertical page position when a feasible fit permits it. Evaluate a candidate against the actual frame, line boxes, scroll range and complete outline. A whole CSS pixel in the document and a physical display pixel can have different sizes.
+
+Derive any adjustment from the measured direction and effective scale. Limit the difference from the ordinary fit to one device pixel. Verify the actual visual page movement before computing the existing bounded local correction. Use the original first visible target for both the frame and lettering. Keep a single correction for each result. A stable position needs no adjustment. If the browser rounds the requested position, the target cannot fit, or the measurements disagree, preserve the ordinary safe fit. Do not retry on a later frame, apply a fixed nudge or introduce a second focus transfer.
+
+Keep the existing rules for focus, preferred reading position, selected text, intervening input, scale, font, wrapping, neighboring controls, current request and connected elements. A movement of the visible page can be deliberate even if the integer readback is unchanged. Measure success from the absolute outline and lettering pixels of the ordinary application.
