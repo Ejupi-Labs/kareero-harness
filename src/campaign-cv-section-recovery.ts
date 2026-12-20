@@ -394,58 +394,129 @@ type WordingViewport = { left: number; top: number; width: number; height: numbe
 const wordingOffsets = ['--cv-wording-frame-x', '--cv-wording-frame-y', '--cv-wording-label-x', '--cv-wording-label-y'] as const;
 
 function preserveWordingLettering(element: HTMLElement, before: DOMRect, earlier: NonNullable<ReturnType<typeof wordingLettering>>,
-  bounds: WordingViewport, scale: number) {
-  const after = element.getBoundingClientRect(), current = wordingLettering(element);
+  bounds: WordingViewport, scale: number, originalPage: ReturnType<typeof visualPagePosition>,
+  ordinaryTarget: { left: number | undefined; top: number | undefined }) {
   const epsilon = 0.02; // WebKit exposes fractional layout in subpixel units.
   const near = (a: number, b: number) => Math.abs(a - b) <= epsilon;
   const sameSize = (a: DOMRect, b: DOMRect) => near(a.width, b.width) && near(a.height, b.height);
-  if (!current || current.label !== earlier.label || current.node !== earlier.node || current.text !== earlier.text ||
-      !sameValue(current.font, earlier.font) || !sameSize(before, after) || current.lines.length !== earlier.lines.length ||
-      current.lines.some((line, index) => !sameSize(line, earlier.lines[index])) ||
-      wordingOffsets.some(key => element.style.getPropertyValue(key))) return;
+  function measure() {
+    const after = element.getBoundingClientRect(), current = wordingLettering(element);
+    if (!current || current.label !== earlier.label || current.node !== earlier.node || current.text !== earlier.text ||
+        !sameValue(current.font, earlier.font) || !sameSize(before, after) || current.lines.length !== earlier.lines.length ||
+        current.lines.some((line, index) => !sameSize(line, earlier.lines[index])) ||
+        wordingOffsets.some(key => element.style.getPropertyValue(key))) return;
+    return { after, current };
+  }
   const pixels = (rect: DOMRect) => [rect.left - bounds.left, rect.top - bounds.top,
     rect.right - bounds.left, rect.bottom - bounds.top].map(edge => Math.round(edge * scale));
   const samePixels = (a: DOMRect, b: DOMRect) => sameValue(pixels(a), pixels(b));
-  if (samePixels(before, after) && current.lines.every((line, index) => samePixels(line, earlier.lines[index]))) return;
-  const frameX = before.left - after.left, frameY = before.top - after.top;
-  const labelX = earlier.lines[0].left - current.lines[0].left - frameX;
-  const labelY = earlier.lines[0].top - current.lines[0].top - frameY;
-  const offsets = [frameX, frameY, labelX, labelY];
-  // Correct only the residual of one physical grid step. A different shape,
-  // wrap or large displacement belongs to the existing viewport-fit path.
-  if (offsets.some(value => !Number.isFinite(value) || Math.abs(value) > 1 / scale + epsilon) ||
-      current.lines.some((line, i) => !near(line.left + frameX + labelX, earlier.lines[i].left) ||
-        !near(line.top + frameY + labelY, earlier.lines[i].top))) return;
   const shift = (rect: DOMRect, x: number, y: number) => new DOMRect(rect.left + x, rect.top + y, rect.width, rect.height);
   const contained = (outer: DOMRect, inner: DOMRect, margin = 0) => inner.left >= outer.left + margin &&
     inner.top >= outer.top + margin && inner.right <= outer.right - margin && inner.bottom <= outer.bottom - margin;
   const viewportRect = new DOMRect(bounds.left, bounds.top, bounds.width, bounds.height);
-  const safe = (frame: DOMRect, lines: DOMRect[]) => {
+  const safe = (frame: DOMRect, lines: DOMRect[], movement = 0) => {
     if (!contained(viewportRect, frame, 6) || lines.some(line => !contained(frame, line))) return false;
     const neighbours = [...(element.parentElement?.children ?? [])].filter(node => node !== element);
     return neighbours.every(node => {
-      const box = node.getBoundingClientRect();
+      const box = shift(node.getBoundingClientRect(), 0, -movement);
       return box.width <= 0 || box.height <= 0 || box.right <= frame.left - 6 || box.left >= frame.right + 6 ||
         box.bottom <= frame.top - 6 || box.top >= frame.bottom + 6;
     });
   };
-  if (!safe(shift(after, frameX, frameY), current.lines.map(line => shift(line, frameX + labelX, frameY + labelY)))) return;
-  const page = element.ownerDocument.scrollingElement ?? element.ownerDocument.documentElement;
-  const scrollLeft = page.scrollLeft, scrollTop = page.scrollTop;
-  for (const [index, key] of wordingOffsets.entries()) {
-    if (Math.abs(offsets[index]) > epsilon / 10) element.style.setProperty(key, `${offsets[index]}px`);
+  function correction(measured: NonNullable<ReturnType<typeof measure>>, movement = 0) {
+    const { after, current } = measured;
+    const frame = shift(after, 0, -movement), lines = current.lines.map(line => shift(line, 0, -movement));
+    const frameX = before.left - frame.left, frameY = before.top - frame.top;
+    const labelX = earlier.lines[0].left - lines[0].left - frameX;
+    const labelY = earlier.lines[0].top - lines[0].top - frameY;
+    const offsets = [frameX, frameY, labelX, labelY];
+    // Correct only the residual of one physical grid step on both axes.
+    if (offsets.some(value => !Number.isFinite(value) || Math.abs(value) > 1 / scale + epsilon) ||
+        lines.some((line, i) => !near(line.left + frameX + labelX, earlier.lines[i].left) ||
+          !near(line.top + frameY + labelY, earlier.lines[i].top))) return;
+    if (safe(shift(frame, frameX, frameY), lines.map(line => shift(line, frameX + labelX, frameY + labelY)), movement)) return offsets;
   }
-  // Read actual layout after these local insets, also checking that the
-  // parent layout and complete pointer target still fit. A failed trial is
-  // undone in this render, not repaired by another scroll or a later event.
-  const fitted = element.getBoundingClientRect(), lettering = wordingLettering(element);
-  if (page.scrollLeft !== scrollLeft || page.scrollTop !== scrollTop || !lettering || !safe(fitted, lettering.lines) ||
-      !sameSize(before, fitted) || !samePixels(before, fitted) ||
-      !near(fitted.left, before.left) || !near(fitted.top, before.top) || lettering.lines.length !== earlier.lines.length ||
-      lettering.lines.some((line, i) => !sameSize(line, earlier.lines[i]) || !samePixels(line, earlier.lines[i]) ||
-        !near(line.left, earlier.lines[i].left) || !near(line.top, earlier.lines[i].top))) {
+  let measured = measure();
+  if (!measured) return;
+  const doc = element.ownerDocument, page = doc.scrollingElement ?? doc.documentElement, view = doc.defaultView!;
+  const stillOwned = () => element.isConnected && doc.hasFocus() && !doc.hidden && doc.activeElement === element &&
+    doc.getSelection()?.isCollapsed !== false && view.devicePixelRatio * (view.visualViewport?.scale ?? 1) === scale &&
+    sameValue(bounds, { left: view.visualViewport?.offsetLeft ?? 0, top: view.visualViewport?.offsetTop ?? 0,
+      width: view.visualViewport?.width ?? view.innerWidth, height: view.visualViewport?.height ?? view.innerHeight });
+  const ordinaryLeft = page.scrollLeft, ordinaryTop = page.scrollTop, ordinaryPage = visualPagePosition(doc);
+  const layoutOrigin = ordinaryPage && { left: ordinaryPage.left - ordinaryPage.offsetLeft, top: ordinaryPage.top - ordinaryPage.offsetTop };
+  const pageEpsilon = 1e-6;
+  const recoverable = (readback: number, measured: number, assigned: number | undefined) => Number.isFinite(measured) &&
+    Math.abs(readback - measured) <= 1 + pageEpsilon && (Number.isFinite(assigned) || Math.abs(readback - measured) <= pageEpsilon);
+  let phaseAdjusted = false;
+  const ordinaryMeasurement = measured;
+  const samePosition = (a: DOMRect, b: DOMRect) => near(a.left, b.left) && near(a.top, b.top) && near(a.right, b.right) && near(a.bottom, b.bottom);
+  const restoreOrdinary = () => {
+    if (!stillOwned()) return;
+    const visual = visualPagePosition(doc);
+    if (page.scrollLeft !== ordinaryLeft || visual?.left !== ordinaryPage?.left) page.scrollLeft = ordinaryTarget.left ?? layoutOrigin?.left ?? ordinaryLeft;
+    if (page.scrollTop !== ordinaryTop || !sameValue(ordinaryPage, visualPagePosition(doc))) page.scrollTop = ordinaryTarget.top ?? layoutOrigin?.top ?? ordinaryTop;
+    if (!stillOwned() || page.scrollLeft !== ordinaryLeft || page.scrollTop !== ordinaryTop || !sameValue(ordinaryPage, visualPagePosition(doc))) return;
+    const restored = measure();
+    if (restored && samePosition(ordinaryMeasurement.after, restored.after) &&
+        ordinaryMeasurement.current.lines.every((line, index) => samePosition(line, restored.current.lines[index]))) return restored;
+  };
+  if (originalPage && ordinaryPage && layoutOrigin && Number.isFinite(originalPage.top) && Number.isFinite(originalPage.left) &&
+      recoverable(ordinaryLeft, layoutOrigin.left, ordinaryTarget.left) && recoverable(ordinaryTop, layoutOrigin.top, ordinaryTarget.top)) {
+    // The fractional visual page position can differ from the document's
+    // integer readback. Test the two nearest positions with the original
+    // fraction against the signed residual, rather than nudging the page.
+    const phase = originalPage.top - Math.floor(originalPage.top);
+    const nearest = Math.floor(ordinaryPage.top - phase) + phase - ordinaryPage.top;
+    const candidates = [nearest, nearest + 1].sort((a, b) => Math.abs(a) - Math.abs(b));
+    if (Math.abs(candidates[0]) > pageEpsilon) {
+      const movement = candidates.find(delta => Math.abs(delta) <= 1 / scale + pageEpsilon &&
+        layoutOrigin.top + delta >= 0 && layoutOrigin.top + delta <= page.scrollHeight - page.clientHeight && correction(ordinaryMeasurement, delta));
+      if (movement !== undefined) {
+        page.scrollTop = layoutOrigin.top + movement;
+        const visual = visualPagePosition(doc), trial = measure();
+        const moved = (before: DOMRect, after: DOMRect) => near(before.left, after.left) && near(before.top - movement, after.top);
+        if (stillOwned() && visual && Math.abs(visual.top - ordinaryPage.top - movement) <= pageEpsilon && visual.left === ordinaryPage.left &&
+            visual.offsetLeft === ordinaryPage.offsetLeft && visual.offsetTop === ordinaryPage.offsetTop && page.scrollLeft === ordinaryLeft &&
+            trial && moved(measured.after, trial.after) && measured.current.lines.every((line, i) => moved(line, trial.current.lines[i])) &&
+            correction(trial)) {
+          measured = trial; phaseAdjusted = true;
+        } else {
+          measured = restoreOrdinary();
+          if (!measured) return;
+        }
+      }
+    }
+  }
+  function applyResidual(candidate: NonNullable<ReturnType<typeof measure>>, preservePhase: boolean) {
+    if (!stillOwned()) return false;
+    const { after, current } = candidate;
+    if (!preservePhase && samePixels(before, after) && current.lines.every((line, index) => samePixels(line, earlier.lines[index]))) return true;
+    const offsets = correction(candidate);
+    if (!offsets) return false;
+    const scrollLeft = page.scrollLeft, scrollTop = page.scrollTop, visual = visualPagePosition(doc);
+    for (const [index, key] of wordingOffsets.entries()) {
+      if (Math.abs(offsets[index]) > epsilon / 10) element.style.setProperty(key, `${offsets[index]}px`);
+    }
+    // Read actual layout after these local insets, including the complete
+    // pointer target and the independently positioned lines of text.
+    const fitted = element.getBoundingClientRect(), lettering = wordingLettering(element);
+    if (stillOwned() && page.scrollLeft === scrollLeft && page.scrollTop === scrollTop && sameValue(visual, visualPagePosition(doc)) &&
+        lettering && safe(fitted, lettering.lines) && sameSize(before, fitted) && samePixels(before, fitted) &&
+        near(fitted.left, before.left) && near(fitted.top, before.top) && lettering.lines.length === earlier.lines.length &&
+        lettering.lines.every((line, i) => sameSize(line, earlier.lines[i]) && samePixels(line, earlier.lines[i]) &&
+          near(line.left, earlier.lines[i].left) && near(line.top, earlier.lines[i].top))) return true;
     for (const key of wordingOffsets) element.style.removeProperty(key);
+    return false;
   }
+  const phaseLeft = page.scrollLeft, phaseTop = page.scrollTop, phasePage = visualPagePosition(doc);
+  if (applyResidual(measured, phaseAdjusted) || !phaseAdjusted) return;
+  // The actual phase may have been accepted but its local insets rejected.
+  // Recover the ordinary fit once, only while this same position still owns
+  // the action. Never replay a phase trial or overwrite independent movement.
+  if (!stillOwned() || page.scrollLeft !== phaseLeft || page.scrollTop !== phaseTop || !sameValue(phasePage, visualPagePosition(doc))) return;
+  const restored = restoreOrdinary();
+  if (restored) applyResidual(restored, false);
 }
 
 // A later wording action can remain fully visible while the order result
@@ -512,23 +583,25 @@ function captureWordingActionPosition(element: HTMLElement) {
       const lastFit = current + Math.floor((maximumFit - current) * scale) / scale;
       const clamp = (value: number) => Math.max(0, Math.min(maximum, value));
       const fit = clamp(firstFit <= lastFit ? Math.min(lastFit, Math.max(firstFit, target)) : target);
-      if (fit !== current) scroll[axis] = fit;
+      let assigned: number | undefined;
+      if (fit !== current) { scroll[axis] = fit; assigned = fit; }
       // Some hosts round fractional scroll assignments to whole CSS pixels.
       // Only if that actual readback clips a fitting outline, choose the
       // nearest whole-CSS position before this same synchronous update ends.
       const actual = scroll[axis], firstWhole = Math.ceil(minimum), lastWhole = Math.floor(maximumFit);
       if (firstWhole <= lastWhole && (actual < minimum || actual > maximumFit)) {
         const contained = clamp(Math.min(lastWhole, Math.max(firstWhole, actual)));
-        if (contained !== actual) scroll[axis] = contained;
+        if (contained !== actual) { scroll[axis] = contained; assigned = contained; }
       }
+      return assigned;
     }
-    adjust('scrollLeft', scroll.scrollWidth - scroll.clientWidth,
+    const leftTarget = adjust('scrollLeft', scroll.scrollWidth - scroll.clientWidth,
       compatible ? before.left : after.left, after.left, available.left, available.width, after.width);
-    adjust('scrollTop', scroll.scrollHeight - scroll.clientHeight,
+    const topTarget = adjust('scrollTop', scroll.scrollHeight - scroll.clientHeight,
       compatible ? before.top : after.top, after.top, available.top, available.height, after.height);
     if (lettering && compatible && effectiveScaleBefore === effectiveScale && Number.isFinite(effectiveScaleBefore) && effectiveScaleBefore > 0 &&
         sameValue(bounds, viewport()) && doc.hasFocus() && doc.activeElement === next && !doc.hidden &&
-        doc.getSelection()?.isCollapsed !== false) preserveWordingLettering(next, before, lettering, bounds, scale);
+        doc.getSelection()?.isCollapsed !== false) preserveWordingLettering(next, before, lettering, bounds, scale, visualPosition, { left: leftTarget, top: topTarget });
   };
   return { unchanged, apply };
 }

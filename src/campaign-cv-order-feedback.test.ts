@@ -953,6 +953,9 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
   { width: 960, enlarged: true, start: 5224, reader: 'first visual position' },
   { width: 960, enlarged: true, start: 5224, reader: 'first visual position moved' },
   { width: 960, enlarged: true, start: 5224, reader: 'first visual position return trip' },
+  ...['down', 'up', 'stable', 'whole only', 'changed wrap', 'close neighbour', 'scroll limit', 'later movement', 'inverse down', 'inverse up', 'inverse rejected down', 'inverse rejected up', 'inverse scroll limit', 'inverse offset down', 'inverse offset up', 'inverse inset reject down', 'inverse inset reject up',
+    'inverse inset reject ordinary', 'inverse inset owner lost', 'inverse inset later visual movement', 'inverse inset restore rejected'].map(mode =>
+    ({ width: 960, enlarged: true, start: 5224, reader: `page phase ${mode}` })),
   { width: 600, enlarged: true, start: 500, reader: 'stationary' },
   { width: 600, enlarged: true, start: 500, reader: 'lettering down' },
   { width: 600, enlarged: true, start: 500, reader: 'lettering up' },
@@ -1000,13 +1003,36 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
     const focusEvents: EventTarget[] = [];
     let foreground: { mockRestore(): void } | undefined;
     const rangeGeometry = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+    const scrollGeometry = Object.getOwnPropertyDescriptor(document.documentElement, 'scrollTop');
     try {
       activateCv(host, 'down-' + a);
       const fractional = reader.startsWith('fractional');
       const { page, height } = orderActionGeometry(host, width, enlarged, start, reader === 'horizontal scroll' || fractional, fractional);
-      const firstVisual = reader.startsWith('first visual position');
-      let visualFraction = -.5;
-      let retired = false;
+      const phaseFit = reader.startsWith('page phase');
+      const firstVisual = reader.startsWith('first visual position') || phaseFit;
+      const inverse = reader.startsWith('page phase inverse');
+      const inverseUp = inverse && (reader.endsWith('up') || reader.endsWith('scroll limit'));
+      const insetFailure = reader.startsWith('page phase inverse inset');
+      const phaseInsetAttempts: { page: number; inset: number }[] = [];
+      let insetFocusLost = false, insetLaterMovement = false;
+      const visualOffset = reader.startsWith('page phase inverse offset') ? 11 : 0;
+      let phasePage = inverse ? 5224 : 5223.5, visualFraction = -.5;
+      const phaseAssignments: number[] = [];
+      const visualTop = () => phaseFit ? phasePage + visualOffset : page.scrollTop + visualFraction;
+      if (phaseFit) Object.defineProperty(page, 'scrollTop', { configurable: true, get: () => Math.round(phasePage),
+        set(value: number) {
+          phaseAssignments.push(value);
+          const settled = visible(host).includes('Saved revision 2.');
+          const limit = reader === 'page phase scroll limit' && settled ? 5130
+            : reader === 'page phase inverse scroll limit' && settled ? 5130.5 : 6207;
+          const rejected = reader === 'page phase inverse rejected down' && value === 5130 ? 5130.25
+            : reader === 'page phase inverse rejected up' && value === 5131 ? 5130.75
+            : reader === 'page phase inverse inset restore rejected' && value === 5130.5 && phaseInsetAttempts.length ? 5130.75 : undefined;
+          const position = rejected ?? (reader === 'page phase whole only' ? Math.round(value)
+            : reader === 'page phase stable' ? Math.floor(value) - .5 : value);
+          phasePage = Math.max(0, Math.min(limit, position));
+        } });
+      let retired = false, retirementPage: number | undefined;
       const visualEvents = new EventTarget();
       if (firstVisual) {
         vi.stubGlobal('innerWidth', 480); vi.stubGlobal('innerHeight', 240);
@@ -1015,9 +1041,9 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
         vi.spyOn(page, 'clientWidth', 'get').mockReturnValue(480);
         vi.spyOn(page, 'scrollWidth', 'get').mockReturnValue(480);
         vi.spyOn(page, 'scrollHeight', 'get').mockImplementation(() =>
-          visible(host).includes('Saved revision 2.') ? 6293 : 6447);
-        Object.assign(visualEvents, { offsetLeft: 0, offsetTop: 0, width: 480, height: 240, scale: 1, pageLeft: 0 });
-        Object.defineProperty(visualEvents, 'pageTop', { get: () => page.scrollTop + visualFraction });
+          visible(host).includes('Saved revision 2.') ? (reader === 'page phase scroll limit' ? 5370 : reader === 'page phase inverse scroll limit' ? 5370.5 : 6293) : 6447);
+        Object.assign(visualEvents, { offsetLeft: 0, offsetTop: visualOffset, width: 480, height: 240, scale: 1, pageLeft: 0 });
+        Object.defineProperty(visualEvents, 'pageTop', { get: visualTop });
         vi.stubGlobal('visualViewport', visualEvents);
       }
       invoke.mockClear();
@@ -1035,14 +1061,34 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
           const key = this.dataset.cvFocus;
           if (!['undo', 'order-save', 'restore', 'wording-check'].includes(key ?? '')) return originalGeometry.call(this);
           const settled = visible(host).includes('Saved revision 2.');
-          const visualTop = page.scrollTop + visualFraction;
-          const frameInset = parseFloat(check.style.getPropertyValue('--cv-wording-frame-y')) || 0;
-          if (key === 'wording-check') return new DOMRect(232.9296875, (settled ? 5283.3828125 : 5377.0390625) - visualTop + frameInset, 227.875, 48);
-          if (key === 'restore') return new DOMRect(19.1953125, 5225.7890625 - visualTop, 216.4140625, 48);
+          const pageTop = visualTop() - visualOffset;
+          let frameInset = parseFloat(check.style.getPropertyValue('--cv-wording-frame-y')) || 0;
+          if (key === 'wording-check' && insetFailure && settled && frameInset) {
+            phaseInsetAttempts.push({ page: phasePage, inset: frameInset });
+            const phaseTrial = phasePage === (inverseUp ? 5131 : 5130);
+            if (phaseTrial && reader === 'page phase inverse inset owner lost' && !insetFocusLost) {
+              insetFocusLost = true; cvControl(host, 'restore').focus();
+            }
+            if (phaseTrial && reader === 'page phase inverse inset later visual movement' && !insetLaterMovement) {
+              insetLaterMovement = true; phasePage += .25;
+            }
+            if (phaseTrial || reader === 'page phase inverse inset reject ordinary' || insetLaterMovement) frameInset = 0;
+          }
+          if (key === 'wording-check') return new DOMRect(232.9296875, (settled ? (inverse ? (inverseUp ? 5284.1953125 : 5283.8828125) : reader === 'page phase up' || reader === 'page phase scroll limit' ? 5283.6953125 : 5283.3828125) : inverse ? 5377.5390625 : 5377.0390625) - pageTop + frameInset, 227.875, 48);
+          if (key === 'restore') return new DOMRect(19.1953125, (reader === 'page phase close neighbour' ? 5233 : 5225.7890625) - pageTop, 216.4140625, 48);
           const documentTop = settled ? 5168.1953125 : 5319.4453125;
-          return key === 'undo' ? new DOMRect(19.1953125, documentTop - visualTop, 127.375, 48)
-            : new DOMRect(156.1640625, documentTop - visualTop, 121.375, 48);
+          return key === 'undo' ? new DOMRect(19.1953125, documentTop - pageTop, 127.375, 48)
+            : new DOMRect(156.1640625, documentTop - pageTop, 121.375, 48);
         });
+        if (phaseFit && reader !== 'page phase later movement') {
+          const insert = check.before.bind(check);
+          vi.spyOn(check, 'before').mockImplementation((...nodes) => {
+            const replacing = retired && nodes.some(node => node instanceof HTMLElement && node.dataset.cvFocus === 'restore');
+            if (replacing) phasePage = 4993;
+            insert(...nodes);
+            if (replacing) phasePage = 5072;
+          });
+        }
         const progress = [...host.querySelectorAll<HTMLElement>('[aria-live], [role="status"]')]
           .find(node => node.textContent === 'Saving order…');
         expect(progress).toBeDefined();
@@ -1051,9 +1097,11 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
           configurable: true, get() { return text.get!.call(this); },
           set(value: string) {
             if (value === '' && text.get!.call(this) === 'Saving order…') {
-              retired = true;
-              visualFraction = 0;
-              if (reader === 'first visual position') page.scrollTop = 5223;
+              retired = true; retirementPage = visualTop();
+              if (!phaseFit) {
+                visualFraction = 0;
+                if (reader === 'first visual position') page.scrollTop = 5223;
+              }
             }
             text.set!.call(this, value);
           },
@@ -1067,14 +1115,18 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
           : reader === 'lettering same pixel' ? (settled ? .2 : .1) : (settled ? .51 : .49);
         const offset = parseFloat(check.style.getPropertyValue('--cv-wording-label-y')) || 0;
         const line = firstVisual
-          ? new DOMRect(251.52719116210938, box.top + 13.25 + offset, 190.67999267578125, 21.5)
+          ? new DOMRect(251.52719116210938, box.top + (settled && insetFailure && inverseUp ? 13 : 13.25) + offset, 190.67999267578125, 21.5)
           : new DOMRect(box.left + 20, box.top + 20 + fraction + offset, 200, 30);
-        return settled && reader === 'lettering changed wrap' ? [line, new DOMRect(line.left, line.top + 32, 90, 30)] : [line];
+        return settled && (reader === 'lettering changed wrap' || reader === 'page phase changed wrap') ? [line, new DOMRect(line.left, line.top + 32, 90, 30)] : [line];
       };
       if (lettering) Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: lineBoxes });
       check.focus(); check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
       const before = check.getBoundingClientRect();
       const earlierLines = lettering ? lineBoxes().map(rect => Math.round(rect.top)) : [];
+      const projected = () => [check.getBoundingClientRect(), ...lineBoxes()].map(rect =>
+        [rect.left, rect.right, Math.round(rect.top + visualTop() - visualOffset) - visualTop(),
+          Math.round(rect.bottom + visualTop() - visualOffset) - visualTop()].map(edge => Math.round(edge * 2)));
+      const earlierProjection = phaseFit ? projected() : [];
       expect(before.left).toBeGreaterThanOrEqual(6);
       expect(before.right).toBeLessThanOrEqual(width - 6);
       expect(before.top).toBeGreaterThanOrEqual(6);
@@ -1110,6 +1162,7 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
           visualEvents.dispatchEvent(new Event('scroll'));
         }
       }
+      if (reader === 'page phase later movement') phasePage += .25;
       const priorScroll = [page.scrollLeft, page.scrollTop];
       document.addEventListener('focusin', event => { if (event.target) focusEvents.push(event.target); }, { signal: signals.signal });
       release(); await flushRestore();
@@ -1120,8 +1173,8 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
       expect(requests('check_campaign_cv_order_save')).toEqual([]);
       expect(requests('campaign_cv_wording')).toEqual([]);
       expect(invoke).not.toHaveBeenCalled();
-      expect(document.activeElement).toBe(current);
-      expect(focusEvents).toEqual([]);
+      expect(document.activeElement).toBe(insetFocusLost ? cvControl(host, 'restore') : current);
+      expect(focusEvents).toEqual(insetFocusLost ? [cvControl(host, 'restore')] : []);
       if (reader !== 'outside') {
         expect(cvControl(host, 'wording-check')).toBe(check);
         expect(ancestors.every(node => node.isConnected)).toBe(true);
@@ -1129,14 +1182,72 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
       }
       if (firstVisual) {
         expect(retired).toBe(true);
-        if (reader !== 'first visual position') {
+        if (phaseFit) {
+          const residual = parseFloat(check.style.getPropertyValue('--cv-wording-frame-y')) || 0;
+          expect(retirementPage).toBe(reader === 'page phase later movement' ? 5223.75 : inverse ? 5224 + visualOffset : 5223.5);
+          if (insetFailure) {
+            const phaseTarget = inverseUp ? 5131 : 5130;
+            expect(phaseAssignments.filter(value => value === phaseTarget)).toHaveLength(1);
+            expect(phaseInsetAttempts.some(({ page }) => page === phaseTarget)).toBe(true);
+            const interrupted = insetFocusLost || insetLaterMovement;
+            const rejectedRestore = reader.endsWith('restore rejected');
+            const rejectOrdinary = reader.endsWith('reject ordinary');
+            if (interrupted || rejectedRestore) {
+              expect(visualTop()).toBe(insetFocusLost ? 5130 : insetLaterMovement ? 5130.25 : 5130.75);
+              expect(residual).toBe(0);
+              expect(phaseInsetAttempts.some(({ page }) => page === 5130.5)).toBe(false);
+            } else {
+              expect(visualTop()).toBe(5130.5);
+              expect(phaseInsetAttempts.some(({ page }) => page === 5130.5)).toBe(true);
+              if (rejectOrdinary) {
+                expect(residual).toBe(0);
+                expect(check.style.getPropertyValue('--cv-wording-label-y')).toBe('');
+              } else {
+                expect(residual).toBeCloseTo(inverseUp ? -.15625 : .15625, 5);
+                expect(check.getBoundingClientRect().top).toBeCloseTo(before.top, 5);
+                expect(lineBoxes()[0].top).toBeCloseTo(before.top + 13.25, 5);
+                expect(Math.round(lineBoxes()[0].top * 2)).toBe(Math.round((before.top + 13.25) * 2));
+              }
+            }
+            expect(check.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+            expect(check.getBoundingClientRect().bottom).toBeLessThanOrEqual(234);
+          } else if (inverse) {
+            const fallback = reader.includes('rejected') || reader.endsWith('scroll limit');
+            expect(visualTop()).toBe((fallback ? 5130.5 : inverseUp ? 5131 : 5130) + visualOffset);
+            if (reader.includes('rejected')) expect(phaseAssignments).toContain(inverseUp ? 5131 : 5130);
+            if (!fallback) {
+              expect(residual).toBeCloseTo(inverseUp ? .34375 : -.34375, 5);
+              expect(projected()).toEqual(earlierProjection);
+            } else {
+              expect(check.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+              expect(check.getBoundingClientRect().bottom).toBeLessThanOrEqual(234);
+              expect(page.scrollTop).toBe(5131);
+              expect(residual).toBeCloseTo(inverseUp ? 0 : .15625, 5);
+              expect(check.getBoundingClientRect().top).toBeCloseTo(inverseUp ? 153.6953125 : before.top, 5);
+              expect(lineBoxes()[0].top).toBeCloseTo(check.getBoundingClientRect().top + 13.25, 5);
+            }
+          } else if (reader === 'page phase down' || reader === 'page phase up' || reader === 'page phase stable') {
+            expect(visualTop()).toBe(reader === 'page phase up' ? 5130.5 : 5129.5);
+            expect(residual).toBeCloseTo(reader === 'page phase up' ? .34375 : -.34375, 5);
+            expect(check.getBoundingClientRect().top).toBeCloseTo(before.top, 5);
+            expect(lineBoxes()[0].top).toBeCloseTo(before.top + 13.25, 5);
+            expect(projected()).toEqual(earlierProjection);
+          } else if (reader === 'page phase later movement') {
+            expect(page.scrollTop).toBe(priorScroll[1]); expect(visualTop()).toBe(5223.75); expect(residual).toBe(0);
+          } else {
+            expect(visualTop()).toBe(5130);
+            if (reader === 'page phase changed wrap' || reader === 'page phase close neighbour') expect(residual).toBe(0);
+          }
+          const settledPage = visualTop(), assignments = phaseAssignments.slice();
+          await flushRestore(); expect(visualTop()).toBe(settledPage); expect(phaseAssignments).toEqual(assignments);
+        } else if (reader !== 'first visual position') {
           expect(page.scrollTop).toBe(priorScroll[1]);
           expect(check.style.getPropertyValue('--cv-wording-frame-y')).toBe('');
         } else {
           expect(check.getBoundingClientRect().top).toBeCloseTo(before.top, 2);
           expect(lineBoxes()[0].top).toBeCloseTo(before.top + 13.25, 2);
-          expect(page.scrollTop).toBe(5130);
-          expect(parseFloat(check.style.getPropertyValue('--cv-wording-frame-y'))).toBeCloseTo(.15625, 5);
+          expect(page.scrollTop).toBe(5129.5);
+          expect(parseFloat(check.style.getPropertyValue('--cv-wording-frame-y'))).toBeCloseTo(-.34375, 5);
           const retained = page.scrollTop;
           await flushRestore();
           expect(page.scrollTop).toBe(retained);
@@ -1192,6 +1303,10 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
     } finally {
       if (rangeGeometry) Object.defineProperty(Range.prototype, 'getClientRects', rangeGeometry);
       else Reflect.deleteProperty(Range.prototype, 'getClientRects');
+      if (reader.startsWith('page phase')) {
+        if (scrollGeometry) Object.defineProperty(document.documentElement, 'scrollTop', scrollGeometry);
+        else Reflect.deleteProperty(document.documentElement, 'scrollTop');
+      }
       signals.abort(); foreground?.mockRestore(); dispose(); vi.unstubAllGlobals(); document.documentElement.scrollLeft = 0;
     }
   });
