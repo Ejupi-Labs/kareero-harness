@@ -149,7 +149,7 @@ function savedGoal(goal: GoalSummary, action: string, description: string, prima
   const open = button('Open goal', action, {
     secondary: !primary, extra: `data-goal-id="${goal.id}" aria-label="Open goal, ${title}, ${description}" aria-describedby="${action}-date"`,
   });
-  return `<article class="saved-goal ${primary ? 'goal-choice' : 'goal-alternative'}" data-focus-context>
+  return `<article class="goal-row saved-goal ${primary ? 'goal-choice' : 'goal-alternative'}" data-focus-context>
     <div>
       <h2><bdi>${title}</bdi></h2>
       <p id="${action}-date" class="goal-date">${description} · ${savedTime(goal)}</p>
@@ -165,10 +165,12 @@ function goalChoices({ recent, confirmed, draft, todayRead, notice }: TodayState
   const other = confirmed && recent?.id !== confirmed.id
     ? savedGoal(confirmed, 'open-confirmed', 'Confirmed goal', !draft && !recent, notice) : '';
   if (!draft && !current && !other) {
-    return `<div class="goal-choice" data-focus-context>
-      <h2>What work would you like to find?</h2>
-      <p>A title is enough to start. Try “Materials research”.</p>
-      <div class="actions">${button('Create a goal', 'create')}</div>
+    return `<div class="goal-choice goal-row" data-focus-context>
+      <div>
+        <h2>What work would you like to find?</h2>
+        <p class="goal-example">A title is enough. Try “Materials research”.</p>
+      </div>
+      ${button('Create a goal', 'create')}
     </div>`;
   }
   return (draft ? draftMarkup(draft) : '') + current + other;

@@ -1430,6 +1430,30 @@ describe('The next action on Today', () => {
     expect(m.externalSearch).not.toHaveBeenCalled(); expect(m.readAgentChoices).not.toHaveBeenCalled();
   });
 
+  it('keeps the first question and the unrequested browser handoff in place while checking for goals', async () => {
+    const m = handoffFixture(); const read = deferred<ReadResult<null>>();
+    m.today.mockReturnValueOnce(read.promise); m.start();
+    const create = byAction('create');
+    const question = root.querySelector('.goal-choices h2')!;
+    const example = question.nextElementSibling!;
+    const { button, explanation } = handoffContext();
+    expect(question.textContent).toBe('What work would you like to find?');
+    expect(example.textContent).toBe('A title is enough. Try “Materials research”.');
+    expect(precedes(example, create)).toBe(true);
+    expect(precedes(create, button)).toBe(true);
+    expect(root.textContent).not.toContain('No saved goals yet');
+    expect(root.textContent).toContain('Checking saved goals');
+    m.assertNoAmbient();
+    read.resolve({ ok: true, value: null }); await flush();
+    expect(primary()).toBe(create);
+    expect(root.querySelector('.goal-choices h2')).toBe(question);
+    expect(root.querySelector('.goal-read-state')?.textContent).toContain('No saved goals yet.');
+    expect(byAction('browser-inbox')).toBe(button);
+    expect(document.getElementById(button.getAttribute('aria-describedby')!)).toBe(explanation);
+    expect(explanation.textContent).toBe('Check for a listing sent to this device. You choose whether to link it to a goal.');
+    m.assertNoAmbient();
+  });
+
   it('explains a title-only start and keeps the header and optional destinations in place', async () => {
     const m = mocks(); mount(m.adapter);
     const header = root.querySelector('header')!;
