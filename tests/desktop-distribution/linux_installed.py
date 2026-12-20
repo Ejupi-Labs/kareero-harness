@@ -20,6 +20,7 @@ import uuid
 NAMES = {"kareero", "kareero-cli", "kareero-listing-host", "linux_install.py",
          "pair_listing_browser.py", "kareero-mark.png", "release.json", "INSTALL.txt"}
 SECRET_HELPER = "kareero-connection-secret"
+SOURCE_MEMBERS = {"LICENSE", "SOURCE.json"}
 ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
 
 
@@ -42,19 +43,36 @@ def unpack(archive, root):
     root.mkdir(mode=0o700)
     with tarfile.open(archive, "r:gz") as tar:
         seen = set()
+        archive_modes = {}
         for item in tar:
             parts = item.name.split("/")
-            check(len(parts) == 2 and parts[0] == archive.name[:-7] and parts[1] in NAMES | {SECRET_HELPER} and
+            check(len(parts) == 2 and parts[0] == archive.name[:-7] and parts[1] in NAMES | {SECRET_HELPER} | SOURCE_MEMBERS and
                   parts[1] not in seen and item.isfile() and 0 < item.size <= 160 * 1024 * 1024, "Unexpected archive member.")
             seen.add(parts[1])
+            archive_modes[parts[1]] = item.mode
             target = root / parts[1]
             with tar.extractfile(item) as source, target.open("xb") as file:
                 shutil.copyfileobj(source, file)
             target.chmod(0o700 if item.mode & 0o111 else 0o600)
         manifest = json.loads((root / "release.json").read_bytes())
         package_format = manifest["format"]
-        check(package_format in (1, 2) and seen == (NAMES if package_format == 1 else NAMES | {SECRET_HELPER}),
+        check(package_format in (1, 2, 3) and seen == (NAMES if package_format == 1 else NAMES | {SECRET_HELPER} | (SOURCE_MEMBERS if package_format == 3 else set())),
               "Unexpected package members for this format.")
+        if package_format == 3:
+            check(set(manifest["files"]) == seen - {"release.json"}, "Unexpected format-3 manifest members.")
+            programs = {"kareero", "kareero-cli", "kareero-listing-host", SECRET_HELPER, "linux_install.py", "pair_listing_browser.py"}
+            check(archive_modes == {name: 0o755 if name in programs else 0o644 for name in seen}, "Unexpected format-3 archive modes.")
+            for name, pin in manifest["files"].items():
+                file = root / name
+                check(pin == {"bytes": file.stat().st_size, "sha256": digest(file)}, "Changed format-3 member.")
+            license_digest = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+            check((root / "LICENSE").stat().st_size == 34523 and digest(root / "LICENSE") == license_digest,
+                  "Changed code license.")
+            source = json.loads((root / "SOURCE.json").read_bytes())
+            check(source["revision"] == manifest["revision"] and source["platform"]["architecture"] == manifest["architecture"]
+                  and source["platform"]["version"] == manifest["version"]
+                  and source["sourceUrl"] == "https://github.com/Ejupi-Labs/kareero-harness/tree/" + manifest["revision"],
+                  "Source record identity differs from archive.")
     return manifest["revision"]
 
 
@@ -163,11 +181,23 @@ def verify(earlier, later, window):
                       "Credential helper did not resolve to the active release.")
             else:
                 check(installed is None, "A credential helper was exposed by a release without it.")
+        def verify_metadata(pkg, selected):
+            extracted = root / pkg
+            version = json.loads((extracted / "release.json").read_bytes())["format"]
+            active = Path(selected["cli"]).resolve().parent
+            if version == 3:
+                for name in ("LICENSE", "SOURCE.json", "INSTALL.txt"):
+                    file = active / name
+                    check(file.is_file() and not file.is_symlink() and file.stat().st_mode & 0o777 == 0o600
+                          and digest(file) == digest(extracted / name), "Installed source metadata differs.")
+            else:
+                check(not any((active / name).exists() for name in SOURCE_MEMBERS), "Legacy metadata was unexpectedly inserted.")
         def snapshot(path):
             inode = path.stat()
             return (inode.st_dev, inode.st_ino, digest(path))
         prior = install("older")
         verify_helper("older")
+        verify_metadata("older", prior)
         check(status()["revision"] == prior["revision"] == old, "Earlier release selection failed.")
         command(["desktop-file-validate", prior["menu"]], env)
         for name, key in [("kareero", "desktop"), ("kareero-cli", "cli")]:
@@ -211,8 +241,11 @@ def verify(earlier, later, window):
                   and answer["commitReceiptId"] == sent["commitReceiptId"], "The same listing receipt was not retained.")
         receiver()
         registration = snapshot(manifest)
-        across_formats = not (root / "older" / SECRET_HELPER).exists() and (root / "newer" / SECRET_HELPER).exists()
-        if across_formats:
+        across_helper = not (root / "older" / SECRET_HELPER).exists() and (root / "newer" / SECRET_HELPER).exists()
+        old_format = json.loads((root / "older/release.json").read_bytes())["format"]
+        new_format = json.loads((root / "newer/release.json").read_bytes())["format"]
+        across_formats = old_format < new_format
+        if across_helper:
             collision = home / ".local/bin" / SECRET_HELPER
             collision.write_bytes(b"foreign program")
             collision.chmod(0o755)
@@ -223,6 +256,7 @@ def verify(earlier, later, window):
             collision.unlink()
         next_ = install("newer")
         verify_helper("newer")
+        verify_metadata("newer", next_)
         check(next_["previous"]["revision"] == old and status()["revision"] == new and snapshot(db) == baseline and
               registration == snapshot(manifest) and draft() == first, "Upgrade lost program, draft, or pairing identity.")
         command(["desktop-file-validate", next_["menu"]], env)
@@ -234,6 +268,7 @@ def verify(earlier, later, window):
                   "Recovery target is outside the disposable release.")
             older = json.loads(command(["kareero-distribution", "rollback"], env))
             verify_helper("older")
+            verify_metadata("older", older)
             check(older["revision"] == old and older["previous"]["revision"] == new, "Clean rollback lost the retained release.")
             command(["kareero-distribution", "rollback"], env, ok=False)
             # Use a fresh extraction of the verified newer archive as the recovery entry point.
@@ -248,8 +283,19 @@ def verify(earlier, later, window):
             retained_manager.write_bytes(original)
             restored = json.loads(command(recovery, env))
             verify_helper("newer")
+            verify_metadata("newer", restored)
             check(restored["revision"] == status()["revision"] == new and snapshot(db) == baseline and
                   registration == snapshot(manifest), "Recovery lost the newer release or user data.")
+            receiver()
+        elif old_format == new_format == 3:
+            older = json.loads(command(["kareero-distribution", "rollback"], env))
+            verify_metadata("older", older)
+            check(older["revision"] == old and status()["revision"] == old and snapshot(db) == baseline,
+                  "Format-3 rollback lost the earlier release.")
+            restored = json.loads(command(["kareero-distribution", "rollback"], env))
+            verify_metadata("newer", restored)
+            check(restored["revision"] == new and status()["revision"] == new and snapshot(db) == baseline
+                  and registration == snapshot(manifest), "Format-3 recovery changed selection or data.")
             receiver()
         # Corrupt only the uniquely owned NEW executable, never data or any user's real installation.
         cli = Path(next_["cli"]).resolve(strict=True)
@@ -259,6 +305,7 @@ def verify(earlier, later, window):
         command(["kareero-distribution", "status"], env, ok=False)
         recovered = json.loads(command(["kareero-distribution", "rollback"], env))
         verify_helper("older")
+        verify_metadata("older", recovered)
         check(recovered["revision"] == status()["revision"] == old and snapshot(db) == baseline and draft() == first,
               "Rollback did not restore executable or data.")
         receiver()
