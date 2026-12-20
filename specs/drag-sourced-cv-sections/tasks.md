@@ -31,6 +31,7 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 - [ ] T008k First reproduce [the clipped heading](quickstart.md#find-the-keyboard-destination-after-a-drop) across both routes. Add the passing ownership and selection controls. Reveal only an eligible clipped destination in `src/campaign-cv-draft-editor.ts`. Check the installed outline, quiet interval, spoken result, next keyboard action, one Undo and closed originals.
 
 - [ ] T008l Reproduce the [visible movement of a later keyboard action](quickstart.md#keep-a-later-keyboard-action-in-place) before refining ordinary order settlement. Add mounted checks for both axes, feasible and impossible placement, truthful availability, later activation, keyboard travel, subsequent reading, window loss, re-entry and disposal. Apply the [later action placement contract](contracts/section-drag.md#keep-the-later-action-in-place) without delaying the outcome or changing native decisions. Independently qualify actual painted position, timing, speech, keyboard travel and closed custody on both installed routes. [FR-09, SC-04–SC-06]
+  - [ ] Reproduce the compact [one-pixel movement](quickstart.md#keep-a-later-keyboard-action-in-place) with fractional positions before adjusting the existing wording action. Keep one update, full containment and later input priority. Check the actual lettering and full outline at rest on both installed routes.
 
 ## End progress when a Check settles
 
