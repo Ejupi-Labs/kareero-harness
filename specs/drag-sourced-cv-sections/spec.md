@@ -57,3 +57,7 @@ After asking for a specific order or keeping a saved revision, I should be able 
 Recovering a pending saved order can insert two long comparison lists above its Check. In the compact desktop the reader was left more than three screens from the focused control with no audible result. A failed Keep followed by a fresh Check also lost its comparison on the wider desktop.
 
 Require [visible and audible recovery](contracts/section-drag.md#stay-at-the-current-check) for the first Check, renewed Check and a separate pending request. A later reader can move away deliberately. A fresh decision remains necessary for Keep, Continue or Reapply. No change to operation identity, native persistence or proposal eligibility.
+
+## Move straight from Save order to the wording check
+
+As a keyboard user, I can save the order and move immediately to the next action. When Save order remains the same action for this draft, starting the save keeps the focused button in the document. I can tell what I reached and whether I can use it. If I wait, Save stays visible and I hear the existing result once. This applies to an ordinary reorder in Campaign and retained Panta. Keep the existing rules for other decisions.

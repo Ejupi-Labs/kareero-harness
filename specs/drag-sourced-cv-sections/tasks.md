@@ -42,3 +42,9 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 - [ ] Reproduce first, renewed and neighboring pending comparisons across the installed layouts. Add failing focus, outcome and later-reader controls for both entries. Align the existing quiet keyboard assertions with the approved progress retirement contract, including a positive in-flight check.
 - [ ] Carry exact focus ownership and the ordinary outcome through changing comparison geometry while preserving real later input.
 - [ ] Repeat the [installed Check and Keep journey](quickstart.md#repeat-check-after-a-failed-keep) with recorded sound and cold custody.
+
+## Retain the keyboard starting point
+
+- [ ] T008m Reproduce the disconnected ordinary Save in mounted controls before changing rendering. Cover both routes, the exact binding, guarded repeat input, loss of ownership, and subsequent activation.
+- [ ] Retain the [focused Save](contracts/section-drag.md#keep-the-focused-save-when-an-ordinary-reorder-starts) only on the matching transition and preserve settlement and recovery behavior.
+- [ ] Verify [rapid Tab and deliberate reading](quickstart.md#tab-as-the-order-save-starts) against actual installed sound, focus, paint, write count and cold recovery.

@@ -85,3 +85,7 @@ In [the shared editor](../../src/campaign-cv-draft-editor.ts), retain each real 
 ## Carry the exact Check through a changed layout
 
 Trace the existing decision, progress and reading owners through both entries. Distinguish application-driven movement or replacement during disclosure from independent keyboard, pointer, selection and scroll intent. Retain the action's binding and current presentation generation. Use the existing local status and feedback mechanism, with the current answer discoverable beside its request. Account for the whole outline in the actual scroll container. Preserve user movement and the earlier progress retirement contract, even for outcomes that must be quiet.
+
+## Retain the ordinary Save at entry
+
+In the shared editor, prove the exact active Save against the mounted draft and the new ordinary reorder request before the pending render. Reuse the existing connected-path update only within that verified transition. Refresh the action guard and accessible state from the pending view. Reveal the retained button as needed before observing later reading. Keep the existing completion handling. Exercise the mounted editor through both routes, then compare the real desktop at the [original rapid keyboard transition](quickstart.md#tab-as-the-order-save-starts).
