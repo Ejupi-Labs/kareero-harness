@@ -1,6 +1,6 @@
 import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
-import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
+import { changesMembership, fitOrderCheck, keepSectionReaderVisible, keepWordingActionPosition, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
 import { compareSections, type SectionComparison } from './campaign-cv-section-comparison';
 import { provesReapplication, supersededOrder } from './campaign-cv-order-choice';
 import type { MaterialOperation, MaterialReview } from './campaign-reviewed-material';
@@ -474,7 +474,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reader' | 'reveal' | 'drop',
-    orderSettlement?: OrderRequest, reflow?: ReadReflow) {
+    orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
     retireDrag?.(); retireDrag = undefined;
     removeFinishedCheck?.();
@@ -745,6 +745,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (service.wording) {
       const check = button('Check saved CV wording', 'wording-check', () => openWording(), wordingHeld);
       if (priorOrders.length) check.setAttribute('aria-describedby', comparisonId);
+      check.classList.add('campaign-cv-wording-action');
       actions.append(check);
     }
     section.append(actions);
@@ -1153,8 +1154,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const request = reader && controlIdentity.get(reader);
       const exactCheck = reader && foreground && reflow?.waitingCheck && sameValue(request, reflow.waitingCheck);
       const retain = reader && foreground && reflow?.keepVisible && keepSectionReaderVisible(reader);
-      const keep = reader && foreground && orderSettlement && fitLaterOrderReader &&
-        doc.getSelection()?.isCollapsed && visibleMaterialFocus(reader);
+      const keep = reader && foreground && orderSettlement && fitLaterOrderReader && doc.getSelection()?.isCollapsed &&
+        (ordinaryOrderPosition && reader.dataset.cvFocus === 'wording-check'
+          ? keepWordingActionPosition(reader) : visibleMaterialFocus(reader));
       const key = exactCheck ? 'order-check' : reader?.dataset.cvFocus;
       let next = key && [...section.querySelectorAll<HTMLElement>('[data-cv-focus]')].find(
         control => control.dataset.cvFocus === key && sameValue(controlIdentity.get(control), request) &&
@@ -1840,7 +1842,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         { waitingCheck: owner, keepVisible: fitLaterOrderReader });
     }
     if (!feedback.current() || orderSettlement && (doc.hidden || !doc.hasFocus())) {
-      return render(undefined, undefined, false, 'preserve', orderSettlement);
+      return render(undefined, undefined, false, 'preserve', orderSettlement, undefined, origin === 'order-save');
     }
     if (origin === 'order-save' && target !== 'comparison') orderDecisionDestination = target;
     render(target, origin);

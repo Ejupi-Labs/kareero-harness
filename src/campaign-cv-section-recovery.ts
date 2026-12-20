@@ -216,8 +216,10 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
     later = true; position = undefined; arrival = undefined; tab = undefined;
   };
   const displacement = () => { orderReaderMoved = true; interrupt(); };
+  const wordingReader = () => key === 'order-save' && doc.activeElement instanceof HTMLElement &&
+    doc.activeElement.dataset.cvFocus === 'wording-check' && host.contains(doc.activeElement);
   const readElsewhere = (event: Event) => {
-    if (preservesReader && !isCvDecisionRepeat(event)) orderReaderMoved = true;
+    if ((preservesReader || wordingReader()) && !isCvDecisionRepeat(event)) orderReaderMoved = true;
     interrupt(event);
   };
   const scroll = watchOrderReading(doc, signal, displacement, () => { if (!arrival?.()) displacement(); });
@@ -235,7 +237,7 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
   doc.defaultView?.addEventListener('blur', readElsewhere, { signal });
   doc.addEventListener('selectionchange', () => {
     if (doc.getSelection()?.isCollapsed === false) {
-      if (preservesReader) orderReaderMoved = true;
+      if (preservesReader || wordingReader()) orderReaderMoved = true;
       interrupt();
     }
   }, { signal });
@@ -335,6 +337,47 @@ export function keepSectionReaderVisible(element: HTMLElement) {
     if (after.height <= 0 || after.height + 12 > height || fullOutline(element, after)) return;
     const adjust = after.top < top + 6 ? Math.floor(after.top - top - 6) : Math.ceil(after.bottom - top - height + 6);
     (doc.scrollingElement ?? doc.documentElement).scrollTop += adjust;
+  };
+}
+
+// A later wording action can remain fully visible while the order result
+// moves it on either axis. Preserve its established viewport position when
+// possible, without transferring focus or changing the native action.
+export function keepWordingActionPosition(element: HTMLElement) {
+  const doc = element.ownerDocument, view = doc.defaultView;
+  if (!view || !doc.hasFocus() || doc.hidden || doc.activeElement !== element) return;
+  const outline = 6;
+  const viewport = () => {
+    const visual = view.visualViewport;
+    return { left: visual?.offsetLeft ?? 0, top: visual?.offsetTop ?? 0,
+      width: visual?.width ?? view.innerWidth, height: visual?.height ?? view.innerHeight };
+  };
+  const before = element.getBoundingClientRect(), bounds = viewport();
+  if (before.width <= 0 || before.height <= 0 || before.left < bounds.left + outline || before.top < bounds.top + outline ||
+      before.right > bounds.left + bounds.width - outline || before.bottom > bounds.top + bounds.height - outline) return;
+  return (next: HTMLElement) => {
+    if (next !== element || !next.isConnected || !doc.hasFocus() || doc.hidden || doc.activeElement !== next ||
+        doc.getSelection()?.isCollapsed === false) return;
+    const after = next.getBoundingClientRect(), available = viewport();
+    if (after.width <= 0 || after.height <= 0) return;
+    const scroll = doc.scrollingElement ?? doc.documentElement;
+    function position(current: number, maximum: number, from: number, to: number, start: number, extent: number, size: number) {
+      const lower = start + outline, upper = Math.max(lower, start + extent - size - outline);
+      const desired = Math.min(upper, Math.max(lower, from));
+      const target = current + to - desired;
+      if (target === current) return current;
+      // When the browser rounds scroll to pixels, round toward full containment.
+      const firstFit = Math.ceil(current + to + size - start - extent + outline);
+      const lastFit = Math.floor(current + to - lower);
+      const fit = firstFit <= lastFit ? Math.min(lastFit, Math.max(firstFit, Math.round(target))) : target;
+      return Math.max(0, Math.min(maximum, fit));
+    }
+    const left = position(scroll.scrollLeft, scroll.scrollWidth - scroll.clientWidth,
+      before.left, after.left, available.left, available.width, after.width);
+    const top = position(scroll.scrollTop, scroll.scrollHeight - scroll.clientHeight,
+      before.top, after.top, available.top, available.height, after.height);
+    if (left !== scroll.scrollLeft) scroll.scrollLeft = left;
+    if (top !== scroll.scrollTop) scroll.scrollTop = top;
   };
 }
 
