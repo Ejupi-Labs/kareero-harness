@@ -774,11 +774,11 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry =>
 
 // Model the available action-row space and the lost pending status above it.
 // JSDOM does not lay out flex controls. The desktop outline is verified separately.
-function orderActionGeometry(host: HTMLElement, width: number, enlarged: boolean, start: number) {
+function orderActionGeometry(host: HTMLElement, width: number, enlarged: boolean, start: number, horizontal = false) {
   const page = document.documentElement;
   const height = 480, gap = 10, buttonHeight = enlarged ? 96 : 49;
   vi.stubGlobal('innerWidth', width); vi.stubGlobal('innerHeight', height);
-  vi.spyOn(page, 'scrollWidth', 'get').mockReturnValue(width);
+  vi.spyOn(page, 'scrollWidth', 'get').mockReturnValue(width + (horizontal ? 200 : 0));
   vi.spyOn(page, 'clientWidth', 'get').mockReturnValue(width);
   vi.spyOn(page, 'scrollHeight', 'get').mockReturnValue(1300);
   vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(height);
@@ -817,12 +817,15 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
   { width: 960, enlarged: false, start: 500, reader: 'stationary' },
   { width: 600, enlarged: true, start: 500, reader: 'stationary' },
   { width: 960, enlarged: false, start: 0, reader: 'limited scroll' },
+  { width: 600, enlarged: true, start: 820, reader: 'limited scroll' },
   { width: 960, enlarged: false, start: 500, reader: 'later scroll' },
+  { width: 960, enlarged: false, start: 500, reader: 'horizontal scroll' },
   { width: 960, enlarged: false, start: 500, reader: 'return trip' },
   { width: 960, enlarged: false, start: 500, reader: 'later selection' },
   { width: 960, enlarged: false, start: 500, reader: 'unavailable activation' },
   { width: 960, enlarged: false, start: 500, reader: 'outside' },
   { width: 960, enlarged: false, start: 500, reader: 'blur' },
+  { width: 960, enlarged: false, start: 500, reader: 'blur and return' },
 ].map(layout => ({ entry, ...layout }))))(
   'keeps the later wording action at its reading position in $entry at $width with $reader',
   async ({ entry, width, enlarged, start, reader }) => {
@@ -853,7 +856,7 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
     let foreground: { mockRestore(): void } | undefined;
     try {
       activateCv(host, 'down-' + a);
-      const { page, height } = orderActionGeometry(host, width, enlarged, start);
+      const { page, height } = orderActionGeometry(host, width, enlarged, start, reader === 'horizontal scroll');
       invoke.mockClear();
       activateCv(host, 'order-save'); await flushRestore();
       expect(web(host)).toContain('Saving order…');
@@ -877,6 +880,7 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
         page.scrollTop += 20; window.dispatchEvent(new Event('scroll'));
         if (reader === 'return trip') { page.scrollTop -= 20; window.dispatchEvent(new Event('scroll')); }
       }
+      if (reader === 'horizontal scroll') { page.scrollLeft += 20; window.dispatchEvent(new Event('scroll')); }
       if (reader === 'later selection') {
         const paragraph = host.querySelector('[data-cv-paragraph]')!.firstChild!;
         const selected = document.getSelection()!;
@@ -885,7 +889,10 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
         selected.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
       }
       if (reader === 'outside') { current = document.body.appendChild(document.createElement('button')); current.focus(); }
-      if (reader === 'blur') { foreground = vi.spyOn(document, 'hasFocus').mockReturnValue(false); window.dispatchEvent(new Event('blur')); }
+      if (reader === 'blur' || reader === 'blur and return') {
+        foreground = vi.spyOn(document, 'hasFocus').mockReturnValue(false); window.dispatchEvent(new Event('blur'));
+        if (reader === 'blur and return') { foreground.mockRestore(); foreground = undefined; window.dispatchEvent(new Event('focus')); }
+      }
       const priorScroll = [page.scrollLeft, page.scrollTop];
       document.addEventListener('focusin', event => { if (event.target) focusEvents.push(event.target); }, { signal: signals.signal });
       release(); await flushRestore();
@@ -906,7 +913,7 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
       if (reader === 'stationary' || reader === 'limited scroll') {
         const after = check.getBoundingClientRect();
         expect.soft(after.left).toBe(before.left);
-        expect.soft(after.top).toBe(reader === 'stationary' ? before.top : before.top - 82);
+        expect.soft(after.top).toBe(reader === 'stationary' ? before.top : before.top + (enlarged ? 24 : -82));
         expect.soft(after.right).toBeLessThanOrEqual(width - 6);
         expect.soft(after.bottom).toBeLessThanOrEqual(height - 6);
         expect(cvControl(host, 'restore').getAttribute('aria-disabled')).toBeNull();
