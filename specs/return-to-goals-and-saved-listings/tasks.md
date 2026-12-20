@@ -119,3 +119,7 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 
 - [ ] Reproduce a click intercepted by the explanation and a split short title or button at enlarged text. Keep the exact original screenshots, physical actions and read counts.
 - [ ] Separate the help and arrow hit areas, reflow according to text space and repeat the [pointer and text comparison](quickstart.md#compare-the-arrow-selection-and-text-scale). Preserve earlier status, focus, interruption, held-exit and recovery cases. Obtain an independent review of the revised appearance and behavior.
+
+## Keep the first goal prompt and inbox explanation readable
+
+- [ ] Compare the passive empty view and short saved goal before any focus movement. Implement the [compact decision layout](contracts/desktop-interaction.md#empty-compact-view-before-interaction) and repeat [the first-window checks](quickstart.md#inspect-the-blank-start-before-moving-focus). Verify both themes, enlarged layouts, title-only creation, the original help and the independent installed handoff.

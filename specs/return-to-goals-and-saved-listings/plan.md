@@ -153,3 +153,9 @@ The mounted comparison reproduces a second read because the inbox guard is dispo
 ## Separate the arrow hit area from selectable help
 
 Change only the Today layout in [styles.css](../../src/styles.css) and the related destination markup in [goal-entry.ts](../../src/goal-entry.ts) if necessary. Reserve a real gutter for the existing button indicator. Avoid placing selectable text over it. Size the reading columns from text-scaled available space. Bound the illustration's layout allocation on Today independently of text inflation. Keep the existing artwork files, header dimensions, animation and motion controls. Do not change entry, exit or data flow for this repair.
+
+## Short first decision
+
+The empty setup currently puts the title-only prompt, example and action in three separate rows. In the compact installed view a person can see the first part of the inbox help but misses the end of the sentence about choosing a goal. A short saved goal already leaves sufficient room using adjacent text and action.
+
+Share that arrangement where the text and button have room. Keep natural text wrapping, a compact example and the original question together. Preserve the existing reading order, colors, button sizes, independent destination nodes and full inbox help. Stack naturally when they no longer fit. Keep existing drafts, recent goals and unavailable-state recovery distinct. Do not collapse status, truncate copy, shrink the type, force a scroll, hide controls or move focus to make this comparison pass.

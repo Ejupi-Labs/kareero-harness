@@ -142,3 +142,9 @@ Use [the handoff contract](contracts/desktop-interaction.md#return-from-the-exte
 ## Reach the inbox with the pointer and with enlarged text
 
 **US1 and US3 · FR-001, FR-005 and FR-010 · SC-001, SC-003 and SC-005.** I can use the arrow drawn for **Browser inbox** to check a listing. I can also select and copy its explanation without opening anything. Enlarging text must not squeeze the goal title or ordinary action words into unreadable fragments alongside decoration or other destinations.
+
+## See the whole inbox explanation on an empty Today screen
+
+When I first open Kareero, I can start with one goal title or check for a listing sent to this device. At 600 × 480 with the standard text size, I can read both the question and its example, the single create action, the saved-goal status and the complete Browser inbox explanation without having to scroll. The help must make clear that I choose whether to link the listing to a goal. A check must not imply a listing exists.
+
+On an enlarged screen I can scroll and move through the same decisions in the same order. Keep the existing requirements for selected text, truthful states, passive reading and complete focused explanations.
