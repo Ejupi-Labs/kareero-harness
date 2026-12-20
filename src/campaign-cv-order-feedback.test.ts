@@ -2001,3 +2001,357 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => ['outside', 'selection',
     expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
   } finally { release(); dispose(); external.remove(); }
 });
+
+// Model the normal-flow contribution of the actual rendered facts and wrapping
+// action group. The browser comparison must independently measure real layout,
+// pixels and hit targets. No paint, engine rounding or speech is inferred here.
+function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess', width: number) {
+  const page = document.documentElement;
+  const height = 240, line = 32, left = 20, column = width - 40;
+  const flowOrigin = 4400.25;
+  const oldTop = Object.getOwnPropertyDescriptor(page, 'scrollTop');
+  const oldLeft = Object.getOwnPropertyDescriptor(page, 'scrollLeft');
+  const oldRange = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+  let visualTop = 0, visualLeft = 0;
+  const assignTop = vi.fn((value: number) => { visualTop = Math.round(value); });
+  const assignLeft = vi.fn((value: number) => { visualLeft = value; });
+  Object.defineProperties(page, {
+    scrollTop: { configurable: true, get: () => Math.round(visualTop), set: assignTop },
+    scrollLeft: { configurable: true, get: () => visualLeft, set: assignLeft },
+  });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+    if (typeof options === 'object') { if (options.top !== undefined) page.scrollTop = options.top; if (options.left !== undefined) page.scrollLeft = options.left; }
+  });
+  vi.stubGlobal('innerWidth', width); vi.stubGlobal('innerHeight', height); vi.stubGlobal('devicePixelRatio', 2);
+  vi.spyOn(window, 'scrollX', 'get').mockImplementation(() => visualLeft);
+  vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => Math.round(visualTop));
+  vi.spyOn(page, 'scrollWidth', 'get').mockReturnValue(width);
+  vi.spyOn(page, 'clientWidth', 'get').mockReturnValue(width);
+  vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(height);
+  vi.spyOn(page, 'scrollHeight', 'get').mockReturnValue(8500);
+  const viewport = new EventTarget();
+  Object.assign(viewport, { offsetTop: 0, offsetLeft: 0, width, height, scale: 1 });
+  Object.defineProperties(viewport, { pageTop: { get: () => visualTop }, pageLeft: { get: () => visualLeft } });
+  vi.stubGlobal('visualViewport', viewport);
+  const stylesheet = document.createElement('style');
+  stylesheet.textContent = '.campaign-cv-sections .profile-fact { line-height: 32px; } .campaign-cv-sections .profile-fact h3 { line-height: 32px; }';
+  document.head.append(stylesheet);
+  const dimension = (node: HTMLElement, ...properties: string[]) => {
+    for (const property of properties) {
+      const value = node.style.getPropertyValue(property) || getComputedStyle(node).getPropertyValue(property);
+      if (/^(?:\d+(?:\.\d+)?|\.\d+)px$/u.test(value)) return Number.parseFloat(value);
+    }
+    return 0;
+  };
+  const padding = (node: HTMLElement) => [dimension(node, 'padding-block-start', 'padding-top') || 16, dimension(node, 'padding-block-end', 'padding-bottom') || 16] as const;
+  const normalPadding = new Map([...host.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')].map(item => [item.dataset.cvText, padding(item)]));
+  const growth = (node: HTMLElement) => Number.parseFloat(node.style.flexGrow || getComputedStyle(node).flexGrow) || 0;
+  const wrap = (text: string, width: number) => Math.max(1, Math.ceil(text.length / Math.max(1, Math.floor(width / 8))));
+  const naturalFacts = (list: HTMLElement) => [...list.querySelectorAll<HTMLElement>(':scope > li')].map(item => {
+    const title = item.querySelector('h3')!.textContent ?? '';
+    const paragraphs = [...item.querySelectorAll<HTMLElement>('[data-cv-paragraph]')];
+    const notes = [...item.querySelectorAll<HTMLElement>('.campaign-cv-actions > p')];
+    const grip = !!item.querySelector('[data-cv-grip]');
+    const heading = wrap(title, column - (grip ? 44 : 0)) * line;
+    const body = paragraphs.reduce((sum, p) => sum + wrap(p.textContent ?? '', column) * line, 0);
+    // Pending explanations occupy naturally wrapped lines. The excess mode
+    // is an independently modeled longer local explanation; growth mode is
+    // increased real instruction wrapping, not a compensating target offset.
+    const explanation = notes.reduce((sum, note) => sum + wrap(note.textContent ?? '', mode === 'excess' ? column / 3 : column * .75) * line, 0);
+    return { item, content: heading + body + (grip ? 10 : 0) + 52 + explanation };
+  });
+  function layout() {
+    const list = host.querySelector<HTMLOListElement>('.campaign-cv-sections')!;
+    const check = cvControl(host, 'wording-check');
+    const actions = check.parentElement!;
+    const natural = naturalFacts(list).map(({ item, content }) => ({ item, height: content + (normalPadding.get(item.dataset.cvText) ?? [16, 16]).reduce((sum, value) => sum + value, 0), content }));
+    const instruction = host.querySelector<HTMLElement>('[data-cv-text="drag-instruction"]');
+    const help = instruction ? wrap(instruction.textContent ?? '', mode === 'growth' ? column / 12 : column) * line : 0;
+    // Use actual current action order and wrapping, including Restore when
+    // the verified result makes it available. These are ordinary local lines.
+    const actionWidths: Record<string, number> = { undo: 128, 'order-save': 122, restore: 215, 'wording-check': 228 };
+    const actionHeight = 48, gap = 9;
+    const boxes = new Map<Element, DOMRect>();
+    const actionRows = new Map<HTMLElement, { x: number; y: number; width: number }>();
+    let x = left, y = 0;
+    for (const child of actions.children) {
+      if (!(child instanceof HTMLButtonElement)) continue;
+      const size = Math.min(actionWidths[child.dataset.cvFocus!] ?? 100, column);
+      if (x + size > left + column) { x = left; y += actionHeight + gap; }
+      if (child === check) x = left + column - size;
+      actionRows.set(child, { x, y, width: size }); x += size + gap;
+    }
+    const actionsHeight = y + actionHeight;
+    const naturalList = natural.reduce((sum, item) => sum + item.height, 0);
+    const heights = natural.map(({ item, content, height }) => {
+      const [start, end] = padding(item);
+      return Math.max(height, content + start + end, dimension(item, 'min-block-size', 'min-height', 'block-size', 'height'));
+    });
+    // Honor either measured real section padding/minima or a real growing
+    // list with positive item growth. Do not model a displaced Check, a
+    // phantom row or a declaration with no participating real section.
+    let requested = dimension(list, 'min-block-size', 'min-height', 'block-size', 'height');
+    for (let ancestor = list.parentElement; ancestor && ancestor !== host; ancestor = ancestor.parentElement) {
+      if (!ancestor.contains(actions)) continue;
+      if (growth(list) > 0) requested = Math.max(requested,
+        dimension(ancestor, 'min-block-size', 'min-height', 'block-size', 'height') - help - actionsHeight - gap);
+      break;
+    }
+    const total = heights.reduce((sum, height) => sum + height, 0);
+    const weights = natural.map(({ item }) => growth(item));
+    const sumWeights = weights.reduce((sum, value) => sum + value, 0);
+    if (requested > total && sumWeights > 0) heights.forEach((value, i) => { heights[i] = value + (requested - total) * weights[i] / sumWeights; });
+    const box = (documentTop: number, x: number, width: number, height: number) => new DOMRect(x - visualLeft, documentTop - visualTop, width, height);
+    let top = flowOrigin + help;
+    for (const [index, { item }] of natural.entries()) {
+      boxes.set(item, box(top, left, column, heights[index]));
+      const itemHeading = item.querySelector('h3')!;
+      boxes.set(itemHeading, box(top + 16, left, column, line));
+      top += heights[index];
+    }
+    boxes.set(list, box(flowOrigin + help, left, column, top - flowOrigin - help));
+    if (instruction) boxes.set(instruction, box(flowOrigin, left, column, help));
+    const groupTop = top + gap;
+    boxes.set(actions, box(groupTop, left, column, actionsHeight));
+    for (const [child, row] of actionRows) boxes.set(child, box(groupTop + row.y, row.x, row.width, actionHeight));
+    for (let ancestor = list.parentElement; ancestor && ancestor !== host; ancestor = ancestor.parentElement) {
+      if (ancestor.contains(actions)) boxes.set(ancestor, box(flowOrigin, left, column, groupTop + actionsHeight - flowOrigin));
+    }
+    const naturalCheck = flowOrigin + help + naturalList + gap + (actionRows.get(check)?.y ?? 0);
+    return { boxes, check, naturalCheck, facts: natural.map(({ item, height }, i) => ({ id: item.dataset.cvText, natural: height, actual: heights[i] })) };
+  }
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const { boxes } = layout();
+    const rect = boxes.get(this);
+    if (rect) {
+      // Preserve the existing fallback model. The fitting assertions below
+      // independently reject any frame/letter inset and any scroll assignment.
+      if (this.dataset.cvFocus === 'wording-check') return new DOMRect(rect.left + (parseFloat(this.style.getPropertyValue('--cv-wording-frame-x')) || 0),
+        rect.top + (parseFloat(this.style.getPropertyValue('--cv-wording-frame-y')) || 0), rect.width, rect.height);
+      return rect;
+    }
+    return new DOMRect(30, 30, Math.min(180, column), 32);
+  });
+  const lines = () => {
+    const check = cvControl(host, 'wording-check'), rect = check.getBoundingClientRect();
+    return [new DOMRect(rect.left + 18, rect.top + 13.25 + (parseFloat(check.style.getPropertyValue('--cv-wording-label-y')) || 0), 190, 21.5)];
+  };
+  Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: lines });
+  const checkpoint = () => { visualTop = layout().naturalCheck - 146.5; assignTop.mockClear(); assignLeft.mockClear(); scroll.mockClear(); };
+  const read = () => ({ top: visualTop, left: visualLeft, integer: page.scrollTop, rect: cvControl(host, 'wording-check').getBoundingClientRect(),
+    lines: lines(), naturalCheck: layout().naturalCheck, facts: layout().facts });
+  const dispose = () => {
+    stylesheet.remove();
+    if (oldTop) Object.defineProperty(page, 'scrollTop', oldTop); else Reflect.deleteProperty(page, 'scrollTop');
+    if (oldLeft) Object.defineProperty(page, 'scrollLeft', oldLeft); else Reflect.deleteProperty(page, 'scrollLeft');
+    if (oldRange) Object.defineProperty(Range.prototype, 'getClientRects', oldRange); else Reflect.deleteProperty(Range.prototype, 'getClientRects');
+  };
+  return { page, checkpoint, read, assignTop, assignLeft, scroll, viewport, line, dispose };
+}
+
+// Preserve the familiar root and revision shape while varying the actual
+// confirmed facts and their retained wording. Every returned save still
+// carries the real emitted request/order and exact committed revision.
+function steadyOrderFixture(context: typeof draftContext, count: number, long: boolean, existingRestore: boolean) {
+  const root = draftFixture(context);
+  const template = root.review.draft.facts;
+  const facts = Array.from({ length: count }, (_, index) => {
+    const base = template[index % template.length];
+    return { ...base, id: fixtureId(220 + index), revision: fixtureId(230 + index),
+      contribution: long ? `${base.contribution.split('\n')[0]} Additional explicitly confirmed synthetic contribution for section ${index + 1}.` : `${base.contribution} Section ${index + 1}.` };
+  });
+  function project(view: DraftView, references: DraftView['head']['order']) {
+    const ordered = references.map(ref => facts.find(fact => fact.id === ref.id)!);
+    view.head.order = structuredClone(references);
+    view.review.draft.facts = ordered;
+    view.review.draft.request.facts = ordered.map(({ id, revision, contribution }) => ({ id, revision, wording: contribution }));
+    view.review.draft.paragraphs = [root.review.draft.paragraphs[0], ...ordered.flatMap(fact => fact.contribution.split('\n')
+      .map(text => ({ text, provenance: { kind: 'fact' as const, id: fact.id, revision: fact.revision } })))];
+    return view;
+  }
+  project(root, facts.map(({ id, revision }) => ({ id, revision })));
+  function successor(previous: DraftView, references: DraftView['head']['order']) {
+    const next = structuredClone(previous), ordinal = previous.head.ordinal + 1;
+    next.previous = structuredClone(previous.head);
+    next.head = { ...next.head, ordinal, operation: { ...next.head.operation, operationId: fixtureId(240 + ordinal) }, parent: previous.head.operation };
+    next.review.operation = next.head.operation; next.review.draft.request.operationId = next.head.operation.operationId;
+    return project(next, references);
+  }
+  const initial = existingRestore ? successor(root, [...root.head.order].reverse()) : root;
+  if (existingRestore) initial.requests.saves = [{ request: { requestId: fixtureId(880), binding: initial.binding, parent: root.head.operation,
+    order: initial.head.order, intent: { kind: 'reorder' } }, payloadDigest: 'c'.repeat(64), outcome: { state: 'committed', revision: initial.head } }];
+  return { root, initial, successor };
+}
+
+it.each([
+  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none' },
+  { entry: 'Agent', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none' },
+  { entry: 'Direct', count: 2, long: true, existingRestore: false, mode: 'fit', interruption: 'none' },
+  { entry: 'Direct', count: 6, long: true, existingRestore: true, mode: 'fit', interruption: 'none' },
+  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'growth', interruption: 'none' },
+  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'excess', interruption: 'none' },
+  ...['copy', 'selection', 'return trip', 'outside', 'viewport'].map(interruption =>
+    ({ entry: 'Direct' as const, count: 4, long: false, existingRestore: false, mode: 'fit' as const, interruption })),
+] as const)('compares ordinary saved normal flow $entry / $count facts / $mode / $interruption / prior Restore $existingRestore', async ({ entry, count, long, existingRestore, mode, interruption }) => {
+  const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId, selection: draftContext.selection, pantaContextId: fixtureId(938) };
+  const { root, initial, successor } = steadyOrderFixture(context, count, long, existingRestore);
+  let head = initial, save!: OrderSave, release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const transport = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+    if (name === 'stage_campaign_cv_order_save') {
+      save = { request: args!.input as OrderSave['request'], payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } }; return save;
+    }
+    if (name === 'save_campaign_cv_order') {
+      await pending; head = successor(initial, save.request.order);
+      save = { ...save, outcome: { state: 'committed', revision: head.head } }; head.requests.saves = [save, ...initial.requests.saves]; return save;
+    }
+    if (name === 'campaign_cv_wording') return null;
+    throw new Error('Unexpected operation ' + name);
+  });
+  const { host, dispose, call } = await openSectionRestoreRoute(entry, root.review, () => head, transport,
+    id => id === initial.review.operation.operationId ? initial.review : null);
+  const first = initial.head.order[0].id;
+  const events = new AbortController();
+  let geometry: ReturnType<typeof steadyOrderGeometry> | undefined;
+  try {
+    expect(host.querySelectorAll('.campaign-cv-sections > li')).toHaveLength(count);
+    expect(!!cvControl(host, 'restore')).toBe(existingRestore);
+    activateCv(host, 'down-' + first);
+    geometry = steadyOrderGeometry(host, mode, existingRestore ? 600 : count === 2 ? 560 : 480);
+    invoke.mockClear(); activateCv(host, 'order-save'); await flushRestore();
+    expect(web(host)).toContain('Saving order…');
+    expect(save.request.intent).toEqual({ kind: 'reorder' });
+    expect(save.request.binding).toEqual(initial.binding); expect(save.request.parent).toEqual(initial.head.operation);
+    expect(save.request.order.map(ref => ref.id)).toEqual([initial.head.order[1].id, first, ...initial.head.order.slice(2).map(ref => ref.id)]);
+    const previous = cvControl(host, 'order-save');
+    const check = cvControl(host, 'wording-check'); const label = check.querySelector('.campaign-cv-wording-label')!;
+    const labelText = label.firstChild;
+    geometry.checkpoint();
+    previous.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+    check.focus(); check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+    const checkpoint = geometry.read();
+    expect(checkpoint.rect.top).toBeGreaterThanOrEqual(6); expect(checkpoint.rect.bottom).toBeLessThanOrEqual(234);
+    expect(check.getAttribute('aria-disabled')).toBe('true');
+    expect(geometry.assignTop).not.toHaveBeenCalled();
+    const oldFacts = [...host.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')].map(item => item.dataset.cvText);
+    const ancestors: Node[] = [];
+    for (let node: Node | null = check; node && node !== host; node = node.parentNode) ancestors.push(node);
+    let chosen: HTMLElement = check;
+    let selected = '';
+    let selectedNode: Node | null = null;
+    if (interruption === 'copy') document.dispatchEvent(new Event('copy', { bubbles: true }));
+    if (interruption === 'selection') {
+      selectedNode = host.querySelector('[data-cv-paragraph]')!.firstChild!;
+      document.getSelection()!.setBaseAndExtent(selectedNode, 5, selectedNode, 1); selected = document.getSelection()!.toString();
+      expect(selected.length).toBeGreaterThan(0);
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    if (interruption === 'return trip') {
+      geometry.page.scrollTop += 12; window.dispatchEvent(new Event('scroll'));
+      geometry.page.scrollTop -= 12; window.dispatchEvent(new Event('scroll'));
+    }
+    if (interruption === 'outside') { chosen = document.body.appendChild(document.createElement('button')); chosen.focus(); }
+    if (interruption === 'viewport') Object.assign(geometry.viewport, { height: 225 });
+    const prior = geometry.read(); geometry.assignTop.mockClear(); geometry.assignLeft.mockClear(); geometry.scroll.mockClear();
+    const focusEvents: EventTarget[] = [];
+    document.addEventListener('focusin', event => { if (event.target) focusEvents.push(event.target); }, { signal: events.signal });
+    const readsBeforeResponse = call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft').length;
+    release(); await flushRestore();
+    if (interruption === 'selection') {
+      // A verified backend receipt precedes publication when a real range
+      // still owns this text. Witness the retained reader before releasing it.
+      expect(save.outcome).toEqual({ state: 'committed', revision: head.head });
+      expect(head.head.ordinal).toBe(initial.head.ordinal + 1);
+      expect(head.head.parent).toEqual(initial.head.operation);
+      expect(head.head.order).toEqual(save.request.order);
+      expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft').length).toBeGreaterThan(readsBeforeResponse);
+      expect(visible(host)).not.toContain(`Saved revision ${initial.head.ordinal + 1}.`);
+      const editorSurface = check.closest('.campaign-cv-draft')!.parentElement!;
+      expect(web(editorSurface)).toContain('Clear the selection to review the result.');
+      expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save').map(([, args]) => args!.input)).toEqual([save.request]);
+      expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order').map(([, args]) => args!.input)).toEqual([{ binding: initial.binding, requestId: save.request.requestId, payloadDigest: save.payloadDigest }]);
+      expect(transport.mock.calls.filter(([name]) => name === 'check_campaign_cv_order_save' || name === 'campaign_cv_wording')).toEqual([]);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(cvControl(host, 'wording-check')).toBe(check);
+      expect(document.activeElement).toBe(check);
+      expect(check.getAttribute('aria-disabled')).toBe('true');
+      expect(ancestors.every(node => node.isConnected)).toBe(true);
+      const selection = document.getSelection()!;
+      expect(selectedNode?.isConnected).toBe(true);
+      expect(selection.anchorNode).toBe(selectedNode); expect(selection.focusNode).toBe(selectedNode);
+      expect([selection.anchorOffset, selection.focusOffset]).toEqual([5, 1]);
+      expect(selection.toString()).toBe(selected);
+      const held = geometry.read();
+      expect([held.top, held.left, held.integer, held.rect.toJSON(), held.lines.map(rect => rect.toJSON()), held.facts])
+        .toEqual([prior.top, prior.left, prior.integer, prior.rect.toJSON(), prior.lines.map(rect => rect.toJSON()), prior.facts]);
+      expect(geometry.assignTop).not.toHaveBeenCalled(); expect(geometry.assignLeft).not.toHaveBeenCalled(); expect(geometry.scroll).not.toHaveBeenCalled();
+      expect(focusEvents).toEqual([]);
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+      await flushRestore();
+      expect(selection.isCollapsed).toBe(true);
+      expect(web(editorSurface)).not.toContain('Clear the selection to review the result.');
+    }
+    const after = geometry.read();
+    expect(visible(host)).toContain(`Saved revision ${initial.head.ordinal + 1}.`);
+    expect(web(host)).not.toContain('Saving order…');
+    expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save').map(([, args]) => args!.input)).toEqual([save.request]);
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order').map(([, args]) => args!.input)).toEqual([{ binding: initial.binding, requestId: save.request.requestId, payloadDigest: save.payloadDigest }]);
+    expect(transport.mock.calls.filter(([name]) => name === 'campaign_cv_wording')).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+    expect([...host.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')].map(item => item.dataset.cvText)).toEqual(oldFacts);
+    expect(cvControl(host, 'restore').getAttribute('aria-disabled')).toBeNull();
+    expect(host.querySelectorAll('[data-cv-grip]')).toHaveLength(count);
+    expect(document.activeElement).toBe(chosen);
+    if (interruption !== 'outside') {
+      expect(cvControl(host, 'wording-check')).toBe(check); expect(label.firstChild).toBe(labelText);
+      expect(ancestors.every(node => node.isConnected)).toBe(true); expect(check.getAttribute('aria-disabled')).toBeNull();
+    }
+    const quietFrames = async () => {
+      await flushRestore();
+      if (typeof window.requestAnimationFrame === 'function') await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+      else await new Promise<void>(resolve => setTimeout(resolve, 0));
+      await flushRestore();
+    };
+    const remaining = checkpoint.naturalCheck - after.naturalCheck;
+    const extra = after.facts.map(fact => fact.actual - fact.natural);
+    const fitting = mode === 'fit' && interruption === 'none';
+    if (fitting) {
+      expect(remaining).toBeGreaterThan(0); expect(remaining).toBeLessThanOrEqual(count * geometry.line);
+      expect.soft(geometry.assignTop).not.toHaveBeenCalled(); expect.soft(geometry.assignLeft).not.toHaveBeenCalled(); expect.soft(geometry.scroll).not.toHaveBeenCalled();
+      expect.soft([after.top, after.left, after.integer]).toEqual([checkpoint.top, checkpoint.left, checkpoint.integer]);
+      expect.soft([after.rect.left, after.rect.top, after.rect.right, after.rect.bottom]).toEqual([checkpoint.rect.left, checkpoint.rect.top, checkpoint.rect.right, checkpoint.rect.bottom]);
+      expect.soft(after.lines.map(rect => [rect.left, rect.top, rect.right, rect.bottom])).toEqual(checkpoint.lines.map(rect => [rect.left, rect.top, rect.right, rect.bottom]));
+      expect.soft(extra.reduce((sum, amount) => sum + amount, 0)).toBeCloseTo(remaining, 2);
+      expect(extra.every(amount => amount >= 0 && amount <= geometry!.line + .02)).toBe(true);
+      expect(focusEvents).toEqual([]);
+      for (const offset of ['--cv-wording-frame-x', '--cv-wording-frame-y', '--cv-wording-label-x', '--cv-wording-label-y']) expect(check.style.getPropertyValue(offset)).toBe('');
+      await quietFrames(); const quiet = geometry.read();
+      expect([quiet.top, quiet.left, quiet.integer, quiet.rect.toJSON(), quiet.lines.map(rect => rect.toJSON()), quiet.facts])
+        .toEqual([after.top, after.left, after.integer, after.rect.toJSON(), after.lines.map(rect => rect.toJSON()), after.facts]);
+      expect(geometry.assignTop).not.toHaveBeenCalled(); expect(geometry.scroll).not.toHaveBeenCalled();
+      const restore = cvControl(host, 'restore'); restore.focus(); await flushRestore();
+      check.focus(); await flushRestore(); expect(geometry.read().facts).toEqual(after.facts);
+      activateCv(host, 'restore'); expect(cvControl(host, 'confirm-restore')).toBeTruthy();
+      expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
+    } else {
+      expect(extra.every(amount => Math.abs(amount) < .02)).toBe(true);
+      if (mode === 'growth') expect(remaining).toBeLessThanOrEqual(0);
+      if (mode === 'excess') expect(remaining).toBeGreaterThan(count * geometry.line);
+      if (['copy', 'selection', 'return trip', 'outside'].includes(interruption)) {
+        expect([after.top, after.left]).toEqual([prior.top, prior.left]);
+        expect(geometry.assignTop).not.toHaveBeenCalled(); expect(geometry.scroll).not.toHaveBeenCalled();
+      }
+      if (selected) { expect(document.getSelection()!.isCollapsed).toBe(true); expect(document.activeElement).toBe(chosen); }
+      const final = [after.top, after.left, after.facts]; const assignments = [geometry.assignTop.mock.calls.length, geometry.assignLeft.mock.calls.length, geometry.scroll.mock.calls.length];
+      await quietFrames();
+      const quiet = geometry.read(); expect([quiet.top, quiet.left, quiet.facts]).toEqual(final);
+      expect([geometry.assignTop.mock.calls.length, geometry.assignLeft.mock.calls.length, geometry.scroll.mock.calls.length]).toEqual(assignments);
+      if (interruption === 'selection') {
+        expect(document.getSelection()!.isCollapsed).toBe(true);
+        expect(document.activeElement).toBe(check); expect(focusEvents).toEqual([]);
+        expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
+        expect(invoke).not.toHaveBeenCalled();
+      }
+    }
+  } finally { events.abort(); geometry?.dispose(); dispose(); vi.unstubAllGlobals(); }
+});
