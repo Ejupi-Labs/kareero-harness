@@ -88,3 +88,9 @@ waits for the exact approval and separate dispatch. The release checker may mark
 coverage incomplete when only this scoped journey is supplied. Inspect the four scoped step
 results and keep the additional observations distinct. Re-evaluating the Constitution after the
 verification design leaves no additional product interface or publication dependency.
+
+## Isolate three native outcomes after Retry
+
+Use the listing inbox integration tests, the production request decoder, a paired Firefox test origin, distinct synthetic listings and a fresh temporary database per history. Extend the existing status rotation coverage with complete assignment and receipt checks. Preserve the first listing's assigned goal while a second operation is unsettled. Exercise a later status with no intervening retry, a committed retry whose original reply was not observed by the caller, and an admitted retry while a third listing occupies the slot. Keep durable request types and current occupancy distinguishable.
+
+Exercise the real local store without browser dispatch or transport interception. Observe closed records through read-only queries after ordinary calls. Never write fixtures into application tables to simulate success. Do not modify the shipping protocol, database, migrations or authorization rules. A native test may discard the return value of an actual operation to model a missing reply. It cannot establish what the popup heard or how many messages a real browser attempted.
