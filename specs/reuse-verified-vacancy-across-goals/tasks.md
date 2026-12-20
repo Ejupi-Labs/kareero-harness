@@ -59,3 +59,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce the final heading without answer text. Cover one and multiple final matches, deduplicated reasons, both parents and a second search. Include stale, superseded, held, unowned and inactive cases.
 - [ ] Keep one text-bearing heading, one readable status and one short region name on the owned success. Check that removing the heading answer preserves the current selection, layout and focus promises.
 - [ ] Verify ordinary installed speech and visuals for each parent and size. Check the original Direct failure separately and retain every missed or repeated answer.
+
+## Distinguish the last page and read the answer after Back
+
+- [ ] Reproduce the repeated title and the missing readable status on return. Add failing checks for the two titles, one answer, ordinary resets, absolute offsets and native status on return. Keep both parent routes and prior physical results separate.
+- [ ] Update only the owned final arrival, its reset and the readable return. Exercise multiple results, reasons, a further continuation, no matches, held or abandoned activation, late replacement, preview return and unavailable sources.
+- [ ] Recheck all eight answers and the separate wrapping routes at both installed sizes with a new package. Preserve the earlier seven-of-eight finding. Verify the final title, heading text, count, reason, focus, exact source and independently readable return by sight and with assistive technology.
