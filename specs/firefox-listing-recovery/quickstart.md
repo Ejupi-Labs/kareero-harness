@@ -151,3 +151,14 @@ each missing applicable observation explicit and leave its affected claim incomp
 each criterion in [the spec](spec.md#success-criteria). Give reviewers the revision-bound
 result and sanitized evidence. Keep raw profile data, captures and identifiers inside the
 authorized scope.
+
+## Compare status outcomes locally
+
+Run `cargo test --locked --manifest-path src-tauri/crates/listing-inbox/Cargo.toml --test handoff` using the supported development environment. Check the three fresh stores individually.
+
+1. Submit a first synthetic listing. While it occupies the inbox, attempt a second distinct listing. Assign the first to its goal. Check the second and retain its exact empty-status retry exchange.
+2. In the first history leave that exchange unused. Reopen and check the same operation. Confirm fresh authority, refusal of the earlier choice and absence of a second receipt.
+3. In the second history submit the authorized retry and ignore the immediate return value. Reopen and check the exact operation. Require its original committed exchange, one distinct receipt, a matching pending listing and no retry permission.
+4. In the third history place another distinct listing in the empty slot before submitting the retry. Check the second operation after reopening. Require the separate occupant to remain untouched and the second operation to have no receipt or live retry choice. Verify the consumed exchange cannot be reused after the slot clears.
+
+Compare the first assignment before and after each history and account for all recorded submission and status exchanges. None of these scenarios demonstrates a browser timeout or a spoken result. Record real browser evidence separately.

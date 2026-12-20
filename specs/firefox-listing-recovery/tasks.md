@@ -101,3 +101,8 @@ which supplies the cold profile for T008. T009 and T010 use their own disposable
 run independently after preflight. Run the owned portion of T011 on a stopped or incomplete case
 as well as on success. T012 requires evidence from all applicable preceding tasks and explicit
 open outcomes for missing results.
+
+## Separate native status comparison
+
+- [ ] T013 [FR-010] Build three isolated Firefox histories through normal requests. Preserve the distinct assigned listing in every history. Cover a new status with an unused retry exchange, a committed retry without an observed reply and a retry facing an unrelated occupant.
+- [ ] T014 [SC-006] Check the reopened native result and exact operation, exchange, receipt and assignment changes. Verify that obsolete or unrelated retry requests cannot displace a listing. Run the listing inbox tests and compare the results with [the extension recovery work](https://github.com/Ejupi-Labs/kareero-browser-extension/issues/12). Keep SC-004 independent.
