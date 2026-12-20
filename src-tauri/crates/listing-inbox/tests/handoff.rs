@@ -1,3 +1,6 @@
+#[path = "handoff/retry_recovery.rs"]
+mod retry_recovery;
+
 use listing_inbox::{
     Inbox, InboxError, Listing, Outcome, Request, Response, SlotState,
     host::{serve_one, valid_origin},
