@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -22,6 +23,10 @@ NAMES = {"kareero", "kareero-cli", "kareero-listing-host", "linux_install.py",
 SECRET_HELPER = "kareero-connection-secret"
 SOURCE_MEMBERS = {"LICENSE", "SOURCE.json"}
 ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+WINDOW_TIMEOUT = 40
+WINDOW_RESULT_LIMIT = 4096
+WINDOW_OBSERVED = {"menuLaunch": "observed", "ownedKareeroWindow": True,
+                   "windowManagerClose": "window and executable absent"}
 
 
 def check(ok, message):
@@ -76,7 +81,7 @@ def unpack(archive, root):
     return manifest["revision"]
 
 
-def window_child():
+def window_child(result_path):
     """Called exclusively under the isolated Xvfb/dbus created by this verifier."""
     env = os.environ.copy()
     runtime = Path(env["XDG_RUNTIME_DIR"])
@@ -127,8 +132,10 @@ def window_child():
             command(["wmctrl", "-ic", owner[0]], env)
             for _ in range(100):
                 if all(not row.startswith(owner[0] + " ") for row in windows()) and not Path(f"/proc/{owner[1]}/exe").exists():
-                    print(json.dumps({"menuLaunch": "observed", "ownedKareeroWindow": True,
-                                      "windowManagerClose": "window and executable absent"}))
+                    # The launcher streams also carry unrelated desktop service diagnostics.
+                    fd = os.open(result_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "wb") as result:
+                        result.write(json.dumps(WINDOW_OBSERVED).encode("utf-8"))
                     return
                 time.sleep(0.1)
             raise RuntimeError("Normal installed-window closure was unconfirmed.")
@@ -141,19 +148,100 @@ def window_child():
                 wm.wait(timeout=3)
 
 
-def optional_window(env):
-    # Keep launch support separate from the independent installer/data result.
-    p = subprocess.Popen(["xvfb-run", "-a", "dbus-run-session", "--", sys.executable, __file__, "--window-child"],
-                         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        out, err = p.communicate(timeout=40)
-        return json.loads(out) if p.returncode == 0 else {"menuLaunch": "unqualified", "diagnostic": err[-400:].decode(errors="replace")}
-    finally:
+def read_window_result(path):
+    # A missing, non-regular or incomplete dedicated result is never evidence.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as result:
+        info = os.fstat(result.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > WINDOW_RESULT_LIMIT):
+            raise ValueError("Invalid installed-window result file.")
+        raw = result.read(WINDOW_RESULT_LIMIT + 1)
+    if len(raw) > WINDOW_RESULT_LIMIT:
+        raise ValueError("Oversized installed-window result.")
+
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError("Repeated installed-window result field.")
+            fields[key] = value
+        return fields
+
+    observed = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    if (type(observed) is not dict or observed != WINDOW_OBSERVED
+            or observed["ownedKareeroWindow"] is not True):
+        raise ValueError("Unexpected installed-window result.")
+    return observed
+
+
+def clean_window_group(process):
+    # The launcher starts a fresh session. Reap its leader and stop the rest
+    # of that process group even when a result has already been written.
+    failed = False
+    for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(p.pid, signal.SIGTERM)
+            os.killpg(process.pid, sig)
         except ProcessLookupError:
             pass
-        p.wait(timeout=5)
+        except OSError:
+            failed = True
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            failed = True
+            continue
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return not failed
+            except OSError:
+                failed = True
+                break
+            time.sleep(0.05)
+    return False
+
+
+def optional_window(env):
+    # Keep launch support separate from the independent installer/data result.
+    def unqualified(diagnostic):
+        return {"menuLaunch": "unqualified", "diagnostic": diagnostic}
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="menu-result-", dir=env["XDG_RUNTIME_DIR"]) as directory:
+            path = Path(directory) / "observation.json"
+            try:
+                process = subprocess.Popen(["xvfb-run", "-a", "dbus-run-session", "--", sys.executable,
+                                            __file__, "--window-child", str(path)], env=env,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            except OSError:
+                return unqualified("Installed-window launcher could not start.")
+            failure = None
+            try:
+                if process.wait(timeout=WINDOW_TIMEOUT) != 0:
+                    failure = f"Installed-window launcher exited with status {process.returncode}."
+            except subprocess.TimeoutExpired:
+                failure = "Installed-window launcher timed out."
+            except OSError:
+                failure = "Installed-window launcher could not be observed."
+            finally:
+                try:
+                    if not clean_window_group(process):
+                        failure = "Installed-window process group cleanup was unconfirmed."
+                except OSError:
+                    failure = "Installed-window process group cleanup failed."
+            if failure:
+                return unqualified(failure)
+            try:
+                return read_window_result(path)
+            except (OSError, ValueError, RecursionError):
+                return unqualified("Dedicated installed-window result was missing or invalid.")
+    except OSError:
+        return unqualified("Private installed-window result location could not be used or cleaned.")
 
 
 def verify(earlier, later, window):
@@ -322,16 +410,20 @@ def verify(earlier, later, window):
                 "installedWindow": graphics}
 
 
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) == 2 and argv[0] == "--window-child":
+        window_child(Path(argv[1]))
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("earlier", type=Path)
+    parser.add_argument("later", type=Path)
+    parser.add_argument("--window", action="store_true", help="Use a new private Xvfb/dbus desktop.")
+    args = parser.parse_args(argv)
+    result = verify(args.earlier, args.later, args.window)
+    print(json.dumps(result, indent=2), flush=True)
+    return int(args.window and result["installedWindow"].get("menuLaunch") != "observed")
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--window-child"]:
-        window_child()
-    else:
-        parser = argparse.ArgumentParser(description=__doc__)
-        parser.add_argument("earlier", type=Path)
-        parser.add_argument("later", type=Path)
-        parser.add_argument("--window", action="store_true", help="Use a new private Xvfb/dbus desktop.")
-        args = parser.parse_args()
-        result = verify(args.earlier, args.later, args.window)
-        print(json.dumps(result, indent=2), flush=True)
-        if args.window and result["installedWindow"].get("menuLaunch") != "observed":
-            sys.exit(1)
+    sys.exit(main())
