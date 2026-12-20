@@ -100,3 +100,9 @@ When I return from the source, put me back on the same opening if it is still av
 ## Hear the count when entering a list with results
 
 A cold entry from a session on the compact desktop spoke only **Previously verified openings**. The first twenty results and a reason for withholding other postings were already on screen. Refining by title spoke both the count and the reason. When I enter from either parent, I need the title and complete first answer once, even if my reader takes just the heading text. I still need to navigate by the short feature name and read the answer separately. Keep the existing behavior for empty, failed, abandoned and passive reads.
+
+## Keep the search label visible while editing
+
+From a goal or its session I can type a title or employer without the field sliding behind the top edge when the previous answer disappears. On a 600 × 480 desktop with doubled text, the **Title or employer** label, focused input and **Search verified openings** fit together. I need to see the same group after entering the first character, typing a longer word, replacing a selection or clearing my query. Editing alone never starts a search.
+
+Keep my text, caret, selection, composition and focus. If the full form is too tall, keep the label and focused field together when possible. Always prefer a complete focus outline when it fits. Once I move away or choose to read elsewhere, leave my new position alone.

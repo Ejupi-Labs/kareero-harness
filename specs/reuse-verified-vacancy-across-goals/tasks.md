@@ -71,3 +71,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce the title-only session recording in a mounted regression that reads actual heading text and checks the independently named section, one status and one focus arrival on both routes.
 - [ ] Implement the [owned first-results rule](contracts/public-observation-reuse.md#present-the-first-results-in-one-heading). Exercise held and abandoned input, selected status text, ordinary reset, unavailable and empty replies, complete reason lists, Last page and Back.
 - [ ] Run the [compact comparison](quickstart.md#compare-the-first-spoken-count-at-compact-size) and full retained journeys with new installed bytes. Verify all real recordings, readable fields, focus and closed storage independently.
+
+## Keep the focused search visible after editing
+
+- [ ] Reproduce the clipped top edge with a first-answer status above the search, then test both entry routes, group and label fallback, a fitting viewport and a later deliberate change.
+- [ ] Apply the [active edit placement rule](contracts/public-observation-reuse.md#keep-the-active-search-in-view-after-an-edit) only in the active verified search. Check focus, caret, composition, retirement and command counts.
+- [ ] Follow the [installed and mounted comparison](quickstart.md#verify-the-field-after-the-first-character) and verify speech, rendered edges, source return and no delayed movement on the exact candidate.

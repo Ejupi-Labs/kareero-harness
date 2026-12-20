@@ -68,3 +68,9 @@ On Back, reuse the existing revalidation and the saved page offset. Restore the 
 ## Speak the first nonempty page as one current answer
 
 Use the current initial-read identity and actual row count, independently of page wording. Do not detect success by matching translated text, a continuation token or a DOM count. Build the first answer only for the existing owned focus handoff. Keep the status in the normal reading sequence and the enclosing section independently named by its title. Maintain the release witness across held keys and the existing guards for later input, selection, reading, replacement and cancellation. Restore an ordinary separate status when the previous answer retires. Preserve the final-page exception and the separate return check. Do not introduce global speech settings, delayed publication or a new focus destination.
+
+## Preserve the form when a first answer is retired
+
+The installed compact session exposed a change that entry-only measurement misses. The focused input moved from inside the form to the top of the client after editing. Its top outline disappeared and its label moved above the viewport. Keep the fix local to the verified opening search. Reuse the workspace focus geometry and visible label. Read the actual layout after moving the existing status and clearing the result list. Avoid persistent scroll observers, arbitrary delays and global changes to field styling or screen reader behavior.
+
+Compare the direct and session entry paths, the first answer and subsequent searches. The expected change is visual placement alone. Keep the current ownership checks, original lookup count, first and last answer delivery, search terms and Back behavior.
