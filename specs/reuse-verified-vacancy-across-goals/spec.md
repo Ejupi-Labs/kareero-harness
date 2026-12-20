@@ -96,3 +96,7 @@ Keep one visible level-two heading and one visible, independently discoverable s
 When I reach the end of the list, I need to know why there is no further Next action. Hearing Search results twice makes the count harder to pick out. Announce Last page, the correct number or range and each applicable reason once. The result must make sense even when the reader omits a region cue. Keep Search results as the title for ordinary searches. Keep the results region available throughout.
 
 When I return from the source, put me back on the same opening if it is still available. Let me read the current count, position and any withheld reasons again without running another search. Keep the visible answer and its accessible text together, including after moving back to the terms and forward again. If the opening or the page has changed, explain the current outcome instead.
+
+## Hear the count when entering a list with results
+
+A cold entry from a session on the compact desktop spoke only **Previously verified openings**. The first twenty results and a reason for withholding other postings were already on screen. Refining by title spoke both the count and the reason. When I enter from either parent, I need the title and complete first answer once, even if my reader takes just the heading text. I still need to navigate by the short feature name and read the answer separately. Keep the existing behavior for empty, failed, abandoned and passive reads.

@@ -51,7 +51,7 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 ## First arrival in the verified list
 
 - [ ] Reproduce the title-only cold arrival and add a failing focused-heading and labelled-section regression on the current reader. Assert one visible title and one answer. Cover both parents, retained input and the independent search-results region.
-- [ ] Name the outer section from within the first heading without using the focused heading itself as the landmark label. Preserve its level, the single status description, keyboard and release ownership and all existing input routes.
+- [ ] Name the outer section from within the first heading without using the focused heading itself as the landmark label. Preserve its level, the single current status, keyboard and release ownership and all existing input routes.
 - [ ] Check the actual installed desktop, including complete first and refinement speech, page context, source and return, independent listening, custody, and genuine later user input. Keep any silent, repeated or truncated outcome open.
 
 ## Complete the last result announcement
@@ -65,3 +65,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce the repeated title and the missing readable status on return. Add failing checks for the two titles, one answer, ordinary resets, absolute offsets and native status on return. Keep both parent routes and prior physical results separate.
 - [ ] Update only the owned final arrival, its reset and the readable return. Exercise multiple results, reasons, a further continuation, no matches, held or abandoned activation, late replacement, preview return and unavailable sources.
 - [ ] Recheck all eight answers and the separate wrapping routes at both installed sizes with a new package. Preserve the earlier seven-of-eight finding. Verify the final title, heading text, count, reason, focus, exact source and independently readable return by sight and with assistive technology.
+
+## Include the first nonempty answer in the visible heading
+
+- [ ] Reproduce the title-only session recording in a mounted regression that reads actual heading text and checks the independently named section, one status and one focus arrival on both routes.
+- [ ] Implement the [owned first-results rule](contracts/public-observation-reuse.md#present-the-first-results-in-one-heading). Exercise held and abandoned input, selected status text, ordinary reset, unavailable and empty replies, complete reason lists, Last page and Back.
+- [ ] Run the [compact comparison](quickstart.md#compare-the-first-spoken-count-at-compact-size) and full retained journeys with new installed bytes. Verify all real recordings, readable fields, focus and closed storage independently.
