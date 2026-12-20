@@ -961,6 +961,292 @@ it('reveals an ordinary review identity together with its action without a secon
   } finally { scroll.mockRestore(); groupBounds.mockRestore(); actionBounds.mockRestore(); }
 });
 
+
+// Model the layout movement using the actual first answer's DOM ownership.
+// All rectangles are relative to the simulated scrolling client, like real measurements.
+function searchGeometry(host: HTMLElement, input: HTMLInputElement, height = 480, offset = 0,
+  beforeFieldTop = 107, afterFieldTop = 0) {
+  const form = input.form!;
+  const label = form.querySelector('label')!;
+  const submit = form.querySelector('button')!;
+  const next = Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Next page of verified openings')!;
+  const heading = host.querySelector('h1')!;
+  const status = () => host.querySelector<HTMLElement>('[role=status]')!;
+  const initialScroll = 500;
+  let position = initialScroll;
+  const oldScroll = Object.getOwnPropertyDescriptor(window, 'scrollY')!;
+  const oldViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  Object.defineProperty(window, 'scrollY', { configurable: true, get: () => position });
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetTop: offset, height } });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options: ScrollToOptions | number, y?: number) => {
+    const top = typeof options === 'number' ? y : options.top;
+    if (top !== undefined) position = top;
+  });
+  const fieldTop = () => (heading.contains(status()) ? beforeFieldTop : afterFieldTop) + initialScroll - position;
+  const snapshots: Array<{ inHeading: boolean; rows: number; nextHidden: HTMLButtonElement['hidden']; live: string | null }> = [];
+  const fieldBounds = vi.spyOn(input, 'getBoundingClientRect').mockImplementation(() => {
+    snapshots.push({ inHeading: heading.contains(status()), rows: host.querySelectorAll('li').length,
+      nextHidden: next.hidden, live: status().getAttribute('aria-live') });
+    return new DOMRect(38, fieldTop(), 524, 98);
+  });
+  const labelBounds = vi.spyOn(label, 'getBoundingClientRect').mockImplementation(() => new DOMRect(38, fieldTop() - 77, 524, 49));
+  const submitBounds = vi.spyOn(submit, 'getBoundingClientRect').mockImplementation(() => new DOMRect(38, fieldTop() + 129, 462, 97));
+  const formBounds = vi.spyOn(form, 'getBoundingClientRect').mockImplementation(() => new DOMRect(38, fieldTop() - 77, 524, 303));
+  return { form, label, submit, next, heading, scroll, snapshots, status, position: () => position,
+    moveByPerson(distance: number) {
+      position += distance;
+      window.dispatchEvent(new Event('wheel'));
+      window.dispatchEvent(new Event('scroll'));
+    },
+    restore() {
+      fieldBounds.mockRestore(); labelBounds.mockRestore(); submitBounds.mockRestore(); formBounds.mockRestore(); scroll.mockRestore();
+      Object.defineProperty(window, 'scrollY', oldScroll);
+      if (oldViewport) Object.defineProperty(window, 'visualViewport', oldViewport);
+      else Reflect.deleteProperty(window, 'visualViewport');
+    } };
+}
+
+function expectSearchEdges(element: HTMLElement, height: number, offset = 0) {
+  const box = element.getBoundingClientRect();
+  expect(box.top).toBeGreaterThanOrEqual(offset + 10);
+  expect(box.bottom).toBeLessThanOrEqual(offset + height - 10);
+  expect(box.left).toBeGreaterThanOrEqual(10);
+  expect(box.right).toBeLessThanOrEqual(590);
+}
+
+it.each([['Back to goal', 'field'], ['Back to agent session', 'button']] as const)(
+  'keeps the full search visible after its first edit from %s and submits from the %s', async (backLabel, method) => {
+    const initial = Array.from({ length: 20 }, (_, i) => ({ ...opening, reference: String(i).padStart(64, '0') }));
+    const search = vi.fn<VerifiedOpeningReader['search']>()
+      .mockResolvedValueOnce({ ...page(initial, cursor), unavailableSources: ['expired'] })
+      .mockResolvedValue(page([opening]));
+    const preview = vi.fn<VerifiedOpeningReader['preview']>().mockResolvedValue({
+      status: 'available', opening, observation: { ...opening, text: 'Original posting.' },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { host, input, button } = mount({ search, preview }, backLabel);
+    try {
+      await flush();
+      for (let turn = 0; turn < 4; turn++) await vi.advanceTimersToNextTimerAsync();
+      expect(host.querySelectorAll('li')).toHaveLength(20);
+    } finally { vi.useRealTimers(); }
+    const layout = searchGeometry(host, input);
+    try {
+      const firstStatus = layout.status();
+      expect(layout.heading.contains(firstStatus)).toBe(true);
+      expect(firstStatus.textContent).toContain('Showing 20 openings, numbers 1 to 20.');
+      expect(firstStatus.textContent).toContain('verification expired');
+      expect(input.labels?.[0]).toBe(layout.label);
+      input.focus();
+      expectSearchEdges(layout.label, 480);
+      expectSearchEdges(input, 480);
+      expectSearchEdges(layout.submit, 480);
+      expect(layout.scroll).not.toHaveBeenCalled();
+      layout.snapshots.length = 0;
+
+      const focus = vi.spyOn(input, 'focus');
+      try {
+        input.value = 'F'; input.setSelectionRange(1, 1);
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'F' }));
+        expect(layout.scroll).toHaveBeenCalledExactlyOnceWith({ top: 413, behavior: 'instant' });
+        expect(layout.snapshots).toEqual([{ inHeading: false, rows: 0, nextHidden: true, live: 'off' }]);
+        expectSearchEdges(input, 480);
+        expectSearchEdges(layout.label, 480);
+        expectSearchEdges(layout.submit, 480);
+        expect(document.activeElement).toBe(input);
+        expect(input.value).toBe('F');
+        expect(input.selectionStart).toBe(1);
+        expect(input.selectionEnd).toBe(1);
+        expect(host.querySelector('input')).toBe(input);
+        expect(input.labels?.[0]).toBe(layout.label);
+        expect(layout.status()).toBe(firstStatus);
+        expect(firstStatus.textContent).toBe('Search to read matching verified openings.');
+        expect(firstStatus.getAttribute('aria-live')).toBe('off');
+        expect(layout.heading.textContent).toBe('Previously verified openings');
+        expect(host.querySelector('li')).toBeNull();
+        expect(layout.next.hidden).toBe(true);
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(preview).not.toHaveBeenCalled();
+
+        input.value = 'Firmware'; input.setSelectionRange(8, 8);
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'irmware' }));
+        expect(layout.scroll).toHaveBeenCalledTimes(1);
+        expectSearchEdges(input, 480);
+        expectSearchEdges(layout.label, 480);
+        expectSearchEdges(layout.submit, 480);
+        expect(input.selectionStart).toBe(8);
+        expect(input.selectionEnd).toBe(8);
+        expect(input.value).toBe('Firmware');
+        expect(document.activeElement).toBe(input);
+        expect(focus).not.toHaveBeenCalled();
+        expect(search).toHaveBeenCalledTimes(1);
+      } finally { focus.mockRestore(); }
+
+      if (method === 'field') {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+        layout.form.requestSubmit();
+        input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+      } else {
+        const previous = layout.position();
+        layout.submit.focus();
+        expectSearchEdges(layout.submit, 480);
+        expect(layout.position()).toBe(previous);
+        layout.submit.click();
+      }
+      await flush();
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(search).toHaveBeenLastCalledWith({ terms: 'Firmware', continuation: null });
+      expect(document.activeElement).toBe(host.querySelector('#verified-opening-results-heading'));
+      expect(layout.status().textContent).toBe('Showing 1 opening, number 1.');
+      expect(layout.status().getAttribute('aria-live')).toBe('off');
+      expect(host.querySelectorAll('[role=status]')).toHaveLength(1);
+      const review = button('Review opening');
+      const actionName = review.getAttribute('aria-label');
+      review.focus(); review.click(); await flush();
+      expect(preview).toHaveBeenCalledExactlyOnceWith({ reference: opening.reference });
+      expect(host.querySelector('blockquote')?.textContent).toBe('Original posting.');
+      button('Back to search results').click(); await flush();
+      expect(search).toHaveBeenCalledTimes(3);
+      expect(search).toHaveBeenLastCalledWith({ terms: 'Firmware', continuation: null });
+      expect(document.activeElement).toBe(button('Review opening'));
+      expect(button('Review opening').getAttribute('aria-label')).toBe(actionName);
+      expect(input.value).toBe('Firmware');
+    } finally { layout.restore(); }
+  });
+
+it.each([
+  { name: 'label and field when the whole form is too tall', height: 220, offset: 0, before: 107, after: 0, top: 413, label: true },
+  { name: 'field outline when the label also cannot fit', height: 150, offset: 0, before: 32, after: 0, top: 490, label: false },
+  { name: 'form within an offset viewport', height: 480, offset: 35, before: 142, after: 0, top: 378, label: true },
+  { name: 'already fitting form', height: 480, offset: 0, before: 197, after: 90, top: 500, label: true },
+  { name: 'form trailing edge beyond the viewport', height: 480, offset: 0, before: 197, after: 300, top: 556, label: true },
+])('reveals only the missing distance for the $name after editing', async ({ height, offset, before, after, top, label }) => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValue(page());
+  const { host, input } = mount({ search }); await flush();
+  const layout = searchGeometry(host, input, height, offset, before, after);
+  try {
+    input.focus();
+    expect(layout.scroll).not.toHaveBeenCalled();
+    input.value = 'F'; input.setSelectionRange(1, 1);
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'F' }));
+    expect(layout.position()).toBe(top);
+    if (top === 500) expect(layout.scroll).not.toHaveBeenCalled();
+    else expect(layout.scroll).toHaveBeenCalledExactlyOnceWith({ top, behavior: 'instant' });
+    expectSearchEdges(input, height, offset);
+    if (label) expectSearchEdges(layout.label, height, offset);
+    if (height === 480) expectSearchEdges(layout.submit, height, offset);
+    expect(document.activeElement).toBe(input);
+    expect(search).toHaveBeenCalledTimes(1);
+  } finally { layout.restore(); }
+});
+
+it.each([
+  { operation: 'replacement', inputType: 'insertReplacementText', value: 'New firmware', range: [0, 3], direction: 'backward' },
+  { operation: 'composition', inputType: 'insertCompositionText', value: '電気', range: [2, 2], direction: 'none' },
+  { operation: 'paste', inputType: 'insertFromPaste', value: 'Firmware validation', range: [9, 9], direction: 'none' },
+  { operation: 'clearing', inputType: 'deleteContentBackward', value: '', range: [0, 0], direction: 'none' },
+] as const)('preserves the native input node, selection and focus on $operation', async ({ operation, inputType, value, range, direction }) => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValue(page());
+  const { host, input } = mount({ search }); await flush();
+  const layout = searchGeometry(host, input);
+  try {
+    input.focus();
+    input.value = 'Firmware';
+    input.setSelectionRange(0, 8, 'backward');
+    if (operation === 'composition') input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    input.value = value;
+    input.setSelectionRange(range[0], range[1], direction);
+    const selection = [input.selectionStart, input.selectionEnd, input.selectionDirection];
+    const focus = vi.spyOn(input, 'focus');
+    const select = vi.spyOn(input, 'setSelectionRange');
+    try {
+      const event = new InputEvent('input', { bubbles: true, cancelable: true, inputType, isComposing: operation === 'composition' });
+      expect(input.dispatchEvent(event)).toBe(true);
+      expect(layout.scroll).toHaveBeenCalledExactlyOnceWith({ top: 413, behavior: 'instant' });
+      expectSearchEdges(layout.label, 480);
+      expectSearchEdges(input, 480);
+      expectSearchEdges(layout.submit, 480);
+      expect(input.value).toBe(value);
+      expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual(selection);
+      expect(document.activeElement).toBe(input);
+      expect(host.querySelector('input')).toBe(input);
+      expect(input.labels?.[0]).toBe(layout.label);
+      expect(focus).not.toHaveBeenCalled();
+      expect(select).not.toHaveBeenCalled();
+      if (operation === 'composition') {
+        layout.form.requestSubmit();
+        input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: value }));
+      }
+      await flush();
+      expect(layout.scroll).toHaveBeenCalledTimes(1);
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(layout.status().getAttribute('aria-live')).toBe('off');
+    } finally { focus.mockRestore(); select.mockRestore(); }
+  } finally { layout.restore(); }
+});
+
+it('keeps a later deliberate scroll and selection when an edited pending search replies after key release', async () => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockReturnValueOnce(pending.promise);
+  const { host, input, button } = mount({ search }); await flush();
+  const layout = searchGeometry(host, input);
+  try {
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+    layout.form.requestSubmit();
+    expect(search).toHaveBeenCalledTimes(2);
+    input.value = 'Firmware'; input.setSelectionRange(8, 8);
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    expect(layout.scroll).toHaveBeenCalledExactlyOnceWith({ top: 413, behavior: 'instant' });
+    input.setSelectionRange(1, 5, 'backward');
+    layout.moveByPerson(130);
+    const chosenPosition = layout.position();
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+    pending.resolve(page([])); await flush();
+    expect(layout.position()).toBe(chosenPosition);
+    expect(layout.scroll).toHaveBeenCalledTimes(1);
+    expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 5, 'backward']);
+    expect(document.activeElement).toBe(input);
+    expect(host.querySelector('li')).toBeNull();
+    expect(layout.status().textContent).toBe('Search to read matching verified openings.');
+    expect(layout.status().getAttribute('aria-live')).toBe('off');
+    button('Back to goal').focus();
+    await flush();
+    expect(layout.scroll).toHaveBeenCalledTimes(1);
+    expect(layout.position()).toBe(chosenPosition);
+    expect(document.activeElement).toBe(button('Back to goal'));
+    expect(search).toHaveBeenCalledTimes(2);
+  } finally { layout.restore(); }
+});
+
+it.each(['outside focus', 'hidden form', 'hidden view', 'hidden document', 'inactive document', 'detached form', 'disposed view'] as const)(
+  'does not reveal an edited field after %s', async departure => {
+    const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValue(page());
+    const { host, input, button, close } = mount({ search }); await flush();
+    const layout = searchGeometry(host, input);
+    const hidden = vi.spyOn(document, 'hidden', 'get');
+    const active = vi.spyOn(document, 'hasFocus');
+    try {
+      input.focus();
+      if (departure === 'outside focus') button('Back to goal').focus();
+      if (departure === 'hidden form') layout.form.hidden = true;
+      if (departure === 'hidden view') layout.form.parentElement!.hidden = true;
+      if (departure === 'hidden document') hidden.mockReturnValue(true);
+      if (departure === 'inactive document') active.mockReturnValue(false);
+      if (departure === 'detached form') layout.form.remove();
+      if (departure === 'disposed view') close();
+      const position = layout.position();
+      const focus = document.activeElement;
+      input.value = 'F'; input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      await flush();
+      expect(layout.scroll).not.toHaveBeenCalled();
+      expect(layout.position()).toBe(position);
+      expect(document.activeElement).toBe(focus);
+      expect(search).toHaveBeenCalledTimes(1);
+    } finally { hidden.mockRestore(); active.mockRestore(); layout.restore(); }
+  });
+
 it('reveals the fitted empty correction with the already owned heading and answer', async () => {
   const { host, input } = mount({ search: async ({ terms }) => terms ? page([]) : page() }); await flush();
   const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});

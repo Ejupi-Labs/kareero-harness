@@ -108,6 +108,7 @@ export function mountVerifiedOpenings(
   search.setAttribute('aria-label', 'Previously verified openings');
   const label = element('label', 'Title or employer');
   label.htmlFor = 'verified-opening-terms';
+  label.dataset.focusIdentity = '';
   const input = element('input');
   input.id = label.htmlFor;
   input.type = 'text';
@@ -718,6 +719,14 @@ export function mountVerifiedOpenings(
     list.replaceChildren();
     resetResult('Search to read matching verified openings.', false);
     more.hidden = true;
+    // Retiring the answer can move the search above the viewport. Measure the settled form.
+    if (alive && !retired && !previewing && section.isConnected && host.contains(section) &&
+      section.contains(searchView) && searchView.contains(search) && search.contains(input) && input.form === search &&
+      doc.activeElement === input && doc.hasFocus() && !doc.hidden && !input.readOnly &&
+      !input.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) {
+      const visibility = doc.defaultView?.getComputedStyle(input).visibility;
+      if (visibility !== 'hidden' && visibility !== 'collapse') revealWorkspaceControl(input, search);
+    }
   });
   search.addEventListener('submit', event => {
     event.preventDefault();
