@@ -58,6 +58,8 @@ I can hold Return or keypad Enter on **Restore previous order** and read the con
 
 - **FR-012** Make the [accuracy instruction](contracts/sourced-cv-wording.md#show-when-the-reviewed-paragraph-can-be-saved) agree with the current review. A person who has confirmed the exact paragraph can tell it is ready to save. Withdrawing confirmation or changing the words removes that assurance. Only a verified successful Save can report a saved revision.
 
+- **FR-013** When I review wording, confirm or withdraw accuracy, or encounter a changed saved CV, I need to [hear the decision I can make now](contracts/sourced-cv-wording.md#read-the-current-wording-decision). Keep the exact source and text comparison available without making me listen to internal identifiers to find the next step. Keep a refusal understandable even if checking the newer revision finishes immediately.
+
 ## Success criteria
 
 - **SC-001** In a fixture with byte-identical paragraphs from the same and a second fact, only the selected native occurrence changes. Unedited text, source snapshots and their exact confirmed revisions compare equal.

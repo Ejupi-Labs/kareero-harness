@@ -52,3 +52,9 @@ Use [the controlled comparison](quickstart.md#change-the-saved-cv-after-review) 
 ## Feedback for an accuracy decision
 
 Scope the status to the same checked review as the Save action in the shared wording editor. Use the existing feedback region and announcement path. Keep selected text readable through a newer answer. Preserve the native review, save, comparison and recovery protocols. Reproduce the stale confirmation instruction before the change, then follow [the accuracy decision](quickstart.md#check-and-withdraw-an-accuracy-decision) through both entry paths.
+
+## Make the next wording decision readable
+
+Use a small WebKitGTK and Orca comparison to distinguish the existing long control descriptions and shared hidden announcement from concise review guidance and a stable exposed local status. Check a change while the native checkbox keeps focus. Check immediate and delayed comparison with the reason attached before the existing Review wording handoff. Keep the current answer discoverable in the editor even when an announcement is missed. Measure actual speech and focus independently of the accessibility tree. A failed positive control is inconclusive.
+
+Limit the change to this editor and its spacing. Preserve the programmatic connection from the native decision controls to the exact review and occurrence. Keep the full revision and individually labelled values readable, with the original order and source authority intact. Keep the existing selected-feedback behavior and one live publisher for each outcome. Do not solve a timing issue with repeated focus, a hidden copy, a timer, or a duplicate app announcement. Review a different focus destination separately before adopting it.

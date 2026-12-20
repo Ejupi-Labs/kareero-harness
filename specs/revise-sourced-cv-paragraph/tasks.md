@@ -20,6 +20,7 @@
 
 ## Separate file custody and acceptance
 
+- [ ] T004i Reproduce missing decision speech, rapid replacement of the first refusal and the review outline touching the length hint. Add failing decision, comparison, layout, selected-feedback and activation tests. Preserve exact source navigation and separately verified hearing on both routes.
 - [ ] T005 Join the authored revision to the exact existing Generated file claim. Measure competing Save and passive Check after claim but before import, both claim/head winner orders, exact reviewed DOCX words, passive cold older History and identical-byte substitution refusal. Exercise generic Save against draft ownership across schemas and active new packet/approval holds based on authored provenance with passive earlier-record readback.
 - [ ] T006 Run independent controlled native and mounted comparisons, then the ordinary Direct Campaign → cold Agent and Agent retained Panta → cold direct walkthrough on the reviewed candidate. Inspect actual DOCX text and all native source/revision, claim and file bindings.
 - [ ] T007 Bind both implementation-lead verdicts, independent QA and UX to the exact base/topic/assembly and measured package. Recheck platform and protected-state claims before delivery.
