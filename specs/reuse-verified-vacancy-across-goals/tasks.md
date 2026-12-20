@@ -47,3 +47,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce connected row construction and prove immediate input invalidation, one native call, complete same-result readback, equality boundaries and absence of stale Review or Next. Test retirement, supersession, held keys, delayed errors and later reading while a changed page is prepared.
 - [ ] Publish a bounded current page atomically, retaining only an exact eligible local projection. Preserve the existing one-answer path, keyboard reading, correction, return and attribution.
 - [ ] Recheck fresh installed sessions, unchanged and different responses, compact controls, source return, raw audio and visible frames. Review the exact integrated tree and retain unmatched outcomes separately.
+
+## First arrival in the verified list
+
+- [ ] Reproduce the title-only cold arrival and add a failing focused-heading and labelled-section regression on the current reader. Assert one visible title and one answer. Cover both parents, retained input and the independent search-results region.
+- [ ] Name the outer section from within the first heading without using the focused heading itself as the landmark label. Preserve its level, the single status description, keyboard and release ownership and all existing input routes.
+- [ ] Check the actual installed desktop, including complete first and refinement speech, page context, source and return, independent listening, custody, and genuine later user input. Keep any silent, repeated or truncated outcome open.

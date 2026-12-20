@@ -80,3 +80,9 @@ On a short desktop at enlarged text I want to recognize the results and the exac
 I can open twenty verified postings, type a term they all share and submit it. I need one complete answer for that search even if the same twenty rows return. I can check the first two postings with no supplied employer, read a long title, inspect the source and find the same posting again. Count, omitted-source explanation, keyboard focus and the actual page must agree.
 
 A 960 × 700 session showed the result and outlined its heading, but only the Return key was audible for the next 20 seconds. The accessibility reader deferred and dropped the heading event amid a burst of row changes. Treat the silent outcome as a failed comparison. Replaying a second announcement or inferring speech from the visible heading would hide the defect.
+
+## Hear the answer when entering the list
+
+As an applicant entering Previously verified openings from a session or Direct, I want to hear how many openings I can review and why others are missing, before I start a new search. The section must remain identifiable by its visible title. The focused heading must expose both the title and the current answer. A heading by itself is insufficient.
+
+On one cold visit, the count and expired-verification explanation were visible. The reader spoke only the section title. A subsequent search read the complete answer once. Preserve that comparison. Require the complete, current first answer once on a settled owned arrival. Keep the existing rules for loading, unavailable and empty data, later deliberate input and selection.
