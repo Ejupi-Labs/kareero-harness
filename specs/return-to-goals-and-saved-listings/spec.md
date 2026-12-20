@@ -134,3 +134,7 @@ For a deliberate search or **Try again**, the [whole result](contracts/desktop-i
 - My place survives late goal reads. The browser action and its explanation stay together at keyboard arrival. If I have started reading elsewhere, respect the new position. A visit to Today makes no inquiry about the waiting listing. Opening the inbox deliberately is the first opportunity to read it. Returning from the inbox restores that exact action.
 
 Use [the handoff contract](contracts/desktop-interaction.md#return-from-the-extension-to-today) and [the paired comparison](quickstart.md#find-browser-inbox-from-today).
+
+## Keep one exit from opening the inbox again
+
+**US3 · FR-005, FR-009 and FR-011 · SC-003 and SC-007.** When I hold Return on **Review later** or the inbox **Back** action, Today restores **Browser inbox**. That same physical press must not open it again or read a second waiting item. Require the same behavior on the keypad, including when a modifier edge interrupts the repeat flag. The next fresh activation must work promptly. Preserve the existing exit, goal navigation, choice and local receipt rules.

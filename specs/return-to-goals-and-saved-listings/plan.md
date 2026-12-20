@@ -145,3 +145,7 @@ Work in [goal-entry.ts](../../src/goal-entry.ts) and the Today rules of [styles.
 The pending read in [browser-listings.ts](../../src/browser-listings.ts) returns the whole observation and receipt. Its result has no currently selected browser profile. Keep the existing deliberate boundary. Reuse the current inbox route, its normal fresh read and its existing focus and held-key handling. No data migration. Reverting the presentation must leave local records and permissions untouched.
 
 Verify the mounted route first, including its negative call counts. Compare both stock packages together after the renderer, native and independent reviews. Rerun the affected checks after joining any desktop navigation or focus changes.
+
+## Carry only the exit activation to Today
+
+The mounted comparison reproduces a second read because the inbox guard is disposed before the initiating key is released. Extend the handoff work narrowly to [main.ts](../../src/main.ts) and, if required, the exit wiring in [browser-inbox.ts](../../src/browser-inbox.ts) and [listing-decision.ts](../../src/listing-decision.ts). Reuse the current Return identity and modifier rules. Identify the exit by its actual role and lifetime, never by translated text. Keep the desktop owner bounded to the restored control and its current route. Do not repurpose the entry press or install a global debounce. Preserve held-entry, draft recovery and document leave guards. No native changes.

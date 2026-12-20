@@ -108,3 +108,9 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 - [ ] Write mounted cases in `src/main.test.ts` or a focused adjacent route test. Prove the old reading order first. Cover first use, saved and uncertain work, late results, earlier-goal navigation, deliberate inbox entry and return, repeated keys and absence of a passive pending read.
 - [ ] Recompose Today in `src/goal-entry.ts` and Today-scoped `src/styles.css`. Keep the initial action, local reading and checked return intact. Verify keyboard and structural order, one stable button, description, no duplicates, and no added call.
 - [ ] Run the [paired comparison](quickstart.md#find-browser-inbox-from-today) with independent design and functional review of the exact candidate. Keep no-send and deliberate transfer evidence separate. Report remaining platform limitations.
+
+## Check the key that leaves Browser inbox
+
+- [ ] Reproduce the unwanted fresh read on the mounted route after Review later and Back. Cover both Return keys, repeat and both Shift edges before release. Check the original caller, call counts and the deliberate next visit.
+- [ ] Preserve the exact activation across that return only. Add controls for a different Return, pointer, cancelled and composing input, focus departure, hidden or blurred documents, actual release and disposal. Recheck the existing goal, manual and restricted routes. Keep all eligibility and Link rules intact.
+- [ ] Compare the [installed exit](quickstart.md#hold-the-key-that-leaves-browser-inbox) and repeat the handoff on the integrated candidate.
