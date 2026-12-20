@@ -129,7 +129,7 @@ export function mountVerifiedOpenings(
   const results = element('section');
   results.className = 'verified-opening-results';
   results.setAttribute('role', 'region');
-  results.setAttribute('aria-labelledby', resultsName.id);
+  results.setAttribute('aria-label', 'Search results');
   const answerGroup = element('div');
   answerGroup.className = 'verified-opening-answer';
   const list = element('ul');
@@ -274,6 +274,7 @@ export function mountVerifiedOpenings(
     heading.removeAttribute('aria-describedby');
     resultsHeading.removeAttribute('aria-describedby');
     if (resultStatus.parentElement === resultsHeading) {
+      resultsName.textContent = 'Search results';
       const answer = statusElement(resultStatus.textContent ?? '', 'off');
       while (resultsName.nextSibling) resultsName.nextSibling.remove();
       resultsHeading.after(answer);
@@ -290,7 +291,7 @@ export function mountVerifiedOpenings(
     emptyAction?.remove();
     emptyAction = undefined;
   }
-  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version, emptyQuery?: string, finalHeading = false) {
+  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version, emptyQuery?: string, finalHeading = false, freshStatus = false) {
     clearDescriptions();
     clearEmptyAction();
     const live = destination ? 'off' : 'polite';
@@ -312,6 +313,12 @@ export function mountVerifiedOpenings(
       resultStatus.replaceWith(complete);
       resultStatus = answer;
       emptyAction = edit;
+    } else if (freshStatus) {
+      // The returned view is visible again. Publish a fresh ordinary status
+      // for its revalidated page rather than reusing the hidden preview-era node.
+      const answer = statusElement(message, live);
+      resultStatus.replaceWith(answer);
+      resultStatus = answer;
     } else if (!finalHeading || waitsForRelease) {
       resultStatus.setAttribute('aria-live', live);
       resultStatus.textContent = message;
@@ -321,9 +328,10 @@ export function mountVerifiedOpenings(
     function arrive() {
       if (finalHeading) {
         // Keep the single visible status in the heading's actual text for an
-        // owned last-page arrival. The short region label remains on its title.
+        // owned last-page arrival. The region keeps its independent name.
         const answer = statusElement(message, 'off', 'span');
         resultStatus.remove();
+        resultsName.textContent = 'Last page';
         resultsHeading.append(doc.createTextNode(' '), element('br'), answer);
         resultStatus = answer;
       } else target.setAttribute('aria-describedby', resultStatus.id);
@@ -515,7 +523,7 @@ export function mountVerifiedOpenings(
       const handoff = ownsReading && (initial && active === doc.body || submittedFrom === active || (continuing && !next && active === more));
       const destination = handoff ? initial ? heading : resultsHeading : undefined;
       firstPending = false;
-      resultOutcome(message, destination, activation, ticket, emptyQuery, finalContinuation && handoff && active === more);
+      resultOutcome(message, destination, activation, ticket, emptyQuery, finalContinuation && handoff && active === more, returningTo !== undefined);
     };
     try {
       if (!reader) throw new VerifiedOpeningEntryUnavailable();

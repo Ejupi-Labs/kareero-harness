@@ -301,7 +301,7 @@ describe('goal agent session through the normal desktop shell', () => {
         expect(title?.textContent).toBe(heading.textContent);
         expect(title?.hasAttribute('tabindex')).toBe(false);
         expect(heading.hasAttribute('aria-labelledby')).toBe(false);
-        expect(section.querySelector('.verified-opening-results')?.getAttribute('aria-labelledby')).toBe('verified-opening-results-name');
+        expect(section.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
       } finally { document.removeEventListener('focusin', observeArrival); }
     });
   });
@@ -542,7 +542,7 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(document.activeElement).toBe(heading);
     expect(heading.getAttribute('aria-describedby')).toBe('verified-opening-results-status');
     expect(view.root.querySelector('.verified-opening-status')?.getAttribute('aria-live')).toBe('off');
-    expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-labelledby')).toBe('verified-opening-results-name');
+    expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
     expect(view.root.querySelector(':scope > [role=status]')?.textContent).not.toContain('Showing 20 openings');
     const rowButtons = () => Array.from(view.root.querySelectorAll<HTMLButtonElement>('button[aria-label^="Review opening"]'));
     expect(rowButtons().map(row => row.getAttribute('aria-label'))).toEqual(rows.slice(0, 20).map(row =>
@@ -552,13 +552,13 @@ describe('goal agent session through the normal desktop shell', () => {
     await flush();
     const finalAnswer = 'Showing 1 opening, number 21. Some other stored postings were withheld because their verification expired.';
     expect(document.activeElement).toBe(heading);
-    expect(heading.textContent).toBe('Search results ' + finalAnswer);
+    expect(heading.textContent).toBe('Last page ' + finalAnswer);
     expect(heading.hasAttribute('aria-describedby')).toBe(false);
     expect(heading.querySelector('[role=status]')?.textContent).toBe(finalAnswer);
     expect(heading.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('off');
     expect(view.root.querySelectorAll('.verified-opening-status')).toHaveLength(1);
-    expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-labelledby')).toBe('verified-opening-results-name');
-    expect(view.root.querySelector('#verified-opening-results-name')?.textContent).toBe('Search results');
+    expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
+    expect(view.root.querySelector('#verified-opening-results-name')?.textContent).toBe('Last page');
     expect(rowButtons()).toHaveLength(1);
     expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe(finalAnswer);
     expect(rowButtons()[0].getAttribute('aria-label')).toContain('4220');
@@ -568,7 +568,13 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(view.root.textContent).toContain('Originally verified for Software engineering');
     expect(view.root.textContent).toContain('Board validation is required.');
     view.button('Back to search results').click();
+    const pendingStatus = view.root.querySelector('.verified-opening-status')!;
+    expect(heading.textContent).toBe('Search results');
+    expect(pendingStatus.textContent).toBe('Reading verified openings…');
     await flush();
+    expect(view.root.querySelector('.verified-opening-status')).not.toBe(pendingStatus);
+    expect(view.root.querySelector('.verified-opening-status')?.previousElementSibling).toBe(heading);
+    expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
     expect(input.value).toBe('Firmware');
     expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe(finalAnswer);
     expect(heading.textContent).toBe('Search results');
