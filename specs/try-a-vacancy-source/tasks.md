@@ -68,3 +68,9 @@
 
 - [ ] Reproduce the [changed-evidence speech loss](quickstart.md#check-a-changed-sample-after-a-timed-hold) without synchronous measurement during the held activation. Compare an independent direct edit and a second compact height. Review the [bounded presentation](contracts/reading-the-preview.md#let-input-proceed-while-preparing-fresh-opening-details) before implementation.
 - [ ] Establish the failing control for uninterrupted preparation. Keep the exact request, bounded turns, cancellation, existing selection, all evidence and one answer. Run the affected mounted and installed matrix, compare the ordinary spoken answers and obtain independent review. FR-004, SC-004.
+
+## Protect a press on a previous opening
+
+- [ ] Show the premature publication with only a mouse press while the range is still collapsed. Verify the matched pointer and mouse sequence separately.
+- [ ] Extend the current gesture rules to cover that press and verify release, interruption, cancellation, unchanged text and unrelated input.
+- [ ] Compare the exact installed sample with the earlier held selection and review its real clipboard, reading position, speech and lifecycle independently.

@@ -66,3 +66,9 @@ I can drag across one opening ID in **Previous sample openings** while a repeate
 After a held check of two full pages, a person can still change one location and deliberately check again. The same number of vacancies does not mean the result is unchanged. The ordinary reader must get one complete result for that new action and find the changed location, including at enlarged text. Checking that same changed sample again must remain a new action with a single answer. Earlier scrolling continues to suppress only the answer it interrupted.
 
 Keep the desktop responsive while a new long list is prepared. Never display a partially updated list, let a delayed row replace later input, or tell a reader the check is finished before they can inspect its current evidence. Preserve the existing single busy control and one outcome heading. Give keyboard, scrolling, selection and cancellation a chance to take effect while work is outstanding. FR-004 and SC-004 still apply.
+
+## Start a selection using the mouse
+
+While another sample check is pending, I can put the primary mouse button down on a previous opening, pause before moving, then drag and copy an ID. The first click can leave just a caret. If the desktop delivers the mouse press without a preceding pointer event, the previous list still stays in place. Pressing or releasing the original Check key during the selection must not replace the list. When I release the mouse, the answer can appear without moving my selected line or changing what Copy will put on the clipboard, provided the list is unchanged.
+
+This protection begins while the check is still pending and the previous list is visible. A normal click outside the list, a different mouse button or a different pointer must not acquire or extend it. Do not recover a displaced selection by moving focus back or by recreating a selection after the fact. Retain the existing rules for changed lists, a lost session and a later check.
