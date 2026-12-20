@@ -24,12 +24,12 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function mount(reader?: Partial<VerifiedOpeningReader>) {
+function mount(reader?: Partial<VerifiedOpeningReader>, backLabel = 'Back to goal') {
   const host = document.createElement('main');
   document.body.append(host);
   const target = mountVerifiedOpenings(host, goal, reader && {
     search: async () => page(), preview: async () => { throw new Error('Unscheduled preview'); }, ...reader,
-  }, 'Back to goal', () => {});
+  }, backLabel, () => {});
   dispose.push(target.dispose);
   const button = (text: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === text)!;
   return { host, button, input: host.querySelector('input')!, close: target.dispose };
@@ -365,20 +365,150 @@ it.each(['field', 'button'] as const)('names the settled explicit search from th
   expect(region.getAttribute('aria-labelledby')).not.toBe(heading.id);
 });
 
-it('names the final continuation outcome when its focused action disappears', async () => {
+it.each(['Back to goal', 'Back to agent session'])('includes an owned final continuation answer in the focused heading from %s', async backLabel => {
+  const finalOpening = { ...opening, reference: '8'.repeat(64), identity: { ...opening.identity, postingId: '4221' },
+    apiUrl: 'https://example.test/api/jobs/4221', sourceUrl: 'https://example.test/jobs/4221' };
   const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
-    .mockResolvedValueOnce(page([opening]));
-  const { host, button } = mount({ search });
+    .mockResolvedValueOnce({ ...page([finalOpening]), unavailableSources: ['expired', 'expired', 'provenance_unavailable'] });
+  const { host, button } = mount({ search }, backLabel);
   await flush();
   const next = button('Next page of verified openings');
+  const answer = 'Showing 1 opening, number 21. Some other stored postings were withheld because their verification expired. '
+    + 'Some other stored postings were withheld because their original verification could not be confirmed.';
+  const destination = host.querySelector('#verified-opening-results-heading')!;
+  const arrivals = vi.fn(() => destination.textContent);
+  destination.addEventListener('focus', arrivals);
   next.focus(); next.click(); await flush();
-  const destination = host.querySelector('#verified-opening-results-heading');
   const status = host.querySelector('[role=status]')!;
   expect(document.activeElement).toBe(destination);
-  expect(destination?.getAttribute('aria-describedby')).toBe(status.id);
-  expect(status.textContent).toContain('1 opening');
-  expect(status.textContent).toContain('21');
+  expect(arrivals).toHaveBeenCalledTimes(1);
+  expect(arrivals.mock.results[0].value).toBe('Search results ' + answer);
+  expect(destination.tagName).toBe('H2');
+  expect(destination.textContent).toBe('Search results ' + answer);
+  expect(destination.hasAttribute('aria-describedby')).toBe(false);
+  expect(destination.hasAttribute('aria-label')).toBe(false);
+  expect(destination.hasAttribute('aria-labelledby')).toBe(false);
+  expect(destination.contains(status)).toBe(true);
+  expect(status.tagName).toBe('SPAN');
+  expect(status.id).toBe('verified-opening-results-status');
+  expect(status.textContent).toBe(answer);
   expect(status.getAttribute('aria-live')).toBe('off');
+  expect(host.querySelectorAll('[role=status]')).toHaveLength(1);
+  const region = host.querySelector('.verified-opening-results')!;
+  expect(region.getAttribute('aria-labelledby')).toBe('verified-opening-results-name');
+  expect(host.querySelector('#verified-opening-results-name')?.textContent).toBe('Search results');
+  expect(button('Review opening').dataset.reference).toBe(finalOpening.reference);
+  expect(next.hidden).toBe(true);
+  expect(search).toHaveBeenCalledTimes(2);
+});
+
+it.each(['Enter', 'Space', 'pointer'] as const)('presents the multiple final matches only on the owned %s arrival', async activation => {
+  const final = [opening, { ...opening, reference: '8'.repeat(64), identity: { ...opening.identity, postingId: '4221' },
+    apiUrl: 'https://example.test/api/jobs/4221', sourceUrl: 'https://example.test/jobs/4221' }];
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor)).mockResolvedValueOnce(page(final));
+  const { host, button } = mount({ search }); await flush();
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  const next = button('Next page of verified openings');
+  const arrival = vi.fn(); heading.addEventListener('focus', arrival);
+  next.focus();
+  if (activation !== 'pointer') next.dispatchEvent(new KeyboardEvent('keydown', { key: activation === 'Space' ? ' ' : 'Enter', code: activation, bubbles: true }));
+  else {
+    next.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(search).toHaveBeenCalledTimes(1);
+    next.dispatchEvent(new Event('pointerup', { bubbles: true }));
+  }
+  next.click(); await flush();
+  if (activation !== 'pointer') {
+    expect(document.activeElement).toBe(next);
+    expect(heading.textContent).toBe('Search results');
+    next.dispatchEvent(new KeyboardEvent('keyup', { key: activation === 'Space' ? ' ' : 'Enter', code: activation, bubbles: true }));
+    await flush();
+  }
+  expect(document.activeElement).toBe(heading);
+  expect(heading.textContent).toBe('Search results Showing 2 openings, numbers 21 to 22.');
+  expect(heading.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('off');
+  expect(arrival).toHaveBeenCalledTimes(1);
+  expect(search).toHaveBeenCalledTimes(2);
+});
+
+it.each(['edit', 'search', 'preview and Back', 'dispose'] as const)('retires the final heading text on %s without a stale description', async action => {
+  const finalOpening = { ...opening, reference: '8'.repeat(64), identity: { ...opening.identity, postingId: '4221' },
+    apiUrl: 'https://example.test/api/jobs/4221', sourceUrl: 'https://example.test/jobs/4221' };
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockResolvedValueOnce(page([finalOpening])).mockResolvedValueOnce(action === 'preview and Back' ? page([finalOpening]) : page([opening]));
+  const preview = vi.fn<VerifiedOpeningReader['preview']>().mockResolvedValue({ status: 'available', opening: finalOpening,
+    observation: { ...finalOpening, text: 'Original verified text.' } });
+  const { host, button, input, close } = mount({ search, preview }); await flush();
+  const next = button('Next page of verified openings'); next.focus(); next.click(); await flush();
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  expect(heading.querySelector('[role=status]')?.textContent).toBe('Showing 1 opening, number 21.');
+  if (action === 'edit' || action === 'search') {
+    input.focus(); input.value = 'Firmware'; input.setSelectionRange(1, 4);
+    input.dispatchEvent(new Event('input'));
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 4]);
+    if (action === 'search') { input.form!.requestSubmit(); await flush(); }
+  } else if (action === 'preview and Back') {
+    button('Review opening').click(); await flush();
+    expect(preview).toHaveBeenCalledExactlyOnceWith({ reference: finalOpening.reference });
+    expect(host.querySelector('blockquote')?.textContent).toBe('Original verified text.');
+    expect(heading.querySelector('[role=status]')).toBeNull();
+    button('Back to search results').click(); await flush();
+    expect(search).toHaveBeenLastCalledWith({ terms: '', continuation: cursor });
+    expect(document.activeElement).toBe(button('Review opening'));
+  } else close();
+  const status = host.querySelector('#verified-opening-results-status')!;
+  expect(heading.textContent).toBe('Search results');
+  expect(heading.contains(status)).toBe(false);
+  expect(host.querySelectorAll('#verified-opening-results-status')).toHaveLength(1);
+  if (action === 'edit' || action === 'search') expect(status.textContent).not.toContain('number 21');
+  if (action === 'search') expect(heading.getAttribute('aria-describedby')).toBe(status.id);
+  else expect(heading.hasAttribute('aria-describedby')).toBe(false);
+  if (action === 'dispose') expect(status.getAttribute('aria-live')).toBe('off');
+});
+
+it.each(['later focus', 'new query', 'unfocused activation', 'nonfinal continuation'] as const)('keeps the ordinary result semantics for %s', async activity => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor)).mockReturnValueOnce(pending.promise);
+  const { host, button, input } = mount({ search }); await flush();
+  const next = button('Next page of verified openings');
+  if (activity !== 'unfocused activation') next.focus();
+  next.click();
+  if (activity === 'later focus') input.focus();
+  if (activity === 'new query') { input.focus(); input.value = 'Other'; input.dispatchEvent(new Event('input')); }
+  pending.resolve(page([opening], activity === 'nonfinal continuation' ? { ...cursor, offset: 40 } : null)); await flush();
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  const status = host.querySelector('#verified-opening-results-status')!;
+  expect(heading.textContent).toBe('Search results');
+  expect(heading.contains(status)).toBe(false);
+  expect(host.querySelectorAll('[role=status]')).toHaveLength(1);
+  if (activity === 'new query') expect(status.textContent).not.toContain('number 21');
+  if (activity === 'later focus' || activity === 'new query') expect(document.activeElement).toBe(input);
+});
+
+
+it.each(['selection', 'wheel', 'blur', 'later focus'] as const)('does not publish an owned nonempty final answer after held Next and %s', async activity => {
+  const pending = deferred<ReturnType<typeof page>>();
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor)).mockReturnValueOnce(pending.promise);
+  const { host, button, input } = mount({ search }); await flush();
+  const next = button('Next page of verified openings');
+  const oldRow = host.querySelector('li')!;
+  next.focus(); next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); next.click();
+  pending.resolve(page([opening])); await flush();
+  if (activity === 'selection') document.getSelection()!.selectAllChildren(oldRow);
+  else if (activity === 'wheel') window.dispatchEvent(new Event('wheel'));
+  else if (activity === 'blur') window.dispatchEvent(new Event('blur'));
+  else input.focus();
+  const selection = document.getSelection()!.toString();
+  next.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await flush();
+  const heading = host.querySelector('#verified-opening-results-heading')!;
+  expect(heading.textContent).toBe('Search results');
+  expect(heading.querySelector('[role=status]')).toBeNull();
+  expect(host.querySelector('li')).toBe(oldRow);
+  expect(next.hidden).toBe(false);
+  expect(document.activeElement).toBe(activity === 'later focus' ? input : next);
+  expect(document.getSelection()!.toString()).toBe(selection);
+  expect(search).toHaveBeenCalledTimes(2);
 });
 
 

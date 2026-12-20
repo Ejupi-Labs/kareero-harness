@@ -141,8 +141,8 @@ export function mountVerifiedOpenings(
     }
     void getPage(!restartFromNext);
   });
-  function statusElement(message = '', live = 'polite') {
-    const status = element('p', message);
+  function statusElement(message = '', live = 'polite', tag: 'p' | 'span' = 'p') {
+    const status = element(tag, message);
     status.id = 'verified-opening-results-status';
     status.setAttribute('role', 'status');
     status.setAttribute('aria-atomic', 'true');
@@ -273,6 +273,12 @@ export function mountVerifiedOpenings(
   function clearDescriptions() {
     heading.removeAttribute('aria-describedby');
     resultsHeading.removeAttribute('aria-describedby');
+    if (resultStatus.parentElement === resultsHeading) {
+      const answer = statusElement(resultStatus.textContent ?? '', 'off');
+      while (resultsName.nextSibling) resultsName.nextSibling.remove();
+      resultsHeading.after(answer);
+      resultStatus = answer;
+    }
   }
   function cancelArrival() {
     deferredArrival = undefined;
@@ -284,10 +290,11 @@ export function mountVerifiedOpenings(
     emptyAction?.remove();
     emptyAction = undefined;
   }
-  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version, emptyQuery?: string) {
+  function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version, emptyQuery?: string, finalHeading = false) {
     clearDescriptions();
     clearEmptyAction();
     const live = destination ? 'off' : 'polite';
+    const waitsForRelease = !!activation && heldKey === activation;
     if (emptyQuery !== undefined) {
       // A settled no-match answer is a complete fresh result, with its one
       // visible status and its actual correction in the normal reading order.
@@ -305,17 +312,24 @@ export function mountVerifiedOpenings(
       resultStatus.replaceWith(complete);
       resultStatus = answer;
       emptyAction = edit;
-    } else {
+    } else if (!finalHeading || waitsForRelease) {
       resultStatus.setAttribute('aria-live', live);
       resultStatus.textContent = message;
     }
     if (!destination) return;
     const target = destination;
     function arrive() {
-      target.setAttribute('aria-describedby', resultStatus.id);
+      if (finalHeading) {
+        // Keep the single visible status in the heading's actual text for an
+        // owned last-page arrival. The short region label remains on its title.
+        const answer = statusElement(message, 'off', 'span');
+        resultStatus.remove();
+        resultsHeading.append(doc.createTextNode(' '), element('br'), answer);
+        resultStatus = answer;
+      } else target.setAttribute('aria-describedby', resultStatus.id);
       focusWorkspaceControl(target, target === resultsHeading && emptyAction ? answerGroup : resultStatus);
     }
-    if (!activation || heldKey !== activation) { arrive(); return; }
+    if (!waitsForRelease) { arrive(); return; }
     // The result is already available. Only the single focus arrival waits
     // for the original activation key, with a fresh witness for later motion.
     const focusAtAnswer = focusGeneration;
@@ -496,12 +510,12 @@ export function mountVerifiedOpenings(
       }
       return new Promise<void>(finish => { deferredPageRelease = { key: activation, finish }; });
     }
-    const settle = (message: string, ownsReading = ownsResult(), emptyQuery?: string) => {
+    const settle = (message: string, ownsReading = ownsResult(), emptyQuery?: string, finalContinuation = false) => {
       const active = doc.activeElement;
       const handoff = ownsReading && (initial && active === doc.body || submittedFrom === active || (continuing && !next && active === more));
       const destination = handoff ? initial ? heading : resultsHeading : undefined;
       firstPending = false;
-      resultOutcome(message, destination, activation, ticket, emptyQuery);
+      resultOutcome(message, destination, activation, ticket, emptyQuery, finalContinuation && handoff && active === more);
     };
     try {
       if (!reader) throw new VerifiedOpeningEntryUnavailable();
@@ -537,7 +551,8 @@ export function mountVerifiedOpenings(
         && page.unavailableSources.length === 0 && page.next === null ? requestedTerms : undefined;
       const withheld = page.openings.length ? 'Some other stored postings were withheld because ' : 'Some stored postings were withheld because ';
       settle([missing ? 'Your selected opening is no longer available on this page.' : '', summary,
-        ...new Set(page.unavailableSources.map(reason => withheld + withheldReasons[reason]))].filter(Boolean).join(' '), ownsReading, emptyQuery);
+        ...new Set(page.unavailableSources.map(reason => withheld + withheldReasons[reason]))].filter(Boolean).join(' '), ownsReading, emptyQuery,
+        continuing && continuation !== null && !returningTo && page.next === null && page.openings.length > 0);
     } catch (error) {
       if (error instanceof VerifiedOpeningEntryUnavailable) { retireEntry(initial && current(ticket) && ownsResult() && doc.activeElement === doc.body); return; }
       if (!current(ticket)) return;
