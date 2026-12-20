@@ -24,12 +24,12 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function mount(reader?: Partial<VerifiedOpeningReader>, backLabel = 'Back to goal') {
+function mount(reader?: Partial<VerifiedOpeningReader>, backLabel = 'Back to goal', entryKey?: string) {
   const host = document.createElement('main');
   document.body.append(host);
   const target = mountVerifiedOpenings(host, goal, reader && {
     search: async () => page(), preview: async () => { throw new Error('Unscheduled preview'); }, ...reader,
-  }, backLabel, () => {});
+  }, backLabel, () => {}, undefined, entryKey);
   dispose.push(target.dispose);
   const button = (text: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === text)!;
   return { host, button, input: host.querySelector('input')!, close: target.dispose };
@@ -350,7 +350,7 @@ it.each(['field', 'button'] as const)('names the settled explicit search from th
   } finally { vi.useRealTimers(); }
   const heading = host.querySelector('#verified-opening-results-heading')!;
   const status = host.querySelector('[role=status]')!;
-  expect(document.activeElement?.textContent).toBe('Previously verified openings');
+  expect(document.activeElement?.textContent).toBe('Previously verified openings Showing 20 openings, numbers 1 to 20.');
   expect(status.getAttribute('aria-live')).toBe('off');
   const submit = button('Search verified openings');
   (source === 'field' ? input : submit).focus();
@@ -605,16 +605,24 @@ it('prepares the visible first answer before its only feature-heading focus', as
   const pending = deferred<ReturnType<typeof page>>();
   const { host } = mount({ search: () => pending.promise });
   const heading = host.querySelector('h1')!;
-  const status = host.querySelector('[role=status]')!;
-  const arrivals: Array<[string | null, string | null]> = [];
-  heading.addEventListener('focus', () => arrivals.push([heading.getAttribute('aria-describedby'), status.textContent]));
+  const arrivals = vi.fn(() => ({ text: heading.textContent, description: heading.getAttribute('aria-describedby'),
+    status: heading.querySelector('[role=status]')?.textContent, live: heading.querySelector('[role=status]')?.getAttribute('aria-live') }));
+  heading.addEventListener('focus', arrivals);
   expect(document.activeElement).not.toBe(heading);
-  expect(status.textContent).toContain('Reading');
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Reading');
   pending.resolve(page()); await flush();
+  const status = host.querySelector('[role=status]')!;
+  const answer = 'Showing 1 opening, number 1.';
   expect(document.activeElement).toBe(heading);
-  expect(arrivals).toEqual([[status.id, 'Showing 1 opening, number 1.']]);
-  expect(heading.textContent).toBe('Previously verified openings');
+  expect(arrivals).toHaveBeenCalledTimes(1);
+  expect(arrivals.mock.results[0].value).toEqual({ text: 'Previously verified openings ' + answer,
+    description: null, status: answer, live: 'off' });
+  expect(heading.textContent).toBe('Previously verified openings ' + answer);
+  expect(heading.hasAttribute('aria-label')).toBe(false);
+  expect(heading.hasAttribute('aria-describedby')).toBe(false);
   expect(status.getAttribute('aria-live')).toBe('off');
+  expect(status.hasAttribute('hidden')).toBe(false);
+  expect(status.tagName).toBe('SPAN');
   const section = host.querySelector('.verified-openings')!;
   const title = heading.querySelector(':scope > span');
   expect(section.getAttribute('aria-labelledby')).not.toBe(heading.id);
@@ -622,9 +630,71 @@ it('prepares the visible first answer before its only feature-heading focus', as
   expect(title?.textContent).toBe('Previously verified openings');
   expect(title?.hasAttribute('tabindex')).toBe(false);
   expect(heading.hasAttribute('aria-labelledby')).toBe(false);
-  expect(heading.nextElementSibling).toBe(status);
+  expect(heading.contains(status)).toBe(true);
+  expect(heading.nextElementSibling?.textContent).toContain(goal.title);
   expect(section.querySelectorAll('[role=status]')).toHaveLength(1);
   expect(section.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
+});
+
+it.each(['release', 'selection', 'wheel', 'composition', 'later focus', 'dispose'] as const)('settles an initial held Enter and respects %s before the one arrival', async activity => {
+  const response = deferred<Awaited<ReturnType<VerifiedOpeningReader['search']>>>();
+  const { host, input, close } = mount({ search: () => response.promise }, 'Back to goal', 'Enter');
+  const heading = host.querySelector('h1')!;
+  const arrival = vi.fn(); heading.addEventListener('focus', arrival);
+  const answer = 'Showing 1 opening, number 1. Some other stored postings were withheld because their verification expired.';
+  response.resolve({ ...page(), unavailableSources: ['expired', 'expired'] }); await flush();
+  const status = host.querySelector('[role=status]')!;
+  expect(status.textContent).toBe(answer);
+  expect(heading.textContent).toBe('Previously verified openings');
+  expect(heading.nextElementSibling).toBe(status);
+  expect(arrival).not.toHaveBeenCalled();
+  if (activity === 'selection') {
+    const range = document.createRange(); range.selectNodeContents(status);
+    document.getSelection()!.removeAllRanges(); document.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+  if (activity === 'wheel') window.dispatchEvent(new Event('wheel'));
+  if (activity === 'composition') input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  if (activity === 'later focus') input.focus();
+  if (activity === 'dispose') close();
+  document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })); await flush();
+  if (activity === 'release') {
+    expect(document.activeElement).toBe(heading);
+    expect(heading.textContent).toBe('Previously verified openings ' + answer);
+    expect(heading.querySelector('[role=status]')).toBe(status);
+    expect(status.textContent).toBe(answer);
+    expect(arrival).toHaveBeenCalledTimes(1);
+  } else {
+    expect(arrival).not.toHaveBeenCalled();
+    expect(heading.textContent).toBe('Previously verified openings');
+    expect(status.textContent).toBe(answer);
+    expect(status.parentElement).not.toBe(heading);
+    if (activity === 'selection') {
+      expect(document.getSelection()?.toString()).toBe(answer);
+      document.getSelection()?.removeAllRanges();
+    }
+  }
+});
+
+it.each(['edit', 'search', 'next', 'preview and Back', 'dispose'] as const)('retires the first heading composition on %s and preserves later result ownership', async activity => {
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce({ ...page([opening], cursor), unavailableSources: ['expired'] })
+    .mockResolvedValue({ ...page(), unavailableSources: [] });
+  const { host, input, button, close } = mount({ search }); await flush();
+  const heading = host.querySelector('h1')!;
+  expect(heading.textContent).toContain('verification expired.');
+  const firstStatus = heading.querySelector('[role=status]')!;
+  if (activity === 'edit') { input.focus(); input.value = 'Changed'; input.dispatchEvent(new Event('input')); }
+  if (activity === 'search') { input.focus(); input.form!.requestSubmit(); }
+  if (activity === 'next') { const next = button('Next page of verified openings'); next.focus(); next.click(); }
+  if (activity === 'preview and Back') { button('Review opening').click(); await flush(); button('Back to search results').click(); }
+  if (activity === 'dispose') close();
+  await flush();
+  expect(heading.textContent).toBe('Previously verified openings');
+  expect(heading.hasAttribute('aria-describedby')).toBe(false);
+  expect(heading.querySelector('[role=status]')).toBeNull();
+  if (activity !== 'dispose') expect(host.querySelectorAll('[role=status]')).toHaveLength(1);
+  if (activity === 'next') expect(host.querySelector('#verified-opening-results-name')?.textContent).toBe('Last page');
+  else if (activity !== 'preview and Back') expect(host.querySelector('[role=status]')).toBe(firstStatus);
 });
 
 it('uses Tab while the first answer is pending and never steals the newer field', async () => {
@@ -847,8 +917,8 @@ it('puts the first complete answer beside its feature heading before the preserv
   const { host } = mount({ search: async () => ({ ...page([opening], cursor), unavailableSources: ['expired'] }) }); await flush();
   const heading = host.querySelector('h1')!;
   const status = host.querySelector('[role=status]')!;
-  expect(heading.nextElementSibling).toBe(status);
-  expect(status.nextElementSibling?.textContent).toContain(goal.title);
+  expect(heading.contains(status)).toBe(true);
+  expect(heading.nextElementSibling?.textContent).toContain(goal.title);
   expect(status.textContent).toContain('verification expired');
   expect(document.activeElement).toBe(heading);
 });

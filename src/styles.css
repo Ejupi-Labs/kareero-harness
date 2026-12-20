@@ -704,7 +704,8 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .verified-opening-search-controls input { flex: 1 1 16rem; min-inline-size: 0; }
 .verified-opening-results { margin-block-start: 2rem; padding-block-start: 1.4rem; border-block-start: 1px solid var(--border); }
 .verified-opening-status { margin-block-start: 1rem; max-inline-size: 66ch; }
-.verified-opening-results h2 > .verified-opening-status { font-size: 1rem; font-weight: 400; line-height: 1.5; }
+.verified-openings > .verified-opening-status, .verified-opening-answer > .verified-opening-status { display: block; }
+.verified-openings > h1 > .verified-opening-status, .verified-opening-results h2 > .verified-opening-status { font-size: 1rem; font-weight: 400; line-height: 1.5; }
 .verified-opening-edit-search { margin-block-start: .9rem; max-inline-size: 100%; }
 .verified-openings .vacancy-list:empty, .verified-opening-preview:empty { display: none; }
 .verified-openings .vacancy-list { list-style: none; margin-block: 1rem; padding: 0; }
