@@ -86,3 +86,9 @@ A 960 × 700 session showed the result and outlined its heading, but only the Re
 As an applicant entering Previously verified openings from a session or Direct, I want to hear how many openings I can review and why others are missing, before I start a new search. The section must remain identifiable by its visible title. The focused heading must expose both the title and the current answer. A heading by itself is insufficient.
 
 On one cold visit, the count and expired-verification explanation were visible. The reader spoke only the section title. A subsequent search read the complete answer once. Preserve that comparison. Require the complete, current first answer once on a settled owned arrival. Keep the existing rules for loading, unavailable and empty data, later deliberate input and selection.
+
+## Hear what is on the last page
+
+When I choose Next page of verified openings and land on a final page with matches, I need to hear the result count, its position in the full list and why any postings were withheld. The short Search results heading alone left a Direct user at enlarged text without that information. The same journey from a session read the full answer.
+
+Keep one visible level-two heading and one visible, independently discoverable status. For a final, nonempty continuation with an owned arrival, include the full answer in the focused heading's text, exactly once. Keep the region name Search results. Preserve ordinary reading order, body-size status text, the visible outline and the existing short route back to the terms. The final opening must remain reachable by the next forward Tab. Never move a person back from another task to deliver an answer.

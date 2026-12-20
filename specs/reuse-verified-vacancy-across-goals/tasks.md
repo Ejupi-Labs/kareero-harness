@@ -53,3 +53,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce the title-only cold arrival and add a failing focused-heading and labelled-section regression on the current reader. Assert one visible title and one answer. Cover both parents, retained input and the independent search-results region.
 - [ ] Name the outer section from within the first heading without using the focused heading itself as the landmark label. Preserve its level, the single status description, keyboard and release ownership and all existing input routes.
 - [ ] Check the actual installed desktop, including complete first and refinement speech, page context, source and return, independent listening, custody, and genuine later user input. Keep any silent, repeated or truncated outcome open.
+
+## Complete the last result announcement
+
+- [ ] Reproduce the final heading without answer text. Cover one and multiple final matches, deduplicated reasons, both parents and a second search. Include stale, superseded, held, unowned and inactive cases.
+- [ ] Keep one text-bearing heading, one readable status and one short region name on the owned success. Check that removing the heading answer preserves the current selection, layout and focus promises.
+- [ ] Verify ordinary installed speech and visuals for each parent and size. Check the original Direct failure separately and retain every missed or repeated answer.
