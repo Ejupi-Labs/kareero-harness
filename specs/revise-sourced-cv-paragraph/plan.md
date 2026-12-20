@@ -42,3 +42,9 @@ Check the direct paragraph action, its grouped form and the following source in 
 ## Accuracy confirmation layout
 
 Reproduce the clipped accuracy checkbox in the real renderer and exercise the shared wording view through both ordinary mounts in `src/campaign-cv-wording-editor.test.ts`. Work within the confirmation controls in `src/campaign-cv-wording-editor.ts` and their scoped styles in `src/styles.css`. Preserve the native checkbox and label, reviewed proposal, tab order and existing interaction ownership. Check visibility of the whole focused group on arrival while letting later user movement stand. Follow the [installed walkthrough](quickstart.md#read-the-entire-accuracy-confirmation-on-tab) independently before acceptance.
+
+## A changed CV between review and Save
+
+Use the shared wording editor and the [existing request boundary](contracts/sourced-cv-wording.md#when-the-saved-cv-changes-after-review). Keep the native service, command payload, stored receipts and exact Check path unchanged. First prove what happens when Stage rejects a fresh request before recording it. Keep the existing admitted request whose later Commit fails as a separate regression. Bind the independent UX and functional review to both entry paths. Verify that focus has somewhere visible to go when the old confirmation disappears. Keep later keyboard travel, held keys, text selection and scrolling under the person's control.
+
+Use [the controlled comparison](quickstart.md#change-the-saved-cv-after-review) before the installed check. A competing writer may use only the ordinary local order operation on disposable data. Verify the winning revision, the absence of a receipt for the refused request and all older document identities. No new writer, provider or delivery authority is part of this correction.

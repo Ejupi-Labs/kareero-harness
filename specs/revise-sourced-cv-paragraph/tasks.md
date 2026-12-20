@@ -15,6 +15,7 @@
 - [ ] T004d Reproduce a [held opening key while reading](quickstart.md#read-the-proposal-before-releasing-enter) before adjusting the helper. Update the previous copy and in-field navigation expectations, keeping independent editing, departure and fresh activation checks. Exercise physical wheel input, pointer selection and the controlled repeat cases on both routes. [FR-010, SC-005]
 - [ ] T004e Reproduce the obscured right edge on forward Tab before adjusting the paragraph action and adjacent source. Check the [keyboard arrivals and painted focus](quickstart.md#check-paragraph-focus-clearance) in both directions. [FR-009, SC-002]
 - [ ] T004f Reproduce the [clipped accuracy confirmation](quickstart.md#read-the-entire-accuracy-confirmation-on-tab) with physical Tab and add mounted sequential focus, explicit confirmation and delayed ownership controls. Apply the scoped [confirmation layout](contracts/sourced-cv-wording.md#reach-the-accuracy-confirmation), then verify the exact installed candidate with the focused frame, accessibility geometry and protected-state readback. [FR-002, FR-003, FR-009, SC-002, SC-003]
+- [ ] T004g Reproduce [a change between review and Save](quickstart.md#change-the-saved-cv-after-review) before any request is admitted. Distinguish the two proven refusals from lost replies and from a later refusal during settlement. Preserve wording, selection and later navigation. Verify explicit reapplication on the current paragraph, dirty departure and no automatic write on both entry paths.
 
 ## Separate file custody and acceptance
 
