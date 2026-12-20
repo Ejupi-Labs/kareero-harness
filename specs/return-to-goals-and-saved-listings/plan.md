@@ -149,3 +149,7 @@ Verify the mounted route first, including its negative call counts. Compare both
 ## Carry only the exit activation to Today
 
 The mounted comparison reproduces a second read because the inbox guard is disposed before the initiating key is released. Extend the handoff work narrowly to [main.ts](../../src/main.ts) and, if required, the exit wiring in [browser-inbox.ts](../../src/browser-inbox.ts) and [listing-decision.ts](../../src/listing-decision.ts). Reuse the current Return identity and modifier rules. Identify the exit by its actual role and lifetime, never by translated text. Keep the desktop owner bounded to the restored control and its current route. Do not repurpose the entry press or install a global debounce. Preserve held-entry, draft recovery and document leave guards. No native changes.
+
+## Separate the arrow hit area from selectable help
+
+Change only the Today layout in [styles.css](../../src/styles.css) and the related destination markup in [goal-entry.ts](../../src/goal-entry.ts) if necessary. Reserve a real gutter for the existing button indicator. Avoid placing selectable text over it. Size the reading columns from text-scaled available space. Bound the illustration's layout allocation on Today independently of text inflation. Keep the existing artwork files, header dimensions, animation and motion controls. Do not change entry, exit or data flow for this repair.

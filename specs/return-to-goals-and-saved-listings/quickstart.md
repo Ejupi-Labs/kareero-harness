@@ -245,3 +245,12 @@ Use synthetic local data. Record exact package identities, viewport, text scale,
 ## Hold the key that leaves Browser inbox
 
 From Today deliberately open a waiting synthetic listing. Hold Return on **Review later** across the visible return and at least one actual repeat. Verify that Today retains one focused Browser inbox with its help visible, no new read and no assignment. Repeat from the **Back** action after viewing the available goals. Check main and keypad Return and the observed modifier transitions. Release the matching key and make a fresh visit. Expect one new read of the current listing. Check normal pointer and Space return separately. Do not infer native repeat, a receipt or speech from a mounted keyboard event.
+
+## Compare the arrow, selection and text scale
+
+Compare the earlier and changed production web bundles with isolated synthetic desktop replies. Use 600 × 480 and 960 × 700 in light and dark with normal and doubled text. Include 1440 × 900 with a normal light theme. Check one short goal, a long goal, fresh use, unavailable and delayed reads, earlier rows expanded and a held exit.
+
+1. Tab to Browser inbox. Capture the full outline and explanation. Record the actual target at the visible arrow and deliver a physical click to it. Require the button to receive the action and exactly one local check of the pending item. Verify the other destination arrows target their own controls without activating unrelated services.
+2. On a separate visit drag across part of the explanation. Capture the selected words and actual clipboard result in a disposable display. Check that selecting and copying never open the inbox. Confirm fresh keyboard activation still works after release.
+3. At 960 × 700 doubled text compare word and line bounds, the decorative area and the width available to each action. Compare the entire viewport with the document width, inspect the visible text and keyboard focus at each size and retain the compact default first-view check. Preserve the existing normal desktop art and the header mark.
+4. Distinguish isolated web observations from the installed paired journey and real speech. Do not infer native delivery, hearing or authority from these synthetic command replies.

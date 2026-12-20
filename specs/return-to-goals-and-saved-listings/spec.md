@@ -138,3 +138,7 @@ Use [the handoff contract](contracts/desktop-interaction.md#return-from-the-exte
 ## Keep one exit from opening the inbox again
 
 **US3 · FR-005, FR-009 and FR-011 · SC-003 and SC-007.** When I hold Return on **Review later** or the inbox **Back** action, Today restores **Browser inbox**. That same physical press must not open it again or read a second waiting item. Require the same behavior on the keypad, including when a modifier edge interrupts the repeat flag. The next fresh activation must work promptly. Preserve the existing exit, goal navigation, choice and local receipt rules.
+
+## Reach the inbox with the pointer and with enlarged text
+
+**US1 and US3 · FR-001, FR-005 and FR-010 · SC-001, SC-003 and SC-005.** I can use the arrow drawn for **Browser inbox** to check a listing. I can also select and copy its explanation without opening anything. Enlarging text must not squeeze the goal title or ordinary action words into unreadable fragments alongside decoration or other destinations.

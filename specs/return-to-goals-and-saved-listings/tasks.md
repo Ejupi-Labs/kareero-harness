@@ -114,3 +114,8 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 - [ ] Reproduce the unwanted fresh read on the mounted route after Review later and Back. Cover both Return keys, repeat and both Shift edges before release. Check the original caller, call counts and the deliberate next visit.
 - [ ] Preserve the exact activation across that return only. Add controls for a different Return, pointer, cancelled and composing input, focus departure, hidden or blurred documents, actual release and disposal. Recheck the existing goal, manual and restricted routes. Keep all eligibility and Link rules intact.
 - [ ] Compare the [installed exit](quickstart.md#hold-the-key-that-leaves-browser-inbox) and repeat the handoff on the integrated candidate.
+
+## Keep the arrow operable at different text sizes
+
+- [ ] Reproduce a click intercepted by the explanation and a split short title or button at enlarged text. Keep the exact original screenshots, physical actions and read counts.
+- [ ] Separate the help and arrow hit areas, reflow according to text space and repeat the [pointer and text comparison](quickstart.md#compare-the-arrow-selection-and-text-scale). Preserve earlier status, focus, interruption, held-exit and recovery cases. Obtain an independent review of the revised appearance and behavior.
