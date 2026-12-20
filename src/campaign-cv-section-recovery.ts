@@ -312,7 +312,7 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
     takeWordingPosition() {
       const first = wordingPosition;
       wordingPosition = undefined;
-      return first?.unchanged() ? first.apply : undefined;
+      return first?.unchanged() ? first : undefined;
     },
     keepFocus() {
       if (!chosen || chosen !== doc.activeElement || !host.contains(chosen) || !doc.hasFocus() ||
@@ -526,6 +526,121 @@ export function keepWordingActionPosition(element: HTMLElement) {
   return captureWordingActionPosition(element)?.apply;
 }
 
+// The connected flow area exists from the first render. Retain its extent
+// while the editor replaces siblings, then let the actual new rows consume
+// only the space needed to keep the wording action at its measured position.
+function captureOrderFlow(element: HTMLElement) {
+  const flow = element.closest<HTMLElement>('.campaign-cv-order-flow');
+  const actions = element.parentElement;
+  const root = flow?.closest<HTMLElement>('.campaign-cv-draft');
+  const listFor = (area: HTMLElement) => area.querySelector<HTMLOListElement>(':scope > .campaign-cv-sections');
+  const factsFor = (list: HTMLOListElement) => [...list.querySelectorAll<HTMLElement>(':scope > li')];
+  const identity = (list: HTMLOListElement) => factsFor(list).map(item => ({
+    key: item.dataset.cvText,
+    title: item.querySelector('h3')?.textContent,
+    passages: [...item.querySelectorAll<HTMLElement>('[data-cv-paragraph], small[data-cv-text]')].map(text => [text.dataset.cvParagraph, text.dataset.cvText, text.textContent]),
+  }));
+  if (!flow || !root || !actions || actions.parentElement !== flow || element.getAttribute('aria-disabled') !== 'true') return;
+  const list = listFor(flow);
+  if (!list || !factsFor(list).length) return;
+  const facts = identity(list), area = flow.getBoundingClientRect(), row = actions.getBoundingClientRect(), extent = root.getBoundingClientRect().height;
+  if (extent <= 0 || area.height <= 0 || area.width <= 0 || row.height <= 0 || row.bottom > area.bottom + .02) return;
+  if (facts.some(fact => !fact.key)) return;
+  const before = element.getBoundingClientRect();
+  const near = (a: number, b: number) => Math.abs(a - b) <= .02;
+  if (before.top < row.top - .02 || before.bottom > row.bottom + .02 || before.left < row.left - .02 || before.right > row.right + .02) return;
+  const lineHeight = (style: CSSStyleDeclaration) => {
+    const value = style.lineHeight.trim(), size = style.fontSize.trim();
+    if (value.endsWith('px')) return Number.parseFloat(value);
+    if (/^(?:\d+(?:\.\d+)?|\.\d+)$/u.test(value) && size.endsWith('px')) return Number.parseFloat(value) * Number.parseFloat(size);
+    return NaN;
+  };
+  return (next: HTMLElement, verify: () => boolean) => {
+    const proposed = next.closest<HTMLElement>('.campaign-cv-order-flow');
+    const proposedRoot = proposed?.closest<HTMLElement>('.campaign-cv-draft');
+    const proposedList = proposed && listFor(proposed);
+    if (!proposed || !proposedRoot || !proposedList || next.hasAttribute('aria-disabled') || !sameValue(facts, identity(proposedList))) return;
+    // Keep the entire connected editor's extent while its upstream siblings
+    // are synchronously replaced, as well as the smaller local flow area.
+    const floors = [flow, proposed, root, proposedRoot].map(node => ({ node, size: node.style.minBlockSize }));
+    flow.style.minBlockSize = proposed.style.minBlockSize = `${area.height}px`;
+    root.style.minBlockSize = proposedRoot.style.minBlockSize = `${extent}px`;
+    const releaseFloor = () => { for (const { node, size } of floors) node.style.minBlockSize = size; };
+    let trial: { row: HTMLElement; size: string }[] = [];
+    const clear = () => {
+      for (const { row, size } of trial) row.style.minBlockSize = size;
+      trial = [];
+      releaseFloor();
+    };
+    return {
+      clear,
+      fit() {
+        const currentList = listFor(flow), currentActions = element.parentElement;
+        if (!currentList || !currentActions || currentActions.parentElement !== flow || !sameValue(facts, identity(currentList))) { clear(); return false; }
+        const now = flow.getBoundingClientRect(), natural = element.getBoundingClientRect(), naturalRow = currentActions.getBoundingClientRect();
+        const remaining = before.top - natural.top;
+        if (!near(now.top, area.top) || !near(now.left, area.left) || !near(now.width, area.width) ||
+            !near(natural.left, before.left) || !near(natural.width, before.width) || !near(natural.height, before.height) ||
+            !near(naturalRow.bottom + remaining, row.bottom) || !Number.isFinite(remaining) || remaining <= 0) { clear(); return false; }
+        const rows = factsFor(currentList).map(item => {
+          const first = item.querySelector<HTMLElement>('.profile-text');
+          const view = item.ownerDocument.defaultView!;
+          const style = view.getComputedStyle(item);
+          const bodyLine = first && lineHeight(view.getComputedStyle(first));
+          const line = bodyLine && Number.isFinite(bodyLine) ? bodyLine : lineHeight(style);
+          return { row: item, line, rect: item.getBoundingClientRect() };
+        });
+        if (rows.some(item => !Number.isFinite(item.line) || item.line <= 0 ||
+            item.rect.height <= 0 || item.row.closest('[hidden], [inert]'))) { clear(); return false; }
+        const capacity = rows.reduce((sum, item) => sum + item.line, 0);
+        if (remaining > capacity) { clear(); return false; }
+        // The global border-box rule makes the measured row extent the
+        // natural minimum. A larger minimum adds actual normal-flow room to
+        // each genuine list item without changing content or its hit targets.
+        trial = rows.map(({ row }) => ({ row, size: row.style.minBlockSize }));
+        let allocated = 0, usedCapacity = 0;
+        for (const [index, item] of rows.entries()) {
+          usedCapacity += item.line;
+          // Bound the cumulative allocation by this line and the capacity
+          // left for later facts. Prefer whole CSS pixel boundaries wherever
+          // those bounds allow, so rounding individual rows cannot accumulate.
+          const lower = Math.max(allocated, remaining - (capacity - usedCapacity));
+          const upper = Math.min(remaining, allocated + item.line);
+          if (lower > upper) { clear(); return false; }
+          const target = Math.round(remaining * usedCapacity / capacity);
+          const wholeLower = Math.ceil(lower), wholeUpper = Math.floor(upper);
+          let total = remaining;
+          if (index < rows.length - 1) {
+            total = wholeLower <= wholeUpper
+              ? Math.max(wholeLower, Math.min(wholeUpper, target))
+              : Math.max(lower, Math.min(upper, target));
+          }
+          const extra = Math.min(item.line, total - allocated);
+          if (extra < 0) { clear(); return false; }
+          item.row.style.minBlockSize = `${item.rect.height + extra}px`;
+          allocated += extra;
+        }
+        if (allocated !== remaining) { clear(); return false; }
+        releaseFloor();
+        const added = rows.map(item => item.row.getBoundingClientRect().height - item.rect.height);
+        const fitted = flow.getBoundingClientRect(), focus = element.getBoundingClientRect();
+        const neighbors = [...currentActions.querySelectorAll<HTMLButtonElement>(':scope > button')].filter(button => button !== element && !button.closest('[hidden], [inert]'));
+        const clearOutline = neighbors.every(button => {
+          const box = button.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && (box.right <= focus.left - 6 || box.left >= focus.right + 6 ||
+            box.bottom <= focus.top - 6 || box.top >= focus.bottom + 6);
+        });
+        if (!clearOutline || !near(fitted.top, area.top) || !near(fitted.left, area.left) || !near(fitted.width, area.width) ||
+            !near(fitted.bottom, area.bottom) || added.some((height, index) => height < -.02 || height > rows[index].line + .02) ||
+            !near(added.reduce((sum, value) => sum + value, 0), remaining) || !verify()) { clear(); return false; }
+        // The extra room stays in the real facts until the next render.
+        trial = [];
+        return true;
+      },
+    };
+  };
+}
+
 function captureWordingActionPosition(element: HTMLElement) {
   const doc = element.ownerDocument, view = doc.defaultView;
   if (!view || !doc.hasFocus() || doc.hidden || doc.activeElement !== element) return;
@@ -554,6 +669,23 @@ function captureWordingActionPosition(element: HTMLElement) {
     return !lettering || !!current && current.label === lettering.label && current.node === lettering.node &&
       current.text === lettering.text && sameValue(current.font, lettering.font) &&
       sameValue(current.lines.map(rect), lettering.lines.map(rect));
+  };
+  const reserveFlow = captureOrderFlow(element);
+  const prepareSteady = (next: HTMLElement) => {
+    if (!reserveFlow || !lettering || !Number.isFinite(effectiveScaleBefore) || effectiveScaleBefore <= 0 ||
+      wordingOffsets.some(key => element.style.getPropertyValue(key)) || !unchanged()) return;
+    const close = (a: DOMRect, b: DOMRect) => rect(a).every((edge, i) => Math.abs(edge - rect(b)[i]) <= .02 &&
+      Math.round((edge - (i % 2 ? bounds.top : bounds.left)) * effectiveScaleBefore) ===
+      Math.round((rect(b)[i] - (i % 2 ? bounds.top : bounds.left)) * effectiveScaleBefore));
+    return reserveFlow(next, () => {
+      const current = wordingLettering(element);
+      return doc.hasFocus() && !doc.hidden && doc.activeElement === element && element.isConnected && doc.getSelection()?.isCollapsed !== false &&
+        page.scrollLeft === left && page.scrollTop === top && sameValue(visualPosition, visualPagePosition(doc)) &&
+        sameValue(bounds, viewport()) && effectiveScaleBefore === view.devicePixelRatio * (view.visualViewport?.scale ?? 1) &&
+        close(before, element.getBoundingClientRect()) && !!current && current.label === lettering.label && current.node === lettering.node &&
+        current.text === lettering.text && sameValue(current.font, lettering.font) && current.lines.length === lettering.lines.length &&
+        current.lines.every((line, index) => close(line, lettering.lines[index]));
+    });
   };
   let pending = true;
   const apply = (next: HTMLElement) => {
@@ -603,7 +735,7 @@ function captureWordingActionPosition(element: HTMLElement) {
         sameValue(bounds, viewport()) && doc.hasFocus() && doc.activeElement === next && !doc.hidden &&
         doc.getSelection()?.isCollapsed !== false) preserveWordingLettering(next, before, lettering, bounds, scale, visualPosition, { left: leftTarget, top: topTarget });
   };
-  return { unchanged, apply };
+  return { unchanged, apply, prepareSteady };
 }
 
 // Only compensate for clipping introduced by the synchronous replacement.

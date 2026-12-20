@@ -98,7 +98,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let removeFinishedCheck: (() => void) | undefined;
   let fitLaterOrderReader = false;
   type WordingPosition = ReturnType<ReturnType<typeof watchSaveRead>['takeWordingPosition']>;
-  let laterWordingPosition: { request: OrderRequest; apply: NonNullable<WordingPosition> } | undefined;
+  let laterWordingPosition: { request: OrderRequest; position: NonNullable<WordingPosition> } | undefined;
   let retireDrag: (() => void) | undefined;
   let wordingEditor: ReturnType<typeof mountCampaignCvWordingEditor> | null = null;
   let releaseWordingLeave: (() => void) | undefined;
@@ -484,7 +484,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reader' | 'reveal' | 'drop',
     orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false, ordinarySaveEntry?: OrdinarySaveEntry,
-    wordingPosition?: WordingPosition) {
+    wordingPosition?: WordingPosition, steadyOrder = false) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
     const generation = ++renderGeneration;
     retireDrag?.(); retireDrag = undefined;
@@ -590,6 +590,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (savedOrderChanged && dirty() && !pending) {
       section.append(text('p', 'The saved order changed. Your unsaved order is shown below.', 'order-changed'));
     }
+    const orderFlow = doc.createElement('div'); orderFlow.className = 'campaign-cv-order-flow';
     let groups = doc.createElement('ol'); groups.className = 'campaign-cv-sections'; groups.dataset.cvText = 'section-list';
     if (order.length > 1) groups.classList.add('campaign-cv-spaced');
     const savedMembership = view.review.draft.sectionMembership;
@@ -646,7 +647,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         `Omit from this CV · ${actionCue(reference)} · Position ${index + 1} of ${order.length}`));
       item.append(controls); groups.append(item);
     });
-    section.append(groups);
+    orderFlow.append(groups); section.append(orderFlow);
     function enableDrag() {
       if (order.length <= 1 || editHeld || reviewingFile) return;
       const help = text('p', 'Drag a grip to reorder sections, or use Move up and Move down.', 'drag-instruction');
@@ -765,7 +766,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       check.append(label);
       actions.append(check);
     }
-    section.append(actions);
+    orderFlow.append(actions);
 
     if (priorOrders.length) {
       const comparison = doc.createElement('section');
@@ -1202,7 +1203,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const retain = reader && foreground && reflow?.keepVisible && keepSectionReaderVisible(reader);
       const keep = reader && foreground && orderSettlement && fitLaterOrderReader && doc.getSelection()?.isCollapsed &&
         (ordinaryOrderPosition && reader.dataset.cvFocus === 'wording-check'
-          ? wordingPosition ?? keepSectionReaderVisible(reader) : visibleMaterialFocus(reader));
+          ? wordingPosition?.apply ?? keepSectionReaderVisible(reader) : visibleMaterialFocus(reader));
       const key = exactCheck ? 'order-check' : reader?.dataset.cvFocus;
       let next = key && [...section.querySelectorAll<HTMLElement>('[data-cv-focus]')].find(
         control => control.dataset.cvFocus === key && sameValue(controlIdentity.get(control), request) &&
@@ -1220,6 +1221,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (orderSettlement && reader?.dataset.cvFocus === 'order-check' && next) {
         next.removeAttribute('aria-describedby'); next.removeAttribute('aria-details');
       }
+      const steady = steadyOrder && reader?.dataset.cvFocus === 'wording-check' && next && wordingPosition?.prepareSteady(next);
       if (root && reader && next && keepOrderReader(root, section, reader, next)) {
         section = root;
         groups = section.querySelector<HTMLOListElement>('.campaign-cv-sections')!;
@@ -1232,12 +1234,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         }
         enableDrag();
         restoreSelection?.(section);
+        if (steady && steady.fit()) return;
         scroll?.restore();
         if (exactCheck) revealWorkspaceControl(reader, status.nextElementSibling === reader ? status : null);
         else if (retain) retain();
         else if (keep) keep(reader);
         return;
       } else if (orderSettlement) {
+        if (steady) steady.clear();
         finishedCheck?.remove();
         revealSectionSaveHint(section);
         host.replaceChildren(section);
@@ -1876,8 +1880,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const owned = observer.owned();
     if (observer.keepsOrderReader) {
       fitLaterOrderReader = observer.keepOrderReaderPosition();
-      const apply = fitLaterOrderReader && observer.takeWordingPosition();
-      if (apply && saveReadRequest) laterWordingPosition = { request: saveReadRequest, apply };
+      const position = fitLaterOrderReader && observer.takeWordingPosition();
+      if (position && saveReadRequest) laterWordingPosition = { request: saveReadRequest, position };
     }
     if (!owned) feedback.retire();
     const current = finishOrderProgress();
@@ -1886,9 +1890,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function renderOrderResult(target: 'result' | 'order-check' | 'comparison', origin: string, request?: OrderRequest,
-    reapplyingOrder = false, explicitCheck = false) {
+    reapplyingOrder = false, explicitCheck = false, steadyOrder = false) {
     const orderSettlement = origin === 'order-save' || reapplyingOrder ? request : undefined;
-    const wordingPosition = sameValue(request, laterWordingPosition?.request) ? laterWordingPosition?.apply : undefined;
+    const wordingPosition = sameValue(request, laterWordingPosition?.request) ? laterWordingPosition?.position : undefined;
     laterWordingPosition = undefined;
     if (explicitCheck) {
       orderDecisionDestination = 'order-check';
@@ -1897,7 +1901,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         { waitingCheck: owner, keepVisible: fitLaterOrderReader });
     }
     if (!feedback.current() || orderSettlement && (doc.hidden || !doc.hasFocus())) {
-      return render(undefined, undefined, false, 'preserve', orderSettlement, undefined, origin === 'order-save', undefined, wordingPosition);
+      return render(undefined, undefined, false, 'preserve', orderSettlement, undefined, origin === 'order-save', undefined, wordingPosition, steadyOrder);
     }
     if (origin === 'order-save' && target !== 'comparison') orderDecisionDestination = target;
     render(target, origin);
@@ -1920,10 +1924,12 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     { keepCheck = false, reapplyingOrder = false, explicitCheck = false } = {}) {
     if (result.outcome.state === 'pending') return;
     const replacement = recovery.reapplied.has(result.request.requestId);
+    let steadyOrder = false;
+    const ordinaryParent = pending && sameValue(pending.request, result.request) ? pending.parent : undefined;
     const paint = () => {
       const target = keepCheck ? 'order-check' : 'result';
       if (replacement) orderDecisionDestination = target;
-      renderOrderResult(target, origin, result.request, reapplyingOrder, explicitCheck);
+      renderOrderResult(target, origin, result.request, reapplyingOrder, explicitCheck, steadyOrder);
     };
     reconcileSave(result);
     recovery.observe(result, view);
@@ -1956,6 +1962,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     checkedReceipt = keepCheck ? result : null;
     const receipt = outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`;
     const newer = loaded && view.head.ordinal > outcome.revision.ordinal;
+    steadyOrder = loaded && outcome.state === 'committed' && result.request.intent.kind === 'reorder' && origin === 'order-save' &&
+      !reapplyingOrder && !explicitCheck && !keepCheck && !!ordinaryParent && sameValue(view.previous, ordinaryParent) &&
+      sameValue(view.head, outcome.revision) && exactOperation(view.head.parent, result.request.parent) && sameValue(view.binding, result.request.binding) &&
+      sameOrder(view.head.order, result.request.order) && sameOrder(order, result.request.order);
     const message = !loaded ? `${receipt} The current draft could not be refreshed. You can try refreshing again.`
       : newer ? `${receipt} A newer revision is current.` : receipt;
     const input: CvOrderOutcome = outcome.state === 'unchanged' ? { outcome: 'save_unchanged' }

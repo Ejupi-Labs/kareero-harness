@@ -247,6 +247,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   font-weight: 400;
   line-height: 1.5;
 }
+.campaign-cv-order-flow { display: flow-root; }
 .campaign-cv-sections { padding-inline-start: 1.5rem; }
 .campaign-cv-sections .profile-fact { padding-block: 1rem; }
 .campaign-cv-sections .profile-fact .button { margin-top: 0; }
