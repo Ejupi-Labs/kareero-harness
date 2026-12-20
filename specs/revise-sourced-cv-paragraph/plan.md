@@ -62,3 +62,9 @@ Limit the change to this editor and its spacing. Preserve the programmatic conne
 ## Keep a selection through a newer answer
 
 Treat the rendered message and its announcement as separate obligations of the same editor outcome. Check both the candidate parent and the actual insertion boundary. A selected publisher with text stays in place. A selection covering the entire editor can leave no safe in-panel position. In that case preserve the range, mark the previous answer without adding copied text and defer the unsafe writes. Keep status state bounded to the current editor. Discard replaced work, including a superseded deferred clear. The view and action permissions still reflect the latest actual state. Do not change the shared publisher, native commands or storage contracts for this case.
+
+## Recovery on the shared paragraph editor
+
+Use the current status area, its existing safe positions, the existing focus handoff and the existing publisher. Keep first refusal, later comparison and accuracy decisions distinguishable through immediate replies, delayed replies and selection release. Update control descriptions from the current visible result. Keep the saved, proposed and original words available independently. Do not change the native request sequence, permissions, stored records, host publisher or keyboard order.
+
+Test the shared editor on both entry paths first. Include the currently missing pre-focus reason and the loss of retention wording after comparison. Distinguish the information delivered through one owned focus move from any later addition. Test the real host publisher as well as local feedback. Observe actual installed speech independently of those tests.
