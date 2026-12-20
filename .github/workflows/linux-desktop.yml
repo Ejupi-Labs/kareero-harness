@@ -155,3 +155,40 @@ jobs:
                             'sourceRevision':os.environ['EXPECTED_REVISION'], 'platform':'linux-x86_64',
                             'sha256':hashlib.sha256(data).hexdigest(), 'bytes':len(data)}))
           PY
+
+  current-linux-package:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: Current candidate Linux x86-64 package verification
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
+      - name: Verify separate checkout provenance
+        run: python3 -B tests/linux-desktop/historical-launch.seam.py
+      - name: Verify native package source and assemble default archive
+        run: |
+          set -eu
+          umask 077
+          python3 -B tests/desktop-distribution/linux_package_smoke.py --product "$PWD" --revision "$EXPECTED_REVISION"
+          output=$(mktemp -d "$RUNNER_TEMP/kareero-linux-package.XXXXXXXX")
+          trap 'rm -rf "$output"' EXIT
+          python3 -B tools/distribution/package_unix.py --product "$PWD" --output "$output"
+          set -- "$output"/*.tar.gz
+          test "$#" -eq 1
+          test -f "$1"
+          python3 -B tests/desktop-distribution/linux_package_smoke.py --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$1"
