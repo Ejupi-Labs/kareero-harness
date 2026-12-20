@@ -795,13 +795,14 @@ function orderActionGeometry(host: HTMLElement, width: number, enlarged: boolean
     let x = left, y = start + (host.textContent?.includes('Saved revision 2.') ? 133 : 215) - page.scrollTop;
     const nextLine = () => { x = left; y += buttonHeight + gap; };
     for (const child of group.children) {
-      const button = child instanceof HTMLButtonElement ? child : child.querySelector('button');
-      if (!button) continue;
-      const size = Math.min(widths[button.dataset.cvFocus!] ?? 100, right - left);
-      if (child !== button && x !== left) nextLine();
-      else if (x + size > right) nextLine();
-      layout.set(button, new DOMRect(x - page.scrollLeft, y, size, buttonHeight));
-      if (child !== button) nextLine(); else x += size + gap;
+      if (!(child instanceof HTMLButtonElement)) continue;
+      const size = Math.min(widths[child.dataset.cvFocus!] ?? 100, right - left);
+      if (x + size > right) nextLine();
+      // The modeled ordinary row honors the existing leading controls and
+      // a logical automatic margin on the final wording action.
+      if (child.classList.contains('campaign-cv-wording-action')) x = right - size;
+      layout.set(child, new DOMRect(x - page.scrollLeft, y, size, buttonHeight));
+      x += size + gap;
     }
     return layout;
   }
