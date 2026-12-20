@@ -8,7 +8,7 @@ import type { SavedDocument } from './career-documents';
 import { distinctGeneratedVersion } from './campaign-material-document';
 import type { SavedCvReceipts } from './saved-cv-receipt';
 import { revealSavedCvControl, savedCvReceiptControl, watchCvFilePointer, watchCvFileReader } from './saved-cv-receipt-view';
-import { focusWordingControl, mountCampaignCvWordingEditor, type OpenCareerProfile } from './campaign-cv-wording-editor';
+import { focusWordingControl, mountCampaignCvWordingEditor, type OpenCareerProfile, type AppStatusPublication } from './campaign-cv-wording-editor';
 import type { ParagraphTarget } from './campaign-cv-wording';
 import { captureDocumentScroll, documentRecoveryFeedback, visibleMaterialFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
@@ -30,6 +30,8 @@ type Options = {
   onBack: () => void;
   makeId: () => string;
   announce?: (text: string) => StatusPublication | void;
+  appStatus?: HTMLElement;
+  appStatusPublication?: () => AppStatusPublication | undefined;
   correctSource?: OpenCareerProfile;
   workspace?: CvDraftWorkspace;
   reviewIsValid: (value: MaterialReview) => boolean;
@@ -1347,7 +1349,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     let lastKnown = view;
     wordingEditor = mountCampaignCvWordingEditor(editing, {
       view, target, service: service.wording, makeId: options.makeId,
-      announce: options.announce, correctSource: options.correctSource,
+      announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, correctSource: options.correctSource,
       close(anchor, checkedHead) {
         if (checkedHead !== undefined) {
           wordingResult = undefined;

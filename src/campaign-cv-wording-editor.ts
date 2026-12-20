@@ -14,6 +14,8 @@ export type OpenCareerProfile = (host: HTMLElement, onReturn: () => void) => {
   dispose(): void;
 };
 
+export type AppStatusPublication = Readonly<{ current(): boolean }>;
+
 type SavedWording = { view: DraftView; target: ParagraphTarget; message: string };
 
 type Options = {
@@ -25,6 +27,8 @@ type Options = {
   close: (target?: ParagraphTarget, checkedHead?: DraftView | null) => void;
   openSaved: (result: SavedWording, alreadyAnnounced: boolean) => void;
   announce?: (text: string) => void;
+  appStatus?: HTMLElement;
+  appStatusPublication?: () => AppStatusPublication | undefined;
   correctSource?: OpenCareerProfile;
 };
 
@@ -71,8 +75,8 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   panel.setAttribute('aria-labelledby', heading.id);
   const occurrenceLabel = make('p'); occurrenceLabel.id = `${identity}-occurrence`;
   const sourceHeading = make('h3', 'Confirmed source');
-  const full = make('p'); full.className = 'profile-text';
-  const origin = make('small');
+  const full = make('p'); full.id = `${identity}-source`; full.className = 'profile-text';
+  const origin = make('small'); origin.id = `${identity}-origin`;
   const originalHeading = make('h3', 'Original paragraph');
   const original = make('p'); original.id = `${identity}-original`; original.className = 'profile-text';
   const savedHeading = make('h3', 'Current saved wording');
@@ -86,7 +90,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   proposalField.append(label, proposal, hint);
   const comparison = make('section');
   const reviewHeading = make('h3', 'Review CV wording'); reviewHeading.id = `${identity}-review`; reviewHeading.tabIndex = -1;
+  reviewHeading.className = 'campaign-cv-wording-review-heading';
   comparison.setAttribute('aria-labelledby', reviewHeading.id);
+  const shortContext = make('p'); shortContext.id = `${identity}-decision-context`;
   const proposalHeading = make('h4', 'Proposed wording');
   const frozen = make('p'); frozen.id = `${identity}-frozen`; frozen.className = 'profile-text';
   const accuracy = make('input'); accuracy.type = 'checkbox'; accuracy.id = `${identity}-accuracy`;
@@ -96,15 +102,22 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   accuracyRow.className = 'campaign-cv-wording-accuracy';
   accuracyRow.append(accuracy, accuracyLabel);
   const saveButton = control('Save CV wording', () => void submit());
-  const describedReview = `${occurrenceLabel.id} ${original.id} ${savedText.id} ${frozen.id}`;
-  reviewHeading.setAttribute('aria-describedby', describedReview);
-  accuracy.setAttribute('aria-describedby', describedReview);
-  saveButton.setAttribute('aria-describedby', describedReview);
-  comparison.append(reviewHeading, proposalHeading, frozen, accuracyRow, saveButton);
+  comparison.setAttribute('aria-describedby', `${occurrenceLabel.id} ${full.id} ${origin.id} ${original.id} ${savedText.id} ${frozen.id}`);
+  accuracy.setAttribute('aria-describedby', shortContext.id);
+  saveButton.setAttribute('aria-describedby', shortContext.id);
+  comparison.append(reviewHeading, shortContext, proposalHeading, frozen, accuracyRow, saveButton);
   const statusArea = make('div');
   const live = make('p'); live.id = `${identity}-result`; live.hidden = true;
-  const selectedSettlement = make('p'); selectedSettlement.hidden = true;
-  selectedSettlement.setAttribute('aria-hidden', 'true');
+  const selectedSettlement = make('p'); selectedSettlement.id = `${identity}-selected-result`; selectedSettlement.hidden = true;
+  const statusMessages = [live, selectedSettlement];
+  let currentStatus = live;
+  let deferredDisplay: string | null = null;
+  let pendingPublication: { message: string; region: HTMLElement; child: ChildNode | null; text: string | null; owner?: AppStatusPublication; waitForDetails: boolean } | undefined;
+  let deferredDetails: { kind: 'review' | 'pending' | 'receipt'; blocked: () => boolean; apply: () => void } | undefined;
+  let reapplyGuidance = false, waitingReapplyGuidance = false;
+  const reapplyMessage = 'The saved CV changed. Compare the current saved wording with your unsaved wording before reapplying.';
+  const reviewMessage = 'Wording is ready to review. Confirm its accuracy before saving.';
+  const pendingMessage = 'This exact wording save is pending. You can continue it.';
   const fallbackAnnouncer = make('p'); fallbackAnnouncer.className = 'visually-hidden';
   fallbackAnnouncer.setAttribute('role', 'status');
   statusArea.append(live, selectedSettlement);
@@ -121,6 +134,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const cancel = control('Cancel edit', () => requestLeave(returnToDraft));
   const correct = control('Correct source in Career profile', () => {
     if (!source || !options.correctSource || profile) return;
+    pendingPublication = undefined;
     const expected = source.fact;
     const selection = [proposal.selectionStart, proposal.selectionEnd, proposal.selectionDirection] as const;
     const region = make('section');
@@ -138,9 +152,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     });
   });
   const checkButton = control('Check this save', () => void check());
-  const continueButton = control('Continue this save', () => { if (continuation) void settle(continuation); });
+  const continueButton = control('Continue this save', () => { if (continuation && !deferredDetails) void settle(continuation); });
   const reapplyButton = control('Reapply to current revision', () => {
-    if (!reapply || reapply.proposed !== proposal.value) return;
+    if (!reapply || !reapplyReady()) return;
     const next = reapply; reapply = null; pending = null; continuation = null;
     if (refusedParent) {
       retireRefusedComparison(); void reviewProposal(next.view); return;
@@ -179,8 +193,12 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const textInteraction = observeReviewText(host.parentElement ?? panel);
   const guard = new AbortController();
   let focusChanges = 0;
-  doc.addEventListener('focusin', () => focusChanges++, { capture: true, signal: guard.signal });
-  doc.defaultView?.addEventListener('blur', () => focusChanges++, { signal: guard.signal });
+  doc.addEventListener('focusin', () => {
+    focusChanges++;
+    if (!panel.contains(doc.activeElement)) pendingPublication = undefined;
+  }, { capture: true, signal: guard.signal });
+  doc.defaultView?.addEventListener('blur', () => { focusChanges++; pendingPublication = undefined; }, { signal: guard.signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) pendingPublication = undefined; }, { signal: guard.signal });
 
   function interaction() {
     const focus = doc.activeElement, count = focusChanges, changes = textChanges;
@@ -192,6 +210,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   }
   let deferredComparison: { heading: string; text: string } | undefined;
   let accuracyStatus: string | null = null;
+  let reviewArrival = false, reviewInstruction = false;
   function selected(element: HTMLElement) {
     const selection = doc.getSelection();
     return !!selection && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(element);
@@ -199,16 +218,23 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   function showComparison(heading: string, text: string) {
     // A revision and its words describe a single read, even while either one is selected.
     const changed = currentHeading.textContent !== heading || currentText.textContent !== text;
+    if (deferredDetails?.kind === 'pending') {
+      deferredComparison = { heading, text };
+      return;
+    }
     if (changed && (selected(currentHeading) || selected(currentText) || selected(previousCheck))) {
       deferredComparison = { heading, text };
-      previousCheck.hidden = false;
-      if (earlier.hidden && previousCheck.parentElement !== facts && !selected(previousCheck)) facts.append(previousCheck);
-      currentHeading.setAttribute('aria-describedby', previousCheck.id);
-      currentText.setAttribute('aria-describedby', previousCheck.id);
+      if (earlier.hidden && previousCheck.parentElement !== facts && canRemove(previousCheck)
+          && outsideSelection({ parent: facts, before: null })) facts.append(previousCheck);
+      if (previousCheck.isConnected && !selected(previousCheck)) previousCheck.hidden = false;
+      if (previousCheck.isConnected && !previousCheck.hidden) {
+        currentHeading.setAttribute('aria-describedby', previousCheck.id);
+        currentText.setAttribute('aria-describedby', previousCheck.id);
+      }
       return;
     }
     deferredComparison = undefined;
-    previousCheck.hidden = true;
+    if (!selected(previousCheck)) previousCheck.hidden = true;
     currentHeading.removeAttribute('aria-describedby');
     currentText.removeAttribute('aria-describedby');
     if (changed) {
@@ -216,97 +242,312 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       currentText.textContent = text;
     }
   }
+  function reapplyReady() {
+    if (!reapply || !target || deferredDetails || deferredComparison || reapply.proposed !== proposal.value) return false;
+    const latest = occurrence(reapply.view, target);
+    return !!latest && currentHeading.textContent === `Current saved wording · Revision ${reapply.view.head.ordinal}`
+      && currentText.textContent === latest.effective && !currentHeading.closest('[hidden]')
+      && !currentText.closest('[hidden]') && !proposal.closest('[hidden]');
+  }
+  function canRemove(node: HTMLElement) {
+    if (selected(node)) return false;
+    const parent = node.parentElement, selection = doc.getSelection();
+    if (!parent || !selection || selection.isCollapsed || !selection.rangeCount) return true;
+    const range = selection.getRangeAt(0), offset = Array.from(parent.childNodes).indexOf(node);
+    return !(range.startContainer === parent && offset < range.startOffset
+      || range.endContainer === parent && offset < range.endOffset);
+  }
+  function setHidden(node: HTMLElement, hidden: boolean) {
+    if (node.hidden !== hidden && !selected(node)) node.hidden = hidden;
+  }
+  function deferDetails(kind: NonNullable<typeof deferredDetails>['kind'], blocked: () => boolean, apply: () => void) {
+    if (!blocked()) { deferredDetails = undefined; apply(); return false; }
+    deferredDetails = { kind, blocked, apply };
+    markPreviousStatuses();
+    return true;
+  }
+  function releaseDetails() {
+    const details = deferredDetails;
+    if (!details || details.blocked()) return;
+    deferredDetails = undefined;
+    details.apply();
+  }
+  function statusSelection() {
+    return selected(statusArea) || statusMessages.some(selected) || selected(fallbackAnnouncer);
+  }
+  type StatusPosition = { parent: HTMLElement; before: ChildNode | null };
+  function outsideSelection({ parent, before }: StatusPosition) {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return true;
+    const range = selection.getRangeAt(0);
+    const offset = before ? Array.from(parent.childNodes).indexOf(before) : parent.childNodes.length;
+    // Adding a sibling before an element-boundary endpoint would shift its recorded offset.
+    if ((range.startContainer === parent && offset < range.startOffset)
+        || (range.endContainer === parent && offset < range.endOffset)) return false;
+    const point = doc.createRange(); point.setStart(parent, offset); point.collapse(true);
+    const start = range.cloneRange(), end = range.cloneRange(); start.collapse(true); end.collapse(false);
+    return point.compareBoundaryPoints(Range.START_TO_START, start) < 0
+      || point.compareBoundaryPoints(Range.START_TO_START, end) > 0;
+  }
+  function visibleStatusParent(parent: HTMLElement | null) {
+    // Temporary notes belong to the owning panel or its original feedback area, never a retiring comparison.
+    return !!parent && parent.isConnected && !parent.closest('[hidden]') && (parent === panel || parent === statusArea);
+  }
+  function statusPosition() {
+    const panelPositions: StatusPosition[] = [
+      { parent: panel, before: actions.parentElement === panel ? actions : checkGroup },
+      { parent: panel, before: comparison },
+      { parent: panel, before: null },
+    ];
+    const positions: StatusPosition[] = [
+      { parent: statusArea, before: fallbackAnnouncer.parentElement === statusArea ? fallbackAnnouncer : null },
+      { parent: statusArea, before: statusArea.firstChild },
+      ...panelPositions,
+    ];
+    return positions.find(position => visibleStatusParent(position.parent) && outsideSelection(position));
+  }
+  function selectedStatusMessages() {
+    return statusMessages.filter(message => visibleStatusParent(message.parentElement) && !message.closest('[hidden]') && selected(message));
+  }
+  function reviewDescription() {
+    const waitingInstruction = deferredDetails?.kind === 'review' || deferredDetails?.kind === 'pending';
+    const resultId = deferredDisplay === null && !waitingInstruction && !waitingReapplyGuidance
+      && !currentStatus.closest('[hidden]') ? currentStatus.id : undefined;
+    if (!reviewInstruction || accuracyStatus === null || !resultId) reviewHeading.removeAttribute('aria-describedby');
+    else reviewHeading.setAttribute('aria-describedby', resultId);
+    if (resultId) checkButton.setAttribute('aria-describedby', resultId);
+    else checkButton.removeAttribute('aria-describedby');
+    for (const button of [openButton, continueButton]) {
+      button.setAttribute('aria-describedby', resultId ? `${occurrenceLabel.id} ${resultId}` : occurrenceLabel.id);
+    }
+  }
+  function returnStatusToActions() {
+    if (target && !reviewArrival && statusArea.parentElement === comparison && !statusSelection() && canRemove(statusArea)
+        && outsideSelection({ parent: panel, before: actions })) {
+      actions.before(statusArea);
+      if (!reviewed && !retainedRefusalReview) update();
+    }
+  }
+  function clearStatusCue(node: HTMLElement) {
+    delete node.dataset.wordingStatus; delete node.dataset.wordingRelease;
+    node.removeAttribute('aria-description');
+  }
+  function markPreviousStatuses() {
+    const waitingInstruction = deferredDetails?.kind === 'review' || deferredDetails?.kind === 'pending';
+    const waitingAnswer = deferredDisplay !== null || waitingInstruction || waitingReapplyGuidance;
+    let hasPrevious = false;
+    for (const node of statusMessages) {
+      const previous = !node.closest('[hidden]') && (waitingAnswer || node !== currentStatus);
+      hasPrevious ||= previous;
+      if (previous) {
+        const cue = waitingAnswer ? 'Earlier answer. Clear selection to see the current result.' : 'Earlier answer.';
+        node.dataset.wordingStatus = 'previous'; node.dataset.wordingRelease = cue;
+        node.setAttribute('aria-description', cue);
+        node.removeAttribute('aria-hidden');
+      } else {
+        clearStatusCue(node);
+        node.removeAttribute('aria-hidden');
+      }
+    }
+    const waitingComparison = deferredComparison && (!previousCheck.isConnected || previousCheck.closest('[hidden]'));
+    const waiting = !hasPrevious && (waitingAnswer || !!deferredDetails || !!waitingComparison);
+    if (waiting) {
+      const cue = 'Clear selection to see the current result.';
+      panel.dataset.wordingStatus = 'waiting'; panel.dataset.wordingRelease = cue;
+      panel.setAttribute('aria-description', cue);
+    } else clearStatusCue(panel);
+  }
   function settleVisibleStatus() {
-    if (target && settled && !selected(savedHeading) && savedHeading.textContent !== 'Wording before this save') {
+    releaseDetails();
+    if (target && settled && !deferredDetails && !selected(savedHeading) && savedHeading.textContent !== 'Wording before this save') {
       savedHeading.textContent = 'Wording before this save';
     }
     if (deferredComparison) {
       showComparison(deferredComparison.heading, deferredComparison.text);
-      setDisabled(reapplyButton, busy || retainedRefusalReview || !!deferredComparison);
+      setDisabled(reapplyButton, busy || retainedRefusalReview || !reapplyReady());
+    } else if (!selected(previousCheck)) previousCheck.hidden = true;
+    if (waitingReapplyGuidance && reapplyReady()) {
+      waitingReapplyGuidance = false;
+      showStatus(reapplyMessage);
     }
-    if (!selectedSettlement.hidden && !selected(live)) {
-      live.textContent = selectedSettlement.textContent; selectedSettlement.hidden = true;
+    if (deferredDisplay !== null) showStatus(deferredDisplay);
+    if (deferredDisplay === null && !statusSelection()) {
+      if (currentStatus !== live) {
+        if (live.textContent !== currentStatus.textContent) live.textContent = currentStatus.textContent;
+        live.hidden = false; currentStatus = live;
+      }
+      selectedSettlement.hidden = true;
+      for (const message of statusMessages.slice(2)) {
+        if (canRemove(message)) { statusMessages.splice(statusMessages.indexOf(message), 1); message.remove(); }
+        else message.hidden = true;
+      }
+    } else if (deferredDisplay === null) {
+      for (const message of statusMessages) if (!selected(message)) message.hidden = message !== currentStatus;
     }
+    markPreviousStatuses(); reviewDescription(); returnStatusToActions();
+    releasePublication();
+    update();
   }
   doc.addEventListener('selectionchange', settleVisibleStatus, { signal: guard.signal });
   function showStatus(message: string) {
     statusArea.className = 'feedback';
-    if (selected(live)) {
-      selectedSettlement.textContent = message; selectedSettlement.hidden = false;
-    } else {
-      live.hidden = false; live.textContent = message; selectedSettlement.hidden = true;
+    const retained = selectedStatusMessages();
+    // Reuse equal visible wording without touching its Text, even if a selection spans multiple answers.
+    let next = statusMessages.find(node => visibleStatusParent(node.parentElement) && !node.closest('[hidden]')
+      && node.textContent === message && (node === currentStatus || retained.includes(node)));
+    next ??= statusMessages.find(node => visibleStatusParent(node.parentElement) && !selected(node));
+    if (!next) {
+      const position = statusPosition();
+      if (!position) {
+        // There is no legal in-editor insertion point. Keep the selected words and remember only the latest answer.
+        deferredDisplay = message; markPreviousStatuses(); reviewDescription(); return;
+      }
+      next = make('p'); next.id = `${identity}-selected-result-${statusMessages.length}`;
+      if (position.parent !== statusArea) next.className = 'feedback';
+      position.parent.insertBefore(next, position.before);
+      statusMessages.push(next);
     }
+    if (next.textContent !== message) next.textContent = message;
+    currentStatus = next; deferredDisplay = null;
+    for (const node of statusMessages) if (node === currentStatus || !selected(node)) node.hidden = node !== currentStatus;
+    markPreviousStatuses(); reviewDescription();
   }
-  function announce(message: string) {
-    accuracyStatus = null;
-    showStatus(message);
+
+  function activeEditor() {
+    return !disposed && panel.isConnected && !panel.closest('[hidden]') && doc.hasFocus() && panel.contains(doc.activeElement);
+  }
+  function availablePublisher() {
+    const region = options.announce ? options.appStatus : fallbackAnnouncer;
+    return region?.isConnected && region.ownerDocument === doc ? region : undefined;
+  }
+  function activeSelection() {
+    const selection = doc.getSelection();
+    return !!selection && !selection.isCollapsed && selection.rangeCount > 0;
+  }
+  function publishNow(message: string) {
     if (options.announce) options.announce(message);
-    else fallbackAnnouncer.textContent = message;
+    else if (fallbackAnnouncer.textContent !== message) fallbackAnnouncer.textContent = message;
+  }
+  function requestPublication(message: string, waitForDetails = false) {
+    // A newer outcome also invalidates a deferred clear from an earlier outcome.
+    pendingPublication = undefined;
+    if (options.announce && !message) return;
+    const region = availablePublisher();
+    if (!waitForDetails && (region ? !selected(region) : options.announce && !activeSelection())) {
+      publishNow(message); return;
+    }
+    // Do not infer the destination or ownership of an opaque host callback.
+    if (!region || !activeEditor() || (options.announce && !options.appStatusPublication)) return;
+    const owner = options.appStatusPublication?.();
+    if (owner && !owner.current()) return;
+    pendingPublication = { message, region, child: region.firstChild, text: region.textContent, owner, waitForDetails };
+  }
+  function releasePublication() {
+    const pending = pendingPublication;
+    if (!pending) return;
+    if (!activeEditor() || availablePublisher() !== pending.region || pending.region.firstChild !== pending.child
+        || pending.region.textContent !== pending.text || (options.announce &&
+          (options.appStatusPublication?.() !== pending.owner || (pending.owner && !pending.owner.current())))) {
+      pendingPublication = undefined; return;
+    }
+    if (selected(pending.region) || pending.waitForDetails && (deferredDetails || deferredComparison
+        || pending.message === reapplyMessage && !reapplyReady())) return;
+    pendingPublication = undefined; publishNow(pending.message);
+  }
+
+  function announce(message: string, waitForDetails = false) {
+    reapplyGuidance = false; waitingReapplyGuidance = false;
+    accuracyStatus = null; reviewArrival = false; reviewInstruction = false;
+    returnStatusToActions(); showStatus(message); requestPublication(message, waitForDetails);
   }
   function announceAccuracy() {
     const message = accuracy.checked ? 'CV wording is ready to save.'
-      : 'Wording is ready to review. Confirm its accuracy before saving.';
+      : reviewMessage;
     if (accuracyStatus === message) return;
-    announce(message); accuracyStatus = message;
+    announce(message); accuracyStatus = message; reviewDescription();
   }
   function replaceAccuracyStatus(message: string) {
+    pendingPublication = undefined;
     if (accuracyStatus === null) return;
-    accuracyStatus = message;
-    showStatus(message);
-    fallbackAnnouncer.textContent = '';
+    accuracyStatus = message; reviewArrival = false; reviewInstruction = false;
+    returnStatusToActions(); showStatus(message); requestPublication('');
   }
   function retireAccuracyStatus(message: string) {
     replaceAccuracyStatus(message);
-    accuracyStatus = null;
+    accuracyStatus = null; reviewDescription();
   }
   function describeOccurrence(anchor: ParagraphTarget, fact: Fact) {
     return `Paragraph ${anchor.emittedOrdinal} · ${fact.source} · Revision ${anchor.factRevision}`;
   }
-  function showSource() {
-    occurrenceLabel.textContent = source && target ? describeOccurrence(target, source.fact) : '';
-    occurrenceLabel.hidden = !source || !target;
-    full.textContent = source?.fact.contribution ?? '';
-    origin.textContent = source ? `Confirmed fact · ${source.fact.source} · Revision ${source.fact.revision} · Source line ${source.original.sourceLine}` : '';
-    original.textContent = source?.original.text ?? '';
-    savedText.textContent = source?.effective ?? '';
+  function sourceWrites(anchor: typeof target, detail: typeof source, includeSaved = true): [HTMLElement, string][] {
+    const writes: [HTMLElement, string][] = [
+      [occurrenceLabel, detail && anchor ? describeOccurrence(anchor, detail.fact) : ''],
+      [shortContext, detail && anchor ? `Paragraph ${anchor.emittedOrdinal} · ${detail.fact.source}` : ''],
+      [full, detail?.fact.contribution ?? ''],
+      [origin, detail ? `Confirmed fact · ${detail.fact.source} · Revision ${detail.fact.revision} · Source line ${detail.original.sourceLine}` : ''],
+      [original, detail?.original.text ?? ''],
+    ];
+    if (includeSaved) writes.push([savedText, detail?.effective ?? '']);
+    return writes;
+  }
+  function showSource(includeSaved = true) {
+    for (const [node, text] of sourceWrites(target, source, includeSaved)) if (node.textContent !== text) node.textContent = text;
+    setHidden(occurrenceLabel, !source || !target);
   }
   function update() {
-    facts.hidden = !source;
-    proposalField.hidden = !target;
+    const waitingSource = deferredDetails?.kind === 'pending';
+    if (!waitingSource) {
+      setHidden(facts, !source);
+      setHidden(proposalField, !target);
+    }
     proposal.readOnly = !!pending || !!settled;
-    comparison.hidden = !reviewed && !retainedRefusalReview;
-    accuracyRow.hidden = retainedRefusalReview;
-    saveButton.hidden = retainedRefusalReview;
+    const showReview = !!reviewed || retainedRefusalReview;
+    // Keep an old selected feedback node in place even when its review retires.
+    const retainedFeedback = !showReview && statusArea.parentElement === comparison;
+    setHidden(comparison, !showReview && !retainedFeedback);
+    setHidden(reviewHeading, retainedFeedback);
+    setHidden(shortContext, retainedFeedback);
+    setHidden(proposalHeading, retainedFeedback);
+    setHidden(frozen, retainedFeedback);
+    setHidden(accuracyRow, retainedFeedback || retainedRefusalReview);
+    setHidden(saveButton, retainedFeedback || retainedRefusalReview);
     saveButton.tabIndex = settled ? -1 : 0;
-    setDisabled(reviewButton, busy || retainedRefusalReview || !!pending || !!settled || !sourceCurrent || !source || !validProposedParagraph(proposal.value) || proposal.value === baseline());
+    setDisabled(reviewButton, busy || !!deferredDetails || retainedRefusalReview || !!pending || !!settled || !sourceCurrent || !source || !validProposedParagraph(proposal.value) || proposal.value === baseline());
     setDisabled(undo, busy || !!pending || !!settled || baseline() === undefined || proposal.value === baseline());
-    restore.hidden = !source || source.original.text === baseline();
+    setHidden(restore, !source || source.original.text === baseline());
     setDisabled(restore, busy || !!pending || !!settled);
     const cancelLabel = target ? 'Cancel edit' : 'Back to CV draft';
-    if (cancel.textContent !== cancelLabel) cancel.textContent = cancelLabel;
+    if (cancel.textContent !== cancelLabel && !selected(cancel)) cancel.textContent = cancelLabel;
     setDisabled(cancel, busy && !comparingRefusal);
-    correct.hidden = !source || !options.correctSource;
+    setHidden(correct, !source || !options.correctSource);
     setDisabled(correct, busy || !!pending || !!settled);
-    accuracy.disabled = busy || !!pending || !!settled;
-    setDisabled(saveButton, busy || !reviewed || !accuracy.checked || !!pending || !!settled);
-    checkButton.hidden = firstStageInFlight || (!pending && !!target && !settled);
+    accuracy.disabled = busy || !!deferredDetails || !!pending || !!settled || !reviewed;
+    setDisabled(saveButton, busy || !!deferredDetails || !reviewed || !accuracy.checked || !!pending || !!settled);
+    setHidden(checkButton, firstStageInFlight || (!pending && !!target && !settled));
     setDisabled(checkButton, busy);
-    continueButton.hidden = !continuation;
-    setDisabled(continueButton, busy);
-    reapplyButton.hidden = !reapply;
-    setDisabled(reapplyButton, busy || retainedRefusalReview || !!deferredComparison);
-    openButton.hidden = !saved;
-    leavePanel.hidden = !leave;
+    setHidden(continueButton, !continuation || !!deferredDetails);
+    setDisabled(continueButton, busy || !!deferredDetails || !continuation);
+    setHidden(reapplyButton, !reapply);
+    setDisabled(reapplyButton, busy || retainedRefusalReview || !reapplyReady());
+    setHidden(openButton, !saved);
+    setHidden(leavePanel, !leave);
   }
   function resetReview() {
+    if (deferredDetails?.kind === 'review') deferredDetails = undefined;
     reviewed = null; reapply = null; accuracy.checked = false;
+    if (reapplyGuidance) {
+      reapplyGuidance = false; waitingReapplyGuidance = false;
+      pendingPublication = undefined;
+      showStatus(refusal('stale_parent'));
+    }
     retireAccuracyStatus('The previous review no longer applies.');
+    markPreviousStatuses();
   }
   function change(text: string) { proposal.value = text; textChanges++; resetReview(); update(); }
   proposal.addEventListener('input', () => { textChanges++; resetReview(); update(); });
   accuracy.addEventListener('change', () => {
     if (disposed || busy || pending || settled || !reviewed || !sourceCurrent || accuracy.disabled
-        || panel.hidden || comparison.hidden || accuracyRow.hidden || reviewed.wording.request.proposed !== proposal.value) return;
+        || deferredDetails || panel.hidden || comparison.hidden || accuracyRow.hidden || reviewed.wording.request.proposed !== proposal.value) return;
     update();
     if (accuracyStatus !== null) announceAccuracy();
   });
@@ -323,6 +564,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const dirty = () => !pending && !settled && !!source && proposal.value !== baseline();
   function requestLeave(next: () => void, keepEditing?: () => void) {
     if ((busy && !comparingRefusal) || leave || profile) { keepEditing?.(); return; }
+    pendingPublication = undefined;
     if (comparingRefusal) { comparingRefusal = null; busy = false; update(); }
     if (dirty()) {
       leave = { discard: next, keep: keepEditing }; update(); focusWordingControl(keep);
@@ -331,7 +573,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   function beforeLeave(): true | Promise<boolean> {
     if (disposed) return true;
     if ((busy && !comparingRefusal) || leave || profile) return Promise.resolve(false);
-    if (!dirty()) return true;
+    if (!dirty()) { pendingPublication = undefined; return true; }
     return new Promise(resolve => requestLeave(() => {
       const current = baseline();
       if (current !== undefined) change(current);
@@ -355,7 +597,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   }
 
   async function reviewProposal(reapplyView?: DraftView) {
-    if (!target || !source || !sourceCurrent || busy || pending || !validProposedParagraph(proposal.value)
+    if (!target || !source || !sourceCurrent || busy || deferredDetails || pending || !validProposedParagraph(proposal.value)
         || proposal.value === baseline()) return;
     if (refusedParent && !reapplyView) {
       const message = refusal('stale_parent');
@@ -378,14 +620,40 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       await compareCurrent(message, !!reapplyView);
       return;
     }
-    if (reapplyView) {
-      view = requestView; source = requestSource;
-      refusedParent = false; verifiedCurrentWords = undefined; earlierComparedWords = undefined;
-      showComparison(`Current saved wording · Revision ${view.head.ordinal}`, source.effective);
-    }
-    reviewed = response.value; frozen.textContent = request.proposed; accuracy.checked = false;
-    update(); announceAccuracy();
-    if (owns()) reviewHeading.focus({ preventScroll: true });
+    const applyReview = (later: boolean) => {
+      if (changeCount !== textChanges || proposal.value !== request.proposed || disposed) return;
+      if (reapplyView) {
+        view = requestView; source = requestSource;
+        refusedParent = false; verifiedCurrentWords = undefined; earlierComparedWords = undefined;
+        showComparison(`Current saved wording · Revision ${view.head.ordinal}`, source.effective);
+      }
+      reviewed = response.value;
+      if (frozen.textContent !== request.proposed) frozen.textContent = request.proposed;
+      accuracy.checked = false;
+      update();
+      if (!later && owns() && !activeSelection() && !statusSelection()) {
+        reviewArrival = true; reviewInstruction = true;
+        reviewHeading.after(statusArea);
+        showStatus(reviewMessage); accuracyStatus = reviewMessage;
+        requestPublication('');
+        reviewDescription();
+        reviewHeading.focus({ preventScroll: true });
+        if (doc.activeElement === reviewHeading) revealWorkspaceControl(reviewHeading, live);
+      } else if (later) {
+        reviewArrival = false; reviewInstruction = true; accuracyStatus = reviewMessage;
+        returnStatusToActions(); showStatus(reviewMessage); reviewDescription();
+      } else {
+        announceAccuracy(); reviewInstruction = true; reviewDescription();
+      }
+    };
+    const blocked = () => (frozen.textContent !== request.proposed && selected(frozen))
+      || (comparison.hidden && selected(comparison))
+      || (!!reapplyView && (selected(currentHeading) || selected(currentText) || selected(previousCheck)));
+    if (blocked()) {
+      reviewed = null; accuracy.checked = false;
+      deferDetails('review', blocked, () => applyReview(true));
+      update(); requestPublication(reviewMessage, true);
+    } else applyReview(false);
   }
 
   function refusal(reason: string) {
@@ -402,6 +670,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
 
   async function compareCurrent(message: string, refusedFirstStage = false) {
     const changeCount = textChanges, anchor = target;
+    const proposed = deferredDetails?.kind === 'pending' ? pending?.wording.request.proposed ?? proposal.value : proposal.value;
     const token = {};
     const comparisonIsCurrent = () => !disposed && (!refusedFirstStage || comparingRefusal === token);
     if (refusedFirstStage) {
@@ -419,12 +688,12 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     reapply = null;
     const matching = replacement && source && current && anchor && current.head.ordinal > view.head.ordinal
         && !exactOperation(current.head.operation, view.head.operation) && sameValue(replacement.fact, source.fact);
-    if (refusedFirstStage && matching && proposal.value === replacement.effective) {
+    if (refusedFirstStage && matching && proposed === replacement.effective) {
       verifiedCurrentWords = earlierComparedWords = replacement.effective;
       showComparison(`Current saved wording · Revision ${current.head.ordinal}`, replacement.effective);
-    } else if (matching && validProposedParagraph(proposal.value) && proposal.value !== replacement.effective) {
+    } else if (matching && validProposedParagraph(proposed) && proposed !== replacement.effective) {
       const request = { binding: current.binding, requestId: options.makeId(), parent: current.head.operation,
-        target: anchor, proposed: proposal.value };
+        target: anchor, proposed };
       busy = true; update();
       const check = await options.service.review(request);
       if (!comparisonIsCurrent()) return;
@@ -434,8 +703,14 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
         if (refusedFirstStage) verifiedCurrentWords = earlierComparedWords = replacement.effective;
         showComparison(`Current saved wording · Revision ${current.head.ordinal}`, replacement.effective);
         if (!selected(label)) label.textContent = 'Your unsaved wording';
-        reapply = { view: current, proposed: proposal.value };
-        announce('The saved CV changed. Compare the current saved wording with your unsaved wording before reapplying.');
+        reapply = { view: current, proposed };
+        if (reapplyReady()) announce(reapplyMessage);
+        else {
+          accuracyStatus = null; reviewArrival = false; reviewInstruction = false;
+          deferredDisplay = null; waitingReapplyGuidance = true;
+          requestPublication(reapplyMessage, true); markPreviousStatuses(); reviewDescription();
+        }
+        reapplyGuidance = true;
       } else {
         const outcome = check.ok ? message : refusal(check.reason);
         if (!refusedFirstStage || outcome !== message) announce(outcome);
@@ -445,7 +720,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   }
 
   async function submit() {
-    if (!reviewed || !accuracy.checked || busy || pending || reviewed.wording.request.proposed !== proposal.value) return;
+    if (!reviewed || !accuracy.checked || busy || deferredDetails || pending || reviewed.wording.request.proposed !== proposal.value) return;
     const original = reviewed, owns = interaction();
     pending = original; busy = true; firstStageInFlight = true;
     retireAccuracyStatus('Saving CV wording.'); update();
@@ -492,6 +767,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
 
   async function settle(admission: WordingReceipt, owns = interaction()) {
     if (disposed || busy) return;
+    pendingPublication = undefined;
     continuation = null; busy = true; update();
     const result = await options.service.commit(wordingKey(admission));
     if (disposed) return;
@@ -512,7 +788,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     const current = await options.readCurrent();
     if (disposed) return;
     busy = false; continuation = null; reapply = null;
-    const returnNow = owns() && !selected(panel);
+    const returnNow = owns() && !activeSelection();
     const laterScroll = returnNow ? undefined : captureDocumentScroll(doc);
     function finish(message: string) {
       update(); announce(message);
@@ -547,7 +823,11 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       checkedHead = current && (sameSource || verifiedOmission) && current.head.operation.operationId !== revision.operationId
         && current.head.operation.operationId !== request.parent.operationId
         && (!exactOperation(view.head.operation, request.parent) || current.head.ordinal > view.head.ordinal + 1) ? current : null;
-      if (earlier.hidden) {
+    }
+    const verifiedHead = checkedHead;
+    const renderReceipt = () => {
+      if (disposed || settled !== receipt) return;
+      if (!active && earlier.hidden) {
         if (!target) {
           // A passive result has no editable proposal. Keep all receipt details below the original Check action.
           proposalField.remove();
@@ -569,23 +849,33 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
         }
         earlier.hidden = false;
       }
-    }
-    if (!earlier.hidden) {
-      const verified = active ?? checkedHead;
-      deferredComparison = verified && verifiedOmission ? {
-        heading: `Omitted from revision ${verified.head.ordinal}`,
-        text: 'The wording for this section is retained under Omitted sections in the CV draft.',
-      } : {
-        heading: verified ? `Current saved wording · Revision ${verified.head.ordinal}` : 'Current saved wording',
-        text: verified && paragraph ? paragraph.effective : 'The current wording could not be verified.',
-      };
-    }
+      if (!earlier.hidden) {
+        const verified = active ?? verifiedHead;
+        deferredComparison = verified && verifiedOmission ? {
+          heading: `Omitted from revision ${verified.head.ordinal}`,
+          text: 'The wording for this section is retained under Omitted sections in the CV draft.',
+        } : {
+          heading: verified ? `Current saved wording · Revision ${verified.head.ordinal}` : 'Current saved wording',
+          text: verified && paragraph ? paragraph.effective : 'The current wording could not be verified.',
+        };
+      }
+      if (!target && occurrenceLabel.hidden) {
+        statusArea.prepend(occurrenceLabel);
+        occurrenceLabel.textContent = describeOccurrence(anchor, comparisonSource.fact);
+        occurrenceLabel.hidden = false;
+      }
+      update();
+    };
+    // Cold receipt details share parent relationships, so a first render waits as a group when the copied range crosses it.
+    const receiptBlocked = () => {
+      const firstEarlier = earlier.hidden && !active, firstOccurrence = !target && occurrenceLabel.hidden;
+      return firstEarlier && (selected(earlier) || !canRemove(previousCheck) || !target
+          && (!canRemove(proposalField) || !canRemove(frozen) || selected(facts)))
+        || firstOccurrence && (!canRemove(occurrenceLabel) || selected(statusArea)
+          || !outsideSelection({ parent: statusArea, before: statusArea.firstChild }));
+    };
+    deferDetails('receipt', receiptBlocked, renderReceipt);
     settleVisibleStatus();
-    if (!target && occurrenceLabel.hidden) {
-      statusArea.prepend(occurrenceLabel);
-      occurrenceLabel.textContent = describeOccurrence(anchor, comparisonSource.fact);
-      occurrenceLabel.hidden = false;
-    }
     const message = saved?.message ?? (checkedHead && verifiedOmission
       ? `The earlier wording was saved. This section is omitted from revision ${checkedHead.head.ordinal}.`
       : checkedHead
@@ -596,8 +886,21 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
 
   async function check() {
     if (busy) return;
+    pendingPublication = undefined;
     const original = pending ?? settled, owns = interaction();
-    busy = true; continuation = null; update();
+    const recheckingPending = !!pending;
+    busy = true; continuation = null;
+    if (reapply || reapplyGuidance || waitingReapplyGuidance) {
+      reapply = null; reapplyGuidance = false; waitingReapplyGuidance = false;
+      deferredComparison = undefined;
+      if (currentHeading.textContent?.startsWith('Current saved wording · Revision ')) {
+        showComparison(currentHeading.textContent.replace('Current saved wording', 'Previously verified saved wording'), currentText.textContent ?? '');
+      } else if (pending && deferredDetails?.kind === 'pending') {
+        showComparison('Wording before this save', pending.wording.source.effectiveText);
+      }
+      showStatus('Checking this save.');
+    }
+    update();
     const result = original ? await options.service.check(wordingKey(original)) : await options.service.latest(view.binding);
     if (disposed) return;
     busy = false;
@@ -607,24 +910,53 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     }
     const receipt = result.value;
     if (receipt.outcome.state === 'committed') { await complete(receipt, owns, !original); return; }
-    pending = receipt; target = receipt.wording.request.target;
+    const firstPendingDisplay = !target || facts.hidden || proposalField.hidden;
+    pending = receipt;
+    const anchor = receipt.wording.request.target;
     const { fact, originalText, originalSourceLine, effectiveText } = receipt.wording.source;
-    source = { fact, original: { text: originalText, sourceLine: originalSourceLine }, effective: effectiveText };
-    proposal.value = receipt.wording.request.proposed; showSource();
+    const receiptSource = { fact, original: { text: originalText, sourceLine: originalSourceLine }, effective: effectiveText };
+    const renderPending = () => {
+      target = anchor; source = receiptSource;
+      if (proposal.value !== receipt.wording.request.proposed) proposal.value = receipt.wording.request.proposed;
+      showSource(!recheckingPending);
+      // An already queued comparison may belong to a newer verified head. Render that pair after these receipt details.
+      if (recheckingPending && !deferredComparison) showComparison('Wording before this save', receiptSource.effective);
+      update();
+    };
+    const blocked = () => sourceWrites(anchor, receiptSource, !recheckingPending).some(([node, text]) => node.textContent !== text && selected(node))
+      || (firstPendingDisplay && (selected(facts) || selected(proposalField) || selected(occurrenceLabel) || selected(cancel)));
+    deferDetails('pending', blocked, renderPending);
     busy = true; update();
     const exact = await options.service.review(receipt.wording.request);
     if (disposed) return;
     busy = false;
     if (exact.ok && validWordingReview(exact.value, view, receipt.wording.request) && exact.value.reviewDigest === receipt.reviewDigest
         && sameValue(exact.value.wording, receipt.wording)) {
-      continuation = receipt; update(); announce('This exact wording save is pending. You can continue it.');
-    } else await compareCurrent(exact.ok ? 'The pending wording remains held.' : refusal(exact.reason));
+      continuation = receipt;
+      if (deferredDetails?.kind === 'pending') {
+        const details = deferredDetails;
+        deferredDetails = { ...details, apply: () => {
+          details.apply();
+          if (pending === receipt && continuation === receipt && !busy) showStatus(pendingMessage);
+        } };
+        requestPublication(pendingMessage, true);
+        update(); markPreviousStatuses();
+      } else { update(); announce(pendingMessage); }
+    } else {
+      // A checked receipt is still a native fact; retain its context while reporting that its exact rejoin failed.
+      if (deferredDetails?.kind === 'pending') {
+        target = anchor; source = receiptSource;
+      }
+      await compareCurrent(exact.ok ? 'The pending wording remains held.' : refusal(exact.reason));
+    }
   }
 
   if (source) change(source.effective);
   showSource(); update();
   focusWordingControl(source ? proposal : checkButton);
   return { requestLeave, beforeLeave, dispose() {
-    disposed = true; leave?.keep?.(); leave = null; profile?.dispose(); textInteraction.dispose(); guard.abort();
+    disposed = true; pendingPublication = undefined; deferredDisplay = null; deferredDetails = undefined; deferredComparison = undefined;
+    waitingReapplyGuidance = false; clearStatusCue(panel); statusMessages.forEach(clearStatusCue);
+    leave?.keep?.(); leave = null; profile?.dispose(); textInteraction.dispose(); guard.abort();
   } };
 }

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
-import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import { createStatusPublisher } from './workspace-controls';
+import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
 import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
@@ -29,13 +30,22 @@ afterEach(() => {
   document.documentElement.scrollTop = 0; vi.restoreAllMocks();
 });
 
-function setup(usePageAnnouncer = true, context = draftContext) {
+function setup(usePageAnnouncer = true, context = draftContext, realStatus = false) {
   const identity = context.pantaContextId ? { authority: 'lever', tenant: 'sample', postingId: fixtureId(211) } : draftIdentity;
   let view = draftFixture(context, identity), next = 280;
   let exact: WordingReceipt | null = null;
   let sourceChanged = false, stagedReplyLost = false, postpone: Promise<void> | null = null;
   let refuseFirstStage = false, stageBarrier: Promise<void> | null = null;
-  const announce = vi.fn(), back = vi.fn();
+  const appStatus = usePageAnnouncer ? document.createElement('div') : undefined;
+  appStatus?.setAttribute('role', 'status');
+  if (appStatus) appStatus.className = 'visually-hidden';
+  const publish = appStatus && createStatusPublisher(appStatus);
+  let publication: AppStatusPublication | undefined;
+  const publishActual = (message: string) => {
+    if (!publish) throw new Error('No shared status publisher');
+    const result = publish(message); publication = Object.freeze({ current: result.current }); return result;
+  };
+  const announce = vi.fn((message: string) => realStatus ? publishActual(message) : undefined), back = vi.fn();
   const service: CvDraftService & { wording: NonNullable<CvDraftService['wording']> } = {
     read: vi.fn(async () => ready(view)), takeover: vi.fn(async () => ready(view)),
     stage: vi.fn(async () => unknown()), save: vi.fn(async () => unknown()), check: vi.fn(async () => unknown()),
@@ -81,15 +91,20 @@ function setup(usePageAnnouncer = true, context = draftContext) {
       }),
     },
   };
-  const mount = (root: HTMLElement, correctSource?: OpenCareerProfile) => mountCampaignCvDraft(root, { correctSource, initial: view, service,
-    onBack: back, makeId: () => fixtureId(next++), announce: usePageAnnouncer ? announce : undefined,
-    reviewIsValid: review => validHistoricalMaterial(review, context.selection.goalId), documentIsValid: () => true,
-  });
-  return { mount, service, announce, back, exact: () => exact, view: (): DraftView => view,
+  const mount = (root: HTMLElement, correctSource?: OpenCareerProfile) => {
+    if (appStatus && !appStatus.isConnected) root.after(appStatus);
+    const publicationOwner = { appStatus, appStatusPublication: () => publication };
+    return mountCampaignCvDraft(root, { ...publicationOwner, correctSource, initial: view, service,
+      onBack: back, makeId: () => fixtureId(next++), announce: usePageAnnouncer ? announce : undefined,
+      reviewIsValid: review => validHistoricalMaterial(review, context.selection.goalId), documentIsValid: () => true,
+    });
+  };
+  return { mount, service, announce, back, appStatus, publishActual, exact: () => exact, view: (): DraftView => view,
     loseStage() { stagedReplyLost = true; },
     refuseBeforeAdmission(barrier?: Promise<void>) { refuseFirstStage = true; stageBarrier = barrier ?? null; },
     changeSource() { sourceChanged = true; },
     installBarrier(barrier: Promise<void>) { postpone = barrier; },
+    advanceWording() { view = changedWording(view); },
     advanceOrder() {
       const prior = view, overlay = prior.review.draft.authoredWording;
       view = draftFixture(context, identity, prior.head.ordinal + 1, [...prior.head.order].reverse(), prior.head);
@@ -667,6 +682,1269 @@ describe('shared CV wording review and exact recovery', () => {
   const readyToSave = 'CV wording is ready to save.';
   const feedback = (root: HTMLElement) => root.querySelector<HTMLElement>('#campaign-cv-wording-result')!;
 
+  const describedBy = (element: Element) => (element.getAttribute('aria-describedby') ?? '')
+    .split(/\s+/).filter(Boolean).map(id => document.getElementById(id));
+
+  it.each(['Direct', 'Agent'])('presents the concise owned review arrival and independently named wording in %s', async entry => {
+    const { assessmentId, selection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context), editor = fixture.mount(root);
+    const css = document.createElement('style');
+    css.textContent = readFileSync(join(import.meta.dirname, 'styles.css'), 'utf8'); document.head.append(css);
+    try {
+      dispatch(root, action);
+      const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+      change(field, 'Recorded the spring count.');
+      const heading = root.querySelector<HTMLHeadingElement>('#campaign-cv-wording-review')!;
+      const group = root.querySelector<HTMLElement>(`[aria-labelledby="${heading.id}"]`)!;
+      const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!, save = button(root, 'Save CV wording');
+      const arrived: Array<{ descriptions: (string | null | undefined)[]; checked: boolean; visible: boolean }> = [];
+      heading.addEventListener('focus', () => arrived.push({
+        descriptions: describedBy(heading).map(node => node?.textContent),
+        checked: checkbox.checked,
+        visible: describedBy(heading).every(node => !!node && !node.closest('[hidden]')),
+      }));
+      fixture.announce.mockClear();
+      dispatch(root, 'Review wording'); await wait();
+      expect(heading.tagName).toBe('H3');
+      expect(heading.textContent).toBe('Review CV wording');
+      expect(document.activeElement).toBe(heading);
+      expect(arrived).toEqual([{ descriptions: [accuracyInstruction], checked: false, visible: true }]);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(root.querySelector('#campaign-cv-wording-result')?.parentElement?.querySelector('[role="status"]')).toBeNull();
+
+      const guide = describedBy(heading)[0]!;
+      const proposal = root.querySelector('#campaign-cv-wording-frozen')!;
+      expect(guide).toBe(feedback(root));
+      expect(heading.compareDocumentPosition(guide) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(guide.compareDocumentPosition(proposal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(parseFloat(getComputedStyle(heading).marginBlockStart)).toBeGreaterThanOrEqual(8);
+      expect(parseFloat(getComputedStyle(heading).marginBlockEnd)).toBeGreaterThanOrEqual(8);
+
+      const contextNodes = describedBy(group);
+      expect(contextNodes.map(node => node?.textContent)).toEqual([
+        `Paragraph 2 · Synthetic work log · Revision ${fixtureId(230)}`,
+        'Checked stock.\nRecorded the count.',
+        expect.stringContaining(`Revision ${fixtureId(230)} · Source line 2`),
+        'Recorded the count.', 'Recorded the count.', 'Recorded the spring count.',
+      ]);
+      expect(contextNodes.every(node => !!node && !node.closest('[hidden]'))).toBe(true);
+      expect([contextNodes[1], contextNodes[3], contextNodes[4], contextNodes[5]].map(node => node?.previousElementSibling?.textContent))
+        .toEqual(['Confirmed source', 'Original paragraph', 'Current saved wording', 'Proposed wording']);
+      expect(new Set(contextNodes.map(node => node?.id)).size).toBe(6);
+      expect(describedBy(checkbox).map(node => node?.textContent)).toEqual(['Paragraph 2 · Synthetic work log']);
+      expect(describedBy(save)).toEqual(describedBy(checkbox));
+      expect(checkbox.labels?.[0]?.textContent).toBe('I confirm this wording accurately reflects the confirmed source.');
+      expect(save.getAttribute('aria-disabled')).toBe('true');
+      checkbox.focus(); save.focus(); checkbox.focus();
+      expect(document.activeElement).toBe(checkbox);
+      expect(checkbox.checked).toBe(false);
+      expect(arrived).toHaveLength(1);
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    } finally { editor.dispose(); css.remove(); }
+  });
+
+  it.each([220, 221])('keeps equal source words attributable to the reviewed fact revision %s', async factNumber => {
+    const root = el(), fixture = setup();
+    const draft = fixture.view().review.draft;
+    const identical = draft.facts.find(fact => fact.id === fixtureId(220))!.contribution;
+    draft.facts = draft.facts.map(fact => fact.id === fixtureId(221) ? { ...fact, contribution: identical } : fact);
+    draft.request.facts = draft.request.facts.map(fact => fact.id === fixtureId(221) ? { ...fact, wording: identical } : fact);
+    draft.paragraphs = draft.paragraphs.flatMap(paragraph =>
+      paragraph.provenance.kind === 'fact' && paragraph.provenance.id === fixtureId(221)
+        ? identical.split('\n').map(text => ({ ...paragraph, text })) : [paragraph]);
+    fixture.mount(root);
+    const factId = fixtureId(factNumber), revision = fixtureId(factNumber + 10);
+    press(root.querySelector<HTMLButtonElement>(`[data-cv-focus="edit-wording-${factId}-${revision}-2"]`)!);
+    change(root.querySelector<HTMLTextAreaElement>('textarea')!, 'Recorded the spring count.');
+    dispatch(root, 'Review wording'); await wait();
+    const group = root.querySelector('[aria-labelledby="campaign-cv-wording-review"]')!;
+    const descriptions = describedBy(group).map(node => node?.textContent);
+    expect(descriptions).toEqual([
+      `Paragraph 2 · Synthetic work log · Revision ${revision}`,
+      identical, `Confirmed fact · Synthetic work log · Revision ${revision} · Source line 2`,
+      'Recorded the count.', 'Recorded the count.', 'Recorded the spring count.',
+    ]);
+    expect(fixture.service.wording.review).toHaveBeenLastCalledWith(expect.objectContaining({
+      target: { factId, factRevision: revision, emittedOrdinal: 2 },
+    }));
+    expect(describedBy(root.querySelector('input[type=checkbox]')!).map(node => node?.textContent))
+      .toEqual(['Paragraph 2 · Synthetic work log']);
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+  });
+
+  it('reveals the heading and current guidance together on the one owned initial arrival', async () => {
+    const root = el(), fixture = setup(), editor = fixture.mount(root);
+    try {
+      dispatch(root, action);
+      change(root.querySelector<HTMLTextAreaElement>('textarea')!, 'Recorded the spring count.');
+      const heading = root.querySelector<HTMLElement>('#campaign-cv-wording-review')!;
+      const guide = feedback(root);
+      vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, window.innerHeight - 65, 300, 24));
+      vi.spyOn(guide, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, window.innerHeight - 20, 300, 65));
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      const arrivals = vi.fn(); heading.addEventListener('focus', arrivals);
+      dispatch(root, 'Review wording'); await wait();
+      expect(arrivals).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(heading);
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 55, behavior: 'instant' });
+      expect(guide.textContent).toBe(accuracyInstruction);
+    } finally { editor.dispose(); }
+  });
+
+  it.each([true, false])('does not republish an owned initial review or its selected re-review (host announcer %s)', async hostAnnouncer => {
+    const root = el(), fixture = setup(hostAnnouncer); fixture.mount(root);
+    dispatch(root, action);
+    const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+    change(field, 'Recorded a later delivery.');
+    const heading = root.querySelector<HTMLHeadingElement>('#campaign-cv-wording-review')!;
+    const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const focusDescriptions: Array<(string | null | undefined)[]> = [];
+    heading.addEventListener('focus', () => focusDescriptions.push(describedBy(heading).map(node => node?.textContent)));
+    fixture.announce.mockClear();
+    dispatch(root, 'Review wording'); await wait();
+    const visible = feedback(root), text = visible.firstChild!, selection = document.getSelection()!;
+    const fallback = visible.parentElement!.querySelector('[role="status"]');
+    expect(fallback?.textContent ?? '').toBe('');
+    expect(fixture.announce).not.toHaveBeenCalled();
+    selection.setBaseAndExtent(text, 7, text, 1);
+    checkbox.click();
+    expect(visible.textContent).toBe(accuracyInstruction);
+    expect(visible.nextElementSibling?.textContent).toBe(readyToSave);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, 7, text, 1]);
+    change(field, 'Recorded another delivery.');
+    expect(heading.closest('[hidden]')).not.toBeNull();
+    expect(visible.nextElementSibling?.textContent).not.toMatch(/Confirm its accuracy|ready to save/);
+    const announcements = fixture.announce.mock.calls.length;
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    expect(fixture.announce).toHaveBeenCalledTimes(announcements);
+    expect(visible.textContent).not.toMatch(/Confirm its accuracy|ready to save/);
+    dispatch(root, 'Review wording'); await wait();
+    expect(focusDescriptions).toEqual([[accuracyInstruction], [accuracyInstruction]]);
+    expect(fixture.announce).toHaveBeenCalledTimes(announcements);
+    expect(checkbox.checked).toBe(false);
+  });
+
+  it('keeps later selected feedback and publishes the new unchecked answer once without moving focus', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    await review(root, 'Recorded a later delivery.');
+    const visible = feedback(root), text = visible.firstChild!, selection = document.getSelection()!;
+    const service = vi.mocked(fixture.service.wording.review), implementation = service.getMockImplementation()!;
+    let release!: () => void;
+    service.mockImplementationOnce(async request => { await new Promise<void>(resolve => { release = resolve; }); return implementation(request); });
+    const heading = root.querySelector<HTMLHeadingElement>('#campaign-cv-wording-review')!;
+    const arrivals = vi.fn(); heading.addEventListener('focus', arrivals);
+    fixture.announce.mockClear();
+    const reviewButton = button(root, 'Review wording');
+    reviewButton.focus(); selection.setBaseAndExtent(text, 8, text, 1);
+    reviewButton.click(); await wait();
+    const later = button(root, 'Cancel edit');
+    later.focus(); selection.setBaseAndExtent(text, 8, text, 1);
+    release(); await wait();
+    expect(document.activeElement).toBe(later);
+    expect(arrivals).not.toHaveBeenCalled();
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, 8, text, 1]);
+    expect(visible.textContent).toBe(readyToSave);
+    expect(visible.nextElementSibling?.textContent).toBe(accuracyInstruction);
+    expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(accuracyInstruction);
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    expect(visible.textContent).toBe(accuracyInstruction);
+    expect(fixture.announce).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['forward', true], ['backward', true], ['forward', false], ['backward', false]] as const)
+    ('keeps the selected identical frozen proposal through a delayed rereview (%s, host %s)', async (direction, hostAnnouncer) => {
+    const root = el(), fixture = setup(hostAnnouncer); fixture.mount(root);
+    await review(root, 'Recorded a later delivery.');
+    const frozen = root.querySelector<HTMLElement>('#campaign-cv-wording-frozen')!;
+    const text = frozen.firstChild!, selection = document.getSelection()!;
+    const fallback = feedback(root).parentElement!.querySelector('[role="status"]');
+    expect(!!fallback).toBe(!hostAnnouncer);
+    const service = vi.mocked(fixture.service.wording.review), implementation = service.getMockImplementation()!;
+    let release!: () => void;
+    service.mockImplementationOnce(async request => { await new Promise<void>(resolve => { release = resolve; }); return implementation(request); });
+    const reviewButton = button(root, 'Review wording');
+    const heading = root.querySelector<HTMLElement>('#campaign-cv-wording-review')!;
+    const arrived = vi.fn(); heading.addEventListener('focus', arrived);
+    fixture.announce.mockClear();
+    reviewButton.focus(); reviewButton.click(); await wait();
+    expect(frozen.closest('[hidden]')).toBeNull();
+    const [start, end] = direction === 'backward' ? [10, 2] : [2, 10];
+    selection.setBaseAndExtent(text, start, text, end);
+    const copied = selection.toString();
+    expect(copied).toBe('corded a');
+    release(); await wait();
+    expect(frozen.firstChild).toBe(text);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text, start, text, end]);
+    expect(selection.toString()).toBe(copied);
+    expect(document.activeElement).toBe(reviewButton);
+    expect(arrived).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+    expect(button(root, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+    if (hostAnnouncer) expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(accuracyInstruction);
+    else expect(fallback?.textContent).toBe(accuracyInstruction);
+    const publications = vi.fn(), observer = new MutationObserver(publications);
+    if (fallback) observer.observe(fallback, { childList: true, subtree: true, characterData: true });
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+    observer.disconnect();
+    expect(publications).not.toHaveBeenCalled();
+    expect(fixture.announce).toHaveBeenCalledTimes(hostAnnouncer ? 1 : 0);
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['both', 'forward', true], ['both', 'backward', true], ['secondary', 'forward', true], ['secondary', 'backward', true],
+    ['both', 'forward', false], ['both', 'backward', false], ['secondary', 'forward', false], ['secondary', 'backward', false],
+  ] as const)('keeps the selected %s feedback through withdrawal and retirement (%s, host %s)', async (range, direction, hostAnnouncer) => {
+      const root = el(), fixture = setup(hostAnnouncer); fixture.mount(root);
+      dispatch(root, action);
+      const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+      change(field, 'Recorded a later delivery.');
+      dispatch(root, 'Review wording'); await wait();
+      const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      const primary = feedback(root), first = primary.firstChild!, selection = document.getSelection()!;
+      const fallback = primary.parentElement!.querySelector('[role="status"]');
+      expect(!!fallback).toBe(!hostAnnouncer);
+      checkbox.focus();
+      selection.setBaseAndExtent(first, 1, first, 8);
+      checkbox.click();
+      const secondary = primary.nextElementSibling as HTMLElement, second = secondary.firstChild!;
+      expect(primary.textContent).toBe(accuracyInstruction);
+      expect(secondary.textContent).toBe(readyToSave);
+      const spanStart = range === 'both' ? first : second;
+      const spanEnd = second;
+      const endpoints: [Node, number, Node, number] = direction === 'forward' ? [spanStart, 2, spanEnd, 8] : [spanEnd, 8, spanStart, 2];
+      selection.setBaseAndExtent(...endpoints);
+      const copied = selection.toString();
+      expect(copied).not.toBe('');
+      expect(secondary.closest('[hidden]')).toBeNull();
+      fixture.announce.mockClear();
+      // Space's default activation is represented by click in jsdom; focus remains on the checkbox.
+      checkbox.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+      checkbox.click();
+      checkbox.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }));
+      expect(document.activeElement).toBe(checkbox);
+      expect(checkbox.checked).toBe(false);
+      expect(button(root, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+      expect(secondary.firstChild).toBe(second);
+      expect(secondary.closest('[hidden]')).toBeNull();
+      if (range === 'both') expect(primary.firstChild).toBe(first);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(endpoints);
+      expect(selection.toString()).toBe(copied);
+      if (hostAnnouncer) expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(accuracyInstruction);
+      else expect(fallback?.textContent).toBe(accuracyInstruction);
+      const feedbackTexts = () => Array.from(primary.parentElement!.querySelectorAll('p')).filter(node => !node.hidden && !node.classList.contains('visually-hidden')).map(node => node.textContent);
+      expect(feedbackTexts().filter(message => message === accuracyInstruction)).toHaveLength(1);
+      change(field, 'Recorded another delivery.');
+      expect(secondary.firstChild).toBe(second);
+      expect(secondary.closest('[hidden]')).toBeNull();
+      if (range === 'both') expect(primary.firstChild).toBe(first);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(endpoints);
+      expect(selection.toString()).toBe(copied);
+      expect(feedbackTexts().filter(message => message === 'The previous review no longer applies.')).toHaveLength(1);
+      expect(fixture.announce).toHaveBeenCalledTimes(hostAnnouncer ? 1 : 0);
+      const publications = vi.fn(), observer = new MutationObserver(publications);
+      if (fallback) observer.observe(fallback, { childList: true, subtree: true, characterData: true });
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+      observer.disconnect();
+      expect(publications).not.toHaveBeenCalled();
+      expect(feedbackTexts()).toEqual(['The previous review no longer applies.']);
+      expect(primary.textContent).toBe('The previous review no longer applies.');
+      expect(fixture.announce).toHaveBeenCalledTimes(hostAnnouncer ? 1 : 0);
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    });
+
+  it.each([
+    ['instruction-to-context', 'forward', true], ['instruction-to-context', 'backward', true],
+    ['instruction-to-context', 'forward', false], ['instruction-to-context', 'backward', false],
+    ['whole-feedback-to-proposal', 'forward', true], ['whole-feedback-to-proposal', 'backward', true],
+    ['whole-feedback-to-proposal', 'forward', false], ['whole-feedback-to-proposal', 'backward', false],
+  ] as const)('keeps the original crossed copy through the first accuracy check (%s, %s, host %s)', async (scope, direction, hostAnnouncer) => {
+    const root = el(), fixture = setup(hostAnnouncer); fixture.mount(root);
+    dispatch(root, action);
+    const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+    change(field, 'Recorded a later delivery.');
+    dispatch(root, 'Review wording'); await wait();
+    const heading = root.querySelector<HTMLElement>('#campaign-cv-wording-review')!;
+    const guide = feedback(root), guideText = guide.firstChild!;
+    const context = root.querySelector<HTMLElement>('#campaign-cv-wording-decision-context')!;
+    const proposed = root.querySelector<HTMLElement>('#campaign-cv-wording-frozen')!;
+    const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const save = button(root, 'Save CV wording');
+    const statusArea = guide.parentElement!, secondary = guide.nextElementSibling as HTMLElement;
+    const fallback = statusArea.querySelector<HTMLElement>('[role="status"]');
+    expect(guide.textContent).toBe(accuracyInstruction);
+    expect(secondary.hidden).toBe(true);
+    expect(secondary.textContent).toBe('');
+    expect(!!fallback).toBe(!hostAnnouncer);
+    expect(fallback?.textContent ?? '').toBe('');
+    expect(checkbox.checked).toBe(false);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    const visibleAnswers = (message: string) => Array.from(root.querySelectorAll('p')).filter(node =>
+      node.textContent === message && !node.closest('[hidden]') && !node.classList.contains('visually-hidden'));
+    const start = scope === 'instruction-to-context' ? guideText : heading.firstChild!;
+    const end = scope === 'instruction-to-context' ? context.firstChild! : proposed.firstChild!;
+    expect(start.isConnected && end.isConnected).toBe(true);
+    checkbox.focus();
+    expect(document.activeElement).toBe(checkbox);
+    const selection = document.getSelection()!;
+    const endpoints: [Node, number, Node, number] = direction === 'forward' ? [start, 2, end, 8] : [end, 8, start, 2];
+    selection.setBaseAndExtent(...endpoints);
+    const readRange = selection.getRangeAt(0);
+    const copied = selection.toString();
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(endpoints);
+    expect(copied).toContain(accuracyInstruction.slice(scope === 'instruction-to-context' ? 2 : 0));
+    expect(copied).toContain(end.textContent!.slice(0, 8));
+    expect(copied).not.toContain(readyToSave);
+    expect(readRange.intersectsNode(secondary)).toBe(true);
+    if (fallback) expect(readRange.intersectsNode(fallback)).toBe(true);
+    fixture.announce.mockClear();
+    // jsdom does not implement native key default activation. A click represents Space's checkbox default.
+    checkbox.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    checkbox.click();
+    checkbox.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }));
+    expect(document.activeElement).toBe(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect(save.getAttribute('aria-disabled')).toBe('false');
+    expect(guide.firstChild).toBe(guideText);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(endpoints);
+    expect(selection.toString()).toBe(copied);
+    const answers = visibleAnswers(readyToSave);
+    expect(answers).toHaveLength(1);
+    expect(selection.getRangeAt(0).intersectsNode(answers[0])).toBe(false);
+    if (hostAnnouncer) expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(readyToSave);
+    else {
+      expect(fallback?.isConnected).toBe(true);
+      expect(fallback?.parentElement).toBe(statusArea);
+      expect(fallback?.textContent).toBe('');
+      expect(fallback?.firstChild).toBeNull();
+      expect(selection.getRangeAt(0).intersectsNode(fallback!)).toBe(true);
+    }
+    const publications = vi.fn(), observer = new MutationObserver(publications);
+    if (fallback) observer.observe(fallback, { childList: true, subtree: true, characterData: true });
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+    observer.disconnect();
+    expect(document.activeElement).toBe(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect(save.getAttribute('aria-disabled')).toBe('false');
+    expect(visibleAnswers(readyToSave)).toEqual([feedback(root)]);
+    if (fallback) { expect(fallback.textContent).toBe(readyToSave); expect(publications).toHaveBeenCalledTimes(1); }
+    else expect(publications).not.toHaveBeenCalled();
+    expect(fixture.announce).toHaveBeenCalledTimes(hostAnnouncer ? 1 : 0);
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+  });
+
+  const visibleResult = (root: HTMLElement, message: string) => Array.from(root.querySelectorAll('p')).filter(node =>
+    node.textContent === message && !node.closest('[hidden]') && !node.classList.contains('visually-hidden'));
+
+  it.each([['forward', true], ['backward', true], ['forward', false], ['backward', false]] as const)
+    ('keeps the delayed passive Check failure actually visible through crossed action and earlier wording (%s, host %s)', async (direction, hostAnnouncer) => {
+      const root = el(), fixture = setup(hostAnnouncer), warm = fixture.mount(root);
+      await review(root, 'Recorded a later delivery.');
+      dispatch(root, 'Save CV wording'); await wait();
+      warm.dispose(); fixture.advanceOrder(); fixture.mount(root);
+      dispatch(root, 'Check saved CV wording');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+      const check = button(root, 'Check this save'), primary = feedback(root), area = primary.parentElement!;
+      const comparison = root.querySelector<HTMLElement>('[aria-labelledby="campaign-cv-wording-review"]')!;
+      const fallback = area.querySelector<HTMLElement>('[role="status"]');
+      expect(!!fallback).toBe(!hostAnnouncer);
+      const selection = document.getSelection()!;
+      press(check); await wait();
+      const earlier = Array.from(panel.querySelectorAll('h3')).find(node => node.textContent === 'Wording from this save')!;
+      const earlierWords = panel.querySelector<HTMLElement>('#campaign-cv-wording-frozen')!;
+      const old = 'The earlier wording was saved. The current CV is revision 3.';
+      const failure = 'This wording save could not be verified. You can check again.';
+      expect(primary.textContent).toBe(old);
+      expect(primary.closest('[hidden]')).toBeNull();
+      expect(earlier.closest('[hidden]')).toBeNull();
+      expect(earlierWords.textContent).toBe('Recorded a later delivery.');
+      expect(comparison.hidden).toBe(true);
+      if (fallback) expect(fallback.textContent).toBe(old);
+      const previousText = primary.firstChild!, start = check.firstChild!, end = earlier.firstChild!;
+      let finish!: () => void;
+      vi.mocked(fixture.service.wording.check).mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(unknown());
+      }));
+      fixture.announce.mockClear();
+      press(check); await wait();
+      const endpoints: [Node, number, Node, number] = direction === 'forward' ? [start, 2, end, 8] : [end, 8, start, 2];
+      selection.setBaseAndExtent(...endpoints);
+      const copied = selection.toString();
+      expect(copied).toContain(old);
+      expect(copied).toContain(end.textContent!.slice(0, 8));
+      expect(selection.getRangeAt(0).intersectsNode(primary)).toBe(true);
+      expect(selection.getRangeAt(0).intersectsNode(primary.nextElementSibling!)).toBe(true);
+      const fallbackText = fallback?.firstChild;
+      if (fallback) expect(selection.getRangeAt(0).intersectsNode(fallback)).toBe(true);
+      finish(); await wait();
+      expect(document.activeElement).toBe(check);
+      expect(check.closest('[hidden]')).toBeNull();
+      expect(primary.firstChild).toBe(previousText);
+      expect(primary.closest('[hidden]')).toBeNull();
+      expect(earlier.closest('[hidden]')).toBeNull();
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(endpoints);
+      expect(selection.toString()).toBe(copied);
+      const answers = visibleResult(panel, failure);
+      expect(answers).toHaveLength(1);
+      expect(selection.getRangeAt(0).intersectsNode(answers[0])).toBe(false);
+      expect(comparison.contains(answers[0])).toBe(false);
+      expect(comparison.hidden).toBe(true);
+      expect(panel.querySelector('textarea')).toBeNull();
+      expect(Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent === 'Continue this save')?.hidden).toBe(true);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+      if (hostAnnouncer) expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(failure);
+      else { expect(fallback?.firstChild).toBe(fallbackText); expect(fallback?.textContent).toBe(old); expect(fallback?.parentElement).toBe(area); }
+      const publications = vi.fn(), observer = new MutationObserver(publications);
+      if (fallback) observer.observe(fallback, { childList: true, subtree: true, characterData: true });
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+      observer.disconnect();
+      expect(visibleResult(panel, failure)).toEqual([primary]);
+      expect(primary.parentElement).toBe(area);
+      expect(check.compareDocumentPosition(primary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(earlier.closest('[hidden]')).toBeNull();
+      expect(comparison.hidden).toBe(true);
+      if (fallback) { expect(fallback.textContent).toBe(failure); expect(publications).toHaveBeenCalledTimes(1); }
+      else expect(publications).not.toHaveBeenCalled();
+      expect(fixture.announce).toHaveBeenCalledTimes(hostAnnouncer ? 1 : 0);
+    });
+
+  it.each([['forward', true], ['backward', true], ['forward', false], ['backward', false]] as const)
+    ('keeps the retired review answer actually visible through a fully crossed action-area status (%s, host %s)', async (direction, hostAnnouncer) => {
+      const root = el(), fixture = setup(hostAnnouncer); fixture.mount(root);
+      dispatch(root, action);
+      const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+      change(field, 'Recorded a later delivery.');
+      dispatch(root, 'Review wording'); await wait();
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+      const comparison = root.querySelector<HTMLElement>('[aria-labelledby="campaign-cv-wording-review"]')!;
+      const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      const save = button(root, 'Save CV wording'), primary = feedback(root), area = primary.parentElement!;
+      const fallback = area.querySelector<HTMLElement>('[role="status"]');
+      const selection = document.getSelection()!;
+      const context = root.querySelector<HTMLElement>('#campaign-cv-wording-decision-context')!;
+      checkbox.focus();
+      selection.setBaseAndExtent(primary.firstChild!, 2, context.firstChild!, 8);
+      checkbox.click();
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+      expect(primary.textContent).toBe(readyToSave);
+      expect(area.parentElement).toBe(panel);
+      expect(comparison.hidden).toBe(false);
+      expect(checkbox.checked).toBe(true);
+      expect(save.getAttribute('aria-disabled')).toBe('false');
+      if (fallback) { expect(fallback.parentElement).toBe(area); expect(fallback.textContent).toBe(readyToSave); }
+      const reviewButton = button(root, 'Review wording'), previousText = primary.firstChild!;
+      const startOffset = Array.from(panel.childNodes).indexOf(area);
+      const end = reviewButton.firstChild!;
+      const endpoints: [Node, number, Node, number] = direction === 'forward' ? [panel, startOffset, end, 8] : [end, 8, panel, startOffset];
+      reviewButton.focus(); selection.setBaseAndExtent(...endpoints);
+      const copied = selection.toString();
+      expect(copied).toContain(readyToSave);
+      expect(copied).toContain(end.textContent!.slice(0, 8));
+      expect(selection.getRangeAt(0).intersectsNode(primary)).toBe(true);
+      expect(selection.getRangeAt(0).intersectsNode(primary.nextElementSibling!)).toBe(true);
+      expect(selection.getRangeAt(0).intersectsNode(comparison)).toBe(false);
+      const fallbackText = fallback?.firstChild;
+      if (fallback) expect(selection.getRangeAt(0).intersectsNode(fallback)).toBe(true);
+      fixture.announce.mockClear();
+      change(field, 'Recorded another delivery.');
+      const latest = 'The previous review no longer applies.';
+      expect(document.activeElement).toBe(reviewButton);
+      expect(checkbox.checked).toBe(false);
+      expect(save.getAttribute('aria-disabled')).toBe('true');
+      expect(comparison.hidden).toBe(true);
+      expect(primary.firstChild).toBe(previousText);
+      expect(primary.closest('[hidden]')).toBeNull();
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(endpoints);
+      expect(selection.toString()).toBe(copied);
+      const answers = visibleResult(panel, latest);
+      expect(answers).toHaveLength(1);
+      expect(selection.getRangeAt(0).intersectsNode(answers[0])).toBe(false);
+      expect(comparison.contains(answers[0])).toBe(false);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      if (fallback) { expect(fallback.textContent).toBe(readyToSave); expect(fallback.firstChild).toBe(fallbackText); expect(fallback.parentElement).toBe(area); }
+      const publications = vi.fn(), observer = new MutationObserver(publications);
+      if (fallback) observer.observe(fallback, { childList: true, subtree: true, characterData: true });
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+      observer.disconnect();
+      expect(visibleResult(panel, latest)).toEqual([primary]);
+      expect(primary.parentElement).toBe(area);
+      expect(reviewButton.compareDocumentPosition(primary) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+      expect(comparison.hidden).toBe(true);
+      if (fallback) { expect(fallback.textContent).toBe(''); expect(publications).toHaveBeenCalledTimes(1); }
+      else expect(publications).not.toHaveBeenCalled();
+      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    });
+
+  const earlierReleaseCue = 'Earlier answer. Clear selection to see the current result.';
+  const passiveSuccess = 'The earlier wording was saved. The current CV is revision 3.';
+  const passiveFailure = 'This wording save could not be verified. You can check again.';
+  const selectionSnapshot = (selection: Selection) => ({
+    endpoints: [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset],
+    text: selection.toString(),
+  });
+  const releaseSelection = async (selection: Selection) => {
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await wait();
+  };
+  const selectElement = (selection: Selection, node: HTMLElement, direction: 'forward' | 'backward') => {
+    const parent = node.parentElement!, offset = Array.from(parent.childNodes).indexOf(node);
+    if (direction === 'forward') selection.setBaseAndExtent(parent, offset, parent, offset + 1);
+    else selection.setBaseAndExtent(parent, offset + 1, parent, offset);
+  };
+  async function passiveStatusFixture(hostAnnouncer: boolean, entry: 'Direct' | 'Agent' = 'Direct') {
+    const { assessmentId, selection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(hostAnnouncer, context, hostAnnouncer), warm = fixture.mount(root);
+    await review(root, 'Recorded a later delivery.');
+    dispatch(root, 'Save CV wording'); await wait();
+    warm.dispose(); fixture.advanceOrder();
+    const editor = fixture.mount(root);
+    dispatch(root, 'Check saved CV wording'); dispatch(root, 'Check this save'); await wait();
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+    const primary = feedback(root), publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    expect(primary.textContent).toBe(passiveSuccess);
+    expect(publisher.textContent).toBe(passiveSuccess);
+    let finish!: () => void;
+    vi.mocked(fixture.service.wording.check).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(unknown());
+    }));
+    fixture.announce.mockClear();
+    dispatch(root, 'Check this save'); await wait();
+    return { root, fixture, editor, panel, primary, publisher, finish };
+  }
+
+  it.each([
+    ['editor', 'forward', false, 'Direct'], ['editor', 'backward', false, 'Direct'],
+    ['editor', 'forward', true, 'Direct'], ['editor', 'backward', true, 'Direct'],
+    ['body', 'forward', true, 'Direct'], ['body', 'backward', true, 'Direct'],
+    ['body', 'forward', true, 'Agent'], ['body', 'backward', true, 'Agent'],
+  ] as const)('defers a covered passive result independently from its publisher (%s, %s, host %s, %s)', async (surface, direction, hostAnnouncer, entry) => {
+    const { fixture, panel, primary, publisher, finish } = await passiveStatusFixture(hostAnnouncer, entry);
+    const check = button(panel, 'Check this save'), selection = document.getSelection()!;
+    const oldText = primary.firstChild, oldPublisher = publisher.firstChild, oldParent = publisher.parentElement;
+    const mark = (node: HTMLElement) => {
+      expect(node.getAttribute('data-wording-status')).toBe('previous');
+      expect(node.getAttribute('data-wording-release')).toBe(earlierReleaseCue);
+      expect(node.getAttribute('aria-description')).toBe(earlierReleaseCue);
+    };
+    if (surface === 'body') {
+      const body = document.body;
+      if (direction === 'forward') selection.setBaseAndExtent(body, 0, body, body.childNodes.length);
+      else selection.setBaseAndExtent(body, body.childNodes.length, body, 0);
+    } else selectElement(selection, panel, direction);
+    const original = selectionSnapshot(selection);
+    expect(original.text).toContain(passiveSuccess);
+    expect(selection.getRangeAt(0).intersectsNode(panel)).toBe(true);
+    expect(selection.getRangeAt(0).intersectsNode(publisher)).toBe(!hostAnnouncer || surface === 'body');
+    finish(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(primary.firstChild).toBe(oldText);
+    expect(primary.textContent).toBe(passiveSuccess);
+    expect(primary.closest('[hidden]')).toBeNull();
+    mark(primary);
+    expect(visibleResult(panel, passiveFailure)).toHaveLength(0);
+    expect(document.activeElement).toBe(check);
+    expect(check.getAttribute('aria-disabled')).toBe('false');
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    expect(publisher.parentElement).toBe(oldParent);
+    if (surface === 'body' || !hostAnnouncer) {
+      expect(publisher.firstChild).toBe(oldPublisher);
+      expect(publisher.textContent).toBe(passiveSuccess);
+      expect(fixture.announce).not.toHaveBeenCalled();
+    } else {
+      expect(publisher.textContent).toBe(passiveFailure);
+      expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(passiveFailure);
+    }
+    if (surface === 'body') {
+      selectElement(selection, panel, direction);
+      const narrowed = selectionSnapshot(selection);
+      document.dispatchEvent(new Event('selectionchange')); await wait();
+      expect(selectionSnapshot(selection)).toEqual(narrowed);
+      expect(publisher.textContent).toBe(passiveFailure);
+      expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(passiveFailure);
+      mark(primary);
+      expect(visibleResult(panel, passiveFailure)).toHaveLength(0);
+    }
+    if (!hostAnnouncer) {
+      selection.setBaseAndExtent(oldText!, 2, oldText!, 9);
+      const partial = selectionSnapshot(selection);
+      document.dispatchEvent(new Event('selectionchange')); await wait();
+      expect(selectionSnapshot(selection)).toEqual(partial);
+      expect(publisher.textContent).toBe(passiveFailure);
+      expect(visibleResult(panel, passiveFailure)).toHaveLength(1);
+    }
+    const published = vi.fn(), observer = new MutationObserver(published);
+    observer.observe(publisher, { subtree: true, childList: true, characterData: true });
+    await releaseSelection(selection); observer.disconnect();
+    expect(visibleResult(panel, passiveFailure)).toEqual([primary]);
+    expect(primary.getAttribute('data-wording-status')).not.toBe('previous');
+    expect(primary.getAttribute('aria-description')).not.toBe(earlierReleaseCue);
+    expect(published).not.toHaveBeenCalled();
+    expect(fixture.announce).toHaveBeenCalledTimes(hostAnnouncer ? 1 : 0);
+    expect(fixture.service.wording.check).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['Direct', 'Agent'] as const)('first actual shared publication waits for safe release in %s', async entry => {
+    const { assessmentId, selection: contextSelection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context, true); fixture.mount(root);
+    dispatch(root, action);
+    change(root.querySelector<HTMLTextAreaElement>('textarea')!, 'Recorded a later delivery.');
+    dispatch(root, 'Review wording'); await wait();
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const publisher = fixture.appStatus!, parent = publisher.parentElement, selection = document.getSelection()!;
+    expect(publisher.firstChild).toBeNull();
+    expect(fixture.announce).not.toHaveBeenCalled();
+    checkbox.focus();
+    selection.setBaseAndExtent(document.body, document.body.childNodes.length, document.body, 0);
+    const original = selectionSnapshot(selection);
+    checkbox.click();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(publisher.parentElement).toBe(parent);
+    expect(publisher.firstChild).toBeNull();
+    expect(fixture.announce).not.toHaveBeenCalled();
+    expect(checkbox.checked).toBe(true);
+    expect(button(root, 'Save CV wording').getAttribute('aria-disabled')).toBe('false');
+    selectElement(selection, panel, 'backward');
+    const narrowed = selectionSnapshot(selection);
+    document.dispatchEvent(new Event('selectionchange')); await wait();
+    expect(selectionSnapshot(selection)).toEqual(narrowed);
+    expect(publisher.textContent).toBe(readyToSave);
+    expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(readyToSave);
+    expect(visibleResult(panel, readyToSave)).toHaveLength(0);
+    await releaseSelection(selection);
+    expect(visibleResult(panel, readyToSave)).toEqual([feedback(root)]);
+    expect(fixture.announce).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+  });
+
+  it.each(['identical', 'newer'] as const)('does not overwrite unrelated shared publication on deferred release (%s)', async external => {
+    const { fixture, panel, primary, publisher, finish } = await passiveStatusFixture(true);
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(document.body, 0, document.body, document.body.childNodes.length);
+    const original = selectionSnapshot(selection), prior = publisher.firstChild;
+    finish(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(fixture.announce).not.toHaveBeenCalled();
+    if (external === 'newer') selectElement(selection, panel, 'forward');
+    const externalMessage = external === 'identical' ? passiveSuccess : 'A newer workspace result.';
+    const externalPublication = fixture.publishActual(externalMessage);
+    if (external === 'identical') {
+      expect(publisher.firstChild).toBe(prior);
+      expect(selectionSnapshot(selection)).toEqual(original);
+    }
+    await releaseSelection(selection);
+    expect(externalPublication.current()).toBe(true);
+    expect(publisher.textContent).toBe(externalMessage);
+    expect(fixture.announce).not.toHaveBeenCalled();
+    expect(visibleResult(panel, passiveFailure)).toEqual([primary]);
+    expect(fixture.service.wording.check).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['release', true], ['edit', true], ['blur', true], ['focus', true], ['dispose', true], ['departure', true],
+    ['release', false], ['edit', false], ['blur', false], ['focus', false], ['dispose', false], ['departure', false]] as const)
+    ('preserves a populated publisher during withdrawal and retires only owned pending words (%s, host %s)', async (later, hostAnnouncer) => {
+      const root = el(), fixture = setup(hostAnnouncer, draftContext, hostAnnouncer), editor = fixture.mount(root);
+      const field = await review(root, 'Recorded a later delivery.');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, primary = feedback(root);
+      const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!, save = button(root, 'Save CV wording');
+      const publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      const selection = document.getSelection()!;
+      expect(publisher.textContent).toBe(readyToSave);
+      const old = publisher.firstChild!, parent = publisher.parentElement;
+      checkbox.focus();
+      selection.setBaseAndExtent(old, 9, old, 2);
+      const original = selectionSnapshot(selection);
+      fixture.announce.mockClear();
+      checkbox.click();
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect(publisher.firstChild).toBe(old);
+      expect(publisher.parentElement).toBe(parent);
+      expect(publisher.textContent).toBe(readyToSave);
+      expect(visibleResult(panel, accuracyInstruction)).toHaveLength(1);
+      expect(checkbox.checked).toBe(false);
+      expect(save.getAttribute('aria-disabled')).toBe('true');
+      expect(document.activeElement).toBe(checkbox);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      const outside = document.body.appendChild(document.createElement('button'));
+      outside.textContent = 'Other workspace action';
+      if (later === 'edit') change(field, 'Recorded a new delivery.');
+      if (later === 'blur') window.dispatchEvent(new Event('blur'));
+      if (later === 'focus') outside.focus();
+      if (later === 'dispose') editor.dispose();
+      if (later === 'departure') { dispatch(root, 'Cancel edit'); dispatch(root, 'Discard unsaved wording'); await wait(); }
+      if (later === 'edit') {
+        expect(selectionSnapshot(selection)).toEqual(original);
+        expect(publisher.firstChild).toBe(old);
+        expect(visibleResult(panel, 'The previous review no longer applies.')).toHaveLength(1);
+      }
+      await releaseSelection(selection);
+      if (later === 'release') {
+        expect(publisher.textContent).toBe(accuracyInstruction);
+        expect(fixture.announce).toHaveBeenCalledTimes(hostAnnouncer ? 1 : 0);
+        expect(document.activeElement).toBe(checkbox);
+      } else {
+        expect(publisher.textContent).not.toBe(accuracyInstruction);
+        expect(fixture.announce).not.toHaveBeenCalled();
+        if (later === 'focus') expect(document.activeElement).toBe(outside);
+      }
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    });
+
+  it.each([true, false])('publishes only the newest superseding passive outcome on safe release (host %s)', async hostAnnouncer => {
+    const { fixture, panel, publisher, finish } = await passiveStatusFixture(hostAnnouncer);
+    const check = button(panel, 'Check this save'), selection = document.getSelection()!, prior = publisher.firstChild!;
+    check.focus(); selection.setBaseAndExtent(prior, 10, prior, 2);
+    const original = selectionSnapshot(selection);
+    finish(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(publisher.textContent).toBe(passiveSuccess);
+    expect(visibleResult(panel, passiveFailure)).toHaveLength(1);
+    const next = changedWording(fixture.view());
+    vi.mocked(fixture.service.read).mockResolvedValueOnce(ready(next));
+    press(check); await wait();
+    const latest = 'The earlier wording was saved. The current CV is revision 4.';
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(publisher.textContent).toBe(passiveSuccess);
+    expect(visibleResult(panel, latest)).toHaveLength(1);
+    await releaseSelection(selection);
+    expect(publisher.textContent).toBe(latest);
+    expect(fixture.announce).toHaveBeenCalledTimes(hostAnnouncer ? 1 : 0);
+    if (hostAnnouncer) expect(fixture.announce).toHaveBeenCalledWith(latest);
+    expect(fixture.announce).not.toHaveBeenCalledWith(passiveFailure);
+    expect(fixture.service.wording.check).toHaveBeenCalledTimes(2);
+  });
+
+  it('rendered previous-result cue is scoped, wraps and uses the existing readable ink', () => {
+    const css = readFileSync(join(import.meta.dirname, 'styles.css'), 'utf8');
+    const rule = css.match(/\.campaign-cv-wording\s+\[data-wording-status="previous"\]::before\s*\{([^}]*)\}/)?.[1];
+    expect(rule).toBeDefined();
+    expect(rule).toMatch(/content:\s*attr\(data-wording-release\)/);
+    expect(rule).toMatch(/color:\s*var\(--ink\)/);
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(rule).not.toMatch(/position:\s*(absolute|fixed)/);
+  });
+
+  const waitingCue = 'Clear selection to see the current result.';
+  function expectFirstWaiting(panel: HTMLElement) {
+    expect(panel.getAttribute('data-wording-status')).toBe('waiting');
+    expect(panel.getAttribute('data-wording-release')).toBe(waitingCue);
+    expect(panel.getAttribute('aria-description')).toBe(waitingCue);
+  }
+  function selectPanelRange(selection: Selection, panel: HTMLElement, direction: 'forward' | 'backward', boundary: 'children' | 'ancestor') {
+    if (boundary === 'ancestor') selectElement(selection, panel, direction);
+    else if (direction === 'forward') selection.setBaseAndExtent(panel, 0, panel, panel.childNodes.length);
+    else selection.setBaseAndExtent(panel, panel.childNodes.length, panel, 0);
+  }
+
+  it.each([
+    ['forward', 'children', true], ['backward', 'children', true], ['forward', 'ancestor', true], ['backward', 'ancestor', true],
+    ['forward', 'children', false], ['backward', 'children', false], ['forward', 'ancestor', false], ['backward', 'ancestor', false],
+  ] as const)('first-answer keeps first Review details outside the selected copy until release (%s, %s, host %s)', async (direction, boundary, host) => {
+    const root = el(), fixture = setup(host, draftContext, host); fixture.mount(root);
+    dispatch(root, action);
+    const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+    const proposed = 'Recorded a later delivery.';
+    change(field, proposed);
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+    const comparison = panel.querySelector<HTMLElement>('[aria-labelledby="campaign-cv-wording-review"]')!;
+    const frozen = panel.querySelector<HTMLElement>('#campaign-cv-wording-frozen')!;
+    const approval = panel.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const save = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent === 'Save CV wording')!;
+    const reviewButton = button(panel, 'Review wording'), primary = feedback(root);
+    const publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    const service = vi.mocked(fixture.service.wording.review), implementation = service.getMockImplementation()!;
+    let finish!: () => void;
+    service.mockImplementationOnce(async request => { await new Promise<void>(resolve => { finish = resolve; }); return implementation(request); });
+    press(reviewButton); await wait();
+    expect(comparison.hidden).toBe(true);
+    expect(frozen.firstChild).toBeNull();
+    expect(primary.hidden).toBe(true);
+    const selection = document.getSelection()!;
+    selectPanelRange(selection, panel, direction, boundary);
+    const original = selectionSnapshot(selection), oldPublisher = publisher.firstChild;
+    expect(selection.getRangeAt(0).intersectsNode(frozen)).toBe(true);
+    expect(original.text).not.toContain(proposed);
+    finish(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(comparison.hidden).toBe(true);
+    expect(frozen.firstChild).toBeNull();
+    expect(approval.checked).toBe(false);
+    expect(approval.disabled).toBe(true);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(reviewButton);
+    expectFirstWaiting(panel);
+    if (!host) expect(publisher.firstChild).toBe(oldPublisher);
+    expect(fixture.announce.mock.calls.filter(([text]) => text === accuracyInstruction).length).toBeLessThanOrEqual(1);
+    await releaseSelection(selection);
+    expect(comparison.closest('[hidden]')).toBeNull();
+    expect(frozen.textContent).toBe(proposed);
+    expect(approval.disabled).toBe(false);
+    expect(approval.checked).toBe(false);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(visibleResult(panel, accuracyInstruction)).toHaveLength(1);
+    expect(panel.hasAttribute('data-wording-release')).toBe(false);
+    expect(panel.getAttribute('aria-description')).not.toBe(waitingCue);
+    expect(publisher.textContent).toBe(accuracyInstruction);
+    expect(document.activeElement).toBe(reviewButton);
+    expect(fixture.announce).toHaveBeenCalledTimes(host ? 1 : 0);
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+  });
+
+  it.each([['forward', true], ['backward', true], ['forward', false], ['backward', false]] as const)
+    ('first-answer does not mutate first committed passive Check details while selected (%s, host %s)', async (direction, host) => {
+      const root = el(), fixture = setup(host, draftContext, host), warm = fixture.mount(root);
+      await review(root, 'Recorded a later delivery.'); dispatch(root, 'Save CV wording'); await wait();
+      warm.dispose(); fixture.advanceOrder(); fixture.mount(root); dispatch(root, 'Check saved CV wording');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+      const frozen = panel.querySelector<HTMLElement>('#campaign-cv-wording-frozen')!;
+      const originalSource = panel.querySelector<HTMLElement>('#campaign-cv-wording-original')!;
+      const occurrence = panel.querySelector<HTMLElement>('#campaign-cv-wording-occurrence')!;
+      const proposalField = panel.querySelector<HTMLElement>('.campaign-cv-wording-field')!;
+      const before = [frozen.parentElement, originalSource.parentElement, occurrence.parentElement, proposalField.parentElement];
+      const check = button(panel, 'Check this save'), primary = feedback(root);
+      const publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      let finish!: () => void;
+      vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(ready(fixture.view())); }));
+      fixture.announce.mockClear();
+      press(check); await wait();
+      const selection = document.getSelection()!; selectElement(selection, panel, direction);
+      const original = selectionSnapshot(selection), publisherText = publisher.firstChild;
+      expect(primary.hidden).toBe(true);
+      expect(frozen.firstChild).toBeNull();
+      expect(occurrence.hidden).toBe(true);
+      expect(original.text).not.toContain('Recorded a later delivery.');
+      finish(); await wait();
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect([frozen.parentElement, originalSource.parentElement, occurrence.parentElement, proposalField.parentElement]).toEqual(before);
+      expect(frozen.firstChild).toBeNull();
+      expect(occurrence.hidden).toBe(true);
+      expect(document.activeElement).toBe(check);
+      expectFirstWaiting(panel);
+      expect(panel.querySelector('[aria-details]')).toBeNull();
+      if (host) expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(passiveSuccess);
+      else expect(publisher.firstChild).toBe(publisherText);
+      await releaseSelection(selection);
+      expect(frozen.textContent).toBe('Recorded a later delivery.');
+      expect(frozen.closest('[hidden]')).toBeNull();
+      expect(originalSource.closest('[hidden]')).toBeNull();
+      expect(occurrence.closest('[hidden]')).toBeNull();
+      expect(proposalField.isConnected).toBe(false);
+      expect(panel.textContent).toContain('Wording before this save');
+      expect(panel.textContent).toContain('Current saved wording · Revision 3');
+      expect(visibleResult(panel, passiveSuccess)).toHaveLength(1);
+      expect(panel.hasAttribute('data-wording-release')).toBe(false);
+      expect(publisher.textContent).toBe(passiveSuccess);
+      expect(document.activeElement).toBe(check);
+      expect(fixture.announce).toHaveBeenCalledTimes(host ? 1 : 0);
+      expect(fixture.service.wording.latest).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    });
+
+  it.each([['forward', true], ['backward', true], ['forward', false], ['backward', false]] as const)
+    ('first-answer holds first pending Check details and Continue until copied content is released (%s, host %s)', async (direction, host) => {
+      const root = el(), fixture = setup(host, draftContext, host), warm = fixture.mount(root);
+      fixture.loseStage(); await review(root, 'Recorded a later pending delivery.'); dispatch(root, 'Save CV wording'); await wait();
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      warm.dispose(); fixture.mount(root); dispatch(root, 'Check saved CV wording');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+      const check = button(panel, 'Check this save'), primary = feedback(root);
+      const field = panel.querySelector<HTMLTextAreaElement>('textarea')!;
+      const occurrence = panel.querySelector<HTMLElement>('#campaign-cv-wording-occurrence')!;
+      const continuation = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent === 'Continue this save')!;
+      const publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      let finish!: () => void;
+      vi.mocked(fixture.service.wording.latest).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(ready(fixture.exact())); }));
+      fixture.announce.mockClear(); press(check); await wait();
+      const selection = document.getSelection()!; selectElement(selection, panel, direction);
+      const original = selectionSnapshot(selection), publisherText = publisher.firstChild;
+      expect(field.closest('[hidden]')).not.toBeNull();
+      expect(occurrence.textContent).toBe('');
+      expect(original.text).not.toContain('Recorded a later pending delivery.');
+      finish(); await wait();
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect(field.closest('[hidden]')).not.toBeNull();
+      expect(occurrence.textContent).toBe('');
+      expect(continuation.hidden || continuation.getAttribute('aria-disabled') === 'true').toBe(true);
+      continuation.click();
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      expectFirstWaiting(panel);
+      expect(document.activeElement).toBe(check);
+      expect(fixture.announce).not.toHaveBeenCalledWith('This exact wording save is pending. You can continue it.');
+      if (!host) expect(publisher.firstChild).toBe(publisherText);
+      await releaseSelection(selection);
+      expect(field.closest('[hidden]')).toBeNull();
+      expect(field.value).toBe('Recorded a later pending delivery.');
+      expect(field.readOnly).toBe(true);
+      expect(occurrence.closest('[hidden]')).toBeNull();
+      expect(continuation.closest('[hidden]')).toBeNull();
+      expect(continuation.getAttribute('aria-disabled')).toBe('false');
+      expect(visibleResult(panel, 'This exact wording save is pending. You can continue it.')).toHaveLength(1);
+      expect(panel.hasAttribute('data-wording-release')).toBe(false);
+      expect(document.activeElement).toBe(check);
+      expect(fixture.announce).toHaveBeenCalledTimes(host ? 1 : 0);
+      expect(fixture.service.wording.latest).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    });
+
+  it.each([['forward', 'release'], ['backward', 'release'], ['forward', 'dispose'], ['backward', 'dispose']] as const)
+    ('first-answer marks a waiting initial unavailable result without pretending it had a prior answer (%s, %s)', async (direction, end) => {
+      const root = el(), fixture = setup(false), warm = fixture.mount(root);
+      await review(root, 'Recorded a later delivery.'); dispatch(root, 'Save CV wording'); await wait();
+      warm.dispose(); fixture.advanceOrder(); const editor = fixture.mount(root); dispatch(root, 'Check saved CV wording');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, primary = feedback(root);
+      const publisher = primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      const check = button(panel, 'Check this save');
+      let finish!: () => void;
+      vi.mocked(fixture.service.wording.latest).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(unknown()); }));
+      press(check); await wait();
+      const selection = document.getSelection()!; selectElement(selection,panel,direction);
+      const original = selectionSnapshot(selection);
+      expect(primary.hidden).toBe(true); expect(publisher.firstChild).toBeNull();
+      finish(); await wait();
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect(primary.hidden).toBe(true);
+      expect(publisher.firstChild).toBeNull();
+      expectFirstWaiting(panel);
+      expect(panel.querySelector('[data-wording-status="previous"]')).toBeNull();
+      if (end === 'dispose') {
+        editor.dispose();
+        expect(panel.isConnected).toBe(true);
+        expect(selectionSnapshot(selection)).toEqual(original);
+        expect(panel.hasAttribute('data-wording-release')).toBe(false);
+        expect(panel.getAttribute('aria-description')).not.toBe(waitingCue);
+      }
+      await releaseSelection(selection);
+      if (end === 'release') {
+        expect(visibleResult(panel, passiveFailure)).toEqual([primary]);
+        expect(publisher.textContent).toBe(passiveFailure);
+        expect(document.activeElement).toBe(check);
+      } else expect(publisher.textContent).toBe('');
+      expect(panel.hasAttribute('data-wording-release')).toBe(false);
+      expect(fixture.service.wording.latest).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    });
+
+  it.each([['forward', true], ['backward', true], ['forward', false], ['backward', false]] as const)
+    ('first-answer exposes current secondary feedback as ordinary accessible text (%s, host %s)', async (direction, host) => {
+      const root = el(), fixture = setup(host, draftContext, host); fixture.mount(root);
+      await review(root, 'Recorded a later delivery.');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, primary = feedback(root);
+      const checkbox = panel.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      checkbox.focus();
+      expect(primary.textContent).toBe(readyToSave);
+      expect(checkbox.checked).toBe(true);
+      const selectedText = primary.firstChild!, selection = document.getSelection()!;
+      selection.setBaseAndExtent(selectedText,direction==='forward'?1:8,selectedText,direction==='forward'?8:1);
+      const original = selectionSnapshot(selection); fixture.announce.mockClear();
+      checkbox.click();
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect(primary.firstChild).toBe(selectedText);
+      const current = visibleResult(panel, accuracyInstruction);
+      expect(current).toHaveLength(1);
+      expect(current[0]).not.toBe(primary);
+      expect(current[0].closest('[aria-hidden="true"], [hidden]')).toBeNull();
+      expect(current[0].closest('[role="status"], [aria-live]')).toBeNull();
+      expect(primary.getAttribute('data-wording-status')).toBe('previous');
+      expect(checkbox.checked).toBe(false);
+      expect(button(panel, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+      if (host) expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(accuracyInstruction);
+      await releaseSelection(selection);
+      expect(visibleResult(panel,accuracyInstruction)).toEqual([primary]);
+      expect(fixture.announce).toHaveBeenCalledTimes(host?1:0);
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    });
+
+  it.each([['forward', 'edit'], ['backward', 'edit'], ['forward', 'undo'], ['backward', 'undo']] as const)
+    ('first-answer never releases superseded matched reapply guidance after %s selection and %s', async (direction, later) => {
+      const root = el(), fixture = setup(true,draftContext,true); fixture.mount(root);
+      dispatch(root, action);
+      const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+      fixture.advanceOrder(); change(field, 'Recorded proposal A.');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, reviewButton = button(panel,'Review wording');
+      let finish!: () => void;
+      vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(ready(fixture.view())); }));
+      fixture.announce.mockClear(); press(reviewButton); await wait();
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
+      const selection = document.getSelection()!; selectElement(selection,panel,direction);
+      const original = selectionSnapshot(selection);
+      finish(); await wait();
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.review).toHaveBeenLastCalledWith(expect.objectContaining({proposed:'Recorded proposal A.',parent:fixture.view().head.operation}));
+      const stale = 'The saved CV changed. Compare the current saved wording with your unsaved wording before reapplying.';
+      expect(visibleResult(panel,stale)).toHaveLength(0);
+      const reapply = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(node=>node.textContent==='Reapply to current revision')!;
+      expect(reapply.hidden || reapply.getAttribute('aria-disabled')==='true').toBe(true);
+      fixture.announce.mockClear();
+      if (later==='edit') {
+        change(field,'Recorded proposal B.');
+        expect(selectionSnapshot(selection)).toEqual(original);
+      } else button(panel,'Undo wording change').click();
+      expect(reapply.hidden || reapply.getAttribute('aria-disabled')==='true').toBe(true);
+      await releaseSelection(selection);
+      expect(visibleResult(panel,stale)).toHaveLength(0);
+      const current = feedback(root);
+      expect(current.closest('[hidden]')).toBeNull();
+      expect(current.textContent).toContain('The saved CV changed');
+      expect(current.textContent).not.toContain('before reapplying');
+      expect(panel.hasAttribute('data-wording-release')).toBe(false);
+      expect(reapply.hidden || reapply.getAttribute('aria-disabled')==='true').toBe(true);
+      expect(fixture.announce).not.toHaveBeenCalledWith(stale);
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    });
+
+  const reapplyPairCases = [
+    ['back', 'forward', 'after', true], ['back', 'backward', 'after', true],
+    ['back', 'forward', 'after', false], ['back', 'backward', 'after', false],
+    ['back', 'forward', 'before', true], ['back', 'backward', 'before', false],
+    ['panel', 'forward', 'after', true], ['panel', 'backward', 'after', false],
+    ['panel', 'forward', 'before', false], ['panel', 'backward', 'before', true],
+    ['back', 'forward', 'outside', true], ['back', 'backward', 'outside', false],
+  ] as const;
+  it.each(reapplyPairCases)('latest reapply pair survives %s %s selection and %s release (host %s)', async (surface, direction, timing, host) => {
+    const root = el(), fixture = setup(host, draftContext, host);
+    const first = fixture.mount(root);
+    const earlier = 'Recorded the earlier delivery.', proposed = 'Recorded pending proposal C.', newer = 'Recorded the final delivery.';
+    await review(root, earlier); dispatch(root, 'Save CV wording'); await wait();
+    first.dispose(); const warm = fixture.mount(root);
+    fixture.loseStage(); await review(root, proposed); dispatch(root, 'Save CV wording'); await wait();
+    const pending = fixture.exact()!, before = fixture.view();
+    expect(pending.outcome.state).toBe('pending');
+    expect(pending.wording.source.effectiveText).toBe(earlier);
+    expect(pending.wording.request.parent).toEqual(before.head.operation);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    warm.dispose(); fixture.mount(root); dispatch(root, 'Check saved CV wording');
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+    const check = button(panel, 'Check this save'), cancel = button(panel, 'Back to CV draft');
+    const current = panel.querySelector<HTMLElement>('#campaign-cv-wording-current')!, heading = current.previousElementSibling!;
+    const field = panel.querySelector<HTMLTextAreaElement>('textarea')!;
+    const primary = feedback(root), publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    const continueButton = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent === 'Continue this save')!;
+    const reapply = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent === 'Reapply to current revision')!;
+    const unavailable = (control: HTMLButtonElement) => !!control.closest('[hidden]') || control.getAttribute('aria-disabled') === 'true';
+    const guidance = 'The saved CV changed. Compare the current saved wording with your unsaved wording before reapplying.';
+    const continuation = 'This exact wording save is pending. You can continue it.';
+    const outside = document.body.appendChild(document.createElement('button'));
+    outside.textContent = 'Other workspace action';
+    let latestReply!: () => void, currentReply!: () => void;
+    vi.mocked(fixture.service.wording.latest).mockImplementationOnce(() => new Promise(resolve => { latestReply = () => resolve(ready(pending)); }));
+    const native = vi.mocked(fixture.service.wording.review), implementation = native.getMockImplementation()!;
+    native.mockImplementationOnce(implementation).mockImplementationOnce(async request => {
+      await new Promise<void>(resolve => { currentReply = resolve; }); return implementation(request);
+    });
+    fixture.announce.mockClear(); press(check); await wait();
+    const selection = document.getSelection()!;
+    if (surface === 'panel') selectElement(selection, panel, direction);
+    else {
+      const node = cancel.firstChild!;
+      selection.setBaseAndExtent(node, direction === 'forward' ? 1 : 8, node, direction === 'forward' ? 8 : 1);
+    }
+    const copied = selectionSnapshot(selection), priorPublisher = publisher.textContent;
+    expect(copied.text).toContain(surface === 'panel' ? 'Back to CV draft' : 'ack to ');
+    expect(selection.getRangeAt(0).intersectsNode(cancel)).toBe(true);
+    if (surface === 'back') expect(selection.getRangeAt(0).intersectsNode(current)).toBe(false);
+    fixture.advanceWording(); const winner = fixture.view();
+    expect(winner.binding).toEqual(before.binding);
+    const newerSource = occurrence(winner, pending.wording.request.target)!;
+    expect(newerSource.fact).toEqual(pending.wording.source.fact);
+    expect(newerSource.effective).toBe(newer);
+    expect(winner.head.operation).not.toEqual(before.head.operation);
+    latestReply(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(copied);
+    expect(native).toHaveBeenCalledTimes(4);
+    expect(native).toHaveBeenNthCalledWith(3, pending.wording.request);
+    expect(native).toHaveBeenNthCalledWith(4, expect.objectContaining({ binding: winner.binding, parent: winner.head.operation, target: pending.wording.request.target, proposed }));
+    expect(unavailable(continueButton)).toBe(true);
+    expect(unavailable(reapply)).toBe(true);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    if (timing === 'before') {
+      await releaseSelection(selection);
+      expect(unavailable(continueButton)).toBe(true);
+      expect(unavailable(reapply)).toBe(true);
+    }
+    currentReply(); await wait();
+    let earlySpeech = false, earlyVisible = false;
+    if (timing !== 'before') {
+      expect(selectionSnapshot(selection)).toEqual(copied);
+      expect(unavailable(continueButton)).toBe(true);
+      expect(unavailable(reapply)).toBe(true);
+      earlySpeech = host ? fixture.announce.mock.calls.some(([text]) => text === guidance || text === continuation)
+        : publisher.textContent === guidance || publisher.textContent === continuation;
+      earlyVisible = visibleResult(panel, guidance).length > 0;
+      if (timing === 'outside') { outside.focus(); expect(document.activeElement).toBe(outside); }
+      await releaseSelection(selection);
+    }
+    expect([heading.textContent, current.textContent]).toEqual([`Current saved wording · Revision ${winner.head.ordinal}`, newer]);
+    expect(heading.closest('[hidden]')).toBeNull(); expect(current.closest('[hidden]')).toBeNull();
+    expect(field.closest('[hidden]')).toBeNull(); expect(field.value).toBe(proposed);
+    expect(unavailable(continueButton)).toBe(true); expect(unavailable(reapply)).toBe(false);
+    expect(earlySpeech).toBe(false); expect(earlyVisible).toBe(false);
+    expect(visibleResult(panel, guidance)).toHaveLength(1);
+    if (timing === 'outside') {
+      expect(document.activeElement).toBe(outside);
+      expect(publisher.textContent).toBe(priorPublisher);
+      expect(fixture.announce).not.toHaveBeenCalledWith(guidance);
+    } else {
+      expect(document.activeElement).toBe(check);
+      expect(publisher.textContent).toBe(guidance);
+      if (host) expect(fixture.announce).toHaveBeenCalledExactlyOnceWith(guidance);
+    }
+    expect(fixture.announce).not.toHaveBeenCalledWith(continuation);
+    expect(native).toHaveBeenCalledTimes(4);
+    expect(fixture.service.wording.latest).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    press(reapply); await wait();
+    expect(native).toHaveBeenCalledTimes(5);
+    expect(native).toHaveBeenLastCalledWith(expect.objectContaining({ binding: winner.binding, parent: winner.head.operation, target: pending.wording.request.target, proposed }));
+    const approval = panel.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    expect(approval.closest('[hidden]')).toBeNull(); expect(approval.disabled).toBe(false); expect(approval.checked).toBe(false);
+    expect(panel.querySelector('#campaign-cv-wording-frozen')?.textContent).toBe(proposed);
+    expect(current.textContent).toBe(newer);
+    expect(button(panel, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+    expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+  });
+
+  const recheckComparisonCases = [
+    ['unavailable', 'forward', 'before', true], ['unavailable', 'backward', 'before', false],
+    ['unavailable', 'forward', 'after', false], ['unavailable', 'backward', 'after', true],
+    ['cancel', 'forward', 'before', false], ['cancel', 'backward', 'before', true],
+    ['cancel', 'forward', 'after', true], ['cancel', 'backward', 'after', false],
+    ['saved', 'forward', 'before', true], ['saved', 'backward', 'before', false],
+    ['saved', 'forward', 'after', false], ['saved', 'backward', 'after', true],
+  ] as const;
+  it.each(recheckComparisonCases)('superseding Check retires a prior comparison (%s, %s, %s release, host %s)', async (surface, direction, timing, host) => {
+    const root = el(), fixture = setup(host, draftContext, host), first = fixture.mount(root);
+    const earlier = 'Recorded the earlier delivery.', proposed = 'Recorded pending proposal C.', newer = 'Recorded the final delivery.';
+    await review(root, earlier); dispatch(root, 'Save CV wording'); await wait();
+    first.dispose(); const warm = fixture.mount(root);
+    fixture.loseStage(); await review(root, proposed); dispatch(root, 'Save CV wording'); await wait();
+    const pending = fixture.exact()!, before = fixture.view();
+    expect(pending.outcome.state).toBe('pending');
+    expect(pending.wording.source.effectiveText).toBe(earlier);
+    warm.dispose(); fixture.mount(root); dispatch(root, 'Check saved CV wording');
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+    const check = button(panel, 'Check this save'), cancel = button(panel, 'Back to CV draft');
+    const current = panel.querySelector<HTMLElement>('#campaign-cv-wording-current')!, heading = current.previousElementSibling!;
+    const field = panel.querySelector<HTMLTextAreaElement>('textarea')!;
+    const primary = feedback(root), publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    const control = (label: string) => Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent === label)!;
+    const continueButton = control('Continue this save'), reapply = control('Reapply to current revision'), save = control('Save CV wording');
+    const unavailable = (control: HTMLButtonElement) => !!control.closest('[hidden]') || control.getAttribute('aria-disabled') === 'true';
+    const guidance = 'The saved CV changed. Compare the current saved wording with your unsaved wording before reapplying.';
+    const continuation = 'This exact wording save is pending. You can continue it.';
+    const refusal = surface === 'unavailable' ? passiveFailure : 'The saved CV changed. Your wording is retained.';
+    const selection = document.getSelection()!;
+    const selectPart = (node: HTMLElement) => {
+      selection.setBaseAndExtent(node.firstChild!, direction === 'forward' ? 1 : 8, node.firstChild!, direction === 'forward' ? 8 : 1);
+    };
+    let firstReply!: () => void;
+    vi.mocked(fixture.service.wording.latest).mockImplementationOnce(() => new Promise(resolve => { firstReply = () => resolve(ready(pending)); }));
+    press(check); await wait(); selectPart(cancel);
+    const original = selectionSnapshot(selection);
+    fixture.advanceWording(); const winner = fixture.view();
+    expect(winner.head.operation).not.toEqual(before.head.operation);
+    expect(occurrence(winner, pending.wording.request.target)?.effective).toBe(newer);
+    firstReply(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(unavailable(reapply)).toBe(true);
+    expect(visibleResult(panel, guidance)).toHaveLength(0);
+    const revisionHeading = `Current saved wording · Revision ${winner.head.ordinal}`;
+    if (surface !== 'unavailable') {
+      await releaseSelection(selection);
+      expect([heading.textContent, current.textContent]).toEqual([revisionHeading, newer]);
+      expect(visibleResult(panel, guidance)).toHaveLength(1);
+      expect(unavailable(reapply)).toBe(false);
+      expect(cancel.textContent).toBe('Cancel edit');
+    }
+    const reviewCalls = vi.mocked(fixture.service.wording.review).mock.calls.length, readCalls = vi.mocked(fixture.service.read).mock.calls.length;
+    expect(reviewCalls).toBe(4);
+    let secondReply!: () => void, exactReply!: () => void;
+    vi.mocked(fixture.service.wording.check).mockImplementationOnce(() => new Promise(resolve => {
+      secondReply = () => resolve(surface === 'unavailable' ? unknown() : ready(pending));
+    }));
+    if (surface !== 'unavailable') {
+      vi.mocked(fixture.service.wording.review).mockImplementationOnce(() => new Promise(resolve => {
+        exactReply = () => resolve({ ok: false, reason: 'stale_parent' });
+      }));
+      vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
+    }
+    fixture.announce.mockClear(); press(check); await wait();
+    if (surface === 'cancel') selectPart(cancel);
+    if (surface === 'saved') selectPart(current);
+    const copied = selectionSnapshot(selection);
+    expect(copied.text).toBe(surface === 'unavailable' ? original.text : surface === 'cancel' ? 'ancel e' : newer.slice(1, 8));
+    expect(unavailable(reapply)).toBe(true);
+    expect(unavailable(continueButton)).toBe(true);
+    if (surface === 'unavailable' && timing === 'before') {
+      await releaseSelection(selection);
+      expect.soft(unavailable(reapply)).toBe(true);
+    }
+    secondReply(); await wait();
+    if (surface !== 'unavailable' || timing !== 'before') expect(selectionSnapshot(selection)).toEqual(copied);
+    if (surface !== 'unavailable') {
+      // A receipt contains earlier words; receiving it must not overwrite a later verified revision's paragraph.
+      expect.soft(heading.textContent === revisionHeading ? current.textContent : newer).toBe(newer);
+      if (timing === 'before') {
+        await releaseSelection(selection);
+        expect.soft(heading.textContent === revisionHeading ? current.textContent : newer).toBe(newer);
+        expect.soft(unavailable(reapply)).toBe(true);
+      }
+      exactReply(); await wait();
+    }
+    if (timing === 'after') {
+      expect.soft(selectionSnapshot(selection)).toEqual(copied);
+      await releaseSelection(selection);
+    }
+    expect.soft(unavailable(reapply)).toBe(true);
+    expect.soft(unavailable(continueButton)).toBe(true);
+    expect.soft(unavailable(save)).toBe(true);
+    expect.soft(visibleResult(panel, guidance)).toHaveLength(0);
+    expect.soft(visibleResult(panel, continuation)).toHaveLength(0);
+    expect.soft(visibleResult(panel, refusal)).toHaveLength(1);
+    expect.soft(publisher.textContent).toBe(refusal);
+    if (host) expect.soft(fixture.announce).toHaveBeenCalledExactlyOnceWith(refusal);
+    expect.soft(field.value).toBe(proposed);
+    if (heading.textContent?.startsWith('Current saved wording · Revision ')) expect.soft(current.textContent).toBe(newer);
+    else if (!heading.closest('[hidden]')) expect.soft([earlier, newer]).toContain(current.textContent);
+    expect(fixture.service.wording.check).toHaveBeenCalledExactlyOnceWith(wordingKey(pending));
+    expect(fixture.service.wording.latest).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(reviewCalls + (surface === 'unavailable' ? 0 : 1));
+    expect(fixture.service.read).toHaveBeenCalledTimes(readCalls + (surface === 'unavailable' ? 0 : 1));
+    reapply.click(); continueButton.click(); save.click(); await wait();
+    expect.soft(fixture.service.wording.review).toHaveBeenCalledTimes(reviewCalls + (surface === 'unavailable' ? 0 : 1));
+    expect.soft(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+    expect.soft(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    expect(fixture.view()).toEqual(winner);
+  });
+
+  it('first-answer waiting cue is scoped, wraps and is not an overlay', () => {
+    const css = readFileSync(join(import.meta.dirname,'styles.css'),'utf8');
+    const rule = css.match(/\.campaign-cv-wording\[data-wording-status="waiting"\]::before\s*\{([^}]*)\}/)?.[1];
+    expect(rule).toBeDefined();
+    expect(rule).toMatch(/content:\s*attr\(data-wording-release\)/);
+    expect(rule).toMatch(/color:\s*var\(--ink\)/);
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(rule).not.toMatch(/position:\s*(absolute|fixed)/);
+  });
+
   it.each(['Direct', 'Agent'])('reports the current accuracy decision without saving in %s', async entry => {
     const { assessmentId, selection } = draftContext;
     const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
@@ -736,7 +2014,8 @@ describe('shared CV wording review and exact recovery', () => {
     checkbox.click();
     expect(visible.textContent).toBe(accuracyInstruction);
     expect(visible.nextElementSibling?.textContent).toBe(readyToSave);
-    expect(visible.nextElementSibling?.getAttribute('aria-hidden')).toBe('true');
+    expect(visible.nextElementSibling?.closest('[aria-hidden="true"], [hidden]')).toBeNull();
+    expect(visible.nextElementSibling?.closest('[role="status"], [aria-live]')).toBeNull();
     if (!hostAnnouncer) expect(fallback?.textContent).toBe(readyToSave);
     checkbox.click(); checkbox.click();
     expect(visible.nextElementSibling?.textContent).toBe(readyToSave);
@@ -1443,8 +2722,12 @@ describe('shared CV wording review and exact recovery', () => {
     expect(approval.checked).toBe(false);
     const save = button(root, 'Save CV wording');
     expect(save.getAttribute('aria-describedby')).toBe(approval.getAttribute('aria-describedby'));
-    expect(save.getAttribute('aria-describedby')?.split(' ').map(id => document.getElementById(id)?.textContent))
-      .toEqual([expect.stringContaining('Paragraph 2'), 'Recorded the count.', 'Recorded the count.', 'Recorded proposal B.']);
+    expect(describedBy(save).map(node => node?.textContent)).toEqual(['Paragraph 2 · Synthetic work log']);
+    const group = root.querySelector('[aria-labelledby="campaign-cv-wording-review"]')!;
+    expect(describedBy(group).map(node => node?.textContent)).toEqual([
+      expect.stringContaining('Paragraph 2'), 'Checked stock.\nRecorded the count.',
+      expect.stringContaining('Source line 2'), 'Recorded the count.', 'Recorded the count.', 'Recorded proposal B.',
+    ]);
   });
 
   it('returns from separate factual correction with preserved wording and stale source held', async () => {
