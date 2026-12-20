@@ -142,6 +142,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let focusVersion = 0;
   let openingKey: string | null = null;
   let inboxOpeningPress: ListingEnterPress | undefined;
+  let inboxExitPress: ListingEnterPress | undefined;
+  let returnedInboxPress: { key: string; modifierChanged: boolean; control: HTMLButtonElement } | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
@@ -320,6 +322,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string } = {}) {
+    if (route.kind !== 'inbox' || route.from) inboxExitPress = undefined;
+    if (route.kind !== 'today') returnedInboxPress = undefined;
     if (disposed) return;
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
@@ -680,12 +684,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     });
   }
 
-  function leaveListingRoute() {
+  function leaveListingRoute(exit?: HTMLButtonElement) {
     if (route.kind !== 'inbox' && route.kind !== 'listings') return;
+    const press = route.kind === 'inbox' && !route.from && exit && exit === doc.activeElement && inboxExitPress
+      && inboxExitPress.start.target === exit && !inboxExitPress.start.defaultPrevented ? inboxExitPress : undefined;
+    inboxExitPress = undefined;
     if (route.from) {
       const control = route.kind === 'inbox' ? 'review-inbox' : 'add-listing';
       void openGoal(route.from.id, route.from.origin, control, route.from.expandedSources);
-    } else showToday(route.kind);
+    } else {
+      showToday(route.kind);
+      const restored = content.querySelector<HTMLButtonElement>('[data-action="browser-inbox"]');
+      if (press && restored && restored === doc.activeElement) {
+        returnedInboxPress = { key: listingEnterKey(press.start), modifierChanged: press.modifierChanged, control: restored };
+      }
+    }
   }
 
   function openFollowedCompanies() {
@@ -1211,7 +1224,31 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     inboxOpeningPress = undefined;
     return press?.start.target === active ? press : undefined;
   }
+  function onInboxExitKeyDown(event: KeyboardEvent) {
+    if (event.isComposing) { inboxExitPress = undefined; return; }
+    if (event.defaultPrevented) return;
+    const target = event.target;
+    if (returnedInboxPress) {
+      const press = returnedInboxPress;
+      if (route.kind !== 'today' || target !== press.control || target !== doc.activeElement || !press.control.isConnected) {
+        returnedInboxPress = undefined;
+      } else if (isListingEnterModifier(event)) press.modifierChanged = true;
+      else if (event.key === 'Enter' && listingEnterKey(event) === press.key) {
+        if (event.repeat || press.modifierChanged) { event.preventDefault(); return; }
+        returnedInboxPress = undefined;
+      }
+    }
+    if (route.kind !== 'inbox' || route.from) return;
+    if (isListingEnterModifier(event)) {
+      if (inboxExitPress && target === inboxExitPress.start.target) inboxExitPress.modifierChanged = true;
+    } else if (event.key === 'Enter' && !event.repeat && target instanceof HTMLButtonElement && target === doc.activeElement
+      && target.hasAttribute('data-inbox-exit') && content.contains(target)
+      && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
+      inboxExitPress = { start: event, modifierChanged: false };
+    } else if (event.key !== 'Enter') inboxExitPress = undefined;
+  }
   function onOpeningKeyDown(event: KeyboardEvent) {
+    onInboxExitKeyDown(event);
     onEditorKeyDown(event);
     if (event.defaultPrevented || event.isComposing) return;
     if (inboxOpeningPress && isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
@@ -1223,18 +1260,33 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function onOpeningKeyUp(event: KeyboardEvent) {
     onEditorKeyUp(event);
+    if (event.key === 'Enter') {
+      if (inboxExitPress && listingEnterKey(event) === listingEnterKey(inboxExitPress.start)) inboxExitPress = undefined;
+      if (returnedInboxPress && listingEnterKey(event) === returnedInboxPress.key) returnedInboxPress = undefined;
+    } else if (!event.isComposing && isListingEnterModifier(event)) {
+      if (inboxExitPress && event.target === inboxExitPress.start.target) inboxExitPress.modifierChanged = true;
+      if (returnedInboxPress && event.target === returnedInboxPress.control) returnedInboxPress.modifierChanged = true;
+    }
     if (!inboxOpeningPress) return;
     if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(inboxOpeningPress.start)) inboxOpeningPress = undefined;
     else if (isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
   }
+  function releaseInboxExit() { inboxExitPress = undefined; returnedInboxPress = undefined; }
+  function onInboxExitFocusOut(event: FocusEvent) {
+    if (event.target === inboxExitPress?.start.target) inboxExitPress = undefined;
+    if (event.target === returnedInboxPress?.control) returnedInboxPress = undefined;
+  }
   function releaseOpeningKeys() {
     releaseOpeningKey();
     inboxOpeningPress = undefined;
+    releaseInboxExit();
   }
-  function onOpeningVisibility() { if (doc.hidden) inboxOpeningPress = undefined; }
+  function onOpeningVisibility() { if (doc.hidden) { inboxOpeningPress = undefined; releaseInboxExit(); } }
   root.addEventListener('keydown', onOpeningKeyDown, true);
   doc.addEventListener('keyup', onOpeningKeyUp, true);
   doc.addEventListener('visibilitychange', onOpeningVisibility, true);
+  doc.addEventListener('pointerdown', releaseInboxExit, true);
+  doc.addEventListener('focusout', onInboxExitFocusOut, true);
   doc.defaultView?.addEventListener('blur', releaseOpeningKeys);
   root.addEventListener('input', onInput);
   root.addEventListener('submit', onSubmit);
@@ -1305,6 +1357,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     root.removeEventListener('keydown', onOpeningKeyDown, true);
     doc.removeEventListener('keyup', onOpeningKeyUp, true);
     doc.removeEventListener('visibilitychange', onOpeningVisibility, true);
+    doc.removeEventListener('pointerdown', releaseInboxExit, true);
+    doc.removeEventListener('focusout', onInboxExitFocusOut, true);
     doc.defaultView?.removeEventListener('blur', releaseOpeningKeys);
     root.removeEventListener('input', onInput);
     root.removeEventListener('submit', onSubmit);
