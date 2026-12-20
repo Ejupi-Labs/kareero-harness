@@ -237,10 +237,20 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   function observation(entry: SourceObservation, showTitle: boolean) {
     const row = element('div', undefined, 'source-trial-observation');
     if (showTitle) row.append(element('p', entry.title, 'source-trial-observation-title'));
-    row.append(facts([
-      ['Employer', entry.employer], ['Location', entry.location], ['Status', entry.status === 'closed' ? 'Closed' : 'Open'],
+    // Keep an observation in one reading unit when a long list first appears.
+    // The line breaks belong to the copied text as well as the layout.
+    const evidence = element('p', undefined, 'source-trial-evidence');
+    for (const [label, value] of [
+      ['Employer', entry.employer],
+      ['Location', entry.location],
+      ['Status', entry.status === 'closed' ? 'Closed' : 'Open'],
       ['Evidence', entry.positions.map(({ page, item }) => `Page ${page}, item ${item}`).join(' · ')],
-    ], 'source-trial-evidence'));
+    ]) {
+      const field = element('span', value);
+      field.dir = 'auto';
+      evidence.append((evidence.hasChildNodes() ? '\n' : '') + label + '\n', field);
+    }
+    row.append(evidence);
     return row;
   }
   function definitionDetails(result: SourcePreview) {
