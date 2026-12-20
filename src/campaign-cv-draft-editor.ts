@@ -1,6 +1,6 @@
 import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
-import { changesMembership, fitOrderCheck, keepSectionReaderVisible, keepWordingActionPosition, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
+import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
 import { compareSections, type SectionComparison } from './campaign-cv-section-comparison';
 import { provesReapplication, supersededOrder } from './campaign-cv-order-choice';
 import type { MaterialOperation, MaterialReview } from './campaign-reviewed-material';
@@ -97,6 +97,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const receiptActions = new WeakMap<HTMLElement, ExportReceipt>();
   let removeFinishedCheck: (() => void) | undefined;
   let fitLaterOrderReader = false;
+  type WordingPosition = ReturnType<ReturnType<typeof watchSaveRead>['takeWordingPosition']>;
+  let laterWordingPosition: { request: OrderRequest; apply: NonNullable<WordingPosition> } | undefined;
   let retireDrag: (() => void) | undefined;
   let wordingEditor: ReturnType<typeof mountCampaignCvWordingEditor> | null = null;
   let releaseWordingLeave: (() => void) | undefined;
@@ -105,6 +107,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let savesOpen = false, readingSaves = false;
   let pageRead: ReturnType<typeof watchSaveRead> | undefined;
   let saveRead: ReturnType<typeof watchSaveRead> | undefined;
+  let saveReadRequest: OrderRequest | undefined;
   let refusedProposal: OrderRequest | undefined;
   const recovery = sectionRecovery(view, options.workspace);
   const inconsistent = retainedSaves.some(save => !recovery.accepts(save));
@@ -480,7 +483,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reader' | 'reveal' | 'drop',
-    orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false, ordinarySaveEntry?: OrdinarySaveEntry) {
+    orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false, ordinarySaveEntry?: OrdinarySaveEntry,
+    wordingPosition?: WordingPosition) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
     const generation = ++renderGeneration;
     retireDrag?.(); retireDrag = undefined;
@@ -1198,7 +1202,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const retain = reader && foreground && reflow?.keepVisible && keepSectionReaderVisible(reader);
       const keep = reader && foreground && orderSettlement && fitLaterOrderReader && doc.getSelection()?.isCollapsed &&
         (ordinaryOrderPosition && reader.dataset.cvFocus === 'wording-check'
-          ? keepWordingActionPosition(reader) : visibleMaterialFocus(reader));
+          ? wordingPosition ?? keepSectionReaderVisible(reader) : visibleMaterialFocus(reader));
       const key = exactCheck ? 'order-check' : reader?.dataset.cvFocus;
       let next = key && [...section.querySelectorAll<HTMLElement>('[data-cv-focus]')].find(
         control => control.dataset.cvFocus === key && sameValue(controlIdentity.get(control), request) &&
@@ -1853,12 +1857,15 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         (receipt && changesMembership(receipt.request.intent)) ||
         receipt?.request.intent.kind === 'reorder' ||
         (pending?.request.intent.kind === 'reorder' && options.verifyRestoreSources))) {
+      laterWordingPosition = undefined;
+      saveReadRequest = origin === 'order-save' && pending ? structuredClone(pending.request) : undefined;
       saveRead = watchSaveRead(host, origin, reapplyingOrder, explicitCheck);
     }
   }
 
   async function finishSectionRead() {
     const observer = saveRead;
+    laterWordingPosition = undefined;
     if (!observer) return finishOrderProgress();
     let release = observer.wait();
     while (release) {
@@ -1867,16 +1874,22 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       release = observer.keepsOrderReader ? observer.wait() : undefined;
     }
     const owned = observer.owned();
-    if (observer.keepsOrderReader) fitLaterOrderReader = observer.keepOrderReaderPosition();
+    if (observer.keepsOrderReader) {
+      fitLaterOrderReader = observer.keepOrderReaderPosition();
+      const apply = fitLaterOrderReader && observer.takeWordingPosition();
+      if (apply && saveReadRequest) laterWordingPosition = { request: saveReadRequest, apply };
+    }
     if (!owned) feedback.retire();
     const current = finishOrderProgress();
-    observer.dispose(); saveRead = undefined;
+    observer.dispose(); saveRead = undefined; saveReadRequest = undefined;
     return owned && current;
   }
 
   function renderOrderResult(target: 'result' | 'order-check' | 'comparison', origin: string, request?: OrderRequest,
     reapplyingOrder = false, explicitCheck = false) {
     const orderSettlement = origin === 'order-save' || reapplyingOrder ? request : undefined;
+    const wordingPosition = sameValue(request, laterWordingPosition?.request) ? laterWordingPosition?.apply : undefined;
+    laterWordingPosition = undefined;
     if (explicitCheck) {
       orderDecisionDestination = 'order-check';
       const owner = feedback.current() ? request : undefined;
@@ -1884,7 +1897,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         { waitingCheck: owner, keepVisible: fitLaterOrderReader });
     }
     if (!feedback.current() || orderSettlement && (doc.hidden || !doc.hasFocus())) {
-      return render(undefined, undefined, false, 'preserve', orderSettlement, undefined, origin === 'order-save');
+      return render(undefined, undefined, false, 'preserve', orderSettlement, undefined, origin === 'order-save', undefined, wordingPosition);
     }
     if (origin === 'order-save' && target !== 'comparison') orderDecisionDestination = target;
     render(target, origin);
@@ -2605,7 +2618,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       deferredRestore?.abort();
       deferredFile?.abort(); fileReader?.dispose(); fileReader = undefined; filePointer.dispose();
       if (disposed) return;
-      retirePage(); saveRead?.dispose(); saveRead = undefined;
+      retirePage(); saveRead?.dispose(); saveRead = undefined; saveReadRequest = undefined; laterWordingPosition = undefined;
       if (!pending || readingOverLocalMoves) {
         const existingOrder = options.workspace?.orderIntent(binding);
         if (dirty() || moves.length || priorOrders.length) options.workspace?.rememberOrder(binding, structuredClone({

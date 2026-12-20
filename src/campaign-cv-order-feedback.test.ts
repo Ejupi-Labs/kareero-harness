@@ -950,6 +950,9 @@ it.each(['rounded half-grid readback', 'changed scale', 'neighbour overlap', 'lo
 
 it.each((['Direct', 'Agent'] as const).flatMap(entry => [
   { width: 960, enlarged: false, start: 500, reader: 'stationary' },
+  { width: 960, enlarged: true, start: 5224, reader: 'first visual position' },
+  { width: 960, enlarged: true, start: 5224, reader: 'first visual position moved' },
+  { width: 960, enlarged: true, start: 5224, reader: 'first visual position return trip' },
   { width: 600, enlarged: true, start: 500, reader: 'stationary' },
   { width: 600, enlarged: true, start: 500, reader: 'lettering down' },
   { width: 600, enlarged: true, start: 500, reader: 'lettering up' },
@@ -1001,6 +1004,22 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
       activateCv(host, 'down-' + a);
       const fractional = reader.startsWith('fractional');
       const { page, height } = orderActionGeometry(host, width, enlarged, start, reader === 'horizontal scroll' || fractional, fractional);
+      const firstVisual = reader.startsWith('first visual position');
+      let visualFraction = -.5;
+      let retired = false;
+      const visualEvents = new EventTarget();
+      if (firstVisual) {
+        vi.stubGlobal('innerWidth', 480); vi.stubGlobal('innerHeight', 240);
+        vi.stubGlobal('devicePixelRatio', 2);
+        vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(240);
+        vi.spyOn(page, 'clientWidth', 'get').mockReturnValue(480);
+        vi.spyOn(page, 'scrollWidth', 'get').mockReturnValue(480);
+        vi.spyOn(page, 'scrollHeight', 'get').mockImplementation(() =>
+          visible(host).includes('Saved revision 2.') ? 6293 : 6447);
+        Object.assign(visualEvents, { offsetLeft: 0, offsetTop: 0, width: 480, height: 240, scale: 1, pageLeft: 0 });
+        Object.defineProperty(visualEvents, 'pageTop', { get: () => page.scrollTop + visualFraction });
+        vi.stubGlobal('visualViewport', visualEvents);
+      }
       invoke.mockClear();
       activateCv(host, 'order-save'); await flushRestore();
       expect(web(host)).toContain('Saving order…');
@@ -1008,14 +1027,48 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
       const previous = cvControl(host, 'order-save');
       previous.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
       const check = cvControl(host, 'wording-check');
-      const lettering = reader.startsWith('lettering');
+      if (firstVisual) {
+        const originalGeometry = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!;
+        // Use the independently measured CSS viewport, per-control rectangles and
+        // neighbor positions, with document tops unchanged during progress retirement.
+        vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+          const key = this.dataset.cvFocus;
+          if (!['undo', 'order-save', 'restore', 'wording-check'].includes(key ?? '')) return originalGeometry.call(this);
+          const settled = visible(host).includes('Saved revision 2.');
+          const visualTop = page.scrollTop + visualFraction;
+          const frameInset = parseFloat(check.style.getPropertyValue('--cv-wording-frame-y')) || 0;
+          if (key === 'wording-check') return new DOMRect(232.9296875, (settled ? 5283.3828125 : 5377.0390625) - visualTop + frameInset, 227.875, 48);
+          if (key === 'restore') return new DOMRect(19.1953125, 5225.7890625 - visualTop, 216.4140625, 48);
+          const documentTop = settled ? 5168.1953125 : 5319.4453125;
+          return key === 'undo' ? new DOMRect(19.1953125, documentTop - visualTop, 127.375, 48)
+            : new DOMRect(156.1640625, documentTop - visualTop, 121.375, 48);
+        });
+        const progress = [...host.querySelectorAll<HTMLElement>('[aria-live], [role="status"]')]
+          .find(node => node.textContent === 'Saving order…');
+        expect(progress).toBeDefined();
+        const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
+        Object.defineProperty(progress!, 'textContent', {
+          configurable: true, get() { return text.get!.call(this); },
+          set(value: string) {
+            if (value === '' && text.get!.call(this) === 'Saving order…') {
+              retired = true;
+              visualFraction = 0;
+              if (reader === 'first visual position') page.scrollTop = 5223;
+            }
+            text.set!.call(this, value);
+          },
+        });
+      }
+      const lettering = reader.startsWith('lettering') || firstVisual;
       const lineBoxes = () => {
         const box = check.getBoundingClientRect();
         const settled = visible(host).includes('Saved revision 2.');
-        const fraction = reader === 'lettering up' ? (settled ? .49 : .51)
+        const fraction = firstVisual ? 13.25 - 20 : reader === 'lettering up' ? (settled ? .49 : .51)
           : reader === 'lettering same pixel' ? (settled ? .2 : .1) : (settled ? .51 : .49);
         const offset = parseFloat(check.style.getPropertyValue('--cv-wording-label-y')) || 0;
-        const line = new DOMRect(box.left + 20, box.top + 20 + fraction + offset, 200, 30);
+        const line = firstVisual
+          ? new DOMRect(251.52719116210938, box.top + 13.25 + offset, 190.67999267578125, 21.5)
+          : new DOMRect(box.left + 20, box.top + 20 + fraction + offset, 200, 30);
         return settled && reader === 'lettering changed wrap' ? [line, new DOMRect(line.left, line.top + 32, 90, 30)] : [line];
       };
       if (lettering) Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: lineBoxes });
@@ -1049,6 +1102,14 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
         foreground = vi.spyOn(document, 'hasFocus').mockReturnValue(false); window.dispatchEvent(new Event('blur'));
         if (reader === 'blur and return') { foreground.mockRestore(); foreground = undefined; window.dispatchEvent(new Event('focus')); }
       }
+      if (reader === 'first visual position moved' || reader === 'first visual position return trip') {
+        visualFraction = -.25; // visual-only reading displacement, unchanged integer page readback
+        if (reader.endsWith('return trip')) {
+          visualEvents.dispatchEvent(new Event('scroll'));
+          visualFraction = -.5;
+          visualEvents.dispatchEvent(new Event('scroll'));
+        }
+      }
       const priorScroll = [page.scrollLeft, page.scrollTop];
       document.addEventListener('focusin', event => { if (event.target) focusEvents.push(event.target); }, { signal: signals.signal });
       release(); await flushRestore();
@@ -1066,7 +1127,22 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
         expect(ancestors.every(node => node.isConnected)).toBe(true);
         expect(check.getAttribute('aria-disabled')).toBeNull();
       }
-      if (lettering) {
+      if (firstVisual) {
+        expect(retired).toBe(true);
+        if (reader !== 'first visual position') {
+          expect(page.scrollTop).toBe(priorScroll[1]);
+          expect(check.style.getPropertyValue('--cv-wording-frame-y')).toBe('');
+        } else {
+          expect(check.getBoundingClientRect().top).toBeCloseTo(before.top, 2);
+          expect(lineBoxes()[0].top).toBeCloseTo(before.top + 13.25, 2);
+          expect(page.scrollTop).toBe(5130);
+          expect(parseFloat(check.style.getPropertyValue('--cv-wording-frame-y'))).toBeCloseTo(.15625, 5);
+          const retained = page.scrollTop;
+          await flushRestore();
+          expect(page.scrollTop).toBe(retained);
+          expect(check.getBoundingClientRect().top).toBeCloseTo(before.top, 2);
+        }
+      } else if (lettering) {
         if (reader === 'lettering later scroll') {
           expect([page.scrollLeft, page.scrollTop]).toEqual(priorScroll);
           expect(check.style.getPropertyValue('--cv-wording-label-y')).toBe('');

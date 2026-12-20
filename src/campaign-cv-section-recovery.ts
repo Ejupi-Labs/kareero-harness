@@ -211,9 +211,12 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
   let tab: KeyboardEvent | undefined;
   let arrival: (() => boolean) | undefined;
   let orderReaderMoved = false;
+  let wordingAttempted = false;
+  let visualPosition: ReturnType<typeof visualPagePosition> | undefined;
+  let wordingPosition: ReturnType<typeof captureWordingActionPosition>;
   const interrupt = (event?: Event) => {
     if (event && isCvDecisionRepeat(event)) return;
-    later = true; position = undefined; arrival = undefined; tab = undefined;
+    later = true; position = undefined; arrival = undefined; tab = undefined; wordingPosition = undefined;
   };
   const displacement = () => { orderReaderMoved = true; interrupt(); };
   const wordingReader = () => key === 'order-save' && doc.activeElement instanceof HTMLElement &&
@@ -224,6 +227,10 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
   };
   const scroll = watchOrderReading(doc, signal, displacement, () => { if (!arrival?.()) displacement(); });
   let orderReaderPosition = keepsOrderReader ? scroll.afterFocus() : undefined;
+  const visualUnchanged = () => !visualPosition || sameValue(visualPosition, visualPagePosition(doc));
+  doc.defaultView?.visualViewport?.addEventListener?.('scroll', () => {
+    if (wordingReader() && !visualUnchanged() && !arrival?.()) displacement();
+  }, { signal });
   for (const event of ['pointerdown', 'keydown', 'wheel', 'compositionstart', 'visibilitychange', 'copy']) {
     doc.addEventListener(event, readElsewhere, { capture: true, signal });
   }
@@ -258,6 +265,11 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
       if (!source) return;
       position = scroll.afterFocus();
       if (keepsOrderReader) { orderReaderMoved = false; orderReaderPosition = position; }
+      const firstWording = wordingReader() && !wordingAttempted;
+      if (wordingReader()) {
+        wordingAttempted = true;
+        visualPosition = visualPagePosition(doc);
+      } else visualPosition = undefined;
       if (!input || input.defaultPrevented || input.target !== event.relatedTarget) return;
       // WebKit can expose the new button between focusin and Tab release.
       // Accept only that first vertical displacement of a clipped button.
@@ -265,14 +277,24 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
       const before = source.getBoundingClientRect();
       const page = doc.scrollingElement ?? doc.documentElement;
       const left = page.scrollLeft, top = page.scrollTop;
+      const visualBefore = firstWording ? visualPagePosition(doc) : undefined;
+      if (firstWording) wordingPosition = captureWordingActionPosition(source);
       if (before.height <= 0 || fullOutline(source, before)) return;
       arrival = () => {
         arrival = undefined;
         const after = source.getBoundingClientRect();
-        if (doc.activeElement !== source || input.defaultPrevented || page.scrollLeft !== left ||
-            Math.abs(before.top - after.top - (page.scrollTop - top)) > 1 || !fullOutline(source, after)) return false;
+        const visualAfter = visualBefore && visualPagePosition(doc);
+        const horizontal = visualBefore && visualAfter ? visualBefore.left === visualAfter.left : page.scrollLeft === left;
+        const vertical = visualBefore && visualAfter && Number.isFinite(visualBefore.top) && Number.isFinite(visualAfter.top)
+          ? visualAfter.top - visualBefore.top : page.scrollTop - top;
+        if (!horizontal || doc.activeElement !== source || input.defaultPrevented || page.scrollLeft !== left ||
+            Math.abs(before.top - after.top - vertical) > 1 || !fullOutline(source, after)) return false;
         position = scroll.afterFocus();
         if (keepsOrderReader) orderReaderPosition = position;
+        if (wordingReader()) {
+          visualPosition = visualPagePosition(doc);
+          if (firstWording) wordingPosition = captureWordingActionPosition(source);
+        }
         return true;
       };
     }, { capture: true, signal });
@@ -285,7 +307,12 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
     keepsOrderReader,
     keepOrderReaderPosition() {
       arrival?.();
-      return !orderReaderMoved && orderReaderPosition?.() === true;
+      return !orderReaderMoved && visualUnchanged() && orderReaderPosition?.() === true;
+    },
+    takeWordingPosition() {
+      const first = wordingPosition;
+      wordingPosition = undefined;
+      return first?.unchanged() ? first.apply : undefined;
     },
     keepFocus() {
       if (!chosen || chosen !== doc.activeElement || !host.contains(chosen) || !doc.hasFocus() ||
@@ -312,6 +339,12 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
       reading.dispose();
     },
   };
+}
+
+function visualPagePosition(doc: Document) {
+  const visual = doc.defaultView?.visualViewport;
+  return visual && { left: visual.pageLeft, top: visual.pageTop,
+    offsetLeft: visual.offsetLeft, offsetTop: visual.offsetTop };
 }
 
 function plainTab(event: KeyboardEvent) {
@@ -419,6 +452,10 @@ function preserveWordingLettering(element: HTMLElement, before: DOMRect, earlier
 // moves it on either axis. Preserve its established viewport position when
 // possible, without transferring focus or changing the native action.
 export function keepWordingActionPosition(element: HTMLElement) {
+  return captureWordingActionPosition(element)?.apply;
+}
+
+function captureWordingActionPosition(element: HTMLElement) {
   const doc = element.ownerDocument, view = doc.defaultView;
   if (!view || !doc.hasFocus() || doc.hidden || doc.activeElement !== element) return;
   const outline = 6;
@@ -432,8 +469,23 @@ export function keepWordingActionPosition(element: HTMLElement) {
   const effectiveScaleBefore = view.devicePixelRatio * (view.visualViewport?.scale ?? 1);
   if (before.width <= 0 || before.height <= 0 || before.left < bounds.left + outline || before.top < bounds.top + outline ||
       before.right > bounds.left + bounds.width - outline || before.bottom > bounds.top + bounds.height - outline) return;
+  const visualPosition = visualPagePosition(doc);
+  const page = doc.scrollingElement ?? doc.documentElement;
+  const left = page.scrollLeft, top = page.scrollTop;
+  const rect = (box: DOMRect) => [box.left, box.top, box.right, box.bottom];
+  const unchanged = () => {
+    if (!doc.hasFocus() || doc.hidden || doc.activeElement !== element || element.closest('[hidden], [inert]') ||
+        !element.isConnected || doc.getSelection()?.isCollapsed === false ||
+        page.scrollLeft !== left || page.scrollTop !== top || !sameValue(visualPosition, visualPagePosition(doc)) ||
+        !sameValue(bounds, viewport()) || effectiveScaleBefore !== view.devicePixelRatio * (view.visualViewport?.scale ?? 1) ||
+        !sameValue(rect(before), rect(element.getBoundingClientRect()))) return false;
+    const current = wordingLettering(element);
+    return !lettering || !!current && current.label === lettering.label && current.node === lettering.node &&
+      current.text === lettering.text && sameValue(current.font, lettering.font) &&
+      sameValue(current.lines.map(rect), lettering.lines.map(rect));
+  };
   let pending = true;
-  return (next: HTMLElement) => {
+  const apply = (next: HTMLElement) => {
     if (!pending) return;
     pending = false;
     if (next !== element || !next.isConnected || !doc.hasFocus() || doc.hidden || doc.activeElement !== next ||
@@ -443,6 +495,8 @@ export function keepWordingActionPosition(element: HTMLElement) {
     const scroll = doc.scrollingElement ?? doc.documentElement;
     const effectiveScale = view.devicePixelRatio * (view.visualViewport?.scale ?? 1);
     const scale = Number.isFinite(effectiveScale) && effectiveScale > 0 ? effectiveScale : 1;
+    const compatible = effectiveScaleBefore === effectiveScale && sameValue(bounds, available) &&
+      Math.abs(before.width - after.width) <= .02 && Math.abs(before.height - after.height) <= .02;
     function adjust(axis: 'scrollLeft' | 'scrollTop', maximum: number, from: number, to: number, start: number, extent: number, size: number) {
       const current = scroll[axis];
       const lower = start + outline, upper = Math.max(lower, start + extent - size - outline);
@@ -469,13 +523,14 @@ export function keepWordingActionPosition(element: HTMLElement) {
       }
     }
     adjust('scrollLeft', scroll.scrollWidth - scroll.clientWidth,
-      before.left, after.left, available.left, available.width, after.width);
+      compatible ? before.left : after.left, after.left, available.left, available.width, after.width);
     adjust('scrollTop', scroll.scrollHeight - scroll.clientHeight,
-      before.top, after.top, available.top, available.height, after.height);
-    if (lettering && effectiveScaleBefore === effectiveScale && Number.isFinite(effectiveScaleBefore) && effectiveScaleBefore > 0 &&
+      compatible ? before.top : after.top, after.top, available.top, available.height, after.height);
+    if (lettering && compatible && effectiveScaleBefore === effectiveScale && Number.isFinite(effectiveScaleBefore) && effectiveScaleBefore > 0 &&
         sameValue(bounds, viewport()) && doc.hasFocus() && doc.activeElement === next && !doc.hidden &&
         doc.getSelection()?.isCollapsed !== false) preserveWordingLettering(next, before, lettering, bounds, scale);
   };
+  return { unchanged, apply };
 }
 
 // Only compensate for clipping introduced by the synchronous replacement.
