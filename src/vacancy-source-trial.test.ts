@@ -9,6 +9,7 @@ import definitionFile from '../specs/try-a-vacancy-source/examples/maintenance-d
 import communityFile from '../specs/try-a-vacancy-source/examples/community.json?raw';
 import generatedFile from '../specs/try-a-vacancy-source/examples/generated.json?raw';
 import reuseFile from '../specs/try-a-vacancy-source/examples/generated-reuse.json?raw';
+import selectionFile from '../specs/try-a-vacancy-source/examples/selection.json?raw';
 
 // A textarea exposes LF for physical line breaks regardless of checkout format.
 const fieldText = (file: string) => file.replace(/\r\n?/g, '\n');
@@ -414,6 +415,71 @@ describe('Vacancy sources from Settings', () => {
     expect(document.activeElement).toBe(outcome());
     expect(outcome()).not.toBe(first);
     expect(root.querySelectorAll('[data-vacancy-source-outcome]')).toHaveLength(1);
+  });
+
+  it('keeps the labels and every source position with the right observation when an opening differs', async () => {
+    const { call } = await mount();
+    call.mockResolvedValueOnce(result);
+    fromSettings(); example().click(); run(); await flush();
+    const list = select('ul[role=list]');
+    const first = list.children[0];
+    expect(first.querySelector('h3')?.textContent).toBe(result.openings[0].observations[0].title);
+    expect(first.querySelector('bdi')?.textContent).toBe('MT-101');
+    expect(first.querySelector('.source-trial-conflict')?.textContent).toBe('Check differences');
+    const rows = first.querySelectorAll('.source-trial-observation');
+    expect(rows).toHaveLength(2);
+    expect(rows[1].querySelector('.source-trial-observation-title')?.textContent).toBe(result.openings[0].observations[1].title);
+    expect(trial().querySelectorAll('.source-trial-definition dl')).toHaveLength(2);
+    expect(Array.from(first.querySelectorAll('p.source-trial-evidence'), node => node.textContent)).toEqual([
+      'Employer\nAtelier des Cèdres SA\nLocation\nRenens, VD\nStatus\nOpen\nEvidence\nPage 1, item 1 · Page 1, item 2',
+      'Employer\nAtelier des Cèdres SA\nLocation\nMorges, VD\nStatus\nClosed\nEvidence\nPage 1, item 3',
+    ]);
+    expect(list.querySelector('dl, [aria-hidden=true]')).toBeNull();
+    expect(document.activeElement).toBe(outcome());
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains the original value and both ends of a selection across an unchanged check', async () => {
+    const { call } = await mount();
+    const { pages } = JSON.parse(selectionFile) as { pages: { items: {
+      jobKey: string; position: string; organization: string; workplace: string; state: string;
+    }[] }[] };
+    const openings = pages[0].items.map((item, index) => ({ id: item.jobKey, observations: [{
+      title: item.position, employer: item.organization, location: item.workplace, status: item.state,
+      positions: [{ page: 1, item: index + 1 }],
+    }] }));
+    const preview = { ...empty, counts: { ...empty.counts, openings: 3, closed: 1 }, openings };
+    const answer = deferred();
+    call.mockResolvedValueOnce(preview).mockReturnValueOnce(answer.promise);
+    fromSettings(); input('definition', maintenanceDefinition); input('pages', fieldText(selectionFile)); run(); await flush();
+    const list = select('ul[role=list]');
+    const paragraphs = list.querySelectorAll('p.source-trial-evidence');
+    expect(paragraphs).toHaveLength(3);
+    expect(openings[1].observations[0].employer).toContain('\u2028Location literal');
+    expect(openings[2].observations[0].employer).toBe('Atlas ירושלים — مجلة Fin');
+    for (const [index, paragraph] of Array.from(paragraphs).entries()) {
+      const row = openings[index].observations[0];
+      const values = [row.employer, row.location, row.status === 'open' ? 'Open' : 'Closed', 'Page 1, item ' + (index + 1)];
+      expect(Array.from(paragraph.querySelectorAll('[dir=auto]'), node => node.textContent)).toEqual(values);
+      expect(paragraph.textContent).toBe(['Employer', values[0], 'Location', values[1], 'Status', values[2], 'Evidence', values[3]].join('\n'));
+    }
+    run();
+    const end = paragraphs[1].querySelectorAll('[dir=auto]')[1].firstChild!;
+    const start = paragraphs[1].firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(end, end.textContent!.length, start, 0);
+    document.dispatchEvent(new Event('selectionchange'));
+    const expected = 'Employer\n' + openings[1].observations[0].employer + '\nLocation\nRenens-02';
+    expect(selection.toString()).toBe(expected);
+    answer.resolve(structuredClone(preview)); await flush();
+    expect(outcome().textContent).toContain('3 openings across 1 checked page');
+    expect(select('ul[role=list]')).toBe(list);
+    expect(selection.anchorNode).toBe(end); expect(selection.anchorOffset).toBe('Renens-02'.length);
+    expect(selection.focusNode).toBe(start); expect(selection.focusOffset).toBe(0);
+    expect(selection.toString()).toBe(expected);
+    expect(document.activeElement).not.toBe(outcome());
+    expect(call).toHaveBeenCalledTimes(2);
+    selection.removeAllRanges();
   });
 
   it('keeps all 24 openings connected through two repeats and focuses each fresh answer once', async () => {
