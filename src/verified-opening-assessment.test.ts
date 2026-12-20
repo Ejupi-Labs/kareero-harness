@@ -549,14 +549,42 @@ for (const surface of ['direct', 'agent'] as const) {
         const status = host.querySelector('.verified-opening-status')!;
         expect(document.activeElement).not.toBe(heading);
         if (activity === 'held entry') {
+          const answer = 'Showing 1 opening, number 1.';
+          const title = 'Previously verified openings';
+          const arrived = vi.fn(() => ({
+            title: heading.textContent,
+            description: heading.getAttribute('aria-describedby'),
+            answer: heading.querySelector('[role="status"]'),
+          }));
+          heading.addEventListener('focus', arrived);
+          expect(status.textContent).toBe('Reading verified openings…');
           release(); await ready();
           expect(document.activeElement).not.toBe(heading);
-          expect(status.textContent).toContain('Showing 1 opening');
+          expect(arrived).not.toHaveBeenCalled();
+          expect(status.isConnected).toBe(false);
+          expect(heading.textContent).toBe(title);
+          const settled = host.querySelector('.verified-opening-status')!;
+          expect(host.querySelectorAll('.verified-opening-status')).toHaveLength(1);
+          expect(settled.parentElement).toBe(heading.parentElement);
+          expect(settled.textContent).toBe(answer);
+          expect(settled.getAttribute('role')).toBe('status');
+          expect(settled.getAttribute('aria-live')).toBe('off');
           document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
           await ready();
           expect(document.activeElement).toBe(heading);
-          expect(heading.getAttribute('aria-describedby')).toBe(status.id);
-          expect(status.getAttribute('aria-live')).toBe('off');
+          expect(arrived).toHaveBeenCalledTimes(1);
+          const arrival = arrived.mock.results[0].value;
+          expect(arrival.title).toBe(title + ' ' + answer);
+          expect(arrival.description).toBeNull();
+          expect(arrival.answer).toBe(settled);
+          expect(heading.getAttribute('aria-describedby')).toBeNull();
+          const name = heading.querySelector('#verified-openings-name')!;
+          expect(name.textContent).toBe(title);
+          expect(heading.closest('.verified-openings')?.getAttribute('aria-labelledby')).toBe(name.id);
+          expect(heading.querySelector('[role="status"]')).toBe(settled);
+          expect(host.querySelectorAll('.verified-opening-status')).toHaveLength(1);
+          expect(settled.getAttribute('aria-live')).toBe('off');
+          expect(search).toHaveBeenCalledTimes(1);
         } else {
           document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
           expect(document.activeElement).toBe(input);
