@@ -102,3 +102,9 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 ## A complete spoken answer across lines
 
 - [ ] Cover the [wrapped failure and empty state](quickstart.md#hear-a-wrapped-failure-and-an-empty-answer) before updating the visible heading and previous-message treatment. Include marked earlier selected text, transition and first Tab checks. Compare real sound, outlines and no duplicate on both installed sizes.
+
+## A stable destination after browser review
+
+- [ ] Write mounted cases in `src/main.test.ts` or a focused adjacent route test. Prove the old reading order first. Cover first use, saved and uncertain work, late results, earlier-goal navigation, deliberate inbox entry and return, repeated keys and absence of a passive pending read.
+- [ ] Recompose Today in `src/goal-entry.ts` and Today-scoped `src/styles.css`. Keep the initial action, local reading and checked return intact. Verify keyboard and structural order, one stable button, description, no duplicates, and no added call.
+- [ ] Run the [paired comparison](quickstart.md#find-browser-inbox-from-today) with independent design and functional review of the exact candidate. Keep no-send and deliberate transfer evidence separate. Report remaining platform limitations.

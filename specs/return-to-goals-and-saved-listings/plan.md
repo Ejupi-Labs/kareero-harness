@@ -137,3 +137,11 @@ Use [mounted tests](../../src/agent-session.test.ts) for timing, repeated failur
 ## Give the visible outcome its own structure
 
 Use the existing result builder and styles in [the session view](../../src/agent-session.ts) for the [complete outcome](contracts/desktop-interaction.md#read-the-complete-search-answer). Retain the list heading, item structure, original strings and direct and retry ownership rules. Keep previous selected message nodes identifiable and out of the active heading sequence. Verify one answer, the next control, position, busy transitions and the computed CSS in the actual desktop.
+
+## Connect the extension instruction to the desktop decision
+
+Work in [goal-entry.ts](../../src/goal-entry.ts) and the Today rules of [styles.css](../../src/styles.css). Keep one structural order across sizes. Update only the existing variable regions for goal choices, read feedback, earlier rows and creation. Keep the Browser inbox control stable across those updates. Preserve the focus contexts tracked by the [desktop](../../src/main.ts). Do not change the header, artwork, document editor, Agent route, source or browser transfer contract.
+
+The pending read in [browser-listings.ts](../../src/browser-listings.ts) returns the whole observation and receipt. Its result has no currently selected browser profile. Keep the existing deliberate boundary. Reuse the current inbox route, its normal fresh read and its existing focus and held-key handling. No data migration. Reverting the presentation must leave local records and permissions untouched.
+
+Verify the mounted route first, including its negative call counts. Compare both stock packages together after the renderer, native and independent reviews. Rerun the affected checks after joining any desktop navigation or focus changes.
