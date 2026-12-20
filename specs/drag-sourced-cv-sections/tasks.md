@@ -61,3 +61,9 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 - [ ] Reproduce the single-row movement after an apparently matching viewport fit. Include physical display scale, actual visual page readback and the line positions.
 - [ ] Preserve the measured fractional position when possible in the existing synchronous fit. Verify opposite signs, rounding, fallback, clipping and later reading on both entry paths.
 - [ ] Independently compare absolute outline and lettering through settlement on the fresh installed build. Keep the ordering, navigation, hearing and closed-receipt checks for the full matrix.
+
+## Keep the current row through an ordinary saved reply
+
+- [ ] Preserve the installed first-return failure and add an ordinary pending-to-saved layout comparison with real wrapping, several section counts and a newly available Restore.
+- [ ] Implement [bounded spacing among real sections](contracts/section-drag.md#let-existing-facts-absorb-a-smaller-saved-layout) for the matching eligible reader. Check retirement, the natural fallback and later selection, scrolling and keyboard ownership.
+- [ ] Verify [the actual painted controls and their actions](quickstart.md#compare-the-order-actions-through-a-successful-return), the saved revision, speech and recovery on the exact candidate. Keep the earlier fractional-position acceptance bar.

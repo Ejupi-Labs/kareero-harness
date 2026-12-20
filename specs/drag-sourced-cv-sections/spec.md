@@ -69,3 +69,9 @@ If I press Tab to **Check saved CV wording** while Save order is pending, the fi
 ## Keep the wording check still when the page settles between pixels
 
 After I reach **Check saved CV wording** during an order save, the button and its lettering should stay where I saw them when the reply arrives. At increased text size the browser can show a page position between whole layout pixels. Preserve that position when it fits. If I have moved, selected text or changed the display, respect my later action. Verify the [actual painted result](quickstart.md#compare-a-fractional-page-position) at the same screen coordinates.
+
+## Keep reading the same action while the order settles
+
+When I save a reordered CV and move to Check saved CV wording, the next answer can change the actions without nudging that button or its lettering. I can read the saved revision, move back to Restore previous order or start a fresh move. Newly available controls must be visible and usable in their normal order. A newer decision, a selection or a deliberate scroll still takes precedence.
+
+For a matching verified order, keep the same fully visible action in place when the contraction of the surrounding content can be accommodated by the existing fact sections. On other layouts keep the safe fit, focus and later input rules.
