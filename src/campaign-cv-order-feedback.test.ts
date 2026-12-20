@@ -915,6 +915,11 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => [
         expect(controls.indexOf('wording-check')).toBeLessThan(controls.indexOf('show-saves'));
         await flushRestore(); expect([check.getBoundingClientRect().left, check.getBoundingClientRect().top]).toEqual([after.left, after.top]);
         check.click(); await flushRestore();
+        expect(requests('campaign_cv_wording')).toEqual([]);
+        const lookup = document.activeElement as HTMLButtonElement;
+        expect(lookup.textContent).toBe('Check this save');
+        expect(host.querySelector('.campaign-cv-wording-host')?.contains(lookup)).toBe(true);
+        lookup.click(); await flushRestore();
         expect(requests('campaign_cv_wording')).toEqual([{ action: 'latest', binding: initial.binding }]);
       } else {
         expect([page.scrollLeft, page.scrollTop]).toEqual(priorScroll);
