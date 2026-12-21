@@ -67,3 +67,9 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 - [ ] Preserve the installed first-return failure and add an ordinary pending-to-saved layout comparison with real wrapping, several section counts and a newly available Restore.
 - [ ] Implement [bounded spacing among real sections](contracts/section-drag.md#let-existing-facts-absorb-a-smaller-saved-layout) for the matching eligible reader. Check retirement, the natural fallback and later selection, scrolling and keyboard ownership.
 - [ ] Verify [the actual painted controls and their actions](quickstart.md#compare-the-order-actions-through-a-successful-return), the saved revision, speech and recovery on the exact candidate. Keep the earlier fractional-position acceptance bar.
+
+## Visible order feedback and availability
+
+- [ ] Reproduce hidden progress and revision feedback, early unconfirmed-save guidance and indistinguishable unavailable actions. Cover current and prior receipts separately.
+- [ ] Present only the active order state near the controls and distinguish unavailable controls. Preserve original disabled behavior, result destinations, reader ownership and announcement delivery.
+- [ ] Check the actual editor and installed routes with independent before and after review of paint, keyboard, copy, motion, reopening and hearing. Keep earlier movement and recovery failures open until each passes on the exact build.

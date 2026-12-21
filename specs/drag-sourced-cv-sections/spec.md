@@ -75,3 +75,9 @@ After I reach **Check saved CV wording** during an order save, the button and it
 When I save a reordered CV and move to Check saved CV wording, the next answer can change the actions without nudging that button or its lettering. I can read the saved revision, move back to Restore previous order or start a fresh move. Newly available controls must be visible and usable in their normal order. A newer decision, a selection or a deliberate scroll still takes precedence.
 
 For a matching verified order, keep the same fully visible action in place when the contraction of the surrounding content can be accommodated by the existing fact sections. On other layouts keep the safe fit, focus and later input rules.
+
+## Recognize what happened to my order
+
+When I press **Save order**, I can tell that the editor is saving and which actions are unavailable. If I move to **Check saved CV wording** while I wait, I can see the same progress and then the confirmed revision near these controls. I do not have to scroll to the draft title or hear a second announcement to know whether the change took effect.
+
+Progress belongs only to the current request. A save in flight must not tell me to check an unconfirmed save merely because the editor is tracking it. If an earlier problem is still unresolved, its explanation must remain available. A receipt without the matching refreshed draft must never look like an ordinary, current success.
