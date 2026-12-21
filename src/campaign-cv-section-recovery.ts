@@ -209,7 +209,7 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
   let chosen: HTMLButtonElement | undefined;
   let position: (() => boolean) | undefined;
   let tab: KeyboardEvent | undefined;
-  let arrival: (() => boolean) | undefined;
+  let arrival: ((release?: KeyboardEvent) => boolean) | undefined;
   let orderReaderMoved = false;
   let wordingAttempted = false;
   let visualPosition: ReturnType<typeof visualPagePosition> | undefined;
@@ -271,8 +271,8 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
         visualPosition = visualPagePosition(doc);
       } else visualPosition = undefined;
       if (!input || input.defaultPrevented || input.target !== event.relatedTarget) return;
-      // WebKit can expose the new button between focusin and Tab release.
-      // Accept only that first vertical displacement of a clipped button.
+      // A clipped action may come into view after focusin. Only the first
+      // Check reached from this Save can finish its reveal after keyup.
       // The earlier decision stays retired, including during this transfer.
       const before = source.getBoundingClientRect();
       const page = doc.scrollingElement ?? doc.documentElement;
@@ -280,15 +280,48 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
       const visualBefore = firstWording ? visualPagePosition(doc) : undefined;
       if (firstWording) wordingPosition = captureWordingActionPosition(source);
       if (before.height <= 0 || fullOutline(source, before)) return;
-      arrival = () => {
+      const view = doc.defaultView;
+      if (!view) return;
+      const frame = () => {
+        const visual = view.visualViewport;
+        return [visual?.offsetLeft ?? 0, visual?.offsetTop ?? 0, visual?.width ?? view.innerWidth,
+          visual?.height ?? view.innerHeight, view.devicePixelRatio, visual?.scale ?? 1];
+      };
+      const fromSave = firstWording && !input.shiftKey && !input.repeat && input.target instanceof HTMLButtonElement &&
+        input.target.dataset.cvFocus === 'order-save' && host.contains(input.target) && source.getAttribute('aria-disabled') === 'true';
+      const originalFrame = fromSave ? frame() : undefined;
+      let released: KeyboardEvent | undefined;
+      const arrive = (release?: KeyboardEvent): boolean => {
         arrival = undefined;
         const after = source.getBoundingClientRect();
         const visualAfter = visualBefore && visualPagePosition(doc);
         const horizontal = visualBefore && visualAfter ? visualBefore.left === visualAfter.left : page.scrollLeft === left;
         const vertical = visualBefore && visualAfter && Number.isFinite(visualBefore.top) && Number.isFinite(visualAfter.top)
           ? visualAfter.top - visualBefore.top : page.scrollTop - top;
-        if (!horizontal || doc.activeElement !== source || input.defaultPrevented || page.scrollLeft !== left ||
-            Math.abs(before.top - after.top - vertical) > 1 || !fullOutline(source, after)) return false;
+        if (!horizontal || doc.activeElement !== source || input.defaultPrevented || page.scrollLeft !== left) return false;
+        if (release && released) return false;
+        if (originalFrame && (release || released)) {
+          const keyup = released ?? release!;
+          const [x, , width] = originalFrame;
+          if (!plainTab(keyup) || keyup.repeat || keyup.shiftKey || keyup.target !== source || keyup.key !== input.key ||
+              keyup.code !== input.code || !doc.hasFocus() || doc.hidden || signal.aborted || !host.contains(source) ||
+              doc.getSelection()?.isCollapsed === false || !wordingReader() || source.closest('[hidden], [inert]') ||
+              source.getAttribute('aria-disabled') !== 'true' || !sameValue(originalFrame, frame()) ||
+              before.left !== after.left || before.width !== after.width || before.height !== after.height ||
+              after.left < x + 6 || after.right > x + width - 6) return false;
+          // A key release at the original clipped position can precede
+          // WebKit's first root scroll. Expire this one chance at the next
+          // frame, or consume it before settlement if motion already began.
+          if (!released && release && !vertical && before.top === after.top && page.scrollTop === top &&
+              sameValue(visualBefore, visualAfter) && typeof view.requestAnimationFrame === 'function') {
+            released = release;
+            arrival = arrive;
+            view.requestAnimationFrame(() => { if (!signal.aborted && arrival === arrive) arrive(); });
+            return false;
+          }
+          if (vertical === 0 || Math.sign(vertical) !== Math.sign(before.top - after.top)) return false;
+        }
+        if (Math.abs(before.top - after.top - vertical) > 1 || !fullOutline(source, after)) return false;
         position = scroll.afterFocus();
         if (keepsOrderReader) orderReaderPosition = position;
         if (wordingReader()) {
@@ -297,10 +330,12 @@ export function watchSaveRead(host: HTMLElement, key: string, reapplyingOrder = 
         }
         return true;
       };
+      arrival = arrive;
     }, { capture: true, signal });
     doc.addEventListener('keyup', event => {
-      if (event.key === 'Tab' || event.code === 'Tab') arrival?.();
-      tab = undefined; arrival = undefined;
+      if (event.key === 'Tab' || event.code === 'Tab') arrival?.(event);
+      else arrival = undefined;
+      tab = undefined;
     }, { capture: true, signal });
   }
   return {
@@ -395,7 +430,7 @@ const wordingOffsets = ['--cv-wording-frame-x', '--cv-wording-frame-y', '--cv-wo
 
 function preserveWordingLettering(element: HTMLElement, before: DOMRect, earlier: NonNullable<ReturnType<typeof wordingLettering>>,
   bounds: WordingViewport, scale: number, originalPage: ReturnType<typeof visualPagePosition>,
-  ordinaryTarget: { left: number | undefined; top: number | undefined }) {
+  ordinaryTarget: { left: number | undefined; top: number | undefined; grewPastBottom: boolean }) {
   const epsilon = 0.02; // WebKit exposes fractional layout in subpixel units.
   const near = (a: number, b: number) => Math.abs(a - b) <= epsilon;
   const sameSize = (a: DOMRect, b: DOMRect) => near(a.width, b.width) && near(a.height, b.height);
@@ -469,22 +504,34 @@ function preserveWordingLettering(element: HTMLElement, before: DOMRect, earlier
     const phase = originalPage.top - Math.floor(originalPage.top);
     const nearest = Math.floor(ordinaryPage.top - phase) + phase - ordinaryPage.top;
     const candidates = [nearest, nearest + 1].sort((a, b) => Math.abs(a) - Math.abs(b));
-    if (Math.abs(candidates[0]) > pageEpsilon) {
-      const movement = candidates.find(delta => Math.abs(delta) <= 1 / scale + pageEpsilon &&
-        layoutOrigin.top + delta >= 0 && layoutOrigin.top + delta <= page.scrollHeight - page.clientHeight && correction(ordinaryMeasurement, delta));
-      if (movement !== undefined) {
-        page.scrollTop = layoutOrigin.top + movement;
-        const visual = visualPagePosition(doc), trial = measure();
-        const moved = (before: DOMRect, after: DOMRect) => near(before.left, after.left) && near(before.top - movement, after.top);
-        if (stillOwned() && visual && Math.abs(visual.top - ordinaryPage.top - movement) <= pageEpsilon && visual.left === ordinaryPage.left &&
-            visual.offsetLeft === ordinaryPage.offsetLeft && visual.offsetTop === ordinaryPage.offsetTop && page.scrollLeft === ordinaryLeft &&
-            trial && moved(measured.after, trial.after) && measured.current.lines.every((line, i) => moved(line, trial.current.lines[i])) &&
-            correction(trial)) {
-          measured = trial; phaseAdjusted = true;
-        } else {
-          measured = restoreOrdinary();
-          if (!measured) return;
-        }
+    const canMove = (delta: number) => layoutOrigin.top + delta >= 0 &&
+      layoutOrigin.top + delta <= page.scrollHeight - page.clientHeight && !!correction(ordinaryMeasurement, delta);
+    // Keep an accepted fractional assignment. Only after observing how the
+    // browser rounded a clipped, growing layout can we distinguish full-pixel
+    // rounding from truncation. Try one neighboring whole origin if it alone
+    // leaves a safe frame and lettering correction.
+    const delta = measured.after.top - before.top;
+    const adjacent = Math.round(layoutOrigin.top + delta) - layoutOrigin.top;
+    const assigned = ordinaryTarget.top;
+    const needsWhole = ordinaryTarget.grewPastBottom && assigned !== undefined && !Number.isInteger(assigned) &&
+      Number.isInteger(layoutOrigin.top) && (layoutOrigin.top === Math.floor(assigned) || layoutOrigin.top === Math.ceil(assigned)) &&
+      Math.abs(delta) > 1 / scale + epsilon && Math.abs(adjacent) === 1 && canMove(adjacent);
+    const movement = needsWhole ? adjacent : Math.abs(candidates[0]) > pageEpsilon
+      ? candidates.find(step => Math.abs(step) <= 1 / scale + pageEpsilon && canMove(step)) : undefined;
+    if (movement !== undefined) {
+      if (!stillOwned() || page.scrollLeft !== ordinaryLeft || page.scrollTop !== ordinaryTop ||
+          !sameValue(ordinaryPage, visualPagePosition(doc))) return;
+      page.scrollTop = layoutOrigin.top + movement;
+      const visual = visualPagePosition(doc), trial = measure();
+      const moved = (before: DOMRect, after: DOMRect) => near(before.left, after.left) && near(before.top - movement, after.top);
+      if (stillOwned() && visual && Math.abs(visual.top - ordinaryPage.top - movement) <= pageEpsilon && visual.left === ordinaryPage.left &&
+          visual.offsetLeft === ordinaryPage.offsetLeft && visual.offsetTop === ordinaryPage.offsetTop && page.scrollLeft === ordinaryLeft &&
+          trial && moved(measured.after, trial.after) && measured.current.lines.every((line, i) => moved(line, trial.current.lines[i])) &&
+          correction(trial)) {
+        measured = trial; phaseAdjusted = true;
+      } else {
+        measured = restoreOrdinary();
+        if (!measured) return;
       }
     }
   }
@@ -733,7 +780,10 @@ function captureWordingActionPosition(element: HTMLElement) {
       compatible ? before.top : after.top, after.top, available.top, available.height, after.height);
     if (lettering && compatible && effectiveScaleBefore === effectiveScale && Number.isFinite(effectiveScaleBefore) && effectiveScaleBefore > 0 &&
         sameValue(bounds, viewport()) && doc.hasFocus() && doc.activeElement === next && !doc.hidden &&
-        doc.getSelection()?.isCollapsed !== false) preserveWordingLettering(next, before, lettering, bounds, scale, visualPosition, { left: leftTarget, top: topTarget });
+        doc.getSelection()?.isCollapsed !== false) preserveWordingLettering(next, before, lettering, bounds, scale, visualPosition, {
+          left: leftTarget, top: topTarget,
+          grewPastBottom: after.top > before.top && after.bottom + outline > available.top + available.height,
+        });
   };
   return { unchanged, apply, prepareSteady };
 }

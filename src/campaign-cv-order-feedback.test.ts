@@ -2005,15 +2005,19 @@ it.each((['Direct', 'Agent'] as const).flatMap(entry => ['outside', 'selection',
 // Model the normal-flow contribution of the actual rendered facts and wrapping
 // action group. The browser comparison must independently measure real layout,
 // pixels and hit targets. No paint, engine rounding or speech is inferred here.
-function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess', width: number) {
+function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess', width: number, compactArrival = false,
+  setter: 'nearest' | 'truncated' | 'fractional' = 'nearest', originShift = 0) {
   const page = document.documentElement;
-  const height = 240, line = 32, left = 20, column = width - 40;
-  const flowOrigin = 4400.25;
+  const height = 240, line = compactArrival ? 24 : 32, left = compactArrival ? 19.1875 : 20;
+  const column = compactArrival ? 441.625 : width - 40;
+  const flowOrigin = 4400.25 + originShift;
   const oldTop = Object.getOwnPropertyDescriptor(page, 'scrollTop');
   const oldLeft = Object.getOwnPropertyDescriptor(page, 'scrollLeft');
   const oldRange = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
   let visualTop = 0, visualLeft = 0;
-  const assignTop = vi.fn((value: number) => { visualTop = Math.round(value); });
+  const assignTop = vi.fn((value: number) => {
+    visualTop = setter === 'fractional' ? value : setter === 'truncated' ? Math.trunc(value) : Math.round(value);
+  });
   const assignLeft = vi.fn((value: number) => { visualLeft = value; });
   Object.defineProperties(page, {
     scrollTop: { configurable: true, get: () => Math.round(visualTop), set: assignTop },
@@ -2034,7 +2038,9 @@ function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess
   Object.defineProperties(viewport, { pageTop: { get: () => visualTop }, pageLeft: { get: () => visualLeft } });
   vi.stubGlobal('visualViewport', viewport);
   const stylesheet = document.createElement('style');
-  stylesheet.textContent = '.campaign-cv-sections .profile-fact { line-height: 32px; } .campaign-cv-sections .profile-fact h3 { line-height: 32px; }';
+  stylesheet.textContent = compactArrival
+    ? '.campaign-cv-sections .profile-fact, .campaign-cv-sections .profile-text { line-height: 24px; }'
+    : '.campaign-cv-sections .profile-fact { line-height: 32px; } .campaign-cv-sections .profile-fact h3 { line-height: 32px; }';
   document.head.append(stylesheet);
   const dimension = (node: HTMLElement, ...properties: string[]) => {
     for (const property of properties) {
@@ -2054,6 +2060,25 @@ function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess
     const grip = !!item.querySelector('[data-cv-grip]');
     const heading = wrap(title, column - (grip ? 44 : 0)) * line;
     const body = paragraphs.reduce((sum, p) => sum + wrap(p.textContent ?? '', column) * line, 0);
+    if (compactArrival) {
+      // The visible fact actions have their own narrower rail. Measure
+      // their wrapped rows and the full-width local Omit explanation,
+      // independently of the bottom order-action rail.
+      const factColumn = column - 44, gap = 9.59375;
+      const widths = { up: 100, down: 122, omit: 176 };
+      let occupied = 0, rows = 1;
+      for (const button of item.querySelectorAll<HTMLButtonElement>('.campaign-cv-actions > button')) {
+        const name = button.dataset.cvFocus?.split('-')[0];
+        const size = widths[name as keyof typeof widths] ?? 100;
+        if (occupied + size > factColumn) { rows++; occupied = 0; }
+        occupied += size + gap;
+      }
+      const noteLines = notes.reduce((sum, note) =>
+        sum + Math.ceil((note.textContent?.length ?? 0) * 7.5 / factColumn), 0);
+      const actions = rows * 48 + (rows - 1) * gap + noteLines * line + notes.length * gap;
+      const grippedHeading = grip ? Math.max(32, heading) : heading;
+      return { item, content: grippedHeading + body + actions };
+    }
     // Pending explanations occupy naturally wrapped lines. The excess mode
     // is an independently modeled longer local explanation; growth mode is
     // increased real instruction wrapping, not a compensating target offset.
@@ -2066,11 +2091,19 @@ function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess
     const actions = check.parentElement!;
     const natural = naturalFacts(list).map(({ item, content }) => ({ item, height: content + (normalPadding.get(item.dataset.cvText) ?? [16, 16]).reduce((sum, value) => sum + value, 0), content }));
     const instruction = host.querySelector<HTMLElement>('[data-cv-text="drag-instruction"]');
-    const help = instruction ? wrap(instruction.textContent ?? '', mode === 'growth' ? column / 12 : column) * line : 0;
+    const help = instruction ? (compactArrival
+      // A one-line or two-line genuine drag instruction differs with font
+      // advances even while the actual control rail retains its width.
+      ? Math.ceil((instruction.textContent?.length ?? 0) * (mode === 'growth' ? 8 : 7) / column) * line
+      : wrap(instruction.textContent ?? '', mode === 'growth' ? column / 12 : column) * line) : 0;
     // Use actual current action order and wrapping, including Restore when
     // the verified result makes it available. These are ordinary local lines.
-    const actionWidths: Record<string, number> = { undo: 128, 'order-save': 122, restore: 215, 'wording-check': 228 };
-    const actionHeight = 48, gap = 9;
+    const actionWidths: Record<string, number> = compactArrival
+      ? { undo: 124.875, 'order-save': 121.875, restore: 218.921875, 'wording-check': 225.875 }
+      : { undo: 128, 'order-save': 122, restore: 215, 'wording-check': 228 };
+    const actionHeight = 48, gap = compactArrival ? 9.59375 : 9;
+    const cue = compactArrival ? list.parentElement?.querySelector<HTMLElement>(':scope > .campaign-cv-order-cue') : undefined;
+    const cueSpace = cue ? line + 5.59375 : 0;
     const boxes = new Map<Element, DOMRect>();
     const actionRows = new Map<HTMLElement, { x: number; y: number; width: number }>();
     let x = left, y = 0;
@@ -2111,14 +2144,15 @@ function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess
     }
     boxes.set(list, box(flowOrigin + help, left, column, top - flowOrigin - help));
     if (instruction) boxes.set(instruction, box(flowOrigin, left, column, help));
-    const groupTop = top + gap;
+    if (cue) boxes.set(cue, box(top + gap, left, column, line));
+    const groupTop = top + gap + cueSpace;
     boxes.set(actions, box(groupTop, left, column, actionsHeight));
     for (const [child, row] of actionRows) boxes.set(child, box(groupTop + row.y, row.x, row.width, actionHeight));
     for (let ancestor = list.parentElement; ancestor && ancestor !== host; ancestor = ancestor.parentElement) {
       if (ancestor.contains(actions)) boxes.set(ancestor, box(flowOrigin, left, column, groupTop + actionsHeight - flowOrigin));
     }
-    const naturalCheck = flowOrigin + help + naturalList + gap + (actionRows.get(check)?.y ?? 0);
-    return { boxes, check, naturalCheck, facts: natural.map(({ item, height }, i) => ({ id: item.dataset.cvText, natural: height, actual: heights[i] })) };
+    const naturalCheck = flowOrigin + help + naturalList + gap + cueSpace + (actionRows.get(check)?.y ?? 0);
+    return { boxes, check, naturalCheck, actionRows: new Set([...actionRows.values()].map(row => row.y)).size, facts: natural.map(({ item, height }, i) => ({ id: item.dataset.cvText, natural: height, actual: heights[i] })) };
   }
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     const { boxes } = layout();
@@ -2134,12 +2168,14 @@ function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess
   });
   const lines = () => {
     const check = cvControl(host, 'wording-check'), rect = check.getBoundingClientRect();
-    return [new DOMRect(rect.left + 18, rect.top + 13.25 + (parseFloat(check.style.getPropertyValue('--cv-wording-label-y')) || 0), 190, 21.5)];
+    return [new DOMRect(rect.left + (compactArrival ? 18.5975 : 18) + (parseFloat(check.style.getPropertyValue('--cv-wording-label-x')) || 0),
+      rect.top + (compactArrival ? 13 : 13.25) + (parseFloat(check.style.getPropertyValue('--cv-wording-label-y')) || 0),
+      compactArrival ? 188.68 : 190, compactArrival ? 22 : 21.5)];
   };
   Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: lines });
-  const checkpoint = () => { visualTop = layout().naturalCheck - 146.5; assignTop.mockClear(); assignLeft.mockClear(); scroll.mockClear(); };
+  const checkpoint = (top = 146.5) => { visualTop = layout().naturalCheck - top; assignTop.mockClear(); assignLeft.mockClear(); scroll.mockClear(); };
   const read = () => ({ top: visualTop, left: visualLeft, integer: page.scrollTop, rect: cvControl(host, 'wording-check').getBoundingClientRect(),
-    lines: lines(), naturalCheck: layout().naturalCheck, facts: layout().facts });
+    lines: lines(), naturalCheck: layout().naturalCheck, actionRows: layout().actionRows, facts: layout().facts });
   const dispose = () => {
     stylesheet.remove();
     if (oldTop) Object.defineProperty(page, 'scrollTop', oldTop); else Reflect.deleteProperty(page, 'scrollTop');
@@ -2459,6 +2495,246 @@ function deferredReply() {
   const waiting = new Promise<void>(resolve => { release = resolve; });
   return { waiting, release };
 }
+
+// The observed pending Check was painted near the lower edge after the one
+// real Tab. Its exact pending DOM rectangle was not measured. This model
+// compares a clipped native arrival and a plausible first complete position
+// using the measured action rail, rows, gap and line size.
+it.each(([
+  { entry: 'Direct', arrival: 'before release', mode: 'fit', later: false, interruption: 'none' },
+  { entry: 'Agent', arrival: 'before release', mode: 'fit', later: false, interruption: 'none' },
+  { entry: 'Direct', arrival: 'after release', mode: 'fit', later: false, interruption: 'none' },
+  { entry: 'Agent', arrival: 'after release', mode: 'fit', later: false, interruption: 'none' },
+  { entry: 'Direct', arrival: 'before release', mode: 'growth', later: false, interruption: 'none' },
+  { entry: 'Direct', arrival: 'before release', mode: 'fit', later: true, interruption: 'none' },
+  { entry: 'Agent', arrival: 'after release', mode: 'fit', later: true, interruption: 'none' },
+  { entry: 'Direct', arrival: 'after release', mode: 'growth', later: false, interruption: 'none' },
+  { entry: 'Agent', arrival: 'before release', mode: 'growth', later: false, interruption: 'none' },
+  { entry: 'Agent', arrival: 'after release', mode: 'growth', later: false, interruption: 'none' },
+  { entry: 'Direct', arrival: 'after release', mode: 'fit', later: false, interruption: 'ArrowLeft' },
+  { entry: 'Agent', arrival: 'after release', mode: 'fit', later: false, interruption: 'ArrowLeft' },
+  { entry: 'Direct', arrival: 'after release', mode: 'growth', later: false, interruption: 'ArrowLeft' },
+  { entry: 'Agent', arrival: 'after release', mode: 'growth', later: false, interruption: 'copy' },
+  { entry: 'Direct', arrival: 'after release', mode: 'growth', later: false, interruption: 'expiry' },
+  { entry: 'Agent', arrival: 'after release', mode: 'fit', later: false, interruption: 'wheel' },
+  { entry: 'Direct', arrival: 'after release', mode: 'fit', later: false, interruption: 'mismatched release' },
+  { entry: 'Agent', arrival: 'after release', mode: 'fit', later: false, interruption: 'none', notify: false },
+  { entry: 'Agent', arrival: 'after release', mode: 'growth', later: false, interruption: 'none', setter: 'truncated' },
+  { entry: 'Direct', arrival: 'before release', mode: 'growth', later: false, interruption: 'none', setter: 'fractional' },
+  { entry: 'Agent', arrival: 'after release', mode: 'growth', later: false, interruption: 'blur' },
+  { entry: 'Direct', arrival: 'before release', mode: 'growth', later: false, interruption: 'none', setter: 'fractional', rejectInset: true },
+  { entry: 'Agent', arrival: 'after release', mode: 'growth', later: false, interruption: 'none', setter: 'truncated', originShift: .25 },
+] as const).map(row => ({ setter: 'nearest' as const, notify: true, rejectInset: false, originShift: 0, ...row })))('keeps the first complete lower-edge Check as Restore appears in $entry ($arrival, $mode, later reading $later, $interruption, setter $setter, notify $notify, reject inset $rejectInset, phase $originShift)', async example => {
+  const { entry, arrival, mode, later, interruption } = example;
+  const earlier = interruption !== 'none';
+  const setter = example.setter;
+  const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId,
+    selection: draftContext.selection, pantaContextId: fixtureId(938) };
+  const { root, initial, successor } = steadyOrderFixture(context, 4, false, false);
+  let head = initial, save!: OrderSave;
+  const reply = deferredReply();
+  const transport = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+    if (name === 'stage_campaign_cv_order_save') {
+      save = { request: args!.input as OrderSave['request'], payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+      return save;
+    }
+    if (name === 'save_campaign_cv_order') {
+      await reply.waiting; head = successor(initial, save.request.order);
+      save = { ...save, outcome: { state: 'committed', revision: head.head } }; head.requests.saves = [save]; return save;
+    }
+    throw new Error('Unexpected operation ' + name);
+  });
+  const { host, dispose, call } = await openSectionRestoreRoute(entry, root.review, () => head, transport);
+  const events = new AbortController();
+  let geometry: ReturnType<typeof steadyOrderGeometry> | undefined;
+  try {
+    activateCv(host, 'down-' + initial.head.order[0].id);
+    geometry = steadyOrderGeometry(host, mode, 480, true, setter, example.originShift);
+    invoke.mockClear(); activateCv(host, 'order-save'); await flushRestore();
+    assertLocalOrderCue(host, 'saving');
+    const previous = cvControl(host, 'order-save'), check = cvControl(host, 'wording-check');
+    expect(document.activeElement).toBe(previous); expect(check.getAttribute('aria-disabled')).toBe('true');
+    const text = check.querySelector('.campaign-cv-wording-label')!.firstChild;
+    const facts = [...host.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')].map(item => item.dataset.cvText);
+    const ancestors: Node[] = [];
+    for (let node: Node | null = check; node && node !== host; node = node.parentNode) ancestors.push(node);
+    const rejected: string[] = [];
+    if (example.rejectInset) {
+      const assign = check.style.setProperty.bind(check.style);
+      vi.spyOn(check.style, 'setProperty').mockImplementation((name, value, priority) => {
+        if (name.startsWith('--cv-wording-')) rejected.push(name);
+        else assign(name, value, priority);
+      });
+    }
+    geometry.checkpoint(211.625);
+    const clipped = check.getBoundingClientRect();
+    expect(clipped.bottom + 6).toBeGreaterThan(240);
+    expect(geometry.read().actionRows).toBe(2);
+    previous.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+    check.focus();
+    expect(document.activeElement).toBe(check);
+    const nativeReveal = () => geometry!.displaceOrigin(28);
+    // Model the two possible browser arrival orders with the scroll
+    // notification queued after the keyboard release, not extra user input.
+    if (arrival === 'before release') nativeReveal();
+    check.dispatchEvent(new KeyboardEvent('keyup', {
+      key: 'Tab', code: 'Tab', bubbles: true, shiftKey: interruption === 'mismatched release',
+    }));
+    if (earlier) {
+      // Neither a new reading choice without displacement nor a later frame
+      // permits the old Tab to claim a subsequent change of reading position.
+      expect(check.getBoundingClientRect().top).toBe(clipped.top);
+      const origin = geometry.read().top;
+      expect(geometry.page.scrollWidth).toBe(geometry.page.clientWidth);
+      if (interruption === 'ArrowLeft') {
+        check.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true }));
+        check.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true }));
+      }
+      if (interruption === 'blur') {
+        window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'));
+      }
+      if (interruption === 'copy') check.dispatchEvent(new Event('copy', { bubbles: true }));
+      if (interruption === 'wheel') check.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaX: 10 }));
+      if (interruption === 'expiry') await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      expect(document.activeElement).toBe(check); expect(geometry.read().top).toBe(origin);
+    }
+    if (arrival === 'after release') nativeReveal();
+    if (example.notify) {
+      window.dispatchEvent(new Event('scroll')); geometry.viewport.dispatchEvent(new Event('scroll'));
+    }
+    const first = geometry.read();
+    expect(first.rect.top).toBeCloseTo(183.625, 5);
+    expect(first.rect.bottom + 6).toBeLessThan(240);
+    expect(first.rect.left - 6).toBeGreaterThanOrEqual(0);
+    expect(first.rect.right + 6).toBeLessThanOrEqual(480);
+    expect(first.lines[0].bottom).toBeLessThanOrEqual(first.rect.bottom);
+    expect(geometry.assignTop).not.toHaveBeenCalled(); expect(geometry.scroll).not.toHaveBeenCalled();
+    if (later) {
+      check.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', code: 'PageUp', bubbles: true }));
+      geometry.displaceOrigin(-50);
+      check.dispatchEvent(new KeyboardEvent('keyup', { key: 'PageUp', code: 'PageUp', bubbles: true }));
+      window.dispatchEvent(new Event('scroll')); geometry.viewport.dispatchEvent(new Event('scroll'));
+    }
+    const reader = geometry.read(), focus: EventTarget[] = [];
+    document.addEventListener('focusin', e => { if (e.target) focus.push(e.target); }, { signal: events.signal });
+    const readCount = call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft').length;
+    reply.release(); await flushRestore();
+    const settled = geometry.read();
+    const remaining = first.naturalCheck - settled.naturalCheck;
+    const added = settled.facts.map(fact => fact.actual - fact.natural);
+    expect(settled.actionRows).toBe(3);
+    expect(mode === 'fit' ? remaining > 0 && remaining <= 4 * 24 : remaining < 0).toBe(true);
+    assertLocalOrderCue(host, 'saved');
+    expect(save.outcome).toEqual({ state: 'committed', revision: head.head });
+    expect(save.request.binding).toEqual(initial.binding); expect(save.request.parent).toEqual(initial.head.operation);
+    expect(head.head.order).toEqual(save.request.order);
+    expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft').length).toBe(readCount + 1);
+    expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save').map(([, args]) => args!.input)).toEqual([save.request]);
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order').map(([, args]) => args!.input))
+      .toEqual([{ binding: initial.binding, requestId: save.request.requestId, payloadDigest: save.payloadDigest }]);
+    expect(transport.mock.calls.filter(([name]) => name === 'check_campaign_cv_order_save' || name === 'campaign_cv_wording')).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled(); expect(web(host)).not.toContain('Saving order…');
+    expect(cvControl(host, 'wording-check')).toBe(check); expect(document.activeElement).toBe(check);
+    expect(check.getAttribute('aria-disabled')).toBeNull(); expect(check.querySelector('.campaign-cv-wording-label')!.firstChild).toBe(text);
+    expect(ancestors.every(node => node.isConnected)).toBe(true); expect(focus).toEqual([]);
+    expect(cvControl(host, 'restore').getAttribute('aria-disabled')).toBeNull();
+    expect([...host.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')].map(item => item.dataset.cvText)).toEqual(facts);
+    // Model the CSS 3px outline with its 3px offset, the button's hit
+    // rectangle and its actual text line separately in absolute pixels.
+    // These are projected geometry, not a raster or glyph-ink test.
+    const pixels = (value: typeof settled) => [new DOMRect(value.rect.left - 6, value.rect.top - 6,
+      value.rect.width + 12, value.rect.height + 12), value.rect, ...value.lines].map(rect =>
+      [rect.left, rect.top, rect.right, rect.bottom].map(edge => Math.round(edge * 2)));
+    if (mode === 'fit' && !later && !earlier) {
+      expect.soft(pixels(settled)).toEqual(pixels(first));
+      expect.soft([settled.top, settled.left, settled.integer]).toEqual([first.top, first.left, first.integer]);
+      expect.soft(geometry.assignTop).not.toHaveBeenCalled(); expect.soft(geometry.assignLeft).not.toHaveBeenCalled();
+      expect.soft(geometry.scroll).not.toHaveBeenCalled();
+      expect.soft(added.reduce((sum, value) => sum + value, 0)).toBeCloseTo(remaining, 2);
+      expect(added.every(value => value >= 0 && value <= 24 + .02)).toBe(true);
+    } else {
+      expect(added.every(value => Math.abs(value) < .02)).toBe(true);
+      if (later || earlier) {
+        expect([settled.top, settled.left]).toEqual([reader.top, reader.left]);
+        expect(geometry.assignTop).not.toHaveBeenCalled(); expect(geometry.scroll).not.toHaveBeenCalled();
+        expect(geometry.assignLeft).not.toHaveBeenCalled();
+        expect(settled.rect.top - reader.rect.top).toBeCloseTo(-remaining, 5);
+      } else {
+        // A genuine additional drag-instruction line makes this layout
+        // grow instead of contracting. Natural flow now clips the outline.
+        // The modeled viewport has enough scroll room to restore the earlier
+        // position, including at integer CSS scroll plus a bounded residual.
+        const growth = -remaining, requiredOrigin = first.top + growth;
+        expect(growth).toBeGreaterThan(0); expect(growth).toBeLessThan(6);
+        const clippingCorrection = Math.ceil(first.rect.bottom + growth + 6 - 240);
+        expect(clippingCorrection).toBeGreaterThan(0);
+        expect(clippingCorrection).toBeLessThan(growth - 1);
+        const candidateOrigin = Math.round(requiredOrigin);
+        expect(candidateOrigin).toBeGreaterThan(0);
+        expect(candidateOrigin).toBeLessThan(geometry.page.scrollHeight - geometry.page.clientHeight);
+        // At this permitted integer page origin the residual needed for
+        // the original frame and label is at most one device pixel. The
+        // resulting complete outline also clears the actual new neighbors.
+        const residual = candidateOrigin - requiredOrigin;
+        expect(Math.abs(residual)).toBeLessThanOrEqual(.5);
+        expect(residual).toBeCloseTo(example.originShift === 0 ? -.375 : .375, 5);
+        const projectTop = (box: DOMRect) => box.top + first.top + growth - candidateOrigin;
+        for (const box of [first.rect, ...first.lines]) {
+          expect(projectTop(box) + residual).toBeCloseTo(box.top, 5);
+          expect(Math.round(2 * (projectTop(box) + residual))).toBe(Math.round(2 * box.top));
+        }
+        for (const neighbor of check.parentElement!.querySelectorAll<HTMLButtonElement>(':scope > button')) {
+          if (neighbor === check) continue;
+          const box = neighbor.getBoundingClientRect();
+          const top = box.top + settled.top - candidateOrigin, bottom = box.bottom + settled.top - candidateOrigin;
+          expect(box.right <= first.rect.left - 6 || box.left >= first.rect.right + 6 ||
+            bottom <= first.rect.top - 6 || top >= first.rect.bottom + 6).toBe(true);
+        }
+        expect(settled.rect.bottom + 6).toBeLessThanOrEqual(240);
+        expect.soft(pixels(settled)).toEqual(pixels(first));
+        expect.soft(Math.abs(settled.top - requiredOrigin)).toBeLessThanOrEqual(.5 + .02);
+        const offset = (name: string) => Number.parseFloat(check.style.getPropertyValue('--cv-wording-' + name)) || 0;
+        expect.soft(offset('frame-x')).toBe(0);
+        expect.soft(offset('label-x')).toBe(0);
+        expect.soft(offset('label-y')).toBe(0);
+        expect.soft(Math.abs(offset('frame-y'))).toBeLessThanOrEqual(.5 + .02);
+        if (example.rejectInset) {
+          expect(rejected).toContain('--cv-wording-frame-y');
+          expect.soft(offset('frame-y')).toBe(0);
+          expect.soft(settled.top).toBe(first.integer + 3.5);
+        } else {
+          expect.soft(offset('frame-y')).toBeCloseTo(settled.top - requiredOrigin, 2);
+        }
+        if (setter !== 'fractional') {
+          expect.soft(settled.top).toBe(candidateOrigin);
+          expect.soft(offset('frame-y')).toBeCloseTo(residual, 2);
+        }
+        expect.soft(settled.left).toBe(first.left);
+        expect.soft(geometry.assignLeft).not.toHaveBeenCalled();
+      }
+    }
+    const assignments = [geometry.assignTop.mock.calls.length, geometry.assignLeft.mock.calls.length, geometry.scroll.mock.calls.length];
+    if (typeof window.requestAnimationFrame === 'function')
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+    await flushRestore();
+    const quiet = geometry.read();
+    expect(pixels(quiet)).toEqual(pixels(settled));
+    expect([quiet.top, quiet.left, quiet.facts]).toEqual([settled.top, settled.left, settled.facts]);
+    expect([geometry.assignTop.mock.calls.length, geometry.assignLeft.mock.calls.length, geometry.scroll.mock.calls.length]).toEqual(assignments);
+    if (mode === 'fit' && !later && !earlier) {
+      // Ordinary traversal is modeled by the real focus transitions, not a
+      // product request or a corrective scroll before settlement.
+      check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true }));
+      const restore = cvControl(host, 'restore'); restore.focus();
+      restore.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true }));
+      restore.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+      check.focus(); check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+      expect(document.activeElement).toBe(check);
+      expect(geometry.read().facts).toEqual(settled.facts);
+      expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
+    }
+  } finally { reply.release(); events.abort(); geometry?.dispose(); dispose(); vi.unstubAllGlobals(); }
+});
 
 it.each([
   { entry: 'Direct', reader: 'waiting' }, { entry: 'Agent', reader: 'waiting' },
