@@ -685,6 +685,32 @@ describe('shared CV wording review and exact recovery', () => {
   const describedBy = (element: Element) => (element.getAttribute('aria-describedby') ?? '')
     .split(/\s+/).filter(Boolean).map(id => document.getElementById(id));
 
+  const firstParentReason = 'The saved CV changed. Your wording is retained.';
+  const firstSourceReason = 'The current confirmed source could not be verified. Your wording is retained.';
+  const nextComparisonStep = 'Compare the current saved wording with your unsaved wording before reapplying.';
+  const currentAnswer = (panel: HTMLElement, ...parts: string[]) => Array.from(panel.querySelectorAll('p')).filter(node =>
+    node.isConnected && !node.closest('[hidden], [aria-hidden="true"]') && !node.classList.contains('visually-hidden')
+    && node.dataset.wordingStatus !== 'previous' && parts.every(part => node.textContent?.includes(part)));
+  const snapshotDescription = (control: HTMLElement) => describedBy(control).map(node => ({
+    text: node?.textContent, current: !!node && node.isConnected && !node.closest('[hidden], [aria-hidden="true"]')
+      && node.dataset.wordingStatus !== 'previous',
+  }));
+  function expectCurrentAssociation(control: HTMLElement, panel: HTMLElement, ...parts: string[]) {
+    const matching = currentAnswer(panel, ...parts);
+    expect.soft(matching).toHaveLength(1);
+    const described = describedBy(control);
+    expect.soft(described.every(node => !!node && node.isConnected && !node.closest('[hidden], [aria-hidden="true"]')
+      && node.dataset.wordingStatus !== 'previous')).toBe(true);
+    if (matching.length === 1) expect.soft(described).toContain(matching[0]);
+    expect.soft(described.map(node => node?.textContent).join(' ')).toContain(parts[0]);
+  }
+  function expectDecisionAssociation(control: HTMLElement, panel: HTMLElement, message: string) {
+    expectCurrentAssociation(control, panel, message);
+    expect.soft(describedBy(control).map(node => node?.textContent)).toEqual([
+      'Paragraph 2 · Synthetic work log', message,
+    ]);
+  }
+
   it.each(['Direct', 'Agent'])('presents the concise owned review arrival and independently named wording in %s', async entry => {
     const { assessmentId, selection } = draftContext;
     const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
@@ -1955,6 +1981,7 @@ describe('shared CV wording review and exact recovery', () => {
     dispatch(root, 'Review wording'); await wait();
     const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
     const save = button(root, 'Save CV wording');
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
     expect(checkbox.checked).toBe(false);
     expect(feedback(root).textContent).toBe(accuracyInstruction);
     expect(save.getAttribute('aria-disabled')).toBe('true');
@@ -1966,6 +1993,14 @@ describe('shared CV wording review and exact recovery', () => {
     expect(save.getAttribute('aria-disabled')).toBe('false');
     expect(feedback(root).textContent).toBe(readyToSave);
     expect(fixture.announce).toHaveBeenLastCalledWith(readyToSave);
+    expectDecisionAssociation(checkbox, panel, readyToSave);
+    const arrivals: Array<ReturnType<typeof snapshotDescription>> = [];
+    save.addEventListener('focus', () => arrivals.push(snapshotDescription(save)));
+    checkbox.addEventListener('focus', () => arrivals.push(snapshotDescription(checkbox)));
+    save.focus(); checkbox.focus();
+    expect.soft(arrivals).toEqual(Array.from({ length: 2 }, () => [
+      { text: 'Paragraph 2 · Synthetic work log', current: true }, { text: readyToSave, current: true },
+    ]));
     expect(root.querySelector('#campaign-cv-wording-frozen')?.textContent).toBe(field.value);
     expect(checkbox.labels?.[0]?.textContent).toBe('I confirm this wording accurately reflects the confirmed source.');
 
@@ -1974,11 +2009,19 @@ describe('shared CV wording review and exact recovery', () => {
     expect(save.getAttribute('aria-disabled')).toBe('true');
     expect(feedback(root).textContent).toBe(accuracyInstruction);
     expect(fixture.announce.mock.calls).toEqual([[readyToSave], [accuracyInstruction]]);
+    expectDecisionAssociation(checkbox, panel, accuracyInstruction);
+    expectDecisionAssociation(save, panel, accuracyInstruction);
     expect(fixture.service.wording.stage).not.toHaveBeenCalled();
     expect(fixture.service.wording.commit).not.toHaveBeenCalled();
     expect(fixture.service.saveFile).not.toHaveBeenCalled();
 
-    checkbox.click(); change(field, 'Recorded a later delivery.');
+    checkbox.click();
+    expectDecisionAssociation(checkbox, panel, readyToSave);
+    expectDecisionAssociation(save, panel, readyToSave);
+    expect(fixture.announce.mock.calls).toEqual([[readyToSave], [accuracyInstruction], [readyToSave]]);
+    change(field, 'Recorded a later delivery.');
+    for (const control of [checkbox, save]) expect.soft(describedBy(control).map(node => node?.textContent).join(' '))
+      .not.toMatch(/Confirm its accuracy|ready to save/);
     expect(checkbox.checked).toBe(false);
     expect(save.getAttribute('aria-disabled')).toBe('true');
     expect(feedback(root).textContent).not.toMatch(/Confirm its accuracy|ready to save/);
@@ -2005,6 +2048,7 @@ describe('shared CV wording review and exact recovery', () => {
     change(field, 'Recorded a later delivery.');
     dispatch(root, 'Review wording'); await wait();
     const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, save = button(root, 'Save CV wording');
     const visible = feedback(root), text = visible.firstChild!, selection = document.getSelection()!;
     const fallback = visible.parentElement!.querySelector('[role="status"]');
     expect(!!fallback).toBe(!hostAnnouncer);
@@ -2016,6 +2060,9 @@ describe('shared CV wording review and exact recovery', () => {
     expect(visible.nextElementSibling?.textContent).toBe(readyToSave);
     expect(visible.nextElementSibling?.closest('[aria-hidden="true"], [hidden]')).toBeNull();
     expect(visible.nextElementSibling?.closest('[role="status"], [aria-live]')).toBeNull();
+    expectDecisionAssociation(checkbox, panel, readyToSave);
+    expectDecisionAssociation(save, panel, readyToSave);
+    expect.soft(describedBy(checkbox)).not.toContain(visible);
     if (!hostAnnouncer) expect(fallback?.textContent).toBe(readyToSave);
     checkbox.click(); checkbox.click();
     expect(visible.nextElementSibling?.textContent).toBe(readyToSave);
@@ -2036,6 +2083,38 @@ describe('shared CV wording review and exact recovery', () => {
     if (!hostAnnouncer) expect(fallback?.textContent).toBe(lastSpoken);
     expect(fixture.service.wording.stage).not.toHaveBeenCalled();
   });
+
+  it.each([['Direct', true, 'forward'], ['Agent', false, 'backward']] as const)
+    ('removes an unavailable accuracy association and restores only the current answer (%s, host %s, %s)', async (entry, host, direction) => {
+      const { assessmentId, selection: contextSelection } = draftContext;
+      const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+      const root = el(), fixture = setup(host, context, host); fixture.mount(root);
+      await review(root, 'Recorded a later delivery.');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, checkbox = panel.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      const save = button(panel, 'Save CV wording'), primary = feedback(root), selection = document.getSelection()!;
+      const publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      checkbox.focus(); expectDecisionAssociation(checkbox, panel, readyToSave);
+      if (host) {
+        const body = document.body; selection.setBaseAndExtent(body, 0, body, body.childNodes.length);
+      } else selectElement(selection, panel, direction);
+      const original = selectionSnapshot(selection), oldNode = primary.firstChild, oldPublish = publisher.firstChild;
+      fixture.announce.mockClear(); checkbox.click();
+      expect(document.activeElement).toBe(checkbox); expect(checkbox.checked).toBe(false);
+      expect(save.getAttribute('aria-disabled')).toBe('true'); expect(selectionSnapshot(selection)).toEqual(original);
+      expect(primary.firstChild).toBe(oldNode); expect(publisher.firstChild).toBe(oldPublish);
+      expect.soft(describedBy(checkbox).map(node => node?.textContent)).toEqual(['Paragraph 2 · Synthetic work log']);
+      expect.soft(describedBy(save).map(node => node?.textContent)).toEqual(['Paragraph 2 · Synthetic work log']);
+      expect.soft(currentAnswer(panel, accuracyInstruction)).toHaveLength(0);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      await releaseSelection(selection);
+      expect(document.activeElement).toBe(checkbox);
+      expectDecisionAssociation(checkbox, panel, accuracyInstruction); expectDecisionAssociation(save, panel, accuracyInstruction);
+      expect(publisher.textContent).toBe(accuracyInstruction);
+      expect(fixture.announce.mock.calls).toEqual(host ? [[accuracyInstruction]] : []);
+      const speech = publisher.firstChild;
+      document.dispatchEvent(new Event('selectionchange')); await wait(); expect(publisher.firstChild).toBe(speech);
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled(); expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    });
 
   it.each([false, true])('retires superseded review progress after editing during a repeated review (selected %s)', async select => {
     const root = el(), fixture = setup(); fixture.mount(root);
@@ -2229,12 +2308,16 @@ describe('shared CV wording review and exact recovery', () => {
   it.each(['Direct', 'Agent'])('recovers a refused first Stage from %s with a new review and separate Save', async entry => {
     const { assessmentId, selection } = draftContext;
     const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
-    const root = el(), fixture = setup(true, context); fixture.mount(root);
+    const root = el(), fixture = setup(true, context, true); fixture.mount(root);
     const field = await review(root, 'Recorded a later delivery.');
     const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
     field.setSelectionRange(2, 8, 'backward');
     fixture.refuseBeforeAdmission(); fixture.advanceOrder();
-    const winner = fixture.view();
+    const winner = fixture.view(), panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+    const handoff = button(panel, 'Review wording');
+    const arrivals: Array<ReturnType<typeof snapshotDescription>> = [];
+    handoff.addEventListener('focus', () => arrivals.push(snapshotDescription(handoff)));
+    fixture.announce.mockClear();
     dispatch(root, 'Save CV wording'); await wait();
     expect(fixture.exact()).toBeNull();
     expect(fixture.service.wording.commit).not.toHaveBeenCalled();
@@ -2244,6 +2327,15 @@ describe('shared CV wording review and exact recovery', () => {
     expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
     expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
     expect(root.textContent).toContain('The saved CV changed.');
+    expect(document.activeElement).toBe(handoff);
+    expect.soft(arrivals).toHaveLength(1);
+    expect.soft(arrivals[0]?.some(answer => answer.current && answer.text?.includes(firstParentReason))).toBe(true);
+    expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+    const eligible = button(panel, 'Reapply to current revision');
+    expect(eligible.getAttribute('aria-disabled')).toBe('false');
+    expectCurrentAssociation(eligible, panel, firstParentReason, nextComparisonStep);
+    expect.soft(fixture.announce.mock.calls).toEqual([[nextComparisonStep]]);
+    expect.soft(fixture.appStatus?.textContent).toBe(nextComparisonStep);
     const retired = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
     const refusalFeedback = feedback(root).textContent;
     const refusalAnnouncements = fixture.announce.mock.calls.length;
@@ -2262,6 +2354,7 @@ describe('shared CV wording review and exact recovery', () => {
     expect(new Set([first.requestId, comparison.requestId, fresh.requestId]).size).toBe(3);
     expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
     expect(feedback(root).textContent).toBe(accuracyInstruction);
+    expect.soft(describedBy(handoff).map(node => node?.textContent).join(' ')).not.toContain(firstParentReason);
     expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
     expect(fixture.service.wording.commit).not.toHaveBeenCalled();
     root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
@@ -2280,13 +2373,21 @@ describe('shared CV wording review and exact recovery', () => {
     const field = await review(root, 'Recorded a later delivery.');
     field.setSelectionRange(2, 8, 'backward');
     fixture.refuseBeforeAdmission(); fixture.changeSource();
-    dispatch(root, 'Save CV wording'); await wait();
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+    const arrivals: Array<ReturnType<typeof snapshotDescription>> = [];
+    handoff.addEventListener('focus', () => arrivals.push(snapshotDescription(handoff)));
+    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
     expect(fixture.exact()).toBeNull();
     expect(fixture.service.wording.commit).not.toHaveBeenCalled();
     expect(field.readOnly).toBe(false);
     expect(field.value).toBe('Recorded a later delivery.');
     expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
-    expect(root.textContent).toContain('The current confirmed source could not be verified. Your wording is retained.');
+    expect(root.textContent).toContain(firstSourceReason);
+    expect.soft(arrivals).toHaveLength(1);
+    expect.soft(arrivals[0]?.some(answer => answer.current && answer.text?.includes(firstSourceReason))).toBe(true);
+    expectCurrentAssociation(handoff, panel, firstSourceReason);
+    expect.soft(fixture.announce).not.toHaveBeenCalled();
+    expect.soft(currentAnswer(panel, firstParentReason)).toHaveLength(0);
     const retired = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
     expect(retired.checked).toBe(false);
     const refusalAnnouncements = fixture.announce.mock.calls.length;
@@ -2299,6 +2400,153 @@ describe('shared CV wording review and exact recovery', () => {
     change(field, 'Recorded another delivery.');
     dispatch(root, 'Cancel edit'); expect(button(root, 'Discard unsaved wording')).toBeTruthy();
     expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  });
+
+  const refusalCases = [['Direct', true], ['Agent', false]] as const;
+  it.each(refusalCases)('keeps a durable owned refusal through delayed comparison (%s, host %s)', async (entry, host) => {
+    const { assessmentId, selection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(host, context, host); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+    const publisher = fixture.appStatus ?? feedback(root).parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    const visits: Array<ReturnType<typeof snapshotDescription>> = [];
+    handoff.addEventListener('focus', () => visits.push(snapshotDescription(handoff)));
+    const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+    let reply!: () => void;
+    vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(ready(fixture.view())); }));
+    fixture.refuseBeforeAdmission(); fixture.advanceOrder(); const winner = fixture.view();
+    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
+    expect(document.activeElement).toBe(handoff);
+    expect.soft(visits).toHaveLength(1);
+    expect.soft(visits[0]?.some(answer => answer.current && answer.text?.includes(firstParentReason))).toBe(true);
+    expectCurrentAssociation(handoff, panel, firstParentReason);
+    expect.soft(fixture.announce).not.toHaveBeenCalled();
+    expect.soft(publisher.textContent).not.toContain(firstParentReason);
+    expect(field.readOnly).toBe(false); expect(field.value).toBe(first.proposed);
+    expect(fixture.exact()).toBeNull();
+    expect(vi.mocked(fixture.service.wording.review)).toHaveBeenCalledTimes(1);
+    // The later decision reader belongs to the field, not the earlier handoff.
+    field.focus(); field.setSelectionRange(2, 8, 'backward'); document.documentElement.scrollTop = 73;
+    reply(); await wait();
+    expect(document.activeElement).toBe(field);
+    expect(document.documentElement.scrollTop).toBe(73);
+    expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+    const reapply = button(panel, 'Reapply to current revision');
+    expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+    expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+    expect.soft(publisher.textContent).toBe(nextComparisonStep);
+    expect.soft(fixture.announce.mock.calls).toEqual(host ? [[nextComparisonStep]] : []);
+    expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+    expect(fixture.service.wording.review).toHaveBeenLastCalledWith(expect.objectContaining({ parent: winner.head.operation, target: first.target, proposed: first.proposed }));
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled(); expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  });
+
+  const blockedRefusalCases = [
+    ['Direct', 'forward', true], ['Agent', 'backward', true],
+    ['Agent', 'forward', false], ['Direct', 'backward', false],
+  ] as const;
+  it.each(blockedRefusalCases)('releases only the newest paired first refusal outside the selected copy (%s, %s, host %s)', async (entry, direction, host) => {
+    const { assessmentId, selection: contextSelection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(host, context, host); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+    const primary = feedback(root), publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    const selection = document.getSelection()!;
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; })); fixture.advanceOrder(); const winner = fixture.view();
+    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
+    field.focus();
+    // Span every legal panel answer location and the actual publisher.
+    if (host) {
+      const body = document.body;
+      if (direction === 'forward') selection.setBaseAndExtent(body, 0, body, body.childNodes.length);
+      else selection.setBaseAndExtent(body, body.childNodes.length, body, 0);
+    } else selectElement(selection, panel, direction);
+    const original = selectionSnapshot(selection), oldNode = primary.firstChild, oldPublish = publisher.firstChild;
+    expect(selection.getRangeAt(0).intersectsNode(publisher)).toBe(true);
+    release(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(primary.firstChild).toBe(oldNode); expect(publisher.firstChild).toBe(oldPublish);
+    expect.soft(currentAnswer(panel, firstParentReason, nextComparisonStep)).toHaveLength(0);
+    expect.soft(describedBy(handoff)).not.toContain(primary);
+    expect.soft(fixture.announce).not.toHaveBeenCalled();
+    expect(field.value).toBe('Recorded a later delivery.'); expect(field.readOnly).toBe(false);
+    const unavailable = () => {
+      const reapply = Array.from(panel.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')!;
+      return reapply.hidden || reapply.getAttribute('aria-disabled') === 'true';
+    };
+    expect(unavailable()).toBe(true);
+    if (host) {
+      // The visible comparison can settle while the publisher is still selected.
+      selectElement(selection, publisher, direction);
+      const partial = selectionSnapshot(selection);
+      document.dispatchEvent(new Event('selectionchange')); await wait();
+      expect(publisher.firstChild).toBe(oldPublish);
+      expect(selection.getRangeAt(0).intersectsNode(panel)).toBe(false);
+      expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+      expect.soft(fixture.announce).not.toHaveBeenCalled();
+      expect(selectionSnapshot(selection)).toEqual(partial);
+    }
+    await releaseSelection(selection);
+    expect(document.activeElement).toBe(field);
+    expect(unavailable()).toBe(false);
+    const reapply = button(panel, 'Reapply to current revision');
+    expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+    expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+    // Neither piece was delivered while both were blocked; deliver one combined answer, not two replays.
+    const speech = publisher.textContent ?? '';
+    expect.soft(speech).toContain(firstParentReason); expect.soft(speech).toContain(nextComparisonStep);
+    if (host) expect.soft(fixture.announce.mock.calls).toEqual([[speech]]);
+    const calls = fixture.announce.mock.calls.length, delivered = publisher.firstChild;
+    document.dispatchEvent(new Event('selectionchange')); await wait();
+    expect(fixture.announce).toHaveBeenCalledTimes(calls); expect(publisher.firstChild).toBe(delivered);
+    expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled(); expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  });
+
+  const retiredRefusalCases = [
+    ['Direct', 'edit', true], ['Agent', 'blur', false], ['Agent', 'dispose', true],
+  ] as const;
+  it.each(retiredRefusalCases)('does not deliver a held-back refusal guidance after %s %s (%s)', async (entry, later, host) => {
+    const { assessmentId, selection: contextSelection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(host, context, host), editor = fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+    const publisher = fixture.appStatus ?? feedback(root).parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; })); fixture.advanceOrder(); const winner = fixture.view();
+    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait(); field.focus();
+    const selection = document.getSelection()!;
+    if (host) {
+      const body = document.body; selection.setBaseAndExtent(body, body.childNodes.length, body, 0);
+    } else selectElement(selection, panel, 'backward');
+    const original = selectionSnapshot(selection), oldPublish = publisher.firstChild;
+    release(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(original); expect(publisher.firstChild).toBe(oldPublish);
+    expect(fixture.announce).not.toHaveBeenCalled();
+    if (later === 'edit') change(field, 'Recorded a newer delivery.');
+    else if (later === 'blur') window.dispatchEvent(new Event('blur'));
+    else editor.dispose();
+    if (later !== 'dispose') expect(selectionSnapshot(selection)).toEqual(original);
+    await releaseSelection(selection);
+    expect.soft(fixture.announce.mock.calls.some(([message]) => message.includes(nextComparisonStep))).toBe(false);
+    expect.soft(publisher.textContent).not.toContain(nextComparisonStep);
+    if (later === 'edit') {
+      expect(document.activeElement).toBe(field); expect(field.value).toBe('Recorded a newer delivery.');
+      expect.soft(describedBy(handoff).map(node => node?.textContent).join(' ')).not.toContain(nextComparisonStep);
+      expect.soft(currentAnswer(panel, firstParentReason, nextComparisonStep)).toHaveLength(0);
+      const reapply = Array.from(panel.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')!;
+      expect(reapply.hidden || reapply.getAttribute('aria-disabled') === 'true').toBe(true);
+    }
+    expect(fixture.exact()).toBeNull(); expect(fixture.view()).toBe(winner);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1); expect(fixture.service.wording.commit).not.toHaveBeenCalled();
     expect(fixture.service.saveFile).not.toHaveBeenCalled();
   });
 
@@ -2352,6 +2600,9 @@ describe('shared CV wording review and exact recovery', () => {
         vi.mocked(fixture.service.read).mockResolvedValueOnce(mode === 'unavailable' ? unknown() : ready(current));
       } else vi.mocked(fixture.service.wording.review).mockResolvedValueOnce(unknown());
       dispatch(root, 'Save CV wording'); await wait();
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+      expectCurrentAssociation(handoff, panel, firstParentReason);
+      expect.soft(currentAnswer(panel, nextComparisonStep)).toHaveLength(0);
       expect(field.readOnly).toBe(false);
       expect(field.value).toBe('Recorded a later delivery.');
       expect(Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
@@ -2421,30 +2672,72 @@ describe('shared CV wording review and exact recovery', () => {
     expect(frozen.closest('[hidden]')).not.toBeNull();
   });
 
-  it('keeps exact Check out of first unanswered Stage and announces an unavailable comparison once', async () => {
-    const root = el(), fixture = setup(); fixture.mount(root);
-    let release!: () => void;
-    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; }));
-    await review(root, 'Recorded a later delivery.'); fixture.advanceOrder();
-    vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
-    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
-    const check = Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Check this save')!;
-    expect(check.closest('[hidden]') !== null || check.tabIndex === -1).toBe(true);
-    const back = button(root, 'Back to document preparation'); back.focus();
-    release(); await wait();
-    expect(document.activeElement).toBe(back);
-    expect(fixture.announce.mock.calls).toEqual([['The saved CV changed. Your wording is retained.']]);
-    expect(check.hidden).toBe(true);
-  });
+  it.each(['outside Back', 'uninterrupted Save', 'proposal reader'] as const)
+    ('keeps exact Check out of first unanswered Stage and explains an unavailable comparison to the %s', async reader => {
+      const root = el(), fixture = setup(true, draftContext, true); fixture.mount(root);
+      let release!: () => void;
+      fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; }));
+      const field = await review(root, 'Recorded a later delivery.'); fixture.advanceOrder(); const winner = fixture.view();
+      const readsBefore = vi.mocked(fixture.service.read).mock.calls.length;
+      vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+      const publisher = fixture.appStatus!, priorMessage = publisher.textContent!;
+      const priorReceipt = fixture.publishActual(priorMessage), priorChild = publisher.firstChild;
+      const visits: Array<ReturnType<typeof snapshotDescription>> = [];
+      handoff.addEventListener('focus', () => visits.push(snapshotDescription(handoff)));
+      fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
+      const check = Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Check this save')!;
+      expect(check.closest('[hidden]') !== null || check.tabIndex === -1).toBe(true);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.read).toHaveBeenCalledTimes(readsBefore);
+      const back = button(root, 'Back to document preparation');
+      if (reader === 'outside Back') { back.focus(); document.documentElement.scrollTop = 73; }
+      if (reader === 'proposal reader') { field.focus(); field.setSelectionRange(2, 8, 'backward'); document.documentElement.scrollTop = 73; }
+      release(); await wait();
+      expectCurrentAssociation(handoff, panel, firstParentReason);
+      expect(currentAnswer(panel, firstParentReason)).toHaveLength(1);
+      if (reader === 'proposal reader') {
+        expect(document.activeElement).toBe(field); expect(document.documentElement.scrollTop).toBe(73);
+        expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+        expect(fixture.announce.mock.calls).toEqual([[firstParentReason]]);
+        expect(publisher.textContent).toBe(firstParentReason); expect(priorReceipt.current()).toBe(false);
+      } else {
+        expect(document.activeElement).toBe(reader === 'outside Back' ? back : handoff);
+        expect(fixture.announce).not.toHaveBeenCalled(); expect(priorReceipt.current()).toBe(true);
+        expect(publisher.firstChild).toBe(priorChild); expect(publisher.textContent).toBe(priorMessage);
+        if (reader === 'outside Back') {
+          expect(document.documentElement.scrollTop).toBe(73); expect(visits).toHaveLength(0);
+        } else {
+          expect(visits).toHaveLength(1);
+          expect(visits[0].some(answer => answer.current && answer.text === firstParentReason)).toBe(true);
+        }
+      }
+      const publishedChild = publisher.firstChild, calls = fixture.announce.mock.calls.length;
+      handoff.focus(); expectCurrentAssociation(handoff, panel, firstParentReason);
+      expect(fixture.announce).toHaveBeenCalledTimes(calls); expect(publisher.firstChild).toBe(publishedChild);
+      expect(check.hidden).toBe(true); expect(field.value).toBe('Recorded a later delivery.'); expect(field.readOnly).toBe(false);
+      expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+      for (const text of ['Continue this save', 'Reapply to current revision']) {
+        expect(Array.from(panel.querySelectorAll('button')).find(node => node.textContent === text)?.hidden).toBe(true);
+      }
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.read).toHaveBeenCalledTimes(readsBefore + 1);
+      expect(fixture.service.wording.check).not.toHaveBeenCalled(); expect(fixture.exact()).toBeNull();
+      expect(fixture.view()).toBe(winner); expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    });
 
-  it.each(['unavailable', 'foreign vacancy'])('announces the first parent refusal once for %s comparison', async mode => {
+  it.each(['unavailable', 'foreign vacancy'])('associates the owned parent refusal once for %s comparison', async mode => {
     const root = el(), fixture = setup(); fixture.mount(root);
     await review(root, 'Recorded a later delivery.'); fixture.advanceOrder(); fixture.refuseBeforeAdmission();
     const current = structuredClone(fixture.view());
     current.binding.scope.context.selection.vacancyId = '9'.repeat(64);
     vi.mocked(fixture.service.read).mockResolvedValueOnce(mode === 'unavailable' ? unknown() : ready(current));
     fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
-    expect(fixture.announce.mock.calls).toEqual([['The saved CV changed. Your wording is retained.']]);
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+    expect(document.activeElement).toBe(handoff);
+    expectCurrentAssociation(handoff, panel, firstParentReason);
+    expect.soft(fixture.announce).not.toHaveBeenCalled();
   });
 
   it('does not reparent the selected previous comparison notice', async () => {
@@ -2507,6 +2800,31 @@ describe('shared CV wording review and exact recovery', () => {
     expect(fixture.view()).toBe(winner);
     expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
     expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains the first reason without reapply when the competing winner already contains the exact proposal', async () => {
+    const root = el(), fixture = setup(); fixture.mount(root);
+    const proposed = 'Recorded the spring count.';
+    const field = await review(root, proposed);
+    const competingRoot = el(), competingEditor = fixture.mount(competingRoot);
+    dispatch(competingRoot, action); change(competingRoot.querySelector<HTMLTextAreaElement>('textarea')!, proposed);
+    dispatch(competingRoot, 'Review wording'); await wait();
+    competingRoot.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+    dispatch(competingRoot, 'Save CV wording'); await wait();
+    const winner = fixture.view(), winnerReceipt = fixture.exact();
+    competingEditor.dispose(); competingRoot.remove();
+    fixture.refuseBeforeAdmission(); dispatch(root, 'Save CV wording'); await wait();
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+    expectCurrentAssociation(handoff, panel, firstParentReason);
+    expect.soft(currentAnswer(panel, nextComparisonStep)).toHaveLength(0);
+    expect(field.value).toBe(proposed); expect(field.readOnly).toBe(false);
+    expect(panel.querySelector('#campaign-cv-wording-current')?.textContent).toBe(proposed);
+    expect(handoff.getAttribute('aria-disabled')).toBe('true');
+    expect(Array.from(panel.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
+    expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBe(winnerReceipt);
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2); expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    expect(fixture.service.saveFile).not.toHaveBeenCalled();
   });
 
   it('requires explicit reapply with a new identity before restoring earlier words over a competing wording winner', async () => {
@@ -2657,10 +2975,11 @@ describe('shared CV wording review and exact recovery', () => {
     fixture.refuseBeforeAdmission(); fixture.advanceOrder();
     dispatch(root, 'Save CV wording'); await wait();
     dispatch(root, 'Cancel edit'); dispatch(root, 'Discard unsaved wording');
-    const laterFocus = document.activeElement;
+    const laterFocus = document.activeElement, announcements = fixture.announce.mock.calls.length;
     release(); await wait();
     expect(root.querySelector('.campaign-cv-wording')).toBeNull();
     expect(document.activeElement).toBe(laterFocus);
+    expect(fixture.announce).toHaveBeenCalledTimes(announcements);
     expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
     expect(fixture.service.wording.commit).not.toHaveBeenCalled();
   });
@@ -2750,6 +3069,545 @@ describe('shared CV wording review and exact recovery', () => {
     expect(fixture.service.wording.stage).not.toHaveBeenCalled();
     expect(fixture.service.saveFile).not.toHaveBeenCalled();
   });
+
+  const sourceRecoveryCases = [
+    ['Direct', true, 'source', 'same'], ['Agent', false, 'source', 'same'],
+    ['Direct', false, 'source', 'changed'], ['Agent', true, 'source', 'unavailable'],
+    ['Agent', true, 'parent', 'same'],
+  ] as const;
+  it.each(sourceRecoveryCases)('retires only the superseded refusal after actual source correction (%s, host %s, %s, %s)',
+    async (entry, host, refusalKind, returnKind) => {
+      const { assessmentId, selection: contextSelection } = draftContext;
+      const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+      const root = el(), fixture = setup(host, context, host);
+      let returnToEdit!: () => void;
+      const readFact = vi.fn(async (id: string) => {
+        const fact = fixture.view().review.draft.facts.find(item => item.id === id)!;
+        if (returnKind === 'unavailable') return { ok: false as const };
+        return { ok: true as const, value: returnKind === 'changed' ? { ...fact, revision: fixtureId(999) } : structuredClone(fact) };
+      });
+      fixture.mount(root, (profile, onReturn) => {
+        returnToEdit = onReturn; profile.textContent = 'Career profile';
+        return { dispose() {}, readFact };
+      });
+      const field = await review(root, 'Recorded a later delivery.');
+      const request = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+      if (refusalKind === 'parent') { fixture.refuseBeforeAdmission(); fixture.advanceOrder(); }
+      else vi.mocked(fixture.service.wording.stage).mockResolvedValueOnce({ ok: false, reason: 'stale_evidence' });
+      const winner = fixture.view();
+      dispatch(root, 'Save CV wording'); await wait();
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+      const publisher = fixture.appStatus ?? feedback(root).parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      expectCurrentAssociation(handoff, panel, refusalKind === 'parent' ? firstParentReason : firstSourceReason);
+      expect(fixture.exact()).toBeNull();
+      field.focus(); field.setSelectionRange(2, 8, 'backward');
+      dispatch(root, 'Correct source in Career profile');
+      expect(panel.hidden).toBe(true); expect(root.textContent).toContain('Career profile');
+      returnToEdit(); await wait();
+      expect(readFact).toHaveBeenCalledExactlyOnceWith(request.target.factId);
+      expect(panel.hidden).toBe(false); expect(document.activeElement).toBe(field);
+      expect(field.value).toBe(request.proposed);
+      expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+      const currentReason = returnKind === 'same' ? 'Returned to CV wording. The confirmed source is unchanged.' : returnKind === 'changed'
+        ? 'The confirmed source changed. Your wording is retained.' : 'The confirmed source could not be verified. Your wording is retained.';
+      expect(currentAnswer(panel, currentReason)).toHaveLength(1);
+      if (refusalKind === 'parent') expectCurrentAssociation(handoff, panel, firstParentReason, currentReason);
+      expect(publisher.textContent).toBe(currentReason);
+      const external = host ? fixture.publishActual('Another workspace answer.') : undefined;
+      const previousPublisher = publisher.firstChild, previousMessage = publisher.textContent;
+      fixture.announce.mockClear(); change(field, 'Recorded a newer delivery.');
+      expect(document.activeElement).toBe(field); expect(field.readOnly).toBe(false);
+      expect(handoff.getAttribute('aria-disabled')).toBe(returnKind === 'same' ? 'false' : 'true');
+      expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+      expect.soft(currentAnswer(panel, firstSourceReason)).toHaveLength(0);
+      expect.soft(describedBy(handoff).map(node => node?.textContent).join(' ')).not.toContain(firstSourceReason);
+      if (refusalKind === 'parent') {
+        expectCurrentAssociation(handoff, panel, firstParentReason);
+        expect.soft(currentAnswer(panel, nextComparisonStep)).toHaveLength(0);
+      } else {
+        expect.soft(currentAnswer(panel, firstParentReason)).toHaveLength(0);
+        if (returnKind !== 'same') expect.soft(currentAnswer(panel, currentReason)).toHaveLength(1);
+      }
+      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(publisher.firstChild).toBe(previousPublisher); expect(publisher.textContent).toBe(previousMessage);
+      if (external) expect(external.current()).toBe(true);
+      expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1); expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      expect(fixture.service.saveFile).not.toHaveBeenCalled();
+      if (refusalKind === 'source' && returnKind === 'same') {
+        dispatch(root, 'Review wording'); await wait();
+        expect(document.activeElement?.textContent).toBe('Review CV wording');
+        expect(currentAnswer(panel, accuracyInstruction)).toHaveLength(1);
+        expect(button(panel, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+        expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+        expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      }
+    });
+
+  const retention = 'Your wording is retained.';
+  const sourceRecoveryDetail = (kind: 'changed' | 'unavailable') => kind === 'changed'
+    ? 'The confirmed source changed.' : 'The confirmed source could not be verified.';
+  it.each([['Direct', true, 'changed'], ['Agent', false, 'unavailable']] as const)
+    ('reports one retention instruction while the parent and source are both held (%s, host %s, %s)', async (entry, host, returnKind) => {
+      const { assessmentId, selection: contextSelection } = draftContext;
+      const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+      const root = el(), fixture = setup(host, context, host);
+      let returnToEdit!: () => void;
+      const readFact = vi.fn(async (id: string) => returnKind === 'unavailable' ? { ok: false as const } : {
+        ok: true as const, value: { ...fixture.view().review.draft.facts.find(item => item.id === id)!, revision: fixtureId(999) },
+      });
+      fixture.mount(root, (profile, onReturn) => {
+        returnToEdit = onReturn; profile.textContent = 'Career profile'; return { dispose() {}, readFact };
+      });
+      const field = await review(root, 'Recorded a later delivery.');
+      const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+      fixture.refuseBeforeAdmission(); fixture.advanceOrder(); const winner = fixture.view();
+      dispatch(root, 'Save CV wording'); await wait();
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+      const publisher = fixture.appStatus ?? feedback(root).parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+      field.focus(); field.setSelectionRange(2, 8, 'backward');
+      dispatch(root, 'Correct source in Career profile'); fixture.announce.mockClear(); returnToEdit(); await wait();
+      expect(readFact).toHaveBeenCalledExactlyOnceWith(first.target.factId);
+      expect(document.activeElement).toBe(field); expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+      const detail = sourceRecoveryDetail(returnKind), answer = `${firstParentReason} ${detail}`;
+      expectCurrentAssociation(handoff, panel, firstParentReason, detail);
+      expect.soft(currentAnswer(panel, answer)).toHaveLength(1);
+      const actual = describedBy(handoff).map(node => node?.textContent).join(' ');
+      expect.soft(actual.split(retention)).toHaveLength(2);
+      expect.soft(publisher.textContent).toBe(detail);
+      expect.soft(fixture.announce.mock.calls).toEqual(host ? [['Returned to CV wording. Checking the confirmed source.'], [detail]] : []);
+      expect(handoff.getAttribute('aria-disabled')).toBe('true');
+      expect(Array.from(panel.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')?.hidden).toBe(true);
+      const lastPublication = publisher.firstChild; fixture.announce.mockClear();
+      change(field, 'Recorded a newer delivery.'); handoff.focus();
+      expectCurrentAssociation(handoff, panel, firstParentReason, detail);
+      expect.soft(describedBy(handoff).map(node => node?.textContent).join(' ').split(retention)).toHaveLength(2);
+      expect(publisher.firstChild).toBe(lastPublication); expect(fixture.announce).not.toHaveBeenCalled();
+      expect(handoff.getAttribute('aria-disabled')).toBe('true'); expect(field.readOnly).toBe(false);
+      expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+      expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1); expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    });
+
+  type SourceFact = DraftView['review']['draft']['facts'][number];
+  type SourceReply = { ok: true; value: SourceFact } | { ok: false };
+  type SourceScope = 'ordinary' | 'source' | 'parent';
+  async function delayedSourceReturn(entry: 'Direct' | 'Agent', host: boolean, scope: SourceScope) {
+    const { assessmentId, selection: contextSelection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(host, context, host);
+    let returnToEdit!: () => void, finish!: (value: SourceReply) => void;
+    const readFact = vi.fn((_id: string) => new Promise<SourceReply>(resolve => { finish = resolve; }));
+    const editor = fixture.mount(root, (profile, onReturn) => {
+      returnToEdit = onReturn; profile.textContent = 'Career profile'; return { dispose() {}, readFact };
+    });
+    const field = await review(root, 'Recorded a later delivery.');
+    const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+    if (scope === 'parent') { fixture.refuseBeforeAdmission(); fixture.advanceOrder(); }
+    else if (scope === 'source') vi.mocked(fixture.service.wording.stage).mockResolvedValueOnce({ ok: false, reason: 'stale_evidence' });
+    const winner = fixture.view();
+    if (scope !== 'ordinary') { dispatch(root, 'Save CV wording'); await wait(); }
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+    const publisher = fixture.appStatus ?? feedback(root).parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    const fact = winner.review.draft.facts.find(item => item.id === first.target.factId)!;
+    const open = async () => {
+      field.focus(); field.setSelectionRange(2, 8, 'backward');
+      dispatch(root, 'Correct source in Career profile'); expect(panel.hidden).toBe(true);
+      returnToEdit(); await wait();
+      expect(panel.hidden).toBe(false); expect(document.activeElement).toBe(field);
+      expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+      expect(handoff.getAttribute('aria-disabled')).toBe('true');
+    };
+    await open();
+    expect(readFact).toHaveBeenCalledExactlyOnceWith(first.target.factId);
+    expect(publisher.textContent).toBe('Returned to CV wording. Checking the confirmed source.');
+    return { fixture, editor, root, panel, field, handoff, publisher, winner, fact, first, readFact, finish: (value: SourceReply) => finish(value), open };
+  }
+
+  const delayedSourceCases = [
+    ['Direct', true, 'ordinary', 'back', 'changed'], ['Agent', false, 'ordinary', 'back', 'unavailable'],
+    ['Agent', false, 'source', 'blur', 'same'], ['Direct', false, 'parent', 'back', 'changed'],
+    ['Direct', true, 'ordinary', 'publisher-newer', 'changed'], ['Agent', true, 'source', 'publisher-same', 'same'],
+    ['Agent', true, 'parent', 'publisher-same', 'unavailable'],
+    ['Direct', true, 'ordinary', 'dispose', 'unavailable'], ['Agent', false, 'source', 'dispose', 'changed'],
+  ] as const;
+  it.each(delayedSourceCases)('keeps delayed source status local after later ownership changes (%s, host %s, %s, %s, %s)',
+    async (entry, host, scope, away, answerKind) => {
+      const { fixture, editor, root, panel, field, handoff, publisher, winner, fact, first, readFact, finish, open } =
+        await delayedSourceReturn(entry, host, scope);
+      fixture.announce.mockClear();
+      let external: ReturnType<typeof fixture.publishActual> | undefined;
+      const checking = publisher.textContent!;
+      const back = button(root, 'Back to document preparation');
+      if (away === 'back') {
+        press(back); expect(document.activeElement).toBe(back); expect(fixture.back).not.toHaveBeenCalled();
+      } else if (away === 'blur') window.dispatchEvent(new Event('blur'));
+      else if (away === 'dispose') editor.dispose();
+      else external = fixture.publishActual(away === 'publisher-same' ? checking : 'A newer workspace answer.');
+      const priorPublisher = publisher.firstChild, priorMessage = publisher.textContent;
+      const reply: SourceReply = answerKind === 'unavailable' ? { ok: false } : { ok: true,
+        value: answerKind === 'changed' ? { ...fact, revision: fixtureId(999) } : structuredClone(fact) };
+      const resolved = answerKind === 'same' ? 'Returned to CV wording. The confirmed source is unchanged.' : sourceRecoveryDetail(answerKind);
+      finish(reply); await wait();
+      expect.soft(publisher.firstChild).toBe(priorPublisher); expect.soft(publisher.textContent).toBe(priorMessage);
+      expect.soft(fixture.announce).not.toHaveBeenCalled();
+      if (external) expect.soft(external.current()).toBe(true);
+      expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(scope === 'ordinary' ? 0 : 1);
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled(); expect(fixture.service.saveFile).not.toHaveBeenCalled();
+      if (away === 'dispose') { expect.soft(currentAnswer(panel, resolved)).toHaveLength(0); return; }
+      if (away === 'back') expect(document.activeElement).toBe(back);
+      else expect(document.activeElement).toBe(field);
+      const full = answerKind === 'same' || scope === 'parent' ? resolved : `${resolved} ${retention}`;
+      expect.soft(currentAnswer(panel, full)).toHaveLength(1);
+      if (scope === 'parent') expectCurrentAssociation(handoff, panel, firstParentReason, resolved);
+      expect.soft(currentAnswer(panel, firstSourceReason)).toHaveLength(0);
+      expect(handoff.getAttribute('aria-disabled')).toBe(answerKind === 'same' ? 'false' : 'true');
+      const offer = Array.from(panel.querySelectorAll('button')).find(node => node.textContent === 'Reapply to current revision')!;
+      expect(offer.hidden || offer.getAttribute('aria-disabled') === 'true').toBe(true);
+      handoff.focus(); expect(document.activeElement).toBe(handoff);
+      expect.soft(fixture.announce).not.toHaveBeenCalled(); expect.soft(publisher.textContent).toBe(priorMessage);
+      // A deliberately new correction is an independent current answer. Suppressing an old reply must not mute it.
+      fixture.announce.mockClear(); await open();
+      expect(readFact).toHaveBeenCalledTimes(2);
+      expect(readFact).toHaveBeenLastCalledWith(first.target.factId);
+      expect.soft(publisher.textContent).toBe(checking);
+      finish({ ok: true, value: structuredClone(fact) }); await wait();
+      const verified = 'Returned to CV wording. The confirmed source is unchanged.';
+      expect.soft(publisher.textContent).toBe(verified);
+      expect.soft(fixture.announce.mock.calls).toEqual(host ? [[checking], [verified]] : []);
+      expect.soft(currentAnswer(panel, verified)).toHaveLength(1);
+      if (scope === 'parent') expectCurrentAssociation(handoff, panel, firstParentReason, verified);
+      expect(document.activeElement).toBe(field); expect(field.value).toBe(first.proposed);
+      expect(handoff.getAttribute('aria-disabled')).toBe('false');
+      expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+      expect(offer.hidden || offer.getAttribute('aria-disabled') === 'true').toBe(true);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(scope === 'ordinary' ? 0 : 1);
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled(); expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    });
+
+  const reapplyReturnCases = [
+    ['Direct', true, 'blur', 'compatible'], ['Agent', false, 'back', 'compatible'],
+    ['Agent', true, 'back', 'unavailable'], ['Direct', false, 'blur', 'unavailable'],
+  ] as const;
+  it.each(reapplyReturnCases)('publishes the new explicit reapply error after deliberate return (%s, host %s, %s, %s)',
+    async (entry, host, away, comparison) => {
+      const { assessmentId, selection } = draftContext;
+      const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+      const root = el(), fixture = setup(host, context, host); fixture.mount(root);
+      const field = await review(root, 'Recorded a later delivery.');
+      const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+      fixture.refuseBeforeAdmission(); fixture.advanceOrder(); const winner = fixture.view();
+      dispatch(root, 'Save CV wording'); await wait();
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+      const publisher = fixture.appStatus ?? feedback(root).parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      const reapply = button(panel, 'Reapply to current revision');
+      expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+      expect(publisher.textContent).toBe(nextComparisonStep);
+      if (away === 'blur') window.dispatchEvent(new Event('blur'));
+      else button(root, 'Back to document preparation').focus();
+      fixture.announce.mockClear(); reapply.focus();
+      expect(document.activeElement).toBe(reapply); expect(fixture.announce).not.toHaveBeenCalled();
+      const previous = vi.mocked(fixture.service.wording.review).mock.calls.at(-1)![0];
+      vi.mocked(fixture.service.wording.review).mockResolvedValueOnce({ ok: false, reason: 'stale_evidence' });
+      let finish!: () => void;
+      vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(comparison === 'compatible' ? ready(winner) : unknown());
+      }));
+      reapply.click(); await wait();
+      const sourceDetail = 'The current confirmed source could not be verified.';
+      const fresh = vi.mocked(fixture.service.wording.review).mock.calls.at(-1)![0];
+      expect(fresh).toEqual(expect.objectContaining({ parent: winner.head.operation, target: first.target, proposed: first.proposed }));
+      expect(new Set([first.requestId, previous.requestId, fresh.requestId]).size).toBe(3);
+      expectCurrentAssociation(handoff, panel, firstParentReason, sourceDetail);
+      expect.soft(publisher.textContent).toBe(sourceDetail);
+      expect.soft(fixture.announce.mock.calls).toEqual(host ? [[sourceDetail]] : []);
+      expect(reapply.hidden || reapply.getAttribute('aria-disabled') === 'true').toBe(true);
+      field.focus(); field.setSelectionRange(2, 8, 'backward'); document.documentElement.scrollTop = 73;
+      finish(); await wait();
+      expect(document.activeElement).toBe(field); expect(document.documentElement.scrollTop).toBe(73);
+      expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+      if (comparison === 'compatible') {
+        expect(button(panel, 'Reapply to current revision').getAttribute('aria-disabled')).toBe('false');
+        expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+        expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+        expect.soft(publisher.textContent).toBe(nextComparisonStep);
+        expect.soft(fixture.announce.mock.calls).toEqual(host ? [[sourceDetail], [nextComparisonStep]] : []);
+      } else {
+        expect(reapply.hidden || reapply.getAttribute('aria-disabled') === 'true').toBe(true);
+        expectCurrentAssociation(handoff, panel, firstParentReason, sourceDetail);
+        expect.soft(publisher.textContent).toBe(sourceDetail);
+        expect.soft(fixture.announce.mock.calls).toEqual(host ? [[sourceDetail]] : []);
+      }
+      expect(fixture.announce.mock.calls.some(([message]) => message.includes(firstParentReason))).toBe(false);
+      expect(root.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+      expect(field.value).toBe(first.proposed); expect(fixture.exact()).toBeNull(); expect(fixture.view()).toBe(winner);
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(comparison === 'compatible' ? 4 : 3);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1); expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    });
+
+  it.each([['Direct', true, 'publisher'], ['Agent', false, 'edit']] as const)
+    ('does not deliver a superseded fresh reapply error after deliberate return (%s, host %s, %s)', async (entry, host, later) => {
+      const { assessmentId, selection: contextSelection } = draftContext;
+      const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+      const root = el(), fixture = setup(host, context, host); fixture.mount(root);
+      const field = await review(root, 'Recorded a later delivery.');
+      fixture.refuseBeforeAdmission(); fixture.advanceOrder(); const winner = fixture.view();
+      dispatch(root, 'Save CV wording'); await wait();
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, publisher = fixture.appStatus ?? feedback(root).parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+      window.dispatchEvent(new Event('blur'));
+      const reapply = button(panel, 'Reapply to current revision'); fixture.announce.mockClear();
+      let finish!: () => void;
+      vi.mocked(fixture.service.wording.review).mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ ok: false, reason: 'stale_evidence' });
+      }));
+      vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
+      press(reapply); await wait(); field.focus();
+      const selection = document.getSelection()!, old = publisher.firstChild!, oldMessage = publisher.textContent!;
+      expect(oldMessage).toBe(nextComparisonStep);
+      selection.setBaseAndExtent(old, 8, old, 1); const original = selectionSnapshot(selection);
+      if (later === 'edit') change(field, 'Recorded a newer delivery.');
+      finish(); await wait(); expect(selectionSnapshot(selection)).toEqual(original); expect(publisher.firstChild).toBe(old);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      const laterPublication = host ? fixture.publishActual(oldMessage) : undefined;
+      await releaseSelection(selection);
+      expect(publisher.firstChild).toBe(old); expect(publisher.textContent).toBe(oldMessage);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      if (laterPublication) expect(laterPublication.current()).toBe(true);
+      const sourceDetail = 'The current confirmed source could not be verified.';
+      if (later === 'publisher') expectCurrentAssociation(button(panel, 'Review wording'), panel, firstParentReason, sourceDetail);
+      else { expect(field.value).toBe('Recorded a newer delivery.'); expect(currentAnswer(panel, sourceDetail)).toHaveLength(0); }
+      expect(reapply.hidden || reapply.getAttribute('aria-disabled') === 'true').toBe(true);
+      expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(3);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1); expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    });
+
+  const comparisonPublisherCases = [
+    ['Direct', 'replacement'], ['Agent', 'current'],
+    ['Agent', 'replacement'], ['Direct', 'current'],
+  ] as const;
+  it.each(comparisonPublisherCases)('settles a delayed compatible comparison under its original publication (%s, %s)', async (entry, ownership) => {
+    const { assessmentId, selection: contextSelection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context, true); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+    let reply!: () => void;
+    vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(ready(fixture.view())); }));
+    fixture.refuseBeforeAdmission(); fixture.advanceOrder(); const winner = fixture.view();
+    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+    expect(document.activeElement).toBe(handoff); expectCurrentAssociation(handoff, panel, firstParentReason);
+    expect(fixture.announce).not.toHaveBeenCalled(); expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
+    field.focus(); field.setSelectionRange(2, 8, 'backward'); document.documentElement.scrollTop = 73;
+    const publisher = fixture.appStatus!, later = ownership === 'replacement' ? fixture.publishActual('A newer workspace answer.') : undefined;
+    const priorChild = publisher.firstChild, priorMessage = publisher.textContent;
+    reply(); await wait();
+    const reapply = button(panel, 'Reapply to current revision');
+    expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+    expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+    expect(reapply.getAttribute('aria-disabled')).toBe('false');
+    expect(document.activeElement).toBe(field); expect(document.documentElement.scrollTop).toBe(73);
+    expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+    if (later) {
+      expect.soft(later.current()).toBe(true); expect.soft(publisher.firstChild).toBe(priorChild);
+      expect.soft(publisher.textContent).toBe(priorMessage); expect.soft(fixture.announce).not.toHaveBeenCalled();
+    } else {
+      expect.soft(publisher.textContent).toBe(nextComparisonStep);
+      expect.soft(fixture.announce.mock.calls).toEqual([[nextComparisonStep]]);
+    }
+    expect(fixture.service.wording.review).toHaveBeenLastCalledWith(expect.objectContaining({ parent: winner.head.operation, target: first.target, proposed: first.proposed }));
+    expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled(); expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  });
+
+  const reapplyPublisherCases = [
+    ['Direct', 'same-text'], ['Agent', 'departure'], ['Agent', 'current'], ['Direct', 'current'],
+  ] as const;
+  it.each(reapplyPublisherCases)('requires the emitted fresh Reapply to own the publisher before its reply (%s, %s)', async (entry, ownership) => {
+    const { assessmentId, selection: contextSelection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(true, context, true); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+    fixture.refuseBeforeAdmission(); fixture.advanceOrder(); const winner = fixture.view();
+    dispatch(root, 'Save CV wording'); await wait();
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, publisher = fixture.appStatus!;
+    const reapply = button(panel, 'Reapply to current revision');
+    expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+    window.dispatchEvent(new Event('blur')); fixture.announce.mockClear();
+    let finish!: () => void;
+    vi.mocked(fixture.service.wording.review).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ok: false, reason: 'stale_evidence' });
+    }));
+    vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
+    press(reapply); await wait();
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(3);
+    expect(fixture.service.wording.review).toHaveBeenLastCalledWith(expect.objectContaining({ parent: winner.head.operation, target: first.target, proposed: first.proposed }));
+    const reader = ownership === 'departure' ? button(root, 'Back to document preparation') : field;
+    reader.focus();
+    const selection = document.getSelection()!, prior = publisher.firstChild!, priorMessage = publisher.textContent!;
+    expect(priorMessage).toBe(nextComparisonStep);
+    selection.setBaseAndExtent(prior, 8, prior, 1); const selected = selectionSnapshot(selection);
+    const newer = ownership === 'same-text' ? fixture.publishActual(priorMessage) : undefined;
+    expect(publisher.firstChild).toBe(prior); expect(selectionSnapshot(selection)).toEqual(selected);
+    finish(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(selected); expect(publisher.firstChild).toBe(prior);
+    expect(fixture.announce).not.toHaveBeenCalled(); expect(document.activeElement).toBe(reader);
+    const detail = 'The current confirmed source could not be verified.';
+    expectCurrentAssociation(button(panel, 'Review wording'), panel, firstParentReason, detail);
+    await releaseSelection(selection); expect(document.activeElement).toBe(reader);
+    if (ownership === 'current') {
+      expect.soft(publisher.textContent).toBe(detail); expect.soft(fixture.announce.mock.calls).toEqual([[detail]]);
+    } else {
+      expect.soft(publisher.firstChild).toBe(prior); expect.soft(publisher.textContent).toBe(priorMessage);
+      expect.soft(fixture.announce).not.toHaveBeenCalled();
+      if (newer) expect.soft(newer.current()).toBe(true);
+    }
+    expect(reapply.hidden || reapply.getAttribute('aria-disabled') === 'true').toBe(true);
+    expect(field.value).toBe(first.proposed); expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled(); expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['departure', 'current'] as const)('settles a first Stage refusal with source selected and an %s reader', async ownership => {
+    const root = el(), fixture = setup(true, draftContext, true); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    let release!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { release = resolve; })); fixture.advanceOrder(); const winner = fixture.view();
+    fixture.announce.mockClear(); dispatch(root, 'Save CV wording'); await wait();
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, publisher = fixture.appStatus!;
+    const reader = ownership === 'departure' ? button(root, 'Back to document preparation') : field;
+    reader.focus();
+    const source = panel.querySelector('.profile-text')!.firstChild!, selection = document.getSelection()!;
+    selection.setBaseAndExtent(source, 7, source, 1); const selected = selectionSnapshot(selection);
+    const prior = publisher.firstChild, priorMessage = publisher.textContent;
+    document.documentElement.scrollTop = 73;
+    release(); await wait();
+    expect(document.activeElement).toBe(reader); expect(selectionSnapshot(selection)).toEqual(selected);
+    expect(selection.toString()).toBe('hecked'); expect(document.documentElement.scrollTop).toBe(73);
+    expect(field.readOnly).toBe(false); expect(field.value).toBe('Recorded a later delivery.');
+    await releaseSelection(selection);
+    const handoff = button(panel, 'Review wording'), reapply = button(panel, 'Reapply to current revision');
+    expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+    expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+    expect(document.activeElement).toBe(reader); expect(document.documentElement.scrollTop).toBe(73);
+    if (ownership === 'departure') {
+      expect.soft(publisher.firstChild).toBe(prior); expect.soft(publisher.textContent).toBe(priorMessage);
+      expect.soft(fixture.announce).not.toHaveBeenCalled();
+    } else {
+      const messages = fixture.announce.mock.calls.map(([message]) => message).join(' ');
+      expect.soft(messages).toContain(firstParentReason); expect.soft(messages).toContain(nextComparisonStep);
+      expect.soft(publisher.textContent).toContain(nextComparisonStep);
+    }
+    expect(reapply.getAttribute('aria-disabled')).toBe('false'); expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled(); expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['before comparison', 'after comparison'] as const)
+    ('releases a selected publisher with the first refusal and comparison independently held %s', async releaseWhen => {
+      const root = el(), fixture = setup(true, draftContext, true); fixture.mount(root);
+      const field = await review(root, 'Recorded a later delivery.');
+      let stage!: () => void, comparison!: () => void;
+      fixture.refuseBeforeAdmission(new Promise<void>(resolve => { stage = resolve; })); fixture.advanceOrder(); const winner = fixture.view();
+      vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => { comparison = () => resolve(ready(winner)); }));
+      dispatch(root, 'Save CV wording'); await wait();
+      field.focus(); document.documentElement.scrollTop = 73;
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, handoff = button(panel, 'Review wording');
+      const publisher = fixture.appStatus!, old = publisher.firstChild!, oldMessage = publisher.textContent;
+      const selection = document.getSelection()!; selectElement(selection, publisher, 'backward');
+      const selected = selectionSnapshot(selection); expect(selection.getRangeAt(0).intersectsNode(publisher)).toBe(true);
+      fixture.announce.mockClear(); stage(); await wait();
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1); expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
+      expectCurrentAssociation(handoff, panel, firstParentReason);
+      expect(selectionSnapshot(selection)).toEqual(selected); expect(publisher.firstChild).toBe(old);
+      expect(publisher.textContent).toBe(oldMessage); expect(fixture.announce).not.toHaveBeenCalled();
+      if (releaseWhen === 'before comparison') {
+        await releaseSelection(selection); expect(publisher.textContent).toBe(firstParentReason);
+        expect(fixture.announce.mock.calls).toEqual([[firstParentReason]]);
+      }
+      comparison(); await wait();
+      const reapply = button(panel, 'Reapply to current revision');
+      expectCurrentAssociation(handoff, panel, firstParentReason, nextComparisonStep);
+      expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+      if (releaseWhen === 'after comparison') {
+        expect(selectionSnapshot(selection)).toEqual(selected); expect(publisher.firstChild).toBe(old);
+        expect(publisher.textContent).toBe(oldMessage); expect(fixture.announce).not.toHaveBeenCalled();
+        await releaseSelection(selection);
+      }
+      const expected = releaseWhen === 'before comparison' ? [[firstParentReason], [nextComparisonStep]] : [[`${firstParentReason} ${nextComparisonStep}`]];
+      expect(fixture.announce.mock.calls).toEqual(expected);
+      expect(publisher.textContent).toBe(expected.at(-1)![0]);
+      const delivered = publisher.firstChild;
+      document.dispatchEvent(new Event('selectionchange')); await wait();
+      expect(fixture.announce.mock.calls).toEqual(expected); expect(publisher.firstChild).toBe(delivered);
+      expect(document.activeElement).toBe(field); expect(document.documentElement.scrollTop).toBe(73);
+      expect(field.value).toBe('Recorded a later delivery.'); expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled(); expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    });
+
+  it.each(['before result', 'after result'] as const)
+    ('delivers the current verified source once when a post-Back selection releases %s', async releaseWhen => {
+      const root = el(), fixture = setup(true, draftContext, true);
+      let finish!: (value: SourceReply) => void;
+      const readFact = vi.fn((_id: string) => new Promise<SourceReply>(resolve => { finish = resolve; }));
+      fixture.mount(root, (profile, onReturn) => {
+        const back = document.createElement('button'); back.textContent = 'Back to CV wording';
+        back.addEventListener('click', onReturn); profile.append(back); back.focus();
+        return { dispose() {}, readFact };
+      });
+      const field = await review(root, 'Recorded a later delivery.');
+      const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+      const winner = fixture.view(), fact = winner.review.draft.facts.find(item => item.id === first.target.factId)!;
+      field.focus(); field.setSelectionRange(2, 8, 'backward'); dispatch(root, 'Correct source in Career profile');
+      const back = button(root, 'Back to CV wording'); expect(document.activeElement).toBe(back);
+      fixture.announce.mockClear(); back.click(); await wait();
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, publisher = fixture.appStatus!;
+      const checking = 'Returned to CV wording. Checking the confirmed source.';
+      const verified = 'Returned to CV wording. The confirmed source is unchanged.';
+      expect(readFact).toHaveBeenCalledExactlyOnceWith(first.target.factId);
+      expect(document.activeElement).toBe(field); expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+      expect(publisher.textContent).toBe(checking); expect(fixture.announce.mock.calls).toEqual([[checking]]);
+      const visible = currentAnswer(panel, checking); expect(visible).toHaveLength(1);
+      const text = visible[0].firstChild!, old = publisher.firstChild!, selection = document.getSelection()!;
+      document.documentElement.scrollTop = 73;
+      const body = document.body;
+      selection.setBaseAndExtent(body, body.childNodes.length, text, 1);
+      const selected = selectionSnapshot(selection);
+      expect(selection.getRangeAt(0).intersectsNode(visible[0])).toBe(true);
+      expect(selection.getRangeAt(0).intersectsNode(publisher)).toBe(true);
+      expect(selected.text).toContain(checking.slice(1)); expect(document.activeElement).toBe(field);
+      if (releaseWhen === 'before result') {
+        await releaseSelection(selection); expect(publisher.firstChild).toBe(old);
+        expect(publisher.textContent).toBe(checking); expect(fixture.announce.mock.calls).toEqual([[checking]]);
+      }
+      finish({ ok: true, value: structuredClone(fact) }); await wait();
+      if (releaseWhen === 'after result') {
+        expect(selectionSnapshot(selection)).toEqual(selected); expect(publisher.firstChild).toBe(old);
+        expect(publisher.textContent).toBe(checking); expect(fixture.announce.mock.calls).toEqual([[checking]]);
+        await releaseSelection(selection);
+      }
+      expect(publisher.textContent).toBe(verified); expect(fixture.announce.mock.calls).toEqual([[checking], [verified]]);
+      expect(currentAnswer(panel, verified)).toHaveLength(1);
+      expect(button(panel, 'Review wording').getAttribute('aria-disabled')).toBe('false');
+      expect(document.activeElement).toBe(field); expect(document.documentElement.scrollTop).toBe(73);
+      expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 8, 'backward']);
+      const delivered = publisher.firstChild;
+      document.dispatchEvent(new Event('selectionchange')); await wait(); button(panel, 'Review wording').focus();
+      expect(publisher.firstChild).toBe(delivered); expect(fixture.announce.mock.calls).toEqual([[checking], [verified]]);
+      expect(field.value).toBe(first.proposed); expect(fixture.view()).toBe(winner); expect(fixture.exact()).toBeNull();
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled(); expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    });
 
   it('counts exact Unicode scalars and refuses controls without changing wording bytes', () => {
     expect(validProposedParagraph('𐀀'.repeat(2_000))).toBe(true);

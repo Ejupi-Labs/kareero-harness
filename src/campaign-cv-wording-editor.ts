@@ -54,6 +54,8 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   let sourceCurrent = true;
   let comparingRefusal: object | null = null;
   let firstStageInFlight = false, retainedRefusalReview = false;
+  type FirstRefusal = { reason: string; presented: boolean; publication: RefusalPublication; sourceStatus?: string; detail?: string; publicationRetired?: boolean };
+  let firstRefusal: FirstRefusal | undefined;
   let refusedParent = false, verifiedCurrentWords: string | undefined, earlierComparedWords: string | undefined;
   const baseline = () => refusedParent ? verifiedCurrentWords : source?.effective;
   const identity = 'campaign-cv-wording';
@@ -112,10 +114,17 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const statusMessages = [live, selectedSettlement];
   let currentStatus = live;
   let deferredDisplay: string | null = null;
-  let pendingPublication: { message: string; region: HTMLElement; child: ChildNode | null; text: string | null; owner?: AppStatusPublication; waitForDetails: boolean } | undefined;
+  type PublicationGuard = { current: () => boolean; ready: () => boolean; delivered?: () => void; outcome?: FirstRefusal };
+  type PublisherSnapshot = { region: HTMLElement; child: ChildNode | null; text: string | null; owner?: AppStatusPublication };
+  let pendingPublication: (PublisherSnapshot & { message: string; waitForDetails: boolean; guard?: PublicationGuard }) | undefined;
+  type SourcePublication = { retired: boolean; message?: string; publisher?: PublisherSnapshot };
+  let sourcePublication: SourcePublication | undefined;
+  type RefusalPublication = { retired: boolean; publisher?: PublisherSnapshot };
+  let refusalPublication: RefusalPublication | undefined;
   let deferredDetails: { kind: 'review' | 'pending' | 'receipt'; blocked: () => boolean; apply: () => void } | undefined;
   let reapplyGuidance = false, waitingReapplyGuidance = false;
-  const reapplyMessage = 'The saved CV changed. Compare the current saved wording with your unsaved wording before reapplying.';
+  const nextComparisonStep = 'Compare the current saved wording with your unsaved wording before reapplying.';
+  const reapplyMessage = `The saved CV changed. ${nextComparisonStep}`;
   const reviewMessage = 'Wording is ready to review. Confirm its accuracy before saving.';
   const pendingMessage = 'This exact wording save is pending. You can continue it.';
   const fallbackAnnouncer = make('p'); fallbackAnnouncer.className = 'visually-hidden';
@@ -134,7 +143,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const cancel = control('Cancel edit', () => requestLeave(returnToDraft));
   const correct = control('Correct source in Career profile', () => {
     if (!source || !options.correctSource || profile) return;
-    pendingPublication = undefined;
+    retirePendingPublication();
     const expected = source.fact;
     const selection = [proposal.selectionStart, proposal.selectionEnd, proposal.selectionDirection] as const;
     const region = make('section');
@@ -157,6 +166,13 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (!reapply || !reapplyReady()) return;
     const next = reapply; reapply = null; pending = null; continuation = null;
     if (refusedParent) {
+      if (firstRefusal) {
+        // A deliberate new attempt owns its own answer, not another delivery of the old refusal.
+        firstRefusal.publicationRetired = false;
+        firstRefusal.presented = true;
+        firstRefusal.sourceStatus = undefined;
+        retireFirstRefusalGuidance(firstRefusal);
+      }
       retireRefusedComparison(); void reviewProposal(next.view); return;
     }
     view = next.view; source = target ? occurrence(view, target) : null;
@@ -195,10 +211,10 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   let focusChanges = 0;
   doc.addEventListener('focusin', () => {
     focusChanges++;
-    if (!panel.contains(doc.activeElement)) pendingPublication = undefined;
+    if (!panel.contains(doc.activeElement)) retirePendingPublication();
   }, { capture: true, signal: guard.signal });
-  doc.defaultView?.addEventListener('blur', () => { focusChanges++; pendingPublication = undefined; }, { signal: guard.signal });
-  doc.addEventListener('visibilitychange', () => { if (doc.hidden) pendingPublication = undefined; }, { signal: guard.signal });
+  doc.defaultView?.addEventListener('blur', () => { focusChanges++; retirePendingPublication(); }, { signal: guard.signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) retirePendingPublication(); }, { signal: guard.signal });
 
   function interaction() {
     const focus = doc.activeElement, count = focusChanges, changes = textChanges;
@@ -209,7 +225,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       && range[0] === proposal.selectionStart && range[1] === proposal.selectionEnd && range[2] === proposal.selectionDirection;
   }
   let deferredComparison: { heading: string; text: string } | undefined;
-  let accuracyStatus: string | null = null;
+  let accuracyStatus: string | null = null, decisionAnswered = false;
   let reviewArrival = false, reviewInstruction = false;
   function selected(element: HTMLElement) {
     const selection = doc.getSelection();
@@ -312,7 +328,17 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   function reviewDescription() {
     const waitingInstruction = deferredDetails?.kind === 'review' || deferredDetails?.kind === 'pending';
     const resultId = deferredDisplay === null && !waitingInstruction && !waitingReapplyGuidance
-      && !currentStatus.closest('[hidden]') ? currentStatus.id : undefined;
+      && currentStatus.isConnected && visibleStatusParent(currentStatus.parentElement)
+      && !currentStatus.closest('[hidden], [aria-hidden="true"]') && currentStatus.dataset.wordingStatus !== 'previous'
+      ? currentStatus.id : undefined;
+    const decisionId = decisionAnswered && reviewed && accuracyStatus !== null && resultId ? resultId : undefined;
+    for (const control of [accuracy, saveButton]) control.setAttribute('aria-describedby',
+      decisionId ? `${shortContext.id} ${decisionId}` : shortContext.id);
+    const refusalId = firstRefusal && resultId && currentStatus.textContent === refusalDisplay(firstRefusal) ? resultId : undefined;
+    if (refusalId) reviewButton.setAttribute('aria-describedby', refusalId);
+    else reviewButton.removeAttribute('aria-describedby');
+    if (refusalId && reapply && reapplyReady() && !retainedRefusalReview && !busy) reapplyButton.setAttribute('aria-describedby', refusalId);
+    else reapplyButton.removeAttribute('aria-describedby');
     if (!reviewInstruction || accuracyStatus === null || !resultId) reviewHeading.removeAttribute('aria-describedby');
     else reviewHeading.setAttribute('aria-describedby', resultId);
     if (resultId) checkButton.setAttribute('aria-describedby', resultId);
@@ -367,8 +393,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       setDisabled(reapplyButton, busy || retainedRefusalReview || !reapplyReady());
     } else if (!selected(previousCheck)) previousCheck.hidden = true;
     if (waitingReapplyGuidance && reapplyReady()) {
+      if (firstRefusal && !selected(label)) label.textContent = 'Your unsaved wording';
       waitingReapplyGuidance = false;
-      showStatus(reapplyMessage);
+      showStatus(firstRefusal ? refusalDisplay(firstRefusal) : reapplyMessage);
     }
     if (deferredDisplay !== null) showStatus(deferredDisplay);
     if (deferredDisplay === null && !statusSelection()) {
@@ -428,37 +455,72 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (options.announce) options.announce(message);
     else if (fallbackAnnouncer.textContent !== message) fallbackAnnouncer.textContent = message;
   }
-  function requestPublication(message: string, waitForDetails = false) {
+  function capturePublisher(): PublisherSnapshot | undefined {
+    const region = availablePublisher();
+    if (!region || (options.announce && !options.appStatusPublication)) return;
+    return { region, child: region.firstChild, text: region.textContent, owner: options.appStatusPublication?.() };
+  }
+  function ownsPublisher(pending: PublisherSnapshot) {
+    return activeEditor() && availablePublisher() === pending.region && pending.region.firstChild === pending.child
+      && pending.region.textContent === pending.text && (!options.announce ||
+        options.appStatusPublication?.() === pending.owner && (!pending.owner || pending.owner.current()));
+  }
+  function startRefusalPublication(): RefusalPublication {
+    if (refusalPublication) refusalPublication.retired = true;
+    refusalPublication = { retired: false, publisher: capturePublisher() };
+    return refusalPublication;
+  }
+  function ownsRefusalPublication(action: RefusalPublication) {
+    if (action !== refusalPublication || action.retired || !action.publisher || !ownsPublisher(action.publisher)) {
+      action.retired = true;
+      return false;
+    }
+    return true;
+  }
+  function retirePendingPublication() {
+    if (sourcePublication) sourcePublication.retired = true;
+    if (refusalPublication) refusalPublication.retired = true;
+    if (firstRefusal && (firstRefusal.presented || firstRefusal.sourceStatus !== undefined || pendingPublication?.guard?.outcome === firstRefusal)) {
+      firstRefusal.publicationRetired = true;
+    }
+    pendingPublication = undefined;
+  }
+  function requestPublication(message: string, waitForDetails = false, guard?: PublicationGuard) {
     // A newer outcome also invalidates a deferred clear from an earlier outcome.
+    // Extending a held-back refusal cannot acquire another publisher's answer.
+    const previous = pendingPublication;
+    if (guard?.outcome && previous && previous.guard?.outcome === guard.outcome && !ownsPublisher(previous)) {
+      retirePendingPublication(); return;
+    }
     pendingPublication = undefined;
     if (options.announce && !message) return;
     const region = availablePublisher();
-    if (!waitForDetails && (region ? !selected(region) : options.announce && !activeSelection())) {
-      publishNow(message); return;
+    if ((!guard || guard.current() && guard.ready()) && !waitForDetails && (region ? !selected(region) : options.announce && !activeSelection())) {
+      publishNow(message); guard?.delivered?.(); return;
     }
     // Do not infer the destination or ownership of an opaque host callback.
     if (!region || !activeEditor() || (options.announce && !options.appStatusPublication)) return;
     const owner = options.appStatusPublication?.();
     if (owner && !owner.current()) return;
-    pendingPublication = { message, region, child: region.firstChild, text: region.textContent, owner, waitForDetails };
+    pendingPublication = { message, region, child: region.firstChild, text: region.textContent, owner, waitForDetails, guard };
   }
   function releasePublication() {
     const pending = pendingPublication;
     if (!pending) return;
-    if (!activeEditor() || availablePublisher() !== pending.region || pending.region.firstChild !== pending.child
-        || pending.region.textContent !== pending.text || (options.announce &&
-          (options.appStatusPublication?.() !== pending.owner || (pending.owner && !pending.owner.current())))) {
-      pendingPublication = undefined; return;
-    }
-    if (selected(pending.region) || pending.waitForDetails && (deferredDetails || deferredComparison
-        || pending.message === reapplyMessage && !reapplyReady())) return;
-    pendingPublication = undefined; publishNow(pending.message);
+    if (pending.guard && !pending.guard.current()) { pendingPublication = undefined; return; }
+    if (!ownsPublisher(pending)) { retirePendingPublication(); return; }
+    if (selected(pending.region) || (pending.guard && !pending.guard.ready())
+        || (pending.waitForDetails && (deferredDetails || deferredComparison))) return;
+    pendingPublication = undefined; publishNow(pending.message); pending.guard?.delivered?.();
   }
 
-  function announce(message: string, waitForDetails = false) {
+  function showAnswer(message: string) {
     reapplyGuidance = false; waitingReapplyGuidance = false;
-    accuracyStatus = null; reviewArrival = false; reviewInstruction = false;
-    returnStatusToActions(); showStatus(message); requestPublication(message, waitForDetails);
+    accuracyStatus = null; decisionAnswered = false; reviewArrival = false; reviewInstruction = false;
+    returnStatusToActions(); showStatus(message);
+  }
+  function announce(message: string, waitForDetails = false) {
+    showAnswer(message); requestPublication(message, waitForDetails);
   }
   function announceAccuracy() {
     const message = accuracy.checked ? 'CV wording is ready to save.'
@@ -469,7 +531,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   function replaceAccuracyStatus(message: string) {
     pendingPublication = undefined;
     if (accuracyStatus === null) return;
-    accuracyStatus = message; reviewArrival = false; reviewInstruction = false;
+    accuracyStatus = message; decisionAnswered = false; reviewArrival = false; reviewInstruction = false;
     returnStatusToActions(); showStatus(message); requestPublication('');
   }
   function retireAccuracyStatus(message: string) {
@@ -531,11 +593,14 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     setDisabled(reapplyButton, busy || retainedRefusalReview || !reapplyReady());
     setHidden(openButton, !saved);
     setHidden(leavePanel, !leave);
+    reviewDescription();
   }
   function resetReview() {
     if (deferredDetails?.kind === 'review') deferredDetails = undefined;
     reviewed = null; reapply = null; accuracy.checked = false;
-    if (reapplyGuidance) {
+    if (firstRefusal) {
+      retireFirstRefusalGuidance(firstRefusal);
+    } else if (reapplyGuidance) {
       reapplyGuidance = false; waitingReapplyGuidance = false;
       pendingPublication = undefined;
       showStatus(refusal('stale_parent'));
@@ -549,7 +614,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (disposed || busy || pending || settled || !reviewed || !sourceCurrent || accuracy.disabled
         || deferredDetails || panel.hidden || comparison.hidden || accuracyRow.hidden || reviewed.wording.request.proposed !== proposal.value) return;
     update();
-    if (accuracyStatus !== null) announceAccuracy();
+    if (accuracyStatus !== null) { announceAccuracy(); decisionAnswered = true; reviewDescription(); }
   });
   accuracy.addEventListener('focus', () => {
     if (accuracy.matches(':focus-visible')) revealWorkspaceControl(accuracy, accuracyLabel);
@@ -582,18 +647,42 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   }
 
   async function revalidateProfileSource(readFact: ProfileAdapter['get'], expected: Fact) {
+    // This explicit return starts a new source decision. A parent refusal still belongs to the unsaved CV edit.
+    const parentRefusal = refusedParent ? firstRefusal : undefined;
+    firstRefusal = parentRefusal;
+    if (parentRefusal) parentRefusal.publicationRetired = false;
+    const action: SourcePublication = { retired: false, publisher: capturePublisher() };
+    sourcePublication = action;
+    const sourceAnswer = (message: string, initial = false) => {
+      if (sourcePublication !== action || firstRefusal !== parentRefusal) return;
+      action.message = message;
+      if (parentRefusal) {
+        parentRefusal.sourceStatus = message; showFirstRefusal(parentRefusal);
+      } else showAnswer(message);
+      const current = () => sourcePublication === action && !action.retired && action.message === message
+        && firstRefusal === parentRefusal && !parentRefusal?.publicationRetired;
+      const ready = () => parentRefusal ? visibleFirstRefusal(parentRefusal) : visibleAnswer(message);
+      if (!current() || !activeEditor()) return;
+      // A late answer may use only the publisher owned by this explicit return. A checking answer
+      // released after a selection is also our publication, so capture its resulting receipt then.
+      if (!initial && (!action.publisher || !ownsPublisher(action.publisher))) return;
+      requestPublication(message, !ready(), { current, ready, outcome: parentRefusal,
+        delivered: () => { action.publisher = capturePublisher(); } });
+    };
     sourceCurrent = false; busy = true; update();
-    announce('Returned to CV wording. Checking the confirmed source.');
+    sourceAnswer('Returned to CV wording. Checking the confirmed source.', true);
     let current: Awaited<ReturnType<ProfileAdapter['get']>>;
     try { current = await readFact(expected.id); } catch { current = { ok: false }; }
     if (disposed) return;
     busy = false;
     sourceCurrent = current.ok && sameValue(current.value, expected);
     update();
-    if (sourceCurrent) announce('Returned to CV wording. The confirmed source is unchanged.');
-    else if (current.ok && current.value?.id === expected.id && current.value.revision !== expected.revision) {
-      announce('The confirmed source changed. Your wording is retained.');
-    } else announce('The confirmed source could not be verified. Your wording is retained.');
+    if (sourceCurrent) sourceAnswer('Returned to CV wording. The confirmed source is unchanged.');
+    else {
+      const detail = current.ok && current.value?.id === expected.id && current.value.revision !== expected.revision
+        ? 'The confirmed source changed.' : 'The confirmed source could not be verified.';
+      sourceAnswer(parentRefusal ? detail : `${detail} Your wording is retained.`);
+    }
   }
 
   async function reviewProposal(reapplyView?: DraftView) {
@@ -601,7 +690,13 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
         || proposal.value === baseline()) return;
     if (refusedParent && !reapplyView) {
       const message = refusal('stale_parent');
-      announce(message); await compareCurrent(message, true); return;
+      if (firstRefusal) {
+        firstRefusal.publicationRetired = false; firstRefusal.sourceStatus = undefined;
+        firstRefusal.publication = startRefusalPublication();
+        retireFirstRefusalGuidance(firstRefusal); publishFirstRefusal(firstRefusal);
+      }
+      else announce(message);
+      await compareCurrent(message, true); return;
     }
     const requestView = reapplyView ?? view;
     const requestSource = reapplyView ? occurrence(requestView, target) : source;
@@ -609,6 +704,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     const request = { binding: requestView.binding, requestId: options.makeId(), parent: requestView.head.operation, target, proposed: proposal.value };
     const owns = interaction(), changeCount = textChanges;
     busy = true; replaceAccuracyStatus('Reviewing CV wording.'); update();
+    if (reapplyView && firstRefusal) firstRefusal.publication = startRefusalPublication();
     const response = await options.service.review(request);
     if (disposed) return;
     busy = false;
@@ -616,7 +712,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (!response.ok || !validWordingReview(response.value, requestView, request)) {
       resetReview();
       const message = response.ok ? 'The exact wording review could not be verified.' : refusal(response.reason);
-      if (reapplyView) announce(message);
+      if (reapplyView && firstRefusal) {
+        if (message !== firstRefusal.reason) describeRefusedComparison(firstRefusal, response.ok ? message : refusalReason(response.reason));
+      } else if (reapplyView) announce(message);
       await compareCurrent(message, !!reapplyView);
       return;
     }
@@ -627,6 +725,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
         refusedParent = false; verifiedCurrentWords = undefined; earlierComparedWords = undefined;
         showComparison(`Current saved wording · Revision ${view.head.ordinal}`, source.effective);
       }
+      firstRefusal = undefined;
       reviewed = response.value;
       if (frozen.textContent !== request.proposed) frozen.textContent = request.proposed;
       accuracy.checked = false;
@@ -656,11 +755,56 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     } else applyReview(false);
   }
 
-  function refusal(reason: string) {
-    if (reason === 'stale_evidence') return 'The current confirmed source could not be verified. Your wording is retained.';
-    if (reason === 'stale_occurrence') return 'The confirmed source changed. Your wording is retained.';
-    if (reason === 'stale_parent') return 'The saved CV changed. Your wording is retained.';
-    return 'This wording could not be verified. Your wording is retained.';
+  function refusalReason(reason: string) {
+    if (reason === 'stale_evidence') return 'The current confirmed source could not be verified.';
+    if (reason === 'stale_occurrence') return 'The confirmed source changed.';
+    if (reason === 'stale_parent') return 'The saved CV changed.';
+    return 'This wording could not be verified.';
+  }
+  function refusal(reason: string) { return `${refusalReason(reason)} Your wording is retained.`; }
+
+  function refusalDisplay(state: FirstRefusal) {
+    return [state.reason, state.sourceStatus, state.detail].filter(Boolean).join(' ');
+  }
+  function retireFirstRefusalGuidance(state: FirstRefusal) {
+    state.detail = undefined; reapplyGuidance = false; waitingReapplyGuidance = false;
+    pendingPublication = undefined; showFirstRefusal(state);
+  }
+  function showFirstRefusal(state: FirstRefusal) {
+    accuracyStatus = null; decisionAnswered = false; reviewArrival = false; reviewInstruction = false;
+    returnStatusToActions(); showStatus(refusalDisplay(state));
+  }
+  function visibleFirstRefusal(state: FirstRefusal) {
+    return visibleAnswer(refusalDisplay(state));
+  }
+  function visibleAnswer(message: string) {
+    return deferredDisplay === null && !waitingReapplyGuidance
+      && currentStatus.isConnected && visibleStatusParent(currentStatus.parentElement)
+      && !currentStatus.closest('[hidden], [aria-hidden="true"]') && currentStatus.dataset.wordingStatus !== 'previous'
+      && currentStatus.textContent === message;
+  }
+  function publishFirstRefusal(state: FirstRefusal) {
+    const action = state.publication;
+    if (state.publicationRetired || !ownsRefusalPublication(action)) return;
+    const detail = state.detail, sourceStatus = state.sourceStatus, changeCount = textChanges, offer = reapply;
+    const message = state.presented ? detail : refusalDisplay(state);
+    if (!message) return;
+    const current = () => firstRefusal === state && state.publication === action && ownsRefusalPublication(action)
+      && state.detail === detail && state.sourceStatus === sourceStatus && changeCount === textChanges
+      && (detail !== nextComparisonStep || reapply === offer);
+    const ready = () => visibleFirstRefusal(state) && (!detail || !deferredComparison)
+      && (detail !== nextComparisonStep || (reapplyReady() && !retainedRefusalReview));
+    requestPublication(message, !ready(), { current, ready, outcome: state, delivered: () => {
+      state.presented = true; action.publisher = capturePublisher();
+    } });
+  }
+  function describeRefusedComparison(state: FirstRefusal, detail: string, waitForComparison = false) {
+    state.detail = detail;
+    if (waitForComparison) {
+      deferredDisplay = null; waitingReapplyGuidance = true;
+      markPreviousStatuses(); reviewDescription();
+    } else showFirstRefusal(state);
+    publishFirstRefusal(state);
   }
 
   function retireRefusedComparison() {
@@ -691,6 +835,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (refusedFirstStage && matching && proposed === replacement.effective) {
       verifiedCurrentWords = earlierComparedWords = replacement.effective;
       showComparison(`Current saved wording · Revision ${current.head.ordinal}`, replacement.effective);
+      if (firstRefusal) describeRefusedComparison(firstRefusal, 'The current saved wording already matches your unsaved wording.');
     } else if (matching && validProposedParagraph(proposed) && proposed !== replacement.effective) {
       const request = { binding: current.binding, requestId: options.makeId(), parent: current.head.operation,
         target: anchor, proposed };
@@ -704,16 +849,21 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
         showComparison(`Current saved wording · Revision ${current.head.ordinal}`, replacement.effective);
         if (!selected(label)) label.textContent = 'Your unsaved wording';
         reapply = { view: current, proposed };
-        if (reapplyReady()) announce(reapplyMessage);
+        if (refusedFirstStage && firstRefusal) describeRefusedComparison(firstRefusal, nextComparisonStep, !reapplyReady());
+        else if (reapplyReady()) announce(reapplyMessage);
         else {
           accuracyStatus = null; reviewArrival = false; reviewInstruction = false;
           deferredDisplay = null; waitingReapplyGuidance = true;
-          requestPublication(reapplyMessage, true); markPreviousStatuses(); reviewDescription();
+          const offer = reapply;
+          requestPublication(reapplyMessage, true, { current: () => reapply === offer, ready: reapplyReady });
+          markPreviousStatuses(); reviewDescription();
         }
         reapplyGuidance = true;
       } else {
         const outcome = check.ok ? message : refusal(check.reason);
-        if (!refusedFirstStage || outcome !== message) announce(outcome);
+        if (refusedFirstStage && firstRefusal) {
+          if (outcome !== message && outcome !== firstRefusal.reason) describeRefusedComparison(firstRefusal, check.ok ? outcome : refusalReason(check.reason));
+        } else if (!refusedFirstStage || outcome !== message) announce(outcome);
       }
     } else if (!refusedFirstStage) announce(message);
     comparingRefusal = null; update();
@@ -724,6 +874,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     const original = reviewed, owns = interaction();
     pending = original; busy = true; firstStageInFlight = true;
     retireAccuracyStatus('Saving CV wording.'); update();
+    const publication = startRefusalPublication();
     const result = await options.service.stage(original);
     if (disposed) return;
     busy = false; firstStageInFlight = false;
@@ -740,7 +891,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       if (sourceCurrent) checkedHead = null;
       else if (source) showComparison('Earlier saved wording', source.effective);
       const message = refusal(result.reason);
-      update(); announce(message);
+      const answer: FirstRefusal = { reason: message, presented: false, publication };
+      firstRefusal = answer;
+      pendingPublication = undefined; update(); showFirstRefusal(answer);
       if (reading) void reading.released.then(() => {
         if (disposed) return;
         const scroll = captureDocumentScroll(doc);
@@ -749,12 +902,17 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
         retainedRefusalReview = false; update();
         if (stillOwned) reviewButton.focus({ preventScroll: true });
         scroll.restore();
+        settleVisibleStatus();
       });
       else if (returnFocus) {
-        if (uninterrupted) focusWordingControl(reviewButton);
-        else reviewButton.focus({ preventScroll: true });
+        if (uninterrupted) {
+          const described = reviewButton.getAttribute('aria-describedby') === currentStatus.id;
+          focusWordingControl(reviewButton);
+          if (described && doc.activeElement === reviewButton) answer.presented = true;
+        } else reviewButton.focus({ preventScroll: true });
       }
       laterScroll?.restore();
+      publishFirstRefusal(answer);
       if (sourceCurrent) await compareCurrent(message, true);
       return;
     }
