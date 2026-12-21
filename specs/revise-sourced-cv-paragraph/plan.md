@@ -68,3 +68,9 @@ Treat the rendered message and its announcement as separate obligations of the s
 Use the current status area, its existing safe positions, the existing focus handoff and the existing publisher. Keep first refusal, later comparison and accuracy decisions distinguishable through immediate replies, delayed replies and selection release. Update control descriptions from the current visible result. Keep the saved, proposed and original words available independently. Do not change the native request sequence, permissions, stored records, host publisher or keyboard order.
 
 Test the shared editor on both entry paths first. Include the currently missing pre-focus reason and the loss of retention wording after comparison. Distinguish the information delivered through one owned focus move from any later addition. Test the real host publisher as well as local feedback. Observe actual installed speech independently of those tests.
+
+## Retire the previous comparison in the wording editor
+
+Use the existing publication receipt from the workspace and the existing editor-owned fallback. Keep the current-only snapshot for guarding pending work. A snapshot cannot retire a publication. Track only a comparison that actually reached the status and retire it at the verified transition described in [Finish the previous comparison](contracts/sourced-cv-wording.md#finish-the-previous-comparison). Preserve selection checks, safe release and the next real publication after a successful clear. Keep the host publisher, stored data, review sequence, Save authority, presentation routes and permissions unchanged.
+
+Run the shared editor against the ordinary publisher and a callback with no receipt. Verify the immediate and selected transitions independently from the separate stationary checkbox announcement and the installed first-refusal checks.

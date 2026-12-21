@@ -31,3 +31,4 @@ T001 precedes native writes and T002 precedes T003. T003 precedes UI and file in
 ### Verify the explanation on return
 
 - [ ] T004k Cover immediate, delayed and blocked first-refusal answers on both routes. Confirm the exact visible reason before the owned handoff, the later comparison, current descriptions on deliberate revisits, selection retirement and independent saved-state readback. Verify the stationary checkbox instruction and the returning focus answer separately in the installed app. Keep each unobserved outcome open.
+- [ ] T004l Reproduce the [obsolete instruction after reapplication](quickstart.md#check-the-old-comparison-after-reapplication) before changing the shared editor. Verify publication ownership, selected and delayed replies, supersession, the next answer after clearing and the local fallback. Keep the separate installed, hearing and storage checks open until observed.

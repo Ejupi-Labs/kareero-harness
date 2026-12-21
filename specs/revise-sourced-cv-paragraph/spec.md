@@ -62,6 +62,10 @@ I can hold Return or keypad Enter on **Restore previous order** and read the con
 
 - **FR-014** When a reply arrives while I am selecting text, [keep the words I can copy unchanged](contracts/sourced-cv-wording.md#keep-the-selection-while-an-answer-changes). If the selection covers every safe place to show an update, distinguish the previous answer and show the latest applicable answer when there is room. A selected older message can never authorize Save.
 
+### Return from a comparison to a fresh review
+
+When the saved CV has changed, I can compare my words and choose **Reapply to current revision**. Once the editor has verified the new review, the workspace must stop offering the old comparison as my next step. Keep the new confirmation instruction available. Preserve my selection and any message that has since taken its place. Apply [the same rule](contracts/sourced-cv-wording.md#finish-the-previous-comparison) on both entry paths.
+
 ## Success criteria
 
 - **SC-001** In a fixture with byte-identical paragraphs from the same and a second fact, only the selected native occurrence changes. Unedited text, source snapshots and their exact confirmed revisions compare equal.
