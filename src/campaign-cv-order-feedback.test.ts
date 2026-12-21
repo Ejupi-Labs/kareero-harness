@@ -2146,7 +2146,8 @@ function steadyOrderGeometry(host: HTMLElement, mode: 'fit' | 'growth' | 'excess
     if (oldLeft) Object.defineProperty(page, 'scrollLeft', oldLeft); else Reflect.deleteProperty(page, 'scrollLeft');
     if (oldRange) Object.defineProperty(Range.prototype, 'getClientRects', oldRange); else Reflect.deleteProperty(Range.prototype, 'getClientRects');
   };
-  return { page, checkpoint, read, assignTop, assignLeft, scroll, viewport, line, dispose };
+  const displaceOrigin = (amount: number) => { visualTop += amount; };
+  return { page, checkpoint, read, assignTop, assignLeft, scroll, viewport, line, dispose, displaceOrigin };
 }
 
 // Preserve the familiar root and revision shape while varying the actual
@@ -2184,15 +2185,22 @@ function steadyOrderFixture(context: typeof draftContext, count: number, long: b
 }
 
 it.each([
-  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none' },
-  { entry: 'Agent', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none' },
-  { entry: 'Direct', count: 2, long: true, existingRestore: false, mode: 'fit', interruption: 'none' },
-  { entry: 'Direct', count: 6, long: true, existingRestore: true, mode: 'fit', interruption: 'none' },
-  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'growth', interruption: 'none' },
-  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'excess', interruption: 'none' },
-  ...['copy', 'selection', 'return trip', 'outside', 'viewport'].map(interruption =>
-    ({ entry: 'Direct' as const, count: 4, long: false, existingRestore: false, mode: 'fit' as const, interruption })),
-] as const)('compares ordinary saved normal flow $entry / $count facts / $mode / $interruption / prior Restore $existingRestore', async ({ entry, count, long, existingRestore, mode, interruption }) => {
+  ...([
+    { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none' },
+    { entry: 'Agent', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none' },
+    { entry: 'Direct', count: 2, long: true, existingRestore: false, mode: 'fit', interruption: 'none' },
+    { entry: 'Direct', count: 6, long: true, existingRestore: true, mode: 'fit', interruption: 'none' },
+    { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'growth', interruption: 'none' },
+    { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'excess', interruption: 'none' },
+    ...['copy', 'selection', 'return trip', 'outside', 'viewport'].map(interruption =>
+      ({ entry: 'Direct' as const, count: 4, long: false, existingRestore: false, mode: 'fit' as const, interruption })),
+  ] as const).map(test => ({ ...test, retirement: 'none' as const })),
+  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none', retirement: 'integer' },
+  { entry: 'Agent', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none', retirement: 'fractional' },
+  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'tiny displacement', retirement: 'observe' },
+  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'growth', interruption: 'none', retirement: 'observe' },
+  { entry: 'Direct', count: 4, long: false, existingRestore: false, mode: 'fit', interruption: 'none', retirement: 'newer' },
+] as const)('compares ordinary saved normal flow $entry / $count facts / $mode / $interruption / prior Restore $existingRestore / progress $retirement', async ({ entry, count, long, existingRestore, mode, interruption, retirement }) => {
   const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId, selection: draftContext.selection, pantaContextId: fixtureId(938) };
   const { root, initial, successor } = steadyOrderFixture(context, count, long, existingRestore);
   let head = initial, save!: OrderSave, release!: () => void;
@@ -2233,6 +2241,32 @@ it.each([
     expect(checkpoint.rect.top).toBeGreaterThanOrEqual(6); expect(checkpoint.rect.bottom).toBeLessThanOrEqual(234);
     expect(check.getAttribute('aria-disabled')).toBe('true');
     expect(geometry.assignTop).not.toHaveBeenCalled();
+    const retirements: { root: string; flow: string; before: number; after: number }[] = [];
+    if (retirement !== 'none') {
+      const progress = host.querySelector<HTMLElement>(':scope > .visually-hidden[role="status"]')!;
+      expect(progress.textContent).toBe('Saving order…');
+      const textContent = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
+      Object.defineProperty(progress, 'textContent', {
+        configurable: true,
+        get() { return textContent.get!.call(this); },
+        set(value: string) {
+          if (value === '' && textContent.get!.call(this) === 'Saving order…') {
+            const root = check.closest<HTMLElement>('.campaign-cv-draft')!.style.minBlockSize;
+            const flow = check.closest<HTMLElement>('.campaign-cv-order-flow')!.style.minBlockSize;
+            const before = geometry!.read().top;
+            // Model the observed unreserved retirement interval. A layout
+            // change can move the origin without a scroll assignment/event.
+            if (!root || !flow) {
+              if (retirement === 'integer') geometry!.displaceOrigin(1);
+              if (retirement === 'fractional') geometry!.displaceOrigin(.25);
+            }
+            retirements.push({ root, flow, before, after: geometry!.read().top });
+          }
+          textContent.set!.call(this, value);
+        },
+      });
+      if (retirement === 'newer') progress.textContent = 'Newer workspace status';
+    }
     const oldFacts = [...host.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')].map(item => item.dataset.cvText);
     const ancestors: Node[] = [];
     for (let node: Node | null = check; node && node !== host; node = node.parentNode) ancestors.push(node);
@@ -2249,6 +2283,10 @@ it.each([
     if (interruption === 'return trip') {
       geometry.page.scrollTop += 12; window.dispatchEvent(new Event('scroll'));
       geometry.page.scrollTop -= 12; window.dispatchEvent(new Event('scroll'));
+    }
+    if (interruption === 'tiny displacement') {
+      geometry.displaceOrigin(1); window.dispatchEvent(new Event('scroll'));
+      expect(geometry.read().top - checkpoint.top).toBe(1);
     }
     if (interruption === 'outside') { chosen = document.body.appendChild(document.createElement('button')); chosen.focus(); }
     if (interruption === 'viewport') Object.assign(geometry.viewport, { height: 225 });
@@ -2292,6 +2330,22 @@ it.each([
       expect(web(editorSurface)).not.toContain('Clear the selection to review the result.');
     }
     const after = geometry.read();
+    if (retirement === 'integer' || retirement === 'fractional' || retirement === 'observe') {
+      expect(retirements).toHaveLength(1);
+      if (interruption === 'tiny displacement') expect([retirements[0].root, retirements[0].flow]).toEqual(['', '']);
+      else {
+        expect(Number.parseFloat(retirements[0].root)).toBeGreaterThan(0);
+        expect(Number.parseFloat(retirements[0].flow)).toBeGreaterThan(0);
+        expect(retirements[0].before).toEqual(checkpoint.top);
+        expect(retirements[0].after).toEqual(checkpoint.top);
+      }
+    } else if (retirement === 'newer') {
+      expect(retirements).toEqual([]);
+      expect(web(host)).toContain('Newer workspace status');
+    }
+    const finalCheck = cvControl(host, 'wording-check');
+    expect(finalCheck.closest<HTMLElement>('.campaign-cv-draft')!.style.minBlockSize).toBe('');
+    expect(finalCheck.closest<HTMLElement>('.campaign-cv-order-flow')!.style.minBlockSize).toBe('');
     expect(visible(host)).toContain(`Saved revision ${initial.head.ordinal + 1}.`);
     expect(web(host)).not.toContain('Saving order…');
     expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save').map(([, args]) => args!.input)).toEqual([save.request]);
@@ -2337,7 +2391,7 @@ it.each([
       expect(extra.every(amount => Math.abs(amount) < .02)).toBe(true);
       if (mode === 'growth') expect(remaining).toBeLessThanOrEqual(0);
       if (mode === 'excess') expect(remaining).toBeGreaterThan(count * geometry.line);
-      if (['copy', 'selection', 'return trip', 'outside'].includes(interruption)) {
+      if (['copy', 'selection', 'return trip', 'tiny displacement', 'outside'].includes(interruption)) {
         expect([after.top, after.left]).toEqual([prior.top, prior.left]);
         expect(geometry.assignTop).not.toHaveBeenCalled(); expect(geometry.scroll).not.toHaveBeenCalled();
       }

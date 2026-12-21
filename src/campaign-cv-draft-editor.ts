@@ -245,15 +245,16 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     checkFeedback = true;
     return publication;
   }
-  function retireOrderProgress() {
-    const progress = orderProgress;
+  function retireOrderProgress(progress = orderProgress) {
+    if (orderProgress !== progress) return;
     orderProgress = undefined;
     progress?.retire();
   }
-  function finishOrderProgress() {
-    const current = orderProgress?.current() !== false;
+  function finishOrderProgress(retain?: (progress: StatusPublication) => boolean) {
+    const progress = orderProgress;
+    const current = progress?.current() !== false;
     if (!current) feedback.retire();
-    retireOrderProgress();
+    if (progress && (!current || !retain?.(progress))) retireOrderProgress(progress);
     return current;
   }
   const reportOrder = (text: string, input: CvOrderOutcome, paint: () => void, publish = feedback.begin(),
@@ -484,7 +485,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reader' | 'reveal' | 'drop',
     orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false, ordinarySaveEntry?: OrdinarySaveEntry,
-    wordingPosition?: WordingPosition, steadyOrder = false) {
+    wordingPosition?: WordingPosition, steadyOrder = false, retireProgress?: () => void) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
     const generation = ++renderGeneration;
     retireDrag?.(); retireDrag = undefined;
@@ -1222,6 +1223,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         next.removeAttribute('aria-describedby'); next.removeAttribute('aria-details');
       }
       const steady = steadyOrder && reader?.dataset.cvFocus === 'wording-check' && next && wordingPosition?.prepareSteady(next);
+      // Retire the verified order's progress after validating and reserving
+      // its original reading position, before the final flow measurement.
+      retireProgress?.();
       if (root && reader && next && keepOrderReader(root, section, reader, next)) {
         section = root;
         groups = section.querySelector<HTMLOListElement>('.campaign-cv-sections')!;
@@ -1867,7 +1871,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
   }
 
-  async function finishSectionRead() {
+  async function finishSectionRead(retainProgress?: (progress: StatusPublication) => boolean) {
     const observer = saveRead;
     laterWordingPosition = undefined;
     if (!observer) return finishOrderProgress();
@@ -1884,25 +1888,27 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (position && saveReadRequest) laterWordingPosition = { request: saveReadRequest, position };
     }
     if (!owned) feedback.retire();
-    const current = finishOrderProgress();
+    const current = finishOrderProgress(laterWordingPosition ? retainProgress : undefined);
     observer.dispose(); saveRead = undefined; saveReadRequest = undefined;
     return owned && current;
   }
 
   function renderOrderResult(target: 'result' | 'order-check' | 'comparison', origin: string, request?: OrderRequest,
-    reapplyingOrder = false, explicitCheck = false, steadyOrder = false) {
+    reapplyingOrder = false, explicitCheck = false, steadyOrder = false, retireProgress?: () => void) {
     const orderSettlement = origin === 'order-save' || reapplyingOrder ? request : undefined;
     const wordingPosition = sameValue(request, laterWordingPosition?.request) ? laterWordingPosition?.position : undefined;
     laterWordingPosition = undefined;
     if (explicitCheck) {
+      retireProgress?.();
       orderDecisionDestination = 'order-check';
       const owner = feedback.current() ? request : undefined;
       return render(owner ? target : undefined, origin, false, 'preserve', undefined,
         { waitingCheck: owner, keepVisible: fitLaterOrderReader });
     }
     if (!feedback.current() || orderSettlement && (doc.hidden || !doc.hasFocus())) {
-      return render(undefined, undefined, false, 'preserve', orderSettlement, undefined, origin === 'order-save', undefined, wordingPosition, steadyOrder);
+      return render(undefined, undefined, false, 'preserve', orderSettlement, undefined, origin === 'order-save', undefined, wordingPosition, steadyOrder, retireProgress);
     }
+    retireProgress?.();
     if (origin === 'order-save' && target !== 'comparison') orderDecisionDestination = target;
     render(target, origin);
   }
@@ -1925,11 +1931,22 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (result.outcome.state === 'pending') return;
     const replacement = recovery.reapplied.has(result.request.requestId);
     let steadyOrder = false;
+    let deferredProgress: StatusPublication | undefined;
+    const retireDeferredProgress = () => {
+      if (!deferredProgress) return;
+      const progress = deferredProgress;
+      deferredProgress = undefined;
+      retireOrderProgress(progress);
+    };
+    const ownsDeferredProgress = () => deferredProgress && orderProgress === deferredProgress && deferredProgress.current();
     const ordinaryParent = pending && sameValue(pending.request, result.request) ? pending.parent : undefined;
     const paint = () => {
       const target = keepCheck ? 'order-check' : 'result';
       if (replacement) orderDecisionDestination = target;
-      renderOrderResult(target, origin, result.request, reapplyingOrder, explicitCheck, steadyOrder);
+      try {
+        renderOrderResult(target, origin, result.request, reapplyingOrder, explicitCheck, steadyOrder,
+          deferredProgress ? retireDeferredProgress : undefined);
+      } finally { retireDeferredProgress(); }
     };
     reconcileSave(result);
     recovery.observe(result, view);
@@ -1953,25 +1970,34 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     // Keep Check mounted until the exact receipt and then the active head have been read.
     const loaded = await reload(outcome.revision);
     const release = loaded ? await confirmedReplacement(result, view) : undefined;
-    await finishSectionRead();
-    if (disposed) return;
-    release?.();
-    busy = false; refreshRequired = !loaded; advisory = null;
-    if (!loaded) unsettledHeadReceipt = outcome.revision;
-    pending = null;
-    checkedReceipt = keepCheck ? result : null;
-    const receipt = outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`;
-    const newer = loaded && view.head.ordinal > outcome.revision.ordinal;
-    steadyOrder = loaded && outcome.state === 'committed' && result.request.intent.kind === 'reorder' && origin === 'order-save' &&
+    const canKeepOrderPosition = () => loaded && outcome.state === 'committed' && result.request.intent.kind === 'reorder' && origin === 'order-save' &&
       !reapplyingOrder && !explicitCheck && !keepCheck && !!ordinaryParent && sameValue(view.previous, ordinaryParent) &&
       sameValue(view.head, outcome.revision) && exactOperation(view.head.parent, result.request.parent) && sameValue(view.binding, result.request.binding) &&
       sameOrder(view.head.order, result.request.order) && sameOrder(order, result.request.order);
-    const message = !loaded ? `${receipt} The current draft could not be refreshed. You can try refreshing again.`
-      : newer ? `${receipt} A newer revision is current.` : receipt;
-    const input: CvOrderOutcome = outcome.state === 'unchanged' ? { outcome: 'save_unchanged' }
-      : { outcome: !loaded ? 'revision_head_unavailable' : newer ? 'revision_superseded' : 'revision_saved',
-        revision: outcome.revision.ordinal };
-    reportOrder(message, input, paint, publish);
+    try {
+      await finishSectionRead(progress => {
+        if (disposed || mountedSection?.parentElement !== host || !canKeepOrderPosition() ||
+            !sameValue(result.request, laterWordingPosition?.request)) return false;
+        deferredProgress = progress;
+        return true;
+      });
+      if (disposed) return;
+      release?.();
+      busy = false; refreshRequired = !loaded; advisory = null;
+      if (!loaded) unsettledHeadReceipt = outcome.revision;
+      pending = null;
+      checkedReceipt = keepCheck ? result : null;
+      const receipt = outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`;
+      const newer = loaded && view.head.ordinal > outcome.revision.ordinal;
+      steadyOrder = canKeepOrderPosition();
+      if (!steadyOrder || !ownsDeferredProgress()) retireDeferredProgress();
+      const message = !loaded ? `${receipt} The current draft could not be refreshed. You can try refreshing again.`
+        : newer ? `${receipt} A newer revision is current.` : receipt;
+      const input: CvOrderOutcome = outcome.state === 'unchanged' ? { outcome: 'save_unchanged' }
+        : { outcome: !loaded ? 'revision_head_unavailable' : newer ? 'revision_superseded' : 'revision_saved',
+          revision: outcome.revision.ordinal };
+      reportOrder(message, input, paint, publish);
+    } finally { retireDeferredProgress(); }
   }
 
   // The Check still belongs to this receipt after its provisional link
