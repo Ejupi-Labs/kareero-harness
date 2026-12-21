@@ -77,18 +77,18 @@ impl Fixture {
     }
 
     fn history<'a>(
-        &self,
+        &'a self,
         applicant: &'a [Interval],
         goal: &'a [Interval],
     ) -> ApplicableHistory<'a> {
         ApplicableHistory {
             applicant: Coverage::Complete {
-                read: self.policy,
+                read: &self.policy,
                 scope: self.decision_scope(Scope::ApplicantWide),
                 intervals: applicant,
             },
             goal: Coverage::Complete {
-                read: self.policy,
+                read: &self.policy,
                 scope: self.decision_scope(Scope::Goal(self.entry.goal.goal)),
                 intervals: goal,
             },
@@ -515,14 +515,20 @@ fn aliases_require_dated_source_binding_and_unresolved_identity_requires_readabl
         queued(&original, Some(&old), &fixture.evidence(Some(&history))),
         ProposalPolicy::FreshProposalRequired
     );
-    let EmployerResolution::Verified(ref mut alias) = fixture.employer else {
+    let EmployerResolution::Verified(alias) = &fixture.employer else {
         unreachable!()
     };
-    alias.source = SourceId(id(778));
-    assert_eq!(
-        discovery(&fixture.evidence(Some(&history))),
-        DiscoveryPolicy::Unavailable
-    );
+    let wrong_source = EmployerResolution::Verified(VerifiedEmployer {
+        employer: alias.employer,
+        source: SourceId(id(778)),
+        verification: alias.verification,
+        _observed_at: alias._observed_at,
+    });
+    let evidence = CurrentEvidence {
+        employer: &wrong_source,
+        ..fixture.evidence(Some(&history))
+    };
+    assert_eq!(discovery(&evidence), DiscoveryPolicy::Unavailable);
 
     for _clue in INSUFFICIENT_EMPLOYER_EVIDENCE {
         fixture.employer = EmployerResolution::Unconfirmed;
@@ -557,11 +563,13 @@ fn a_clear_slice_alone_or_incomplete_or_contradictory_coverage_cannot_clear() {
         discovery(&fixture.evidence(Some(&history))),
         DiscoveryPolicy::Unavailable
     );
+    let mut stale_read = fixture.policy;
+    stale_read.current = Revision(7);
     let mut history = fixture.history(&[], &[]);
     let Coverage::Complete { read, .. } = &mut history.goal else {
         unreachable!()
     };
-    read.current = Revision(7);
+    *read = &stale_read;
     assert_eq!(
         discovery(&fixture.evidence(Some(&history))),
         DiscoveryPolicy::Unavailable

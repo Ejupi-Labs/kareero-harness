@@ -162,7 +162,7 @@ impl Interval {
 /// target scope and ordering range, even when it contains zero decisions.
 enum Coverage<'a> {
     Complete {
-        read: PolicyRead,
+        read: &'a PolicyRead,
         scope: DecisionScope,
         intervals: &'a [Interval],
     },
@@ -216,7 +216,7 @@ impl Current<'_> {
 
 fn covered<'a>(
     coverage: &Coverage<'a>,
-    policy: PolicyRead,
+    policy: &PolicyRead,
     scope: DecisionScope,
 ) -> Option<&'a [Interval]> {
     match coverage {
@@ -295,8 +295,8 @@ fn current<'a>(evidence: &'a CurrentEvidence<'a>) -> Result<Current<'a>, Discove
         scope: Scope::Goal(target.goal.goal),
         ..applicant_scope
     };
-    let applicant = covered(&history.applicant, policy, applicant_scope).ok_or(Unavailable)?;
-    let goal = covered(&history.goal, policy, goal_scope).ok_or(Unavailable)?;
+    let applicant = covered(&history.applicant, &policy, applicant_scope).ok_or(Unavailable)?;
+    let goal = covered(&history.goal, &policy, goal_scope).ok_or(Unavailable)?;
     // Refuse an over-limit history before sorting or examining any interval.
     if applicant.len().saturating_add(goal.len()) > MAX_INTERVALS {
         return Err(Unavailable);
