@@ -1,6 +1,7 @@
 //! Storage-free applicability and proposal history. All evidence is private
 //! until its native owners can supply the held entry and complete policy read.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -11,7 +12,7 @@ const MAX_INTERVALS: usize = 256;
 // identifiers happen to have the same value.
 macro_rules! identity {
     ($name:ident) => {
-        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
         struct $name(Uuid);
 
         impl $name {
@@ -36,7 +37,7 @@ identity!(DecisionId);
 identity!(ProposalId);
 identity!(AuthorizationId);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct Owner {
     applicant: ApplicantId,
     workspace: WorkspaceId,
@@ -48,7 +49,7 @@ impl Owner {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct OwnedGoal {
     owner: Owner,
     goal: GoalId,
@@ -62,7 +63,7 @@ impl OwnedGoal {
 
 /// Native enrollment and navigation checks have a different lifetime from
 /// durable policy ownership. The owner must hold the actual current entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct LiveEntry {
     goal: OwnedGoal,
     enrollment: EnrollmentGeneration,
@@ -100,27 +101,27 @@ enum EmployerResolution {
     Verified(VerifiedEmployer),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Target {
     goal: OwnedGoal,
     employer: EmployerId,
     source: SourceId,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 enum Scope {
     ApplicantWide,
     Goal(GoalId),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct DecisionScope {
     owner: Owner,
     employer: EmployerId,
     scope: Scope,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct Revision(u64);
 
 /// Positive policy readability, specifically under the held native entry.
@@ -323,7 +324,7 @@ fn discovery(evidence: &CurrentEvidence<'_>) -> DiscoveryPolicy {
 }
 
 /// Exact original delivery-owned authorization, distinct from the policy stamp.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct OriginalProposal {
     proposal: ProposalId,
     authorization: AuthorizationId,
@@ -344,7 +345,7 @@ struct FreshAuthorization {
     entry: LiveEntry,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct ProposalStamp {
     original: OriginalProposal,
     lineage: LineageId,
@@ -414,6 +415,8 @@ fn queued(
         Clear
     }
 }
+
+mod decisions;
 
 #[cfg(test)]
 mod tests;
