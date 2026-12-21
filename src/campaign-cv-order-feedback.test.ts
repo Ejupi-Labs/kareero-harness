@@ -2409,3 +2409,501 @@ it.each([
     }
   } finally { events.abort(); geometry?.dispose(); dispose(); vi.unstubAllGlobals(); }
 });
+
+// The cue belongs to the order controls, not the fact text, the original
+// result destination or the accessibility publisher. Locate its visible text
+// without requiring a new class, data attribute or particular element type.
+function localOrderCue(host: HTMLElement, state: 'saving' | 'saved', revision = 2) {
+  const flow = host.querySelector<HTMLElement>('.campaign-cv-order-flow')!;
+  const matches = (node: Element) => {
+    const value = node.textContent?.trim();
+    return state === 'saving' ? value === 'Saving order…' : value === `Saved revision ${revision}` || value === `Saved revision ${revision}.`;
+  };
+  return [...flow.querySelectorAll<HTMLElement>('*')].filter(node =>
+    matches(node) && ![...node.children].some(matches) &&
+    !node.closest('.campaign-cv-sections, button, [hidden], [inert], .visually-hidden, [aria-hidden="true"]'));
+}
+
+function assertLocalOrderCue(host: HTMLElement, state: 'saving' | 'saved', revision = 2) {
+  const cues = localOrderCue(host, state, revision);
+  expect.soft(cues).toHaveLength(1);
+  const cue = cues[0];
+  if (!cue) return;
+  expect.soft(cue.closest('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+  expect.soft(cue.tabIndex).toBeLessThan(0);
+  expect.soft(cue.querySelector('button, a[href], input, select, textarea, [tabindex]')).toBeNull();
+  if (cue.id) {
+    for (const control of host.querySelectorAll('button[data-cv-focus="order-save"], button[data-cv-focus="wording-check"]')) {
+      for (const attribute of ['aria-describedby', 'aria-details']) {
+        expect.soft((control.getAttribute(attribute) ?? '').split(/\s+/)).not.toContain(cue.id);
+      }
+    }
+  }
+  return cue;
+}
+
+function membershipReason(host: HTMLElement, key: string) {
+  const control = cvControl(host, key);
+  expect(control.getAttribute('aria-disabled')).toBe('true');
+  expect(control.disabled).toBe(false);
+  expect(control.tabIndex).toBe(0);
+  const ids = (control.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+  expect.soft(ids.length).toBeGreaterThan(0);
+  const notes = ids.map(id => document.getElementById(id));
+  expect.soft(notes.every(node => node && host.contains(node) && !node.closest('[hidden], [aria-hidden="true"]'))).toBe(true);
+  return notes.map(node => node?.textContent ?? '').join(' ');
+}
+
+function deferredReply() {
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  return { waiting, release };
+}
+
+it.each([
+  { entry: 'Direct', reader: 'waiting' }, { entry: 'Agent', reader: 'waiting' },
+  { entry: 'Direct', reader: 'Tab only' }, { entry: 'Agent', reader: 'Tab only' },
+  { entry: 'Direct', reader: 'wording' }, { entry: 'Agent', reader: 'wording' },
+  { entry: 'Direct', reader: 'forward copy' }, { entry: 'Agent', reader: 'backward copy' },
+] as const)('shows the actual submission and matching revision at the order controls in $entry for $reader', async ({ entry, reader }) => {
+  const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId,
+    selection: draftContext.selection, pantaContextId: fixtureId(938) };
+  const initial = draftFixture(context), stageGate = deferredReply(), saveGate = deferredReply();
+  let head = initial, save!: OrderSave;
+  const transport = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+    if (name === 'stage_campaign_cv_order_save') {
+      save = { request: args!.input as OrderSave['request'], payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+      await stageGate.waiting;
+      return save;
+    }
+    if (name === 'save_campaign_cv_order') {
+      await saveGate.waiting;
+      head = draftFixture(context, draftIdentity, 2, save.request.order, initial.head);
+      save = { ...save, outcome: { state: 'committed', revision: head.head } };
+      head.requests.saves = [save];
+      return save;
+    }
+    if (name === 'campaign_cv_wording') return null;
+    throw new Error('Unexpected operation ' + name);
+  });
+  const { host, dispose, call } = await openSectionRestoreRoute(entry, initial.review, () => head, transport);
+  const selection = document.getSelection()!;
+  const laterClicks = vi.fn();
+  const expectedOrder = [initial.head.order[1], initial.head.order[0], initial.head.order[2]];
+  const readsBefore = call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft').length;
+  try {
+    activateCv(host, 'down-' + a); invoke.mockClear();
+    const originalSave = cvControl(host, 'order-save');
+    activateCv(host, 'order-save'); await flushRestore();
+    expect(document.activeElement).toBe(originalSave);
+    expect(cvControl(host, 'order-save')).toBe(originalSave);
+    expect(save.request).toEqual({ binding: initial.binding, requestId: save.request.requestId,
+      parent: initial.head.operation, order: expectedOrder, intent: { kind: 'reorder' } });
+    expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save')).toHaveLength(1);
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(0);
+    assertLocalOrderCue(host, 'saving');
+    expect.soft(localOrderCue(host, 'saved')).toEqual([]);
+    // A click can retire the announcement before navigation. Keep an
+    // independent route where Tab is the first interaction after Save.
+    const tryUnavailable = reader !== 'waiting' && reader !== 'Tab only';
+    host.addEventListener('click', laterClicks, true);
+    for (const key of ['undo', 'order-save', 'wording-check']) {
+      const control = cvControl(host, key);
+      expect(control.getAttribute('aria-disabled')).toBe('true');
+      expect(control.disabled).toBe(false); expect(control.tabIndex).toBe(0);
+      if (tryUnavailable) control.click();
+    }
+    for (const fact of initial.head.order) {
+      const reason = membershipReason(host, 'omit-' + fact.id);
+      expect.soft(reason).not.toMatch(/check the unconfirmed save/i);
+      if (tryUnavailable) cvControl(host, 'omit-' + fact.id).click();
+    }
+    expect(sectionSequence(host)).toEqual(expectedOrder.map(ref => ref.id));
+    expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save')).toHaveLength(1);
+    stageGate.release(); await flushRestore();
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order').map(([, args]) => args!.input))
+      .toEqual([{ binding: initial.binding, requestId: save.request.requestId, payloadDigest: save.payloadDigest }]);
+    assertLocalOrderCue(host, 'saving');
+    if (!tryUnavailable) {
+      expect(document.activeElement).toBe(originalSave);
+      expect(laterClicks).not.toHaveBeenCalled();
+    }
+
+    const check = cvControl(host, 'wording-check'), label = check.textContent;
+    const ancestry: Node[] = [];
+    for (let node: Node | null = check; node && node !== host; node = node.parentNode) ancestry.push(node);
+    if (reader !== 'waiting') {
+      originalSave.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+      check.focus(); check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+      expect(document.activeElement).toBe(check);
+      expect(check.getAttribute('aria-disabled')).toBe('true');
+      assertLocalOrderCue(host, 'saving');
+    }
+    let selectedCue: HTMLElement | undefined;
+    if (reader.includes('copy')) {
+      selectedCue = localOrderCue(host, 'saving')[0];
+      // jsdom models the Selection and Copy event, rather than a system clipboard.
+      if (selectedCue) {
+        const last = selectedCue.childNodes.length;
+        const backward = reader.startsWith('backward');
+        selection.setBaseAndExtent(selectedCue, backward ? last : 0, selectedCue, backward ? 0 : last);
+        document.dispatchEvent(new Event('selectionchange'));
+        check.dispatchEvent(new Event('copy', { bubbles: true }));
+        expect(selection.toString()).toBe('Saving order…');
+      }
+    }
+    saveGate.release(); await flushRestore();
+    if (selectedCue) {
+      expect(selectedCue.isConnected).toBe(true);
+      expect(selection.toString()).toBe('Saving order…');
+      expect(selection.anchorNode).toBe(selectedCue);
+      expect(localOrderCue(host, 'saved')).toEqual([]);
+      selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flushRestore();
+    }
+    assertLocalOrderCue(host, 'saved');
+    expect.soft(localOrderCue(host, 'saving')).toEqual([]);
+    expect(sectionSequence(host)).toEqual(expectedOrder.map(ref => ref.id));
+    expect(head.binding).toEqual(initial.binding);
+    expect(head.previous).toEqual(initial.head);
+    expect(head.requests.saves).toEqual([save]);
+    expect(cvControl(host, 'wording-check').getAttribute('aria-disabled')).toBeNull();
+    expect(cvControl(host, 'restore').getAttribute('aria-disabled')).toBeNull();
+    expect(cvControl(host, 'order-save').getAttribute('aria-disabled')).toBe('true');
+    if (reader === 'waiting') {
+      expect(document.activeElement).toBe(cvControl(host, 'result'));
+      expect(cvControl(host, 'result').nextElementSibling?.textContent).toBe('Saved revision 2.');
+      only({ outcome: 'revision_saved', revision: 2 });
+    } else {
+      expect(document.activeElement).toBe(check);
+      expect(cvControl(host, 'wording-check')).toBe(check);
+      expect(check.textContent).toBe(label);
+      expect(ancestry.every(node => node.isConnected)).toBe(true);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(web(host)).not.toContain('Saved revision 2.');
+      const next = cvControl(host, 'show-saves');
+      check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+      next.focus(); next.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+      expect(document.activeElement).toBe(next);
+      expect(invoke).not.toHaveBeenCalled();
+    }
+    if (!tryUnavailable) expect(laterClicks).not.toHaveBeenCalled();
+    expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(readsBefore + 1);
+    expect(transport.mock.calls.filter(([name]) => name === 'stage_campaign_cv_order_save')).toHaveLength(1);
+    expect(transport.mock.calls.filter(([name]) => name === 'save_campaign_cv_order')).toHaveLength(1);
+    expect(transport.mock.calls.filter(([name]) => name === 'campaign_cv_wording')).toHaveLength(0);
+    // A real subsequent order choice retires the prior local cue.
+    activateCv(host, 'up-' + a); await flushRestore();
+    expect(sectionSequence(host)).toEqual(initial.head.order.map(ref => ref.id));
+    expect(localOrderCue(host, 'saved')).toEqual([]);
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+  } finally {
+    host.removeEventListener('click', laterClicks, true);
+    stageGate.release(); saveGate.release(); selection.removeAllRanges(); dispose();
+  }
+});
+
+it('keeps progress through a confirmed receipt until the matching head is actually read', async () => {
+  const initial = draftFixture(), { host, click, service, current, editor } = mount(initial);
+  let finish!: (value: Result<DraftView>) => void;
+  vi.mocked(service.read).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  try {
+    click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+    expect(service.read).toHaveBeenCalledTimes(1);
+    expect(current().head.ordinal).toBe(2);
+    assertLocalOrderCue(host, 'saving');
+    expect(localOrderCue(host, 'saved')).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+    finish(ready(current())); await flushRestore();
+    assertLocalOrderCue(host, 'saved');
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    expect(visible(host)).toContain('Saved revision 2.');
+    only({ outcome: 'revision_saved', revision: 2 });
+    expect(service.stage).toHaveBeenCalledTimes(1);
+    expect(service.save).toHaveBeenCalledTimes(1);
+    expect(service.check).not.toHaveBeenCalled();
+    expect(service.read).toHaveBeenCalledTimes(1);
+    click('restore');
+    expect(localOrderCue(host, 'saved')).toEqual([]);
+    expect(cvControl(host, 'confirm-restore')).toBeTruthy();
+    expect(service.stage).toHaveBeenCalledTimes(1);
+  } finally { editor.dispose(); }
+});
+
+it.each(['committed', 'unavailable'] as const)('keeps the one ordinary submission cue through stale-parent lookup with %s result', async outcome => {
+  const { host, click, service, editor } = mount();
+  const gate = deferredReply();
+  const commit = vi.mocked(service.save).getMockImplementation()!;
+  const check = vi.mocked(service.check).getMockImplementation()!;
+  vi.mocked(service.save).mockImplementationOnce(async input => {
+    if (outcome === 'committed') await commit(input);
+    return { ok: false, reason: 'stale_parent' };
+  });
+  vi.mocked(service.check).mockImplementationOnce(async input => {
+    await gate.waiting;
+    return outcome === 'committed' ? check(input) : unavailable;
+  });
+  try {
+    click('down-' + a); invoke.mockClear(); click('order-save'); await flushRestore();
+    const request = vi.mocked(service.stage).mock.calls[0][0];
+    expect(service.check).toHaveBeenCalledExactlyOnceWith({ binding: request.binding, requestId: request.requestId });
+    assertLocalOrderCue(host, 'saving');
+    expect(localOrderCue(host, 'saved')).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+    gate.release(); await flushRestore();
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    if (outcome === 'committed') {
+      assertLocalOrderCue(host, 'saved');
+      only({ outcome: 'revision_saved', revision: 2 });
+    } else {
+      expect(localOrderCue(host, 'saved')).toEqual([]);
+      only({ outcome: 'save_unconfirmed' });
+      expect(visible(host)).toMatch(/unconfirmed|could not be read/i);
+      expect(membershipReason(host, 'omit-' + a)).toMatch(/unconfirmed save/i);
+    }
+    expect(service.stage).toHaveBeenCalledTimes(1);
+    expect(service.save).toHaveBeenCalledTimes(1);
+    expect(service.check).toHaveBeenCalledTimes(1);
+  } finally { gate.release(); editor.dispose(); }
+});
+
+it.each(['stage unavailable', 'crossed stage', 'pending', 'save unavailable', 'crossed digest', 'crossed binding', 'refused',
+  'missing head', 'contradictory head', 'newer head'] as const)('never presents an ordinary local success for %s', async mode => {
+  const initial = draftFixture(), { host, click, service, current, editor } = mount(initial);
+  const stage = vi.mocked(service.stage), write = vi.mocked(service.save);
+  const accept = stage.getMockImplementation()!, commit = write.getMockImplementation()!;
+  if (mode === 'stage unavailable') stage.mockResolvedValueOnce(unavailable);
+  if (mode === 'crossed stage') stage.mockImplementationOnce(async request => {
+    const reply = await accept(request);
+    if (!reply.ok) return reply;
+    return ready({ ...reply.value, request: { ...reply.value.request, requestId: fixtureId(998) } });
+  });
+  if (mode === 'pending') write.mockImplementationOnce(async () =>
+    ready({ request: stage.mock.calls[0][0], payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } }));
+  if (mode === 'save unavailable') write.mockResolvedValueOnce(unavailable);
+  if (mode === 'crossed digest' || mode === 'crossed binding' || mode === 'refused') write.mockImplementationOnce(async input => {
+    const reply = await commit(input);
+    if (!reply.ok) return reply;
+    if (mode === 'refused') return ready({ ...reply.value, outcome: { state: 'refused', reason: 'invalid_order' } });
+    if (mode === 'crossed digest') return ready({ ...reply.value, payloadDigest: 'b'.repeat(64) });
+    return ready({ ...reply.value, request: { ...reply.value.request, binding: { ...reply.value.request.binding, draftId: fixtureId(998) } } });
+  });
+  if (mode === 'missing head') vi.mocked(service.read).mockResolvedValueOnce(unavailable);
+  if (mode === 'contradictory head') vi.mocked(service.read).mockImplementationOnce(async () =>
+    ready({ ...current(), head: { ...current().head, savedAt: '2026-12-01T10:01:00.000Z' } }));
+  if (mode === 'newer head') vi.mocked(service.read).mockImplementationOnce(async () =>
+    ready(draftFixture(draftContext, draftIdentity, 3, initial.head.order, current().head, current().requests)));
+  try {
+    click('down-' + a); invoke.mockClear(); click('order-save');
+    assertLocalOrderCue(host, 'saving');
+    await flushRestore();
+    expect.soft(localOrderCue(host, 'saving')).toEqual([]);
+    expect(localOrderCue(host, 'saved')).toEqual([]);
+    const outcome = mode === 'pending' ? { outcome: 'save_pending' }
+      : mode === 'refused' ? { outcome: 'save_refused' }
+      : mode === 'newer head' ? { outcome: 'revision_superseded', revision: 2 }
+      : ['missing head', 'contradictory head'].includes(mode) ? { outcome: 'revision_head_unavailable', revision: 2 }
+      : { outcome: 'save_unconfirmed' };
+    only(outcome);
+    if (mode === 'newer head') expect(visible(host)).toMatch(/Saved revision 2.*newer revision/i);
+    else if (['missing head', 'contradictory head'].includes(mode)) expect(visible(host)).toMatch(/Saved revision 2.*could not be refreshed/i);
+    else if (mode === 'refused') expect(visible(host)).toMatch(/refused/i);
+    else {
+      expect(visible(host)).toMatch(/pending|unconfirmed/i);
+      expect(membershipReason(host, 'omit-' + a)).toMatch(/unconfirmed save/i);
+    }
+    expect(service.stage).toHaveBeenCalledTimes(1);
+    expect(service.save).toHaveBeenCalledTimes(mode === 'stage unavailable' || mode === 'crossed stage' ? 0 : 1);
+    expect(service.check).not.toHaveBeenCalled();
+    expect(service.read).toHaveBeenCalledTimes(['missing head', 'contradictory head', 'newer head'].includes(mode) ? 1 : 0);
+  } finally { editor.dispose(); }
+});
+
+it.each(['Direct', 'Agent'] as const)('explains Omit and Restore during the sole fresh ordinary hold and after reopening in %s', async entry => {
+  const f = fixture(entry), stageGate = deferredReply(), saveGate = deferredReply();
+  f.services.stage = async request => {
+    await stageGate.waiting;
+    return { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+  };
+  f.services.save = async () => { await saveGate.waiting; throw 'write_outcome_unknown'; };
+  const { host, dispose } = await f.open();
+  let originalOpen = true;
+  const keys = ['omit-' + f.inventory.id, 'restore-section-' + f.target.id];
+  try {
+    activateCv(host, 'down-' + f.inventory.id);
+    activateCv(host, 'order-save'); await flushRestore();
+    assertLocalOrderCue(host, 'saving');
+    expect(f.stages).toHaveLength(1);
+    expect(f.writes).toEqual([]);
+    const request = f.stages[0];
+    expect(request.binding).toEqual(f.binding);
+    expect(request.parent).toEqual(f.head.operation);
+    expect(request.order).toEqual([f.training, f.inventory]);
+    expect(request.intent).toEqual({ kind: 'reorder' });
+    for (const key of keys) {
+      expect.soft(membershipReason(host, key)).not.toMatch(/check the unconfirmed save/i);
+      cvControl(host, key).click();
+    }
+    stageGate.release(); await flushRestore();
+    assertLocalOrderCue(host, 'saving');
+    for (const key of keys) expect.soft(membershipReason(host, key)).not.toMatch(/check the unconfirmed save/i);
+    saveGate.release(); await flushRestore();
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    expect(localOrderCue(host, 'saved', f.head.ordinal + 1)).toEqual([]);
+    for (const key of keys) expect(membershipReason(host, key)).toMatch(/unconfirmed save/i);
+    expect(f.writes).toEqual([{ binding: request.binding, requestId: request.requestId, payloadDigest: 'a'.repeat(64) }]);
+    expect(f.checks).toEqual([]);
+    const reopened = structuredClone(f.before);
+    reopened.requests = { saves: [{ request, payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } }], nextBefore: null };
+    dispose(); originalOpen = false; f.load(reopened);
+    const next = await f.open();
+    try {
+      expect(localOrderCue(next.host, 'saving')).toEqual([]);
+      expect(localOrderCue(next.host, 'saved', f.head.ordinal + 1)).toEqual([]);
+      for (const key of keys) expect(membershipReason(next.host, key)).toMatch(/unconfirmed save/i);
+      expect(cvControl(next.host, 'order-check')).toBeTruthy();
+      expect(f.writes).toHaveLength(1); expect(f.stages).toHaveLength(1); expect(f.checks).toEqual([]);
+    } finally { next.dispose(); }
+  } finally { stageGate.release(); saveGate.release(); if (originalOpen) dispose(); }
+});
+
+it.each(['forward', 'backward'] as const)('keeps an older ordinary hold and exact adjacent explanation while copying %s during a new submission', async direction => {
+  const f = fixture('Direct'), stageGate = deferredReply(), saveGate = deferredReply();
+  // A later terminal row is selected initially; the prior ordinary request
+  // is still unresolved, but does not prohibit a new ordinary reorder.
+  f.before.requests = { saves: [f.unchanged(900), f.move], nextBefore: null };
+  f.services.stage = async request => {
+    await stageGate.waiting;
+    return { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+  };
+  f.services.save = async () => { await saveGate.waiting; throw 'write_outcome_unknown'; };
+  const { host, dispose } = await f.open();
+  const first = 'omit-' + f.inventory.id, second = 'omit-' + f.training.id;
+  const selection = document.getSelection()!;
+  try {
+    expect(membershipReason(host, first)).toMatch(/unconfirmed save/i);
+    activateCv(host, 'down-' + f.inventory.id); activateCv(host, 'order-save'); await flushRestore();
+    assertLocalOrderCue(host, 'saving');
+    expect(f.stages).toHaveLength(1);
+    expect(f.stages[0].requestId).not.toBe(f.move.request.requestId);
+    expect(f.stages[0].binding).toEqual(f.move.request.binding);
+    expect(f.stages[0].order).toEqual(f.move.request.order);
+    expect(membershipReason(host, first)).toMatch(/unconfirmed save/i);
+    expect(membershipReason(host, second)).toMatch(/unconfirmed save/i);
+    stageGate.release(); await flushRestore();
+    const before = cvControl(host, first);
+    const description = (control: HTMLElement) => (control.getAttribute('aria-describedby') ?? '').split(/\s+/)
+      .map(id => document.getElementById(id)).find(node => /unconfirmed save/i.test(node?.textContent ?? ''))!;
+    const note = description(before), other = description(cvControl(host, second));
+    expect(note).not.toBe(other);
+    expect(note.textContent).toBe(other.textContent);
+    const text = note.firstChild!;
+    const from = 2, to = Math.min(20, text.textContent!.length - 1);
+    selection.setBaseAndExtent(text, direction === 'backward' ? to : from, text, direction === 'backward' ? from : to);
+    const selected = selection.toString();
+    document.dispatchEvent(new Event('selectionchange'));
+    before.dispatchEvent(new Event('copy', { bubbles: true }));
+    saveGate.release(); await flushRestore();
+    expect(selection.anchorNode).toBe(text); expect(note.isConnected).toBe(true);
+    expect(selection.toString()).toBe(selected);
+    expect([selection.anchorOffset, selection.focusOffset]).toEqual(direction === 'backward' ? [to, from] : [from, to]);
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flushRestore();
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    expect(membershipReason(host, first)).toMatch(/unconfirmed save/i);
+    expect(membershipReason(host, second)).toMatch(/unconfirmed save/i);
+    activateCv(host, 'show-saves');
+    expect(cvControl(host, 'select-' + f.move.request.requestId)).toBeTruthy();
+    expect(f.writes).toHaveLength(1); expect(f.stages).toHaveLength(1); expect(f.checks).toEqual([]);
+  } finally { stageGate.release(); saveGate.release(); selection.removeAllRanges(); dispose(); }
+});
+
+it('does not suppress the earlier section hold discovered while an ordinary order is being admitted', async () => {
+  const f = fixture('Direct'), pageGate = deferredReply(), stageGate = deferredReply();
+  f.before.requests = f.page(850);
+  f.services.history = async () => { await pageGate.waiting; return { saves: [f.omit], nextBefore: null }; };
+  f.services.stage = async request => {
+    await stageGate.waiting;
+    return { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+  };
+  const { host, dispose } = await f.open();
+  const keys = ['omit-' + f.inventory.id, 'restore-section-' + f.target.id];
+  try {
+    activateCv(host, 'show-saves'); activateCv(host, 'more-saves'); await flushRestore();
+    activateCv(host, 'down-' + f.inventory.id); activateCv(host, 'order-save'); await flushRestore();
+    assertLocalOrderCue(host, 'saving');
+    expect(f.stages).toHaveLength(1); expect(f.writes).toEqual([]);
+    for (const key of keys) expect(membershipReason(host, key)).toContain('More CV saves');
+    pageGate.release(); await flushRestore();
+    for (const key of keys) expect(membershipReason(host, key)).toMatch(/unconfirmed save/i);
+    stageGate.release(); await flushRestore();
+    expect(f.writes).toEqual([]);
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    expect(visible(host)).toMatch(/unconfirmed section change/i);
+    expect(cvControl(host, 'recover-save-' + f.omit.request.requestId)).toBeTruthy();
+    expect(f.cursors).toEqual([f.before.requests.nextBefore]);
+    expect(f.checks).toEqual([]);
+  } finally { pageGate.release(); stageGate.release(); dispose(); }
+});
+
+it('does not lend the new ordinary cue to a deliberate Check of an unchanged older result', async () => {
+  const view = draftFixture();
+  const pending: OrderSave = { request: { binding: view.binding, requestId: fixtureId(308),
+    order: view.head.order, parent: view.head.operation, intent: { kind: 'reorder' } },
+    payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+  view.requests.saves.push(pending);
+  const { click, service, host, editor } = mount(view);
+  vi.mocked(service.check).mockResolvedValue(ready({ requestId: pending.request.requestId, binding: view.binding,
+    observation: 'observed', advisory: null, save: { ...pending, outcome: { state: 'unchanged', revision: view.head } } }));
+  try {
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    click('order-check'); await flushRestore();
+    only({ outcome: 'save_unchanged' });
+    expect(visible(host)).toContain('Order unchanged.');
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    expect(localOrderCue(host, 'saved', view.head.ordinal)).toEqual([]);
+    expect(service.stage).not.toHaveBeenCalled(); expect(service.save).not.toHaveBeenCalled();
+    expect(service.check).toHaveBeenCalledExactlyOnceWith({ binding: view.binding, requestId: pending.request.requestId });
+  } finally { editor.dispose(); }
+});
+
+it('does not attach the retiring submission or its late reply to another mounted draft', async () => {
+  const initial = draftFixture(), original = mount(initial), gate = deferredReply();
+  const commit = vi.mocked(original.service.save).getMockImplementation()!;
+  vi.mocked(original.service.save).mockImplementationOnce(async input => { await gate.waiting; return commit(input); });
+  let replacement: ReturnType<typeof mount> | undefined;
+  try {
+    original.click('down-' + a); invoke.mockClear(); original.click('order-save'); await flushRestore();
+    assertLocalOrderCue(original.host, 'saving');
+    original.editor.dispose(); original.host.remove();
+    const another = draftFixture();
+    another.binding.draftId = fixtureId(988);
+    const operation = { ...another.root, operationId: fixtureId(989) };
+    another.root = operation; another.head.operation = operation; another.review.operation = operation;
+    another.review.draft.request.operationId = operation.operationId;
+    replacement = mount(another);
+    const focus = document.activeElement;
+    const before = replacement.host.textContent;
+    gate.release(); await flushRestore();
+    expect(replacement.host.textContent).toBe(before);
+    expect(document.activeElement).toBe(focus);
+    expect(localOrderCue(replacement.host, 'saving')).toEqual([]);
+    expect(localOrderCue(replacement.host, 'saved')).toEqual([]);
+    expect(replacement.service.stage).not.toHaveBeenCalled(); expect(replacement.service.save).not.toHaveBeenCalled();
+    expect(original.service.save).toHaveBeenCalledTimes(1); expect(original.service.read).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  } finally { gate.release(); original.editor.dispose(); replacement?.editor.dispose(); }
+});
+
+it('does not offer an ordinary order cue for a section omission submission', async () => {
+  const { host, click, service, editor } = mount();
+  vi.mocked(service.stage).mockResolvedValueOnce(unavailable);
+  try {
+    click('omit-' + b); invoke.mockClear(); click('save-omission');
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    await flushRestore();
+    expect(localOrderCue(host, 'saving')).toEqual([]);
+    expect(localOrderCue(host, 'saved')).toEqual([]);
+    expect(vi.mocked(service.stage).mock.calls[0][0].intent.kind).toBe('omit_section');
+    expect(service.stage).toHaveBeenCalledTimes(1);
+    expect(service.save).not.toHaveBeenCalled();
+  } finally { editor.dispose(); }
+});

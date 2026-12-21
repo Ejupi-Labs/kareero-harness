@@ -41,6 +41,9 @@ type Options = {
 type ReadReflow = { keepVisible?: boolean; waitingCheck?: OrderRequest };
 type SaveControlIdentity = Pick<OrderRequest, 'binding' | 'parent' | 'order'> & { generation: number };
 type OrdinarySaveEntry = { trigger: HTMLButtonElement; section: HTMLElement; request: OrderRequest; parent: OrderRevision; generation: number };
+type SavingOrderCue = { state: 'saving'; request: OrderRequest; root: MaterialOperation; parent: OrderRevision;
+  operation: PendingOrder; digest?: string };
+type SavedOrderCue = { state: 'saved'; request: OrderRequest; root: MaterialOperation; revision: OrderRevision };
 
 export function moveCvSection(order: FactReference[], moved: FactReference, next: FactReference[]) {
   if (!validOrder(order) || !validOrder([moved]) || !validOrder(next) ||
@@ -164,6 +167,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let unsettledHeadReceipt: OrderRevision | null = null;
   let operationMessage = 0, pageMessage = '';
   let orderProgress: StatusPublication | void;
+  let ordinaryOrderCue: SavingOrderCue | SavedOrderCue | undefined;
   let reviewingFile = false;
   let reviewMessageAtAction = false, quietFileResult = false;
   let fileProgress: StatusPublication | void;
@@ -224,6 +228,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let orderDecisionDestination: 'result' | 'kept' | 'order-check' | undefined;
   let checkFeedback = !!pending && changesMembership(pending.request.intent);
   const record = (text: string, summary?: string, wording?: typeof wordingResult) => {
+    ordinaryOrderCue = undefined;
     fileProgress?.retire?.();
     fileProgress = undefined;
     reviewMessageAtAction = quietFileResult = false;
@@ -354,6 +359,23 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const editsHeld = () => busy || checkingRestoreSources || !!pending || recovery.holdsEdits() ||
     confirming || refreshRequired || !!filePending || !!wordingEditor;
   const membershipHeld = () => conflictingHistory || !!nextSave || recovery.heldOrders(view).length > 0;
+  // The ordinary submission outlives its announcement and reader. The
+  // operation, ordered references and admitted digest identify it throughout.
+  function savingOrderCue() {
+    const cue = ordinaryOrderCue;
+    if (cue?.state !== 'saving' || pending !== cue.operation || !sameValue(cue.operation.request, cue.request) ||
+        !sameValue(cue.operation.parent, cue.parent) || cue.operation.digest !== cue.digest ||
+        !sameValue(view.binding, cue.request.binding) || !exactOperation(view.root, cue.root) ||
+        !sameOrder(order, cue.request.order)) return;
+    return cue;
+  }
+  function savedOrderCue() {
+    const cue = ordinaryOrderCue;
+    if (cue?.state !== 'saved' || pending || refreshRequired || conflictingHistory ||
+        !sameValue(view.binding, cue.request.binding) || !exactOperation(view.root, cue.root) ||
+        !sameValue(view.head, cue.revision) || !sameOrder(order, cue.request.order)) return;
+    return cue;
+  }
   const maySubmit = (operation: PendingOrder) => recovery.pending.get(operation.request.requestId) === operation &&
     !operation.recorded && !terminalSaves.has(operation.request.requestId) &&
     (changesMembership(operation.request.intent) ? !conflictingHistory : !recovery.holdsEdits());
@@ -597,13 +619,17 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const savedMembership = view.review.draft.sectionMembership;
     const editHeld = editsHeld();
     const wordingHeld = editHeld || !!omission || !!restoration;
+    const submission = busy ? savingOrderCue() : undefined;
+    const heldOrders = recovery.heldOrders(view);
+    const onlySubmittingOrder = submission && heldOrders.length === 1 && heldOrders[0] === submission.operation;
     function membershipAction(owner: HTMLElement, action: HTMLButtonElement) {
       owner.append(action);
       if (!membershipHeld()) return;
       const explanation = conflictingHistory ? 'Choose Refresh saved CV draft to check which sections can change.'
         : nextSave ? 'Check earlier saves with Review CV saves, then More CV saves.'
+        : onlySubmittingOrder ? 'This order is saving. Wait before changing sections.'
         : 'Check the unconfirmed save before changing sections.';
-      const note = text('p', explanation);
+      const note = text('p', explanation, 'membership-reason-' + action.dataset.cvFocus);
       note.id = 'cv-save-required-' + action.dataset.cvFocus;
       action.setAttribute('aria-describedby', note.id);
       owner.append(note);
@@ -715,7 +741,16 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         },
       });
     }
+    const cue = submission ?? savedOrderCue();
+    const orderCueElement = cue && text('p', cue.state === 'saving' ? 'Saving order…' : `Saved revision ${cue.revision.ordinal}.`,
+      'order-cue-' + cue.request.requestId);
+    if (orderCueElement && cue) {
+      orderCueElement.className = 'campaign-cv-order-cue';
+      orderCueElement.dataset.state = cue.state;
+      orderFlow.append(orderCueElement);
+    }
     const actions = doc.createElement('div'); actions.className = 'campaign-cv-actions';
+    if (!omission && !restoration) actions.classList.add('campaign-cv-order-actions');
     const previousMove = moves.at(-1);
     actions.append(button('Undo move', 'undo', undo, editHeld || !previousMove || !sameGroups(previousMove.order, order)));
     if (omission) {
@@ -748,6 +783,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       actions.append(save);
     }
     if (view.previous && sameGroups(view.previous.order, view.head.order) && !confirming) actions.append(button('Restore previous order', 'restore', () => {
+      ordinaryOrderCue = undefined;
       confirming = true; render('confirm-restore');
     }, editHeld || dirty()));
     if (view.previous && confirming) {
@@ -1191,7 +1227,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         enableDrag();
         // Keep the already active native Save and its ancestor path. Its
         // controls and pending state are current; reveal without refocusing.
-        if (doc.activeElement === trigger && doc.hasFocus() && doc.getSelection()?.isCollapsed) revealWorkspaceControl(trigger);
+        if (doc.activeElement === trigger && doc.hasFocus() && doc.getSelection()?.isCollapsed) revealWorkspaceControl(trigger, orderCueElement);
         return trigger;
       }
     }
@@ -1281,7 +1317,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         else if (busy && onlyFrom === 'order-save' && target === onlyFrom && focus === target) {
           // Removing the grips can move Save below the window. Settle that
           // movement before the pending request starts watching for reading.
-          focusWorkspaceControl(control);
+          focusWorkspaceControl(control, orderCueElement);
         } else if (focus === target && focus === 'result' && besideTitle) {
           focusWorkspaceControl(control, status);
         } else if (focus === 'order-check' && status.id === 'campaign-cv-section-save-status') {
@@ -1373,6 +1409,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   function openWording(target?: ParagraphTarget) {
     if (!service.wording || editsHeld() || omission || restoration || !mountedSection) return;
+    ordinaryOrderCue = undefined;
     retirePage();
     retireDrag?.(); retireDrag = undefined;
     const editing = doc.createElement('div');
@@ -1852,6 +1889,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   async function refreshHead(origin: string) {
     if (busy) return;
+    ordinaryOrderCue = undefined;
     busy = true; render();
     const loaded = await reload();
     if (disposed) return;
@@ -1931,6 +1969,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (result.outcome.state === 'pending') return;
     const replacement = recovery.reapplied.has(result.request.requestId);
     let steadyOrder = false;
+    let confirmedCue: SavedOrderCue | undefined;
     let deferredProgress: StatusPublication | undefined;
     const retireDeferredProgress = () => {
       if (!deferredProgress) return;
@@ -1943,6 +1982,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const paint = () => {
       const target = keepCheck ? 'order-check' : 'result';
       if (replacement) orderDecisionDestination = target;
+      ordinaryOrderCue = confirmedCue;
       try {
         renderOrderResult(target, origin, result.request, reapplyingOrder, explicitCheck, steadyOrder,
           deferredProgress ? retireDeferredProgress : undefined);
@@ -1983,6 +2023,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       });
       if (disposed) return;
       release?.();
+      const submission = savingOrderCue();
       busy = false; refreshRequired = !loaded; advisory = null;
       if (!loaded) unsettledHeadReceipt = outcome.revision;
       pending = null;
@@ -1990,6 +2031,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const receipt = outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`;
       const newer = loaded && view.head.ordinal > outcome.revision.ordinal;
       steadyOrder = canKeepOrderPosition();
+      if (steadyOrder && submission && !conflictingHistory &&
+          submission.digest === result.payloadDigest && sameValue(submission.request, result.request) &&
+          sameValue(submission.parent, ordinaryParent)) {
+        confirmedCue = { state: 'saved', request: submission.request, root: submission.root, revision: structuredClone(outcome.revision) };
+      }
       if (!steadyOrder || !ownsDeferredProgress()) retireDeferredProgress();
       const message = !loaded ? `${receipt} The current draft could not be refreshed. You can try refreshing again.`
         : newer ? `${receipt} A newer revision is current.` : receipt;
@@ -2087,6 +2133,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const recoveryFocus = intent.kind === 'omit_section' || intent.kind === 'restore_section' || origin === 'confirm-restore' || origin === 'reapply' ? 'order-check' : origin;
     const publish = feedback.begin();
     orderProgress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…' : 'Saving order…');
+    if (origin === 'order-save' && intent.kind === 'reorder') {
+      ordinaryOrderCue = { state: 'saving', request: structuredClone(request), root: structuredClone(view.root),
+        parent: structuredClone(parent), operation: pending };
+    }
     const reapplyingOrder = origin === 'reapply';
     render(recoveryFocus, origin, false, undefined, undefined, undefined, false, ordinarySaveEntry);
     watchSectionSave(recoveryFocus, undefined, reapplyingOrder);
@@ -2103,7 +2153,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       reportOrder(text, { outcome: 'save_unconfirmed' }, () => renderOrderResult('order-check', recoveryFocus, request, reapplyingOrder), publish);
       return;
     }
+    const submission = savingOrderCue();
     pending.digest = result.value.payloadDigest;
+    if (submission) submission.digest = pending.digest;
     if (result.value.outcome.state !== 'pending') {
       await settled(result.value, recoveryFocus, publish, { reapplyingOrder }); return;
     }
@@ -2377,6 +2429,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     source: string | null = 'order-check') {
     if (!pending || busy) return;
     const operation = pending;
+    if (origin !== 'order-save') ordinaryOrderCue = undefined;
     const renew = recovery.recheckChoice(operation);
     busy = true; advisory = null; sectionComparison = undefined; orderComparison = undefined; checkingFromContinue = origin === 'continue';
     // A stale parent continues the same order decision. Keep its progress
@@ -2643,6 +2696,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       return !disposed && exactExport(confirmedFile, exportReference()) ? structuredClone(confirmedFile) : null;
     },
     dispose() {
+      ordinaryOrderCue = undefined;
       releaseKeys();
       feedback.retire();
       retireOrderProgress();
