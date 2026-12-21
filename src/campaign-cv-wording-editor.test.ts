@@ -3609,6 +3609,387 @@ describe('shared CV wording review and exact recovery', () => {
       expect(fixture.service.saveFile).not.toHaveBeenCalled();
     });
 
+
+  type ComparisonPublication = 'ordinary' | 'delegated' | 'opaque' | 'during callback' | 'local';
+
+  async function publishedComparison(entry: 'Direct' | 'Agent', host: ComparisonPublication = 'ordinary',
+    combined = false, beforeReceiptCheck?: () => void) {
+    const { assessmentId, selection: contextSelection } = draftContext;
+    const context = entry === 'Agent' ? { assessmentId, selection: contextSelection, pantaContextId: fixtureId(210) } : draftContext;
+    const root = el(), fixture = setup(host !== 'local', context, host !== 'local'), editor = fixture.mount(root);
+    const proposed = 'Recorded a later delivery.';
+    const field = await review(root, proposed);
+    const first = vi.mocked(fixture.service.wording.review).mock.calls[0][0];
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+    const publisher = fixture.appStatus ?? feedback(root).parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+    let receipt: ReturnType<typeof fixture.publishActual> | undefined;
+    let replacement: typeof receipt;
+    if (host !== 'local') {
+      const announce = fixture.announce.getMockImplementation()!;
+      fixture.announce.mockImplementation(message => {
+        const published = announce(message);
+        if (!message.includes(nextComparisonStep)) return published;
+        receipt = published!;
+        if (host === 'during callback') replacement = fixture.publishActual(message);
+        if (host === 'opaque') return undefined;
+        if (host === 'delegated') {
+          return { current: () => { beforeReceiptCheck?.(); return published!.current(); }, retire: () => published!.retire() };
+        }
+        return published;
+      });
+    }
+    fixture.advanceOrder();
+    const winner = fixture.view();
+    let finishStage!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { finishStage = resolve; }));
+    fixture.announce.mockClear();
+    dispatch(panel, 'Save CV wording'); await wait();
+    if (combined) {
+      field.focus();
+      const selection = document.getSelection()!;
+      selectElement(selection, publisher, 'backward');
+      const original = selectionSnapshot(selection), previous = publisher.firstChild;
+      finishStage(); await wait();
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect(publisher.firstChild).toBe(previous);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      await releaseSelection(selection);
+    } else {
+      finishStage(); await wait();
+    }
+    const reapply = button(panel, 'Reapply to current revision');
+    expect(reapply.getAttribute('aria-disabled')).toBe('false');
+    expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+    const comparison = vi.mocked(fixture.service.wording.review).mock.calls[1][0];
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(2);
+    expect(comparison).toEqual(expect.objectContaining({ parent: winner.head.operation, target: first.target, proposed }));
+    expect(comparison.requestId).not.toBe(first.requestId);
+    expect(panel.querySelector('#campaign-cv-wording-current')?.previousElementSibling?.textContent)
+      .toBe(`Current saved wording · Revision ${winner.head.ordinal}`);
+    const status = combined ? `${firstParentReason} ${nextComparisonStep}` : nextComparisonStep;
+    expect(publisher.textContent).toBe(status);
+    if (host !== 'local') {
+      expect(fixture.announce.mock.calls).toEqual([[status]]);
+      expect(receipt?.current()).toBe(host !== 'during callback');
+    }
+    fixture.announce.mockClear();
+    return { fixture, editor, root, panel, field, publisher, winner, comparison, first, reapply, proposed, status, receipt, replacement };
+  }
+
+  type PublishedComparison = Awaited<ReturnType<typeof publishedComparison>>;
+
+  function expectReapplied(test: PublishedComparison) {
+    const { fixture, panel, field, comparison, first, winner, proposed } = test;
+    const request = vi.mocked(fixture.service.wording.review).mock.calls[2][0];
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(3);
+    expect(request).toEqual(expect.objectContaining({ parent: winner.head.operation, target: first.target, proposed }));
+    expect(request.requestId).not.toBe(comparison.requestId);
+    expect(request.requestId).not.toBe(first.requestId);
+    expect(panel.querySelector('#campaign-cv-wording-frozen')?.textContent).toBe(proposed);
+    expect(panel.querySelector('#campaign-cv-wording-current')?.textContent).toBe('Recorded the count.');
+    expect(panel.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+    expect(button(panel, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+    expect(currentAnswer(panel, accuracyInstruction)).toHaveLength(1);
+    expect(currentAnswer(panel, nextComparisonStep)).toHaveLength(0);
+    expect(field.value).toBe(proposed);
+    expect(fixture.view()).toBe(winner);
+    expect(fixture.exact()).toBeNull();
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    expect(fixture.service.saveFile).not.toHaveBeenCalled();
+  }
+
+  function delayMatchingReview(fixture: PublishedComparison['fixture']) {
+    const service = vi.mocked(fixture.service.wording.review), ordinary = service.getMockImplementation()!;
+    let finish!: () => void;
+    const barrier = new Promise<void>(resolve => { finish = resolve; });
+    service.mockImplementationOnce(async request => { const result = await ordinary(request); await barrier; return result; });
+    return finish;
+  }
+
+  it.each([['Direct', 'ordinary', false], ['Agent', 'delegated', true]] as const)
+    ('silently retires the published comparison after a verified owned reapply (%s, %s, combined %s)', async (entry, host, combined) => {
+      const test = await publishedComparison(entry, host, combined);
+      const { fixture, publisher, receipt, reapply, status, panel } = test;
+      const original = publisher.firstChild;
+      const finish = combined ? delayMatchingReview(fixture) : undefined;
+      press(reapply);
+      if (finish) {
+        await wait();
+        expect(publisher.firstChild).toBe(original);
+        expect(publisher.textContent).toBe(status);
+        expect(receipt?.current()).toBe(true);
+        expect(fixture.announce).not.toHaveBeenCalled();
+        finish();
+      }
+      await wait();
+      expectReapplied(test);
+      expect(document.activeElement?.textContent).toBe('Review CV wording');
+      expectCurrentAssociation(document.activeElement as HTMLElement, panel, accuracyInstruction);
+      expect.soft(publisher.textContent).toBe('');
+      expect.soft(receipt?.current()).toBe(false);
+      expect(fixture.announce).not.toHaveBeenCalled();
+    });
+
+  it.each([['Direct', 'same text'], ['Agent', 'newer'], ['Direct', 'during callback'], ['Agent', 'opaque'],
+    ['Direct', 'different node'], ['Agent', 'different content']] as const)
+    ('does not retire another publication after reapply (%s, %s)', async (entry, owner) => {
+      const test = await publishedComparison(entry, owner === 'during callback' ? owner : owner === 'opaque' ? owner : 'ordinary');
+      const { fixture, publisher, reapply, status } = test;
+      const finish = delayMatchingReview(fixture);
+      press(reapply); await wait();
+      let replacement = test.replacement;
+      if (owner === 'same text') replacement = fixture.publishActual(status);
+      if (owner === 'newer') replacement = fixture.publishActual('A newer workspace answer.');
+      if (owner === 'different node') publisher.replaceChildren(document.createTextNode(status));
+      if (owner === 'different content') publisher.textContent = 'A different workspace answer.';
+      const previous = publisher.firstChild, message = publisher.textContent;
+      finish(); await wait();
+      expectReapplied(test);
+      expect(document.activeElement?.textContent).toBe('Review CV wording');
+      expect(publisher.firstChild).toBe(previous);
+      expect(publisher.textContent).toBe(message);
+      if (replacement) expect(replacement.current()).toBe(true);
+      if (owner === 'opaque') expect(test.receipt?.current()).toBe(true);
+      expect(fixture.announce).not.toHaveBeenCalled();
+    });
+
+  it.each(['owned', 'replaced'] as const)('checks the editor-owned local comparison before clearing (%s)', async owner => {
+    const test = await publishedComparison('Agent', 'local');
+    const { fixture, publisher, reapply, status } = test;
+    if (owner === 'replaced') publisher.replaceChildren(document.createTextNode(status));
+    const previous = publisher.firstChild;
+    press(reapply); await wait();
+    expectReapplied(test);
+    expect(document.activeElement?.textContent).toBe('Review CV wording');
+    if (owner === 'owned') expect(publisher.textContent).toBe('');
+    else {
+      expect.soft(publisher.firstChild).toBe(previous);
+      expect.soft(publisher.textContent).toBe(status);
+    }
+    expect(fixture.announce).not.toHaveBeenCalled();
+  });
+
+  it.each([['forward', 'publisher'], ['backward', 'publisher'], ['forward', 'blocked details'], ['backward', 'blocked details']] as const)
+    ('retains a selected comparison while a delayed reapply presents current guidance (%s, %s)', async (direction, surface) => {
+      const test = await publishedComparison('Direct');
+      const { fixture, publisher, reapply, status, panel } = test;
+      const finish = delayMatchingReview(fixture);
+      press(reapply); await wait();
+      const selection = document.getSelection()!, previous = publisher.firstChild!;
+      if (surface === 'publisher') selectElement(selection, publisher, direction);
+      else {
+        const current = panel.querySelector('#campaign-cv-wording-current')!.firstChild!;
+        if (direction === 'forward') selection.setBaseAndExtent(current, 1, publisher, publisher.childNodes.length);
+        else selection.setBaseAndExtent(publisher, publisher.childNodes.length, current, 1);
+      }
+      const original = selectionSnapshot(selection);
+      expect(original.text).toContain(status);
+      document.documentElement.scrollTop = 73;
+      finish(); await wait();
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect(publisher.firstChild).toBe(previous);
+      expect(publisher.textContent).toBe(status);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(panel.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+      if (surface === 'blocked details') expect(currentAnswer(panel, accuracyInstruction)).toHaveLength(0);
+      else expect(currentAnswer(panel, accuracyInstruction)).toHaveLength(1);
+      expect(document.documentElement.scrollTop).toBe(73);
+      await releaseSelection(selection);
+      expectReapplied(test);
+      expect(publisher.textContent).toBe(accuracyInstruction);
+      expect(fixture.announce.mock.calls).toEqual([[accuracyInstruction]]);
+      const delivered = publisher.firstChild;
+      document.dispatchEvent(new Event('selectionchange')); await wait();
+      expect(publisher.firstChild).toBe(delivered);
+      expect(fixture.announce.mock.calls).toEqual([[accuracyInstruction]]);
+    });
+
+  it('does not silently clear the comparison for a reader who left the editor before the review returned', async () => {
+    const test = await publishedComparison('Agent');
+    const { fixture, publisher, reapply, field, receipt, status } = test;
+    const finish = delayMatchingReview(fixture), old = publisher.firstChild;
+    press(reapply); await wait();
+    const outside = document.body.appendChild(document.createElement('button'));
+    outside.textContent = 'Other workspace action'; outside.focus();
+    const selection = document.getSelection()!;
+    selectElement(selection, publisher, 'backward');
+    const original = selectionSnapshot(selection);
+    finish(); await wait();
+    expectReapplied(test);
+    expect(document.activeElement).toBe(outside);
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(publisher.firstChild).toBe(old);
+    await releaseSelection(selection);
+    field.focus();
+    document.dispatchEvent(new Event('selectionchange')); await wait();
+    expect(publisher.firstChild).toBe(old);
+    expect(publisher.textContent).toBe(status);
+    expect(receipt?.current()).toBe(true);
+    expect(fixture.announce).not.toHaveBeenCalled();
+  });
+
+  it.each([['forward', 'release'], ['backward', 'release'], ['forward', 'new owner'], ['backward', 'edit'],
+    ['backward', 'withdrawal'], ['forward', 'departure'], ['backward', 'dispose'], ['forward', 'new review']] as const)
+    ('rechecks retirement when the delegated publication becomes selected at its release boundary (%s, %s)', async (direction, interruption) => {
+      let atRetirement: (() => void) | undefined;
+      const test = await publishedComparison('Agent', 'delegated', false, () => atRetirement?.());
+      const { fixture, editor, publisher, reapply, field, panel, receipt, status } = test;
+      const selection = document.getSelection()!, old = publisher.firstChild!;
+      const finish = delayMatchingReview(fixture);
+      press(reapply); await wait();
+      let original: ReturnType<typeof selectionSnapshot> | undefined;
+      // The public receipt delegates to the real publisher. Introduce a reader during its
+      // current-ownership check, once the new review and instruction have actually appeared.
+      atRetirement = () => {
+        if (original || currentAnswer(panel, accuracyInstruction).length !== 1) return;
+        selectElement(selection, publisher, direction);
+        original = selectionSnapshot(selection);
+      };
+      finish(); await wait();
+      atRetirement = undefined;
+      expectReapplied(test);
+      expect(original?.text).toBe(status);
+      expect(selectionSnapshot(selection)).toEqual(original);
+      expect(publisher.firstChild).toBe(old);
+      expect(publisher.textContent).toBe(status);
+      expect(receipt?.current()).toBe(true);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      let replacement: ReturnType<typeof fixture.publishActual> | undefined;
+      if (interruption === 'new owner') replacement = fixture.publishActual(status);
+      if (interruption === 'edit' || interruption === 'new review') change(field, 'Recorded another delivery.');
+      if (interruption === 'new review') {
+        const next = button(panel, 'Review wording');
+        next.focus(); selectElement(selection, publisher, direction);
+        next.click(); await wait();
+        expect(publisher.firstChild).toBe(old);
+        expect(fixture.announce).not.toHaveBeenCalled();
+      }
+      if (interruption === 'withdrawal') { dispatch(panel, 'Cancel edit'); dispatch(panel, 'Keep editing'); }
+      if (interruption === 'departure') {
+        const outside = document.body.appendChild(document.createElement('button'));
+        outside.focus(); field.focus();
+      }
+      if (interruption === 'dispose') editor.dispose();
+      await releaseSelection(selection);
+      if (interruption === 'release') {
+        expect(publisher.textContent).toBe('');
+        expect(receipt?.current()).toBe(false);
+      } else if (interruption === 'new review') {
+        expect(publisher.textContent).toBe(accuracyInstruction);
+        expect(fixture.announce.mock.calls).toEqual([[accuracyInstruction]]);
+      } else {
+        expect(publisher.firstChild).toBe(old);
+        expect(publisher.textContent).toBe(status);
+        if (replacement) expect(replacement.current()).toBe(true);
+      }
+      if (interruption !== 'new review') expect(fixture.announce).not.toHaveBeenCalled();
+      const after = publisher.firstChild, calls = fixture.announce.mock.calls.length;
+      document.dispatchEvent(new Event('selectionchange')); await wait();
+      expect(publisher.firstChild).toBe(after);
+      expect(fixture.announce).toHaveBeenCalledTimes(calls);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    });
+
+  it.each(['immediate', 'delayed'] as const)('publishes the next held answer from a silently cleared workspace (%s)', async timing => {
+    const test = await publishedComparison('Direct');
+    const { fixture, publisher, field, panel, reapply, receipt } = test;
+    press(reapply); await wait();
+    expectReapplied(test);
+    expect(publisher.textContent).toBe('');
+    expect(receipt?.current()).toBe(false);
+    expect(fixture.announce).not.toHaveBeenCalled();
+    change(field, 'Recorded another delivery.');
+    const next = button(panel, 'Review wording'), selection = document.getSelection()!;
+    next.focus();
+    const finish = timing === 'delayed' ? delayMatchingReview(fixture) : undefined;
+    if (finish) { next.click(); await wait(); }
+    selectElement(selection, publisher, timing === 'delayed' ? 'backward' : 'forward');
+    const original = selectionSnapshot(selection);
+    expect(selection.isCollapsed).toBe(false);
+    expect(selection.getRangeAt(0).intersectsNode(publisher)).toBe(true);
+    if (finish) finish();
+    else next.click();
+    await wait();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(publisher.firstChild).toBeNull();
+    expect(fixture.announce).not.toHaveBeenCalled();
+    expect(currentAnswer(panel, accuracyInstruction)).toHaveLength(1);
+    await releaseSelection(selection);
+    expect(publisher.textContent).toBe(accuracyInstruction);
+    expect(fixture.announce.mock.calls).toEqual([[accuracyInstruction]]);
+    const delivered = publisher.firstChild;
+    document.dispatchEvent(new Event('selectionchange')); await wait();
+    expect(publisher.firstChild).toBe(delivered);
+    expect(fixture.announce.mock.calls).toEqual([[accuracyInstruction]]);
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(4);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+  });
+
+  it('never delivers a held old comparison after its explicit reapply has superseded it', async () => {
+    const root = el(), fixture = setup(true, draftContext, true); fixture.mount(root);
+    const field = await review(root, 'Recorded a later delivery.');
+    let finishStage!: () => void;
+    fixture.refuseBeforeAdmission(new Promise<void>(resolve => { finishStage = resolve; }));
+    fixture.advanceOrder(); const winner = fixture.view();
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, publisher = fixture.appStatus!;
+    const old = publisher.firstChild!, status = publisher.textContent, selection = document.getSelection()!;
+    fixture.announce.mockClear(); dispatch(panel, 'Save CV wording'); await wait();
+    field.focus(); selectElement(selection, publisher, 'backward');
+    const original = selectionSnapshot(selection);
+    finishStage(); await wait();
+    const reapply = button(panel, 'Reapply to current revision');
+    expect(reapply.getAttribute('aria-disabled')).toBe('false');
+    expectCurrentAssociation(reapply, panel, firstParentReason, nextComparisonStep);
+    expect(publisher.firstChild).toBe(old);
+    expect(fixture.announce).not.toHaveBeenCalled();
+    reapply.focus(); selectElement(selection, publisher, 'backward');
+    reapply.click(); await wait();
+    expect(selectionSnapshot(selection)).toEqual(original);
+    expect(publisher.textContent).toBe(status);
+    expect(fixture.announce).not.toHaveBeenCalled();
+    expect(currentAnswer(panel, accuracyInstruction)).toHaveLength(1);
+    await releaseSelection(selection);
+    expect(publisher.textContent).toBe(accuracyInstruction);
+    expect(fixture.announce.mock.calls).toEqual([[accuracyInstruction]]);
+    expect(fixture.view()).toBe(winner);
+    expect(fixture.service.wording.review).toHaveBeenCalledTimes(3);
+    expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+    expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+  });
+
+  it.each(['failed', 'mismatched', 'edited before reply'] as const)
+    ('does not treat an unverified reapply as comparison retirement (%s)', async result => {
+      const test = await publishedComparison('Direct');
+      const { fixture, field, publisher, panel, receipt, reapply, status } = test;
+      const reviewService = vi.mocked(fixture.service.wording.review), ordinary = reviewService.getMockImplementation()!;
+      const finish = result === 'edited before reply' ? delayMatchingReview(fixture) : undefined;
+      if (result === 'failed') reviewService.mockResolvedValueOnce(unknown());
+      if (result === 'mismatched') reviewService.mockImplementationOnce(async request => {
+        const response = await ordinary(request);
+        if (!response.ok) return response;
+        return ready({ ...response.value, wording: { ...response.value.wording,
+          request: { ...response.value.wording.request, requestId: fixtureId(999) } } });
+      });
+      if (!finish) vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
+      press(reapply); await wait();
+      if (finish) {
+        expect(publisher.textContent).toBe(status);
+        change(field, 'Recorded another delivery.');
+        finish(); await wait();
+        expect(receipt?.current()).toBe(true);
+        expect(publisher.textContent).toBe(status);
+      }
+      expect(publisher.textContent).not.toBe('');
+      expect(currentAnswer(panel, accuracyInstruction)).toHaveLength(0);
+      expect(panel.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false);
+      expect(fixture.view()).toBe(test.winner);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    });
+
   it('counts exact Unicode scalars and refuses controls without changing wording bytes', () => {
     expect(validProposedParagraph('𐀀'.repeat(2_000))).toBe(true);
     expect(validProposedParagraph('𐀀'.repeat(2_001))).toBe(false);
