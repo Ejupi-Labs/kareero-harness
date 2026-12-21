@@ -2524,7 +2524,14 @@ it.each(([
   { entry: 'Agent', arrival: 'after release', mode: 'growth', later: false, interruption: 'blur' },
   { entry: 'Direct', arrival: 'before release', mode: 'growth', later: false, interruption: 'none', setter: 'fractional', rejectInset: true },
   { entry: 'Agent', arrival: 'after release', mode: 'growth', later: false, interruption: 'none', setter: 'truncated', originShift: .25 },
-] as const).map(row => ({ setter: 'nearest' as const, notify: true, rejectInset: false, originShift: 0, ...row })))('keeps the first complete lower-edge Check as Restore appears in $entry ($arrival, $mode, later reading $later, $interruption, setter $setter, notify $notify, reject inset $rejectInset, phase $originShift)', async example => {
+  // Different CSS origins project to the same outline. An integer request
+  // can leave just as much residual drift as an explicitly fractional one.
+  ...([183.265625, 183.3125, 183.375, 183.46875, 183.53125, 183.734375] as const).flatMap(firstTop =>
+    (['nearest', 'truncated', 'fractional'] as const).map(setter => ({
+      entry: setter === 'nearest' ? 'Direct' : 'Agent', arrival: setter === 'nearest' ? 'before release' : 'after release',
+      mode: 'growth', later: false, interruption: 'none', setter, firstTop,
+    } as const))),
+] as const).map(row => ({ setter: 'nearest' as const, notify: true, rejectInset: false, originShift: 0, firstTop: 183.625, ...row })))('keeps the first complete lower-edge Check as Restore appears in $entry ($arrival, $mode, later reading $later, $interruption, setter $setter, notify $notify, reject inset $rejectInset, phase $originShift, first top $firstTop)', async example => {
   const { entry, arrival, mode, later, interruption } = example;
   const earlier = interruption !== 'none';
   const setter = example.setter;
@@ -2566,7 +2573,7 @@ it.each(([
         else assign(name, value, priority);
       });
     }
-    geometry.checkpoint(211.625);
+    geometry.checkpoint(example.firstTop + 28);
     const clipped = check.getBoundingClientRect();
     expect(clipped.bottom + 6).toBeGreaterThan(240);
     expect(geometry.read().actionRows).toBe(2);
@@ -2603,7 +2610,9 @@ it.each(([
       window.dispatchEvent(new Event('scroll')); geometry.viewport.dispatchEvent(new Event('scroll'));
     }
     const first = geometry.read();
-    expect(first.rect.top).toBeCloseTo(183.625, 5);
+    expect(first.rect.top).toBeCloseTo(example.firstTop, 5);
+    expect([first.rect.top - 6, first.rect.bottom + 6, first.lines[0].top].map(edge =>
+      Math.round(edge * 2))).toEqual([355, 475, 393]);
     expect(first.rect.bottom + 6).toBeLessThan(240);
     expect(first.rect.left - 6).toBeGreaterThanOrEqual(0);
     expect(first.rect.right + 6).toBeLessThanOrEqual(480);
@@ -2677,7 +2686,13 @@ it.each(([
         // resulting complete outline also clears the actual new neighbors.
         const residual = candidateOrigin - requiredOrigin;
         expect(Math.abs(residual)).toBeLessThanOrEqual(.5);
-        expect(residual).toBeCloseTo(example.originShift === 0 ? -.375 : .375, 5);
+        if (example.firstTop === 183.625) expect(residual).toBeCloseTo(example.originShift === 0 ? -.375 : .375, 5);
+        if (example.firstTop === 183.375) {
+          expect(first.top - first.integer).toBeCloseTo(.40625, 5);
+          expect(growth).toBeCloseTo(3.21875, 5);
+          expect(residual).toBeCloseTo(.375, 5);
+          expect(geometry.assignTop.mock.calls[0][0]).toBe(first.integer + 3);
+        }
         const projectTop = (box: DOMRect) => box.top + first.top + growth - candidateOrigin;
         for (const box of [first.rect, ...first.lines]) {
           expect(projectTop(box) + residual).toBeCloseTo(box.top, 5);

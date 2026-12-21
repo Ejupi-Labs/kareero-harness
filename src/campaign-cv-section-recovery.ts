@@ -506,14 +506,14 @@ function preserveWordingLettering(element: HTMLElement, before: DOMRect, earlier
     const candidates = [nearest, nearest + 1].sort((a, b) => Math.abs(a) - Math.abs(b));
     const canMove = (delta: number) => layoutOrigin.top + delta >= 0 &&
       layoutOrigin.top + delta <= page.scrollHeight - page.clientHeight && !!correction(ordinaryMeasurement, delta);
-    // Keep an accepted fractional assignment. Only after observing how the
-    // browser rounded a clipped, growing layout can we distinguish full-pixel
-    // rounding from truncation. Try one neighboring whole origin if it alone
-    // leaves a safe frame and lettering correction.
+    // Rounding the two painted edges can produce a whole scroll request
+    // even when the previous visual origin was fractional. Keep an accepted
+    // fraction. At a whole readback, try one adjacent origin only when the
+    // measured drift exceeds what the frame and lettering can correct.
     const delta = measured.after.top - before.top;
     const adjacent = Math.round(layoutOrigin.top + delta) - layoutOrigin.top;
     const assigned = ordinaryTarget.top;
-    const needsWhole = ordinaryTarget.grewPastBottom && assigned !== undefined && !Number.isInteger(assigned) &&
+    const needsWhole = ordinaryTarget.grewPastBottom && assigned !== undefined &&
       Number.isInteger(layoutOrigin.top) && (layoutOrigin.top === Math.floor(assigned) || layoutOrigin.top === Math.ceil(assigned)) &&
       Math.abs(delta) > 1 / scale + epsilon && Math.abs(adjacent) === 1 && canMove(adjacent);
     const movement = needsWhole ? adjacent : Math.abs(candidates[0]) > pageEpsilon
