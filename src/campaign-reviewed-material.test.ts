@@ -1013,6 +1013,40 @@ describe('choosing a passage for the current preparation', () => {
     } finally { app.view.dispose(); }
   });
 
+  it('clears the original location when typing or pasting the same words over a selected passage', async () => {
+    const app = await loadStory();
+    try {
+      app.area().setSelectionRange(3, 7); app.press('use-narrative-selection');
+      expect(app.root.textContent).toContain('Characters 2403–2406');
+      const area = app.area();
+      area.select();
+      area.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', data: 'Café' }));
+      expect(app.area().value).toBe('Café');
+      expect(app.root.textContent).not.toContain('Characters 2403–2406');
+      expect(app.control('use-narrative-selection')).toBeNull();
+      app.press('restore-narrative-part');
+      expect(app.area().value).toBe(page);
+      expect(app.service.review).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  it('announces the choice once, then restores the selected range on the full part for adjustment', async () => {
+    const app = await loadStory();
+    try {
+      const first = page.lastIndexOf('Café');
+      app.area().focus(); app.area().setSelectionRange(first, first + 4);
+      app.press('use-narrative-selection');
+      const status = () => [...app.root.querySelectorAll('[role=status]')].map(node => node.textContent).filter(Boolean);
+      expect(status()).toEqual(['Selected text included.']);
+      app.press('restore-narrative-part');
+      expect(status()).toEqual(['Full part restored.']);
+      expect(app.area().selectionStart).toBe(first);
+      expect(app.area().selectionEnd).toBe(first + 4);
+      expect(app.area().value.slice(first, first + 4)).toBe('Café');
+      expect(app.service.review).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
   it('keeps the previous selection when a source read fails and blocks changes while it is outstanding', async () => {
     const app = await loadStory();
     try {
