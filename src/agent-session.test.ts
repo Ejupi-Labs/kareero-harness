@@ -113,6 +113,110 @@ function edit(root: HTMLElement, id: string, value: string) {
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+describe('recorded responses on an older accepted application in the desktop', () => {
+  function history() {
+    const first = { ...applicant('sent'), receipt: { providerRef: 'accepted-first', attemptId: manualId, settledAt: at },
+      followup: { note: 'Prepare two questions.', reminderOn: '2026-12-11', updatedAt: at } };
+    const second = { ...applicant('sent'), id: laterId, reviewDigest: 'c'.repeat(64),
+      review: { ...first.review, recipient: 'another@example.org', subject: 'Another application', postingIdentity: 'sibling' },
+      receipt: { providerRef: 'accepted-second', attemptId: secondManualId, settledAt: at } };
+    const uncertain = { ...applicant('uncertain'), id: operationId, reviewDigest: 'e'.repeat(64) };
+    const state = withApplication('sent', 12);
+    state.applications = [first, second, uncertain];
+    state.reportedReplies = [];
+    const detail = { response: 'interview' as const, receivedOn: '2026-12-03', note: 'Morning call',
+      applicationId: first.id, reviewDigest: first.reviewDigest, ...first.receipt };
+    const report = { ...detail, requestId, revision: 13, goalId, recordedAt: '2026-12-04T10:00:00Z' };
+    const saved: AgentSnapshot = { ...state, revision: 13, reportedReplies: [report], employerReplyCount: 1 };
+    const update = ['update_goal_agent_session', { input: {
+      goalId, requestId, expectedRevision: 12, action: { kind: 'record_employer_reply', ...detail },
+    } }];
+    return { first, second, uncertain, state, saved, report, update };
+  }
+
+  const field = (view: ReturnType<typeof setup>, part: string, app = applicationId) =>
+    view.root.querySelector<HTMLButtonElement>('[data-agent-focus="reply-' + part + '-' + app + '"]')!;
+  function fill(view: ReturnType<typeof setup>, part: string, value: string, app = applicationId) {
+    const input = field(view, part, app);
+    input.focus();
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function reportInterview(view: ReturnType<typeof setup>) {
+    field(view, 'open').click();
+    fill(view, 'type', 'interview');
+    fill(view, 'received', '2026-12-03');
+    fill(view, 'note', 'Morning call');
+    field(view, 'save').focus();
+    field(view, 'save').click();
+  }
+  const read = ['get_goal_agent_session', { input: { goalId } }];
+
+  it('finds the original report after a lost reply and reopens it without account access', async () => {
+    const { state, saved, update, second, uncertain } = history();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockRejectedValueOnce('outcome_unknown')
+      .mockResolvedValueOnce(saved).mockResolvedValueOnce(structuredClone(saved));
+    const offline = { models: [], accounts: [] };
+    const view = setup(native, offline);
+    await view.open();
+    expect(field(view, 'open', uncertain.id)).toBeNull();
+    expect(view.button('Check this attempt')).toBeTruthy();
+    expect(field(view, 'open').closest('article')?.textContent).toContain('accepted-first');
+    expect(field(view, 'open', second.id).closest('article')?.textContent).toContain('another@example.org');
+    reportInterview(view); await flush();
+    expect(native.mock.calls).toEqual([read, update]);
+    expect(view.root.textContent).not.toContain('Retry the same local action');
+    field(view, 'check').focus(); field(view, 'check').click(); await flush();
+    expect(native.mock.calls).toEqual([read, update, read]);
+    expect(field(view, 'open').closest('article')?.textContent).toContain('Morning call');
+    expect(field(view, 'open', second.id).closest('article')?.textContent).not.toContain('Morning call');
+    view.dispose(); view.root.remove();
+    const cold = setup(native, offline); await cold.open();
+    const article = field(cold, 'open').closest('article')!;
+    expect(article.textContent).toContain('Morning call');
+    expect(article.querySelector('time[datetime="2026-12-03"]')).toBeTruthy();
+    expect(cold.root.querySelector<HTMLTextAreaElement>('#agent-followup-note-' + applicationId)?.value).toBe('Prepare two questions.');
+    expect(native.mock.calls).toEqual([read, update, read, read]);
+  });
+
+  it('protects another report draft, selection and unfinished application mail during a delayed confirmation', async () => {
+    const { state, saved, second, update } = history();
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native); await view.open();
+    edit(view.root, 'agent-message', 'I can work on weekdays.');
+    field(view, 'open', second.id).click();
+    fill(view, 'type', 'offer', second.id);
+    reportInterview(view);
+    field(view, 'save').click();
+    fill(view, 'note', 'Offer details for the other role', second.id);
+    const later = field(view, 'note', second.id) as unknown as HTMLTextAreaElement;
+    later.setSelectionRange(6, 13, 'backward');
+    answer.resolve(saved); await flush();
+    expect(native.mock.calls).toEqual([read, update]);
+    expect(field(view, 'note', second.id)).toBe(later);
+    expect(document.activeElement).toBe(later);
+    expect([later.value, later.selectionStart, later.selectionEnd, later.selectionDirection])
+      .toEqual(['Offer details for the other role', 6, 13, 'backward']);
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('I can work on weekdays.');
+    expect(field(view, 'open').closest('article')?.textContent).toContain('Morning call');
+  });
+
+  it('checks passively before retrying only the frozen request after an unresolved response', async () => {
+    const { state, saved, update } = history();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockRejectedValueOnce('unknown')
+      .mockResolvedValueOnce(structuredClone(state)).mockResolvedValueOnce(saved);
+    const view = setup(native); await view.open();
+    reportInterview(view); await flush();
+    field(view, 'check').click(); await flush();
+    expect(native.mock.calls).toEqual([read, update, read]);
+    field(view, 'retry').click(); await flush();
+    expect(native.mock.calls).toEqual([read, update, read, update]);
+    expect(field(view, 'open').closest('article')?.textContent).toContain('Morning call');
+  });
+});
+
 describe('goal agent session through the normal desktop shell', () => {
   describe.each(['direct', 'agent'] as const)('native verified-opening entry from %s', surface => {
     it.each(['returned', 'denied', 'abandoned'] as const)('opens once and retains the correct owner when %s', async outcome => {
