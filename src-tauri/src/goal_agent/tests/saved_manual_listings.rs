@@ -72,7 +72,7 @@ fn attach_browser(f: &Fixture) -> String {
     format!("browser:{receipt}:{operation}:{digest}")
 }
 
-fn adopt_official(f: &Fixture) -> SavedVacancy {
+pub(super) fn adopt_official(f: &Fixture) -> SavedVacancy {
     let observation = OfficialObservation::from_greenhouse(
         uuid::Uuid::new_v4(),
         1_798_000_000,

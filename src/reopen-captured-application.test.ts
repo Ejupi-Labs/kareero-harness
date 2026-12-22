@@ -93,12 +93,13 @@ function installPeer(peer: ReturnType<typeof capturedApplicationPeer>) {
   vi.stubGlobal('fetch', fetch);
   return { openedWindow, fetch };
 }
-function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
+function mount(peer: ReturnType<typeof capturedApplicationPeer>, connected = false) {
   const root = document.body.appendChild(document.createElement('main'));
   const app = mountApp(root, {
     entrance: false, makeId: () => requestId, adapter: peer.goals,
     inboxAdapter: createBrowserInbox(peer.native), agentAdapter: createAgentAdapter(peer.native),
-    readAgentChoices: async () => ({ models: [], accounts: [] }),
+    readAgentChoices: async () => ({ models: [], accounts: connected
+      ? [{ id: 'local-gmail', generation: 'current-account', label: 'Synthetic Gmail account' }] : [] }),
     readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke,
   });
   function close() { app.dispose(); root.remove(); lives.delete(close); }
@@ -225,6 +226,92 @@ const getRequest = (saved: Saved) => ['get_application_packet', { input: {
 } }];
 const previewRequest = (draft: PacketDraft) => ['preview_application_packet', { input: draft }];
 const saveRequest = (saved: Saved) => ['save_application_packet', { input: saved.operation }];
+
+describe('continuing from a saved Browser application to the ordinary email form', () => {
+  const files = [
+    { name: 'CV.docx', bytes: 1824, sha256: 'c'.repeat(64) },
+    { name: 'Cover letter.docx', bytes: 1458, sha256: 'd'.repeat(64) },
+  ];
+  function withAttachments() {
+    const peer = capturedApplicationPeer(true);
+    const read = vi.fn(async (args?: Record<string, unknown>) => {
+      expect(args).toEqual({ input: { operation: version2.operation, version: version2.version } });
+      return structuredClone({ packet: version2, attachments: files });
+    });
+    const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> =>
+      command === 'get_captured_packet_attachments' ? read(args) : peer.native(command, args));
+    const access = { ...peer, native };
+    const external = installPeer(access);
+    return { access, external, read };
+  }
+  async function openPair(view: ReturnType<typeof mount>, origin: 'goal' | 'agent') {
+    await view.openGoal();
+    if (origin === 'agent') {
+      await press(button(view.root, 'Open agent session'));
+      await press(button(view.materials(), resume));
+    } else await press(button(view.directRow(listing), resume));
+    await press(historyRow(view.panel(), version2));
+    assertSaved(view, version2);
+    await press(button(view.root, 'Review Word attachments'));
+    for (const file of files) expect(view.root.textContent).toContain(file.name);
+    expect(view.root.textContent).toContain(listing.commitReceiptId);
+  }
+  it.each(['goal', 'agent'] as const)('returns to the same saved pair without selecting it from %s', async origin => {
+    const { access, external, read } = withAttachments();
+    const initial = access.session();
+    const view = mount(access, true);
+    await openPair(view, origin);
+    expect(read).toHaveBeenCalledOnce();
+    const continueButton = button(view.root, 'Continue to Gmail in Agent');
+    await press(continueButton);
+    expect(view.root.textContent).toContain('Continue with reviewed Word attachments');
+    expect(view.root.textContent).toContain(listing.commitReceiptId);
+    expect(access.session()).toEqual(initial);
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1], getRequest(version2)[1]]);
+    expect(access.requestsBy('update_goal_agent_session')).toEqual([]);
+    expect(access.session()).toEqual(initial);
+    expect(access.unexpected).toEqual([]);
+    expect(access.saved()).toEqual([version1, version2]);
+    expect(external.fetch).not.toHaveBeenCalled();
+    expect(external.openedWindow).not.toHaveBeenCalled();
+    continueButton.click();
+    await settle();
+    assertSaved(view, version2);
+  });
+  it.each(['goal', 'agent'] as const)('uses just the confirmed pair from %s for a blank message without reviewing or sending', async origin => {
+    const { access, external, read } = withAttachments();
+    const prior = access.session();
+    const other = access.otherSession();
+    const view = mount(access, true);
+    await openPair(view, origin);
+    await press(button(view.root, 'Continue to Gmail in Agent'));
+    expect(access.requestsBy('update_goal_agent_session')).toEqual([]);
+    await press(button(view.root, 'Use these reviewed documents'));
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(access.requestsBy('update_goal_agent_session')).toEqual([{ input: {
+      goalId: goal.id, requestId, expectedRevision: prior.revision, action: {
+        kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: version2.operation.operationId,
+      },
+    } }]);
+    expect(access.session().packet?.version).toBe(2);
+    expect(access.session().applications).toEqual([]);
+    for (const id of ['account', 'recipient', 'subject', 'message']) {
+      const field = view.root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('#agent-' + id);
+      expect(field, id).not.toBeNull();
+      expect(visible(field!)).toBe(true);
+      expect(field!.value).toBe('');
+    }
+    for (const file of files) expect(view.root.textContent).toContain(file.sha256);
+    expect(access.otherSession()).toEqual(other);
+    expect(access.saved()).toEqual([version1, version2]);
+    expect(access.unexpected).toEqual([]);
+    expect(access.careerDocumentsInvoke).not.toHaveBeenCalled();
+    expect(external.fetch).not.toHaveBeenCalled();
+    expect(external.openedWindow).not.toHaveBeenCalled();
+  });
+});
 
 describe('returning to the same captured application from either view', () => {
   it('saves in Direct, inspects and deliberately selects in Agent, revises only motivation and reopens both frozen versions in fresh Direct', async () => {
