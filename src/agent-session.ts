@@ -295,10 +295,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       event.preventDefault();
       return;
     }
-    if (!usable()) return;
     event.preventDefault();
     heldSearchKeys.add(key);
-    runSavedSearch(terms);
+    if (usable()) runSavedSearch(terms);
   });
   function runSavedSearch(initiator: HTMLElement) {
     if (!usable()) return;

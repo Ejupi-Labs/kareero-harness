@@ -146,7 +146,8 @@ describe('direct saved-search arrival in the goal session', () => {
 
   it('focuses and reveals the labelled field immediately, preserving draft input during delayed independent reads', async () => {
     const reading = deferred(), choices = deferred();
-    const native = vi.fn<Call>().mockReturnValueOnce(reading.promise);
+    const native = vi.fn<Call>().mockReturnValueOnce(reading.promise)
+      .mockResolvedValueOnce({ ...empty(), revision: 1 });
     const readChoices = vi.fn().mockReturnValueOnce(choices.promise);
     const view: AgentView = {
       openSavedSearch: true, instruction: 'Private instruction', searchSavedVacanciesFirst: true,
@@ -190,6 +191,20 @@ describe('direct saved-search arrival in the goal session', () => {
       expect(screen.host.querySelector<HTMLInputElement>('[data-agent-focus="agent-search-first"]')?.checked).toBe(true);
       expect(native).toHaveBeenCalledTimes(1);
       expect(readChoices).toHaveBeenCalledTimes(1);
+      // A new physical press before readiness cannot acquire permission when
+      // WebKit reports a non-repeated event after the modifier changes.
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', bubbles: true }));
+      expect(enter(input, 'Enter', false, 'keydown', { ctrlKey: true }).defaultPrevented).toBe(true);
+      input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', code: 'ControlLeft', bubbles: true }));
+      expect(enter(input, 'Enter').defaultPrevented).toBe(true);
+      expect(native).toHaveBeenCalledTimes(1);
+      enter(input, 'Enter', false, 'keyup');
+      expect(enter(input, 'Enter').defaultPrevented).toBe(true);
+      await flush();
+      expect(native.mock.calls[1]).toEqual(['update_goal_agent_session', { input: {
+        goalId, requestId, expectedRevision: 0, action: { kind: 'search_saved_vacancies', terms: 'Local query changed' },
+      } }]);
+      expect(native).toHaveBeenCalledTimes(2);
       for (const action of [screen.back, screen.inbox, screen.panta, screen.online, screen.connections, screen.browser]) expect(action).not.toHaveBeenCalled();
     } finally { scroll.mockRestore(); bounds.mockRestore(); vi.unstubAllGlobals(); }
   });
