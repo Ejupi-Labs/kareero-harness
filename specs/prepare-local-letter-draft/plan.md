@@ -61,6 +61,10 @@ The [offline comparison](quickstart.md#check-the-measured-input-review) adds no 
 
 For T003b, use the [review-only source fields](contracts/local-letter-preparation.md#preserve-the-boundaries-of-the-reviewed-vacancy) in the existing native `ConsentReview` and isolated renderer. Keep the original route, goal and public official identity. Build the repeated title and employer from the held observation and verify both against the existing ordered native units before rendering. Keep the frozen request constructor, counter, native guards and renderer interaction recovery at their existing boundaries. The previous joined source string belongs only to earlier isolated evidence. No installed compatibility or data migration is needed for this unregistered return.
 
+## Retain the inspected connection
+
+Follow the [controlled sender comparison](contracts/reviewed-letter-connection.md) before enabling any approval. Keep the specific request and count inside the local letter module. Retain the sender in the native transport and acquire the live owner guard only after readiness. Test the first queue insertion separately from arrival, with a second socket waiting at the same port. Use the existing locked client and fixed paths. An injected owner is test evidence only. Keep the ordinary worker and durable authorization as explicit dependencies of any application call.
+
 ## Delivery sequence
 
 1. Close exact written decisions on the supported profile, native ordering, full keyboard disclosure and missing-proof path, durable recovery, and controlled and genuine output checks. Require the accepted enrolled applicant binding for an installed positive. Controlled contract work may advance alongside enrollment once separately assigned.
