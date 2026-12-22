@@ -1,3 +1,4 @@
+import { mountCvLayoutComparison } from './campaign-cv-layout-editor';
 import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
 import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
@@ -94,6 +95,7 @@ function validLocalOrder(intent: LocalOrderIntent, view: DraftView) {
 export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument, service = options.service, binding = options.initial.binding;
   let mountedSection: HTMLElement | null = null;
+  let layoutVisit: ReturnType<typeof mountCvLayoutComparison> | null = null;
   let renderGeneration = 0;
   const releaseKeys = watchCvDecisionKeys(host, () => mountedSection, () => saveRead?.keepsOrderReader === true);
   const actionsFor = new WeakMap<HTMLButtonElement, { action(trigger: HTMLButtonElement): void; disabled: boolean }>();
@@ -396,13 +398,49 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     next.splice(restoredPosition(next, { target, orderAtOmission: block.orderAtOmission }), 0, target);
     return next;
   }
+  function comparisonHold() {
+    if (pending || filePending || fileReview?.state === 'save_pending' || view.review.state === 'save_pending' ||
+        unsettledHeadReceipt || recovery.heldOrders(view).length) return 'Check the earlier save before comparing layouts.';
+    if (conflictingHistory || refreshRequired || view.review.state === 'file_unavailable' || view.review.state === 'file_unconfirmed')
+      return 'Refresh the saved CV draft before comparing layouts.';
+    if (nextSave || readingSaves) return 'Finish checking the CV saves before comparing layouts.';
+    if (dirty() || omission || restoration || readingOverLocalMoves) return 'Save or undo your section changes to compare the saved revision.';
+    if (editsHeld() || reviewingFile || checkingFromContinue) return 'Finish the current check before comparing layouts.';
+    return '';
+  }
+  function compareLayouts(opener: HTMLButtonElement) {
+    const original = mountedSection;
+    if (!original || !service.previewLayout || layoutVisit || comparisonHold() || !original.contains(opener)) return;
+    const position = captureDocumentScroll(doc);
+    const revision = view;
+    original.hidden = true;
+    original.inert = true;
+    const visit = mountCvLayoutComparison(host, {
+      draft: revision, preview: service.previewLayout,
+      active: () => !disposed && mountedSection === original && original.parentElement === host && view === revision,
+      back() {
+        if (layoutVisit !== visit) return;
+        const restore = visit.ownsFocus() && doc.hasFocus();
+        visit.dispose();
+        layoutVisit = null;
+        original.hidden = false;
+        original.inert = false;
+        if (restore && opener.isConnected) {
+          position.restore();
+          focusWorkspaceControl(opener);
+        }
+      },
+    });
+    layoutVisit = visit;
+    visit.focus();
+  }
   function canMove(index: number, step: -1 | 1) {
     const neighbor = order[index + step];
     return !!neighbor && (!restoration || sameSection(order[index], restoration) || sameSection(neighbor, restoration));
   }
   const dirty = () => !sameOrder(order, view.head.order);
   const editsHeld = () => busy || checkingRestoreSources || !!pending || recovery.holdsEdits() ||
-    confirming || refreshRequired || !!filePending || !!wordingEditor;
+    confirming || refreshRequired || !!filePending || !!wordingEditor || !!layoutVisit;
   const membershipHeld = () => conflictingHistory || !!nextSave || recovery.heldOrders(view).length > 0;
   // The ordinary submission outlives its announcement and reader. The
   // operation, ordered references and admitted digest identify it throughout.
@@ -586,6 +624,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false, ordinarySaveEntry?: OrdinarySaveEntry,
     wordingPosition?: WordingPosition, steadyOrder = false, retireProgress?: () => void) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
+    if (layoutVisit) {
+      layoutVisit.dispose();
+      layoutVisit = null;
+      if (mountedSection) { mountedSection.hidden = false; mountedSection.inert = false; }
+    }
     const generation = ++renderGeneration;
     retireDrag?.(); retireDrag = undefined;
     removeFinishedCheck?.();
@@ -632,7 +675,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       actionsFor.set(control, { action, disabled });
       control.onclick = event => {
         const current = actionsFor.get(control);
-        if (!event.defaultPrevented && current && !current.disabled && !control.hasAttribute('aria-disabled') &&
+        if (!event.defaultPrevented && !layoutVisit && current && !current.disabled && !control.hasAttribute('aria-disabled') &&
             !disposed && mountedSection === section && section.parentElement === host && section.contains(control)) current.action(control);
       };
       return control;
@@ -1290,6 +1333,18 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           }
         };
       }
+    }
+    if (service.previewLayout) {
+      const hold = comparisonHold();
+      const compare = button('Compare CV layouts', 'compare-layouts', compareLayouts, !!hold && !reviewingFile);
+      if (hold && !reviewingFile) {
+        const help = text('p', hold, 'layout-comparison-step');
+        help.id = 'cv-layout-comparison-step';
+        help.className = 'hint';
+        compare.setAttribute('aria-describedby', help.id);
+        files.append(help);
+      }
+      files.append(compare);
     }
     section.append(files);
     for (const control of files.querySelectorAll<HTMLElement>('[data-cv-focus]')) controlIdentity.set(control, exportReference());
@@ -2810,6 +2865,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         else if (!existingOrder || sameLocalDraft(existingOrder, view)) options.workspace?.rememberOrder(binding, undefined);
       }
       disposed = true; releaseWordingLeave?.(); wordingEditor?.dispose();
+      layoutVisit?.dispose(); layoutVisit = null;
     },
   };
 }

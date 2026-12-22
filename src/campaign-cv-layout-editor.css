@@ -1,0 +1,109 @@
+.campaign-cv-comparison {
+  color: var(--ink);
+  max-inline-size: 58rem;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.campaign-cv-comparison > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem 1.5rem;
+  padding-block-end: 1rem;
+  border-block-end: 1px solid var(--border);
+}
+.campaign-cv-comparison > header h2 { margin: 0; font-size: 1.65rem; line-height: 1.2; text-wrap: balance; }
+.campaign-cv-comparison :is(button, input, select, summary, h2):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+  scroll-margin-block: .75rem;
+}
+.campaign-cv-comparison .cv-layout-source { margin-block: 1rem .25rem; font-weight: 650; }
+.campaign-cv-comparison .hint { color: var(--muted); line-height: 1.5; }
+.campaign-cv-comparison .cv-appearance {
+  display: flex;
+  gap: .625rem;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  margin: 1.25rem 0 0;
+  padding: 0;
+  border: none;
+}
+.cv-appearance legend { font-weight: 650; padding: 0; margin-block-end: .5rem; }
+.cv-appearance label {
+  display: inline-flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .6rem 1rem;
+  border-radius: .4rem;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  background: var(--surface);
+  min-block-size: 2.75rem;
+}
+.cv-appearance label:has(input:checked) { border-color: var(--action); background: var(--soft); font-weight: 650; }
+.cv-appearance label input[type="radio"] { width: 1.15rem; height: 1.15rem; accent-color: var(--action); margin: 0; padding: 0; }
+.cv-layout-tools { margin-block: 1.1rem .75rem; }
+.cv-layout-parameters { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.cv-layout-parameters label { display: block; font-weight: 650; margin-block-end: .35rem; }
+.cv-layout-parameters select {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  padding: .65rem .75rem;
+  text-overflow: ellipsis;
+}
+.cv-layout-tools .hint { margin-block: .6rem 1rem; }
+.cv-layout-tools .button[aria-disabled=true] { color: var(--muted); background: var(--surface); border-color: var(--border); cursor: wait; }
+.cv-layout-status { margin-block: .625rem; }
+.cv-layout-status:empty { margin: 0; }
+.cv-layout-result h3 { margin: 1.35rem 0 .45rem; }
+.cv-layout-sheet {
+  border-block-start: .22rem solid var(--action);
+  background: var(--surface);
+  padding: clamp(1rem, 5cqi, 2.5rem);
+  margin-block: 1rem 1.25rem;
+  line-height: 1.52;
+}
+.cv-layout-sheet [data-layout-paragraph] {
+  margin: 0;
+  white-space: pre-wrap;
+  font-family: "Times New Roman", "Liberation Serif", serif;
+  font-size: 1.09rem;
+}
+.cv-layout-sheet [data-layout-paragraph] + [data-layout-paragraph] { margin-block-start: .65rem; }
+.cv-layout-sheet > [data-layout-paragraph]:first-child { font-size: 1.45rem; line-height: 1.3; }
+.cv-layout-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  margin-block-start: 1.25rem;
+}
+.cv-layout-marker {
+  display: block;
+  color: var(--muted);
+  font-size: .9rem;
+  padding-block-end: .35rem;
+  margin-block-end: .8rem;
+  border-block-end: 1px solid var(--border);
+}
+.cv-layout-result details { border-block-start: 1px solid var(--border); }
+.cv-layout-result summary { cursor: pointer; font-weight: 650; padding-block: .8rem; }
+.cv-layout-result ol { padding-inline-start: 1.75rem; }
+.cv-layout-result li { margin-block-end: .6rem; white-space: pre-wrap; }
+.cv-layout-result code { display: block; margin-block: .45rem 1rem; overflow-wrap: anywhere; }
+@container (min-width: 39rem) {
+  .cv-layout-parameters { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .cv-layout-columns { grid-template-columns: minmax(0, var(--first-column)) minmax(0, var(--second-column)); }
+}
+@media (forced-colors: active) {
+  .cv-layout-sheet { border: 1px solid CanvasText; }
+  .cv-appearance label:has(input:checked) { border-color: Highlight; }
+  .campaign-cv-comparison :focus-visible { outline-color: Highlight; }
+}

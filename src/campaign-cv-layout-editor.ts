@@ -1,0 +1,238 @@
+import type { CvDraftService, DraftView, FactReference } from './campaign-cv-draft';
+import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
+import type { Paragraph } from './campaign-reviewed-material';
+import { focusWorkspaceControl } from './workspace-focus';
+import './campaign-cv-layout-editor.css';
+
+type Options = {
+  draft: DraftView;
+  preview: NonNullable<CvDraftService['previewLayout']>;
+  active(): boolean;
+  back(): void;
+};
+const widths = { equal: [4333, 4333], wider_left: [5070, 3596], wider_right: [3596, 5070] } as const;
+
+function fromSection(paragraph: Paragraph, section: FactReference) {
+  const source = paragraph.provenance;
+  return source.kind === 'fact' && source.id === section.id && source.revision === section.revision;
+}
+
+// Keep paragraph occurrences in their original order. This estimate balances
+// whole paragraphs, without claiming to measure Word's line or page breaks.
+function columnStart(rows: Paragraph[], layout: CvLayout) {
+  const start = layout.startNext;
+  if (start) return rows.findIndex(line => fromSection(line, start));
+  if (rows.length < 2) return rows.length;
+  const [left, right] = widths[layout.widths];
+  const height = (line: Paragraph, width: number) => 1 + Math.ceil(Array.from(line.text).length / (width / 120));
+  let before = 0, after = rows.reduce((total, row) => total + height(row, right), 0);
+  let split = 1, difference = Infinity;
+  for (let i = 0; i + 1 < rows.length; i++) {
+    before += height(rows[i], left);
+    after -= height(rows[i], right);
+    const gap = Math.abs(before - after);
+    if (gap < difference) { difference = gap; split = i + 1; }
+  }
+  return split;
+}
+
+let nextVisit = 0;
+
+export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
+  const doc = host.ownerDocument;
+  const source = structuredClone(options.draft);
+  const review = source.review.draft;
+  const visit = 'cv-appearance-' + ++nextVisit;
+  let generation = 0, pending = false, disposed = false;
+  function element<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, style?: string) {
+    const node = doc.createElement(tag);
+    if (value !== undefined) node.textContent = value;
+    if (style) node.className = style;
+    return node;
+  }
+  const panel = element('section', undefined, 'campaign-cv-comparison');
+  const current = () => !disposed && panel.isConnected && panel.parentElement === host && options.active();
+  function button(label: string, action: () => void, primary = false) {
+    const control = element('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
+    control.type = 'button';
+    control.addEventListener('keydown', event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    });
+    control.addEventListener('click', () => {
+      if (current() && !control.closest('[hidden], [inert]') && control.getAttribute('aria-disabled') !== 'true') action();
+    });
+    return control;
+  }
+  const headline = element('header');
+  const title = element('h2', 'Compare CV layouts');
+  title.tabIndex = -1;
+  title.id = visit + '-title';
+  panel.setAttribute('aria-labelledby', title.id);
+  headline.append(title, button('Back to CV', options.back));
+  panel.append(headline, element('p', review.source.listingTitle + ' · Saved revision ' + source.head.ordinal, 'cv-layout-source'),
+    element('p', 'Both layouts use the same saved words. Comparing them leaves your files and applications unchanged.', 'hint'));
+
+  const appearance = element('fieldset', undefined, 'cv-appearance');
+  appearance.append(element('legend', 'Appearance'));
+  function choice(name: string, checked: boolean) {
+    const radio = element('input');
+    radio.type = 'radio';
+    radio.name = visit;
+    radio.value = name;
+    radio.checked = checked;
+    const label = element('label');
+    label.append(radio, element('span', name));
+    appearance.append(label);
+    return radio;
+  }
+  const plain = choice('Plain', true), graphical = choice('Graphical', false);
+  const parameters = element('div', undefined, 'cv-layout-parameters');
+  function select(name: string, key: string, items: [string, string][]) {
+    const group = element('div');
+    const label = element('label', name);
+    const control = element('select');
+    label.htmlFor = control.id = visit + '-' + key;
+    for (const [value, words] of items) {
+      const option = element('option', words);
+      option.value = value;
+      control.append(option);
+    }
+    group.append(label, control);
+    parameters.append(group);
+    return control;
+  }
+  const width = select('Column widths', 'widths', [
+    ['equal', 'Equal'], ['wider_left', 'Wider left'], ['wider_right', 'Wider right'],
+  ]);
+  const starts: [string, string][] = [['auto', 'Automatic flow']];
+  for (let index = 1; index < source.head.order.length; index++) {
+    const paragraph = review.paragraphs.find(line => fromSection(line, source.head.order[index]));
+    if (!paragraph) continue;
+    const words = Array.from(paragraph.text);
+    const lead = words.slice(0, 62).join('') + (words.length > 62 ? '…' : '');
+    starts.push([String(index), 'Start section ' + (index + 1) + ' in the next column · ' + lead]);
+  }
+  const placement = select('Section placement', 'placement', starts);
+  const position = element('p', '', 'hint');
+  position.id = visit + '-placement-note';
+  placement.setAttribute('aria-describedby', position.id);
+  placement.disabled = starts.length === 1;
+  const generate = button('Preview layout', () => void preview(), true);
+  const controls = element('div', undefined, 'cv-layout-tools');
+  controls.append(parameters, position, generate);
+  const status = element('p', '', 'cv-layout-status');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-atomic', 'true');
+  const content = element('div', undefined, 'cv-layout-result');
+  panel.append(appearance, controls, status, content);
+
+  function paragraphs(parent: HTMLElement, lines: Paragraph[]) {
+    for (const line of lines) {
+      const entry = element('p', line.text);
+      entry.dataset.layoutParagraph = '';
+      parent.append(entry);
+    }
+  }
+  function readingOrder(lines: Paragraph[]) {
+    const disclosure = element('details');
+    const list = element('ol');
+    for (const line of lines) list.append(element('li', line.text));
+    disclosure.append(element('summary', 'Reading order'), list);
+    return disclosure;
+  }
+  function showDocument(data?: CvLayoutPreview) {
+    const lines = data?.paragraphs ?? review.paragraphs;
+    const sheet = element('div', undefined, 'cv-layout-sheet');
+    if (!data) {
+      paragraphs(sheet, lines);
+      content.replaceChildren(element('h3', 'Plain · Single column'), sheet);
+      return;
+    }
+    const { layout } = data;
+    const first = lines.findIndex(row => row.provenance.kind === 'fact');
+    const head = first < 0 ? lines.length : first;
+    paragraphs(sheet, lines.slice(0, head));
+    const body = lines.slice(head);
+    if (body.length) {
+      const grouping = element('div', undefined, 'cv-layout-columns');
+      const [left, right] = widths[layout.widths];
+      grouping.style.setProperty('--first-column', left + 'fr');
+      grouping.style.setProperty('--second-column', right + 'fr');
+      const start = columnStart(body, layout);
+      const column = (side: 'Left' | 'Right', rows: Paragraph[]) => {
+        const part = element('div', undefined, 'cv-layout-' + side.toLowerCase());
+        part.append(element('strong', side + ' column', 'cv-layout-marker'));
+        paragraphs(part, rows);
+        if (!rows.length) part.append(element('span', 'No text starts here in this estimate.', 'hint'));
+        grouping.append(part);
+      };
+      column('Left', body.slice(0, start));
+      column('Right', body.slice(start));
+      sheet.append(grouping);
+    }
+    const facts = element('details');
+    facts.append(element('summary', 'Generated file details · DOCX'),
+      element('p', data.byteLength.toLocaleString() + ' bytes · Created in memory only.'),
+      element('strong', 'SHA-256'), element('code', data.contentDigest));
+    const estimate = body.length
+      ? 'Estimated columns. Word can wrap text and move it between pages differently.'
+      : 'This revision has no fact sections. Its opening text uses the full width.';
+    content.replaceChildren(element('h3', 'Graphical · Estimated layout'), element('p', estimate, 'hint'),
+      sheet, readingOrder(lines), facts);
+  }
+  function progress(value: boolean) {
+    pending = value;
+    if (value) generate.setAttribute('aria-disabled', 'true');
+    else generate.removeAttribute('aria-disabled');
+  }
+  function changed() {
+    generation++;
+    progress(false);
+    controls.hidden = !graphical.checked;
+    content.replaceChildren();
+    if (plain.checked) {
+      status.textContent = '';
+      showDocument();
+    } else {
+      position.textContent = placement.disabled ? 'An explicit column start needs at least two sections.'
+        : placement.value === 'auto' ? 'Let sections flow in their saved order.' : placement.selectedOptions[0].text;
+      status.textContent = 'Preview the layout to compare this choice. No document will be saved.';
+    }
+  }
+  async function preview() {
+    if (pending || !graphical.checked || !current()) return;
+    const selected = width.value;
+    if (selected !== 'equal' && selected !== 'wider_left' && selected !== 'wider_right') return;
+    const index = placement.value === 'auto' ? null : Number(placement.value);
+    if (index !== null && (!Number.isInteger(index) || index < 1 || !source.head.order[index])) return;
+    const layout: CvLayout = { profile: 'two_columns_v1', widths: selected,
+      startNext: index === null ? null : structuredClone(source.head.order[index]) };
+    const request = ++generation;
+    progress(true);
+    status.textContent = 'Checking the saved revision and preparing the DOCX…';
+    content.replaceChildren();
+    try {
+      const result = await options.preview(structuredClone(source), structuredClone(layout));
+      if (!current() || request !== generation) return;
+      if (result.ok && validLayoutPreview(result.value, source, layout)) {
+        showDocument(result.value);
+        status.textContent = 'Layout ready for revision ' + source.head.ordinal + '. No file was saved or inspected.';
+        return;
+      }
+    } catch { /* Do not display native error strings or paths. */ }
+    finally { if (current() && request === generation) progress(false); }
+    if (!current() || request !== generation) return;
+    content.replaceChildren();
+    status.textContent = 'Could not verify this layout. Return to the CV and refresh the saved draft, or try again.';
+  }
+  for (const control of [plain, graphical, width, placement]) control.addEventListener('change', () => {
+    if (current()) changed();
+  });
+  changed();
+  host.append(panel);
+  return {
+    focus() { if (current()) focusWorkspaceControl(title, headline); },
+    ownsFocus: () => panel.contains(doc.activeElement),
+    dispose() { disposed = true; generation++; panel.remove(); },
+  };
+}
