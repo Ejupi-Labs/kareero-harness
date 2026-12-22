@@ -527,3 +527,27 @@ fn long_boundary_source_quantizes_the_short_edge_without_padding() {
     assert_eq!(preview.png_dimensions, dim(512, 8));
     verify_embedded_png(&embedded.png, embedded.png_dimensions, embedded.png_rgb_sha256).unwrap();
 }
+
+#[test]
+fn embedded_verification_accepts_a_distinct_valid_zlib_encoding_of_the_same_pixels() {
+    let size = dim(64, 64);
+    let mut rows = Vec::new();
+    let mut rgb = Vec::new();
+    for _ in 0..size.height {
+        rows.push(0);
+        for _ in 0..size.width {
+            rows.extend_from_slice(&[42, 17, 91]);
+            rgb.extend_from_slice(&[42, 17, 91]);
+        }
+    }
+    let source = png_with_stream(size, 2, 8, 0, &[], &compress(&rows));
+    let asset = Asset::capture(&source).unwrap();
+    let rendered = asset.render(PhotoMode::Fit, asset.centered_crop()).unwrap();
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+    encoder.write_all(&rows).unwrap();
+    let different = png_with_stream(size, 2, 8, 0, &[], &encoder.finish().unwrap());
+    assert_ne!(different, rendered.png);
+    let expected = <[u8; 32]>::from(Sha256::digest(&rgb));
+    verify_embedded_png(&rendered.png, size, expected).unwrap();
+    verify_embedded_png(&different, size, expected).unwrap();
+}
