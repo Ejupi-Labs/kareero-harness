@@ -219,11 +219,14 @@ fn selected() -> SelectedText {
     }
 }
 
-fn request() -> FrozenLetterRequest {
+pub(super) fn request() -> FrozenLetterRequest {
     FrozenLetterRequest::for_selected(MODEL, &selected()).unwrap()
 }
 
-fn snapshot(connection: &LetterConnection, request: &FrozenLetterRequest) -> LetterOwnerSnapshot {
+pub(super) fn snapshot(
+    connection: &LetterConnection,
+    request: &FrozenLetterRequest,
+) -> LetterOwnerSnapshot {
     let worker = LetterWorkerProof {
         inspection: connection.inspection().clone(),
         listener: Uuid::new_v4(),
@@ -286,7 +289,7 @@ fn count<'a>(
     }
 }
 
-fn review(
+pub(super) fn review(
     connection: LetterConnection,
     owner: Arc<LetterHandoffOwner>,
     snapshot: &LetterOwnerSnapshot,
