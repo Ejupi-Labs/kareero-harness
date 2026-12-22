@@ -4,6 +4,7 @@ import { validSelection, type Finding } from './local-assessments';
 import type { PacketDraft } from './local-packets';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import { isManualListing } from './local-manual-listings';
+import { verifiedReplyList, type EmployerReply, type RecordReply } from './employer-reply';
 
 export type AgentVacancy = { id: string; title: string; employer: string | null; provider: string; observedAt: string };
 export type AgentPacket = { vacancyId: string; operationId: string | null; version: number | null; facts: { id: string; revision: string }[]; draft?: PacketDraft | null };
@@ -45,6 +46,8 @@ export type AgentSnapshot = {
   plan: AgentPlanStep[]; events: { id: string; kind: string; detail: string; createdAt: string }[];
   vacancies: AgentVacancy[]; assessment: AgentAssessment | null; packet: AgentPacket | null;
   applications: AgentApplication[]; turns: AgentTurn[];
+  reportedReplies?: EmployerReply[] | null;
+  employerReplyCount?: number;
 };
 export type AgentAction =
   | { kind: 'save_context'; note: string }
@@ -54,7 +57,8 @@ export type AgentAction =
   | { kind: 'review_application'; accountId: string; accountGeneration: string; recipient: string; subject: string; body: string; campaignPacket?: Extract<CampaignMailPacket,{campaignId:string}>; pantaPacket?: Extract<CampaignMailPacket,{contextId:string}> }
   | { kind: 'approve_application'; applicationId: string; reviewDigest: string }
   | { kind: 'revoke_application'; applicationId: string; mandateId: string }
-  | { kind: 'save_followup'; applicationId: string; note: string; reminderOn: string | null };
+  | { kind: 'save_followup'; applicationId: string; note: string; reminderOn: string | null }
+  | RecordReply;
 export type AgentMutation =
   | { command: 'update_goal_agent_session'; action: AgentAction }
   | { command: 'run_goal_agent_turn'; modelId: string; connectionGeneration: string; instruction: string; contextScope: AgentContextScope; savedVacancySearch?: SavedVacancySearch }
@@ -170,7 +174,10 @@ export function isAgentSnapshot(v: unknown, goalId: string): v is AgentSnapshot 
     || (context.selectedVacancy?.id ?? null) !== context.selectedVacancyId) return false;
   return every(v.plan, step) && every(v.events, event)
     && every(v.vacancies, vacancy) && nullable(v.assessment, assessment) && nullable(v.packet, (value): value is AgentPacket => packet(value, goalId))
-    && every(v.applications, application) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId);
+    && every(v.applications, application) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId)
+    && (v.employerReplyCount === undefined || integer(v.employerReplyCount))
+    && (v.reportedReplies === undefined || v.reportedReplies === null ||
+      verifiedReplyList(v.reportedReplies, goalId, v.revision, v.applications, v.employerReplyCount));
 }
 
 export const agentReadTimeoutMs = 10_000;
