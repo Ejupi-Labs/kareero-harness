@@ -58,13 +58,20 @@ impl Dimensions {
         }
         Self {
             width: half_up(u64::from(self.width) * u64::from(max_side), u64::from(long)).max(1),
-            height: half_up(u64::from(self.height) * u64::from(max_side), u64::from(long)).max(1),
+            height: half_up(
+                u64::from(self.height) * u64::from(max_side),
+                u64::from(long),
+            )
+            .max(1),
         }
     }
 
     fn orient(self, orientation: u8) -> Self {
         if orientation >= 5 {
-            Self { width: self.height, height: self.width }
+            Self {
+                width: self.height,
+                height: self.width,
+            }
         } else {
             self
         }
@@ -118,7 +125,8 @@ impl PhotoMetrics {
     }
 
     pub fn ppi_y(&self) -> f64 {
-        f64::from(self.embedded_dimensions.height) * EMU_PER_INCH as f64 / f64::from(self.height_emu)
+        f64::from(self.embedded_dimensions.height) * EMU_PER_INCH as f64
+            / f64::from(self.height_emu)
     }
 }
 
@@ -227,7 +235,11 @@ impl Asset {
     pub fn centered_crop(&self) -> Crop {
         let dimensions = self.info.oriented_dimensions;
         let side = dimensions.width.min(dimensions.height);
-        Crop { x: (dimensions.width - side) / 2, y: (dimensions.height - side) / 2, side }
+        Crop {
+            x: (dimensions.width - side) / 2,
+            y: (dimensions.height - side) / 2,
+            side,
+        }
     }
 
     pub fn render(&self, mode: PhotoMode, crop: Crop) -> Result<RenderedPhoto, PhotoError> {
@@ -238,18 +250,41 @@ impl Asset {
         self.render_at(mode, crop, MAX_PREVIEW_SIDE)
     }
 
-    fn render_at(&self, mode: PhotoMode, crop: Crop, max_side: u32) -> Result<RenderedPhoto, PhotoError> {
+    fn render_at(
+        &self,
+        mode: PhotoMode,
+        crop: Crop,
+        max_side: u32,
+    ) -> Result<RenderedPhoto, PhotoError> {
         let metrics = photo_metrics(self.info.oriented_dimensions, mode, crop)?;
         let rect = metrics.source_rect;
-        let png_dimensions = Dimensions { width: rect.width, height: rect.height }.bounded(max_side);
-        let pixels = resize(&self.rgb, self.info.oriented_dimensions, rect, png_dimensions)?;
+        let png_dimensions = Dimensions {
+            width: rect.width,
+            height: rect.height,
+        }
+        .bounded(max_side);
+        let pixels = resize(
+            &self.rgb,
+            self.info.oriented_dimensions,
+            rect,
+            png_dimensions,
+        )?;
         let png_rgb_sha256 = digest(&pixels);
         let png = png_image::encode(png_dimensions, &pixels)?;
-        Ok(RenderedPhoto { metrics, png_dimensions, png, png_rgb_sha256 })
+        Ok(RenderedPhoto {
+            metrics,
+            png_dimensions,
+            png,
+            png_rgb_sha256,
+        })
     }
 }
 
-pub fn photo_metrics(dimensions: Dimensions, mode: PhotoMode, crop: Crop) -> Result<PhotoMetrics, PhotoError> {
+pub fn photo_metrics(
+    dimensions: Dimensions,
+    mode: PhotoMode,
+    crop: Crop,
+) -> Result<PhotoMetrics, PhotoError> {
     dimensions.validate_capture()?;
     if !(MIN_SIDE..=dimensions.width.min(dimensions.height)).contains(&crop.side)
         || crop.x > dimensions.width - crop.side
@@ -258,20 +293,44 @@ pub fn photo_metrics(dimensions: Dimensions, mode: PhotoMode, crop: Crop) -> Res
         return Err(PhotoError::Crop);
     }
     let source_rect = match mode {
-        PhotoMode::Fit => Rect { x: 0, y: 0, width: dimensions.width, height: dimensions.height },
-        PhotoMode::Crop => Rect { x: crop.x, y: crop.y, width: crop.side, height: crop.side },
+        PhotoMode::Fit => Rect {
+            x: 0,
+            y: 0,
+            width: dimensions.width,
+            height: dimensions.height,
+        },
+        PhotoMode::Crop => Rect {
+            x: crop.x,
+            y: crop.y,
+            width: crop.side,
+            height: crop.side,
+        },
     };
-    let selected = Dimensions { width: source_rect.width, height: source_rect.height };
+    let selected = Dimensions {
+        width: source_rect.width,
+        height: source_rect.height,
+    };
     let embedded_dimensions = selected.bounded(MAX_EMBEDDED_SIDE);
     let long = u64::from(selected.width.max(selected.height));
     let width_emu = half_up(u64::from(selected.width) * u64::from(DRAWING_EMU), long).max(1);
     let height_emu = half_up(u64::from(selected.height) * u64::from(DRAWING_EMU), long).max(1);
-    let low_resolution = u64::from(embedded_dimensions.width) * EMU_PER_INCH < 300 * u64::from(width_emu)
+    let low_resolution = u64::from(embedded_dimensions.width) * EMU_PER_INCH
+        < 300 * u64::from(width_emu)
         || u64::from(embedded_dimensions.height) * EMU_PER_INCH < 300 * u64::from(height_emu);
-    Ok(PhotoMetrics { source_rect, embedded_dimensions, width_emu, height_emu, low_resolution })
+    Ok(PhotoMetrics {
+        source_rect,
+        embedded_dimensions,
+        width_emu,
+        height_emu,
+        low_resolution,
+    })
 }
 
-pub fn verify_embedded_png(png: &[u8], dimensions: Dimensions, rgb_sha256: [u8; 32]) -> Result<(), PhotoError> {
+pub fn verify_embedded_png(
+    png: &[u8],
+    dimensions: Dimensions,
+    rgb_sha256: [u8; 32],
+) -> Result<(), PhotoError> {
     let _capture = CAPTURE.lock().map_err(|_| PhotoError::Budget)?;
     png_image::verify(png, dimensions, rgb_sha256)
 }
@@ -293,7 +352,9 @@ fn checked_budget(bytes: u64) -> Result<(), PhotoError> {
 
 fn buffer(size: usize) -> Result<Vec<u8>, PhotoError> {
     let mut buffer = Vec::new();
-    buffer.try_reserve_exact(size).map_err(|_| PhotoError::Budget)?;
+    buffer
+        .try_reserve_exact(size)
+        .map_err(|_| PhotoError::Budget)?;
     buffer.resize(size, 0);
     Ok(buffer)
 }
@@ -315,7 +376,12 @@ fn oriented_index(dimensions: Dimensions, orientation: u8, x: u32, y: u32) -> us
     ((y * dimensions.orient(orientation).width + x) * 3) as usize
 }
 
-fn resize(rgb: &[u8], source: Dimensions, rect: Rect, output: Dimensions) -> Result<Vec<u8>, PhotoError> {
+fn resize(
+    rgb: &[u8],
+    source: Dimensions,
+    rect: Rect,
+    output: Dimensions,
+) -> Result<Vec<u8>, PhotoError> {
     let mut result = buffer((output.area() * 3) as usize)?;
     // The overlap numerators use the output side as their common denominator.
     // The rectangle of one target pixel has area rect.width * rect.height in
@@ -331,7 +397,8 @@ fn resize(rgb: &[u8], source: Dimensions, rect: Rect, output: Dimensions) -> Res
             for sy in top / output.height..bottom.div_ceil(output.height) {
                 let vertical = bottom.min((sy + 1) * output.height) - top.max(sy * output.height);
                 for sx in left / output.width..right.div_ceil(output.width) {
-                    let horizontal = right.min((sx + 1) * output.width) - left.max(sx * output.width);
+                    let horizontal =
+                        right.min((sx + 1) * output.width) - left.max(sx * output.width);
                     let overlap = u64::from(vertical) * u64::from(horizontal);
                     let at = (((rect.y + sy) * source.width + rect.x + sx) * 3) as usize;
                     for channel in 0..3 {
@@ -362,11 +429,19 @@ fn orientation_from_tiff(tiff: &[u8]) -> Result<u8, PhotoError> {
     };
     let short = |bytes: &[u8]| {
         let value = [bytes[0], bytes[1]];
-        if little { u16::from_le_bytes(value) } else { u16::from_be_bytes(value) }
+        if little {
+            u16::from_le_bytes(value)
+        } else {
+            u16::from_be_bytes(value)
+        }
     };
     let long = |bytes: &[u8]| {
         let value = [bytes[0], bytes[1], bytes[2], bytes[3]];
-        if little { u32::from_le_bytes(value) } else { u32::from_be_bytes(value) }
+        if little {
+            u32::from_le_bytes(value)
+        } else {
+            u32::from_be_bytes(value)
+        }
     };
     if short(&tiff[2..4]) != 42 {
         return Err(PhotoError::Metadata);

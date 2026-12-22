@@ -184,7 +184,7 @@ pub(crate) fn compose_retained(
     draft: &Draft,
     widths: ColumnWidths,
     start_next: Option<&FactChoice>,
-    photo:Option<&cv_photo::RenderedPhoto>,
+    photo: Option<&cv_photo::RenderedPhoto>,
 ) -> io::Result<Vec<u8>> {
     let request = &draft.request;
     let paragraphs = &draft.paragraphs;
@@ -219,25 +219,38 @@ pub(crate) fn compose_retained(
     if next != paragraphs.len() || column_break.is_some() != start_next.is_some() {
         return Err(invalid());
     }
-    if photo.is_some() && (body_start==0||body_start>=paragraphs.len()){return Err(invalid())}
-    write_columns(paragraphs, body_start, false, &[], widths, column_break, photo)
+    if photo.is_some() && (body_start == 0 || body_start >= paragraphs.len()) {
+        return Err(invalid());
+    }
+    write_columns(
+        paragraphs,
+        body_start,
+        false,
+        &[],
+        widths,
+        column_break,
+        photo,
+    )
 }
 
 /// The optional image is a run on the last existing full-width paragraph.
 /// It never replaces text, adds an identity, or changes the column break.
-fn inline_picture(width:u32,height:u32)->String{
-    format!(concat!(
-        r#"<w:r><w:br/><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" "#,
-        r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" "#,
-        r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" distT="0" distB="0" distL="0" distR="0">"#,
-        r#"<wp:extent cx="{0}" cy="{1}"/><wp:docPr id="1" name="CV photo" descr="Photo"/>"#,
-        r#"<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#,
-        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>"#,
-        r#"<pic:nvPicPr><pic:cNvPr id="1" name="CV photo"/><pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr></pic:nvPicPr>"#,
-        r#"<pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
-        r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{0}" cy="{1}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
-        r#"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
-    ),width,height)
+fn inline_picture(width: u32, height: u32) -> String {
+    format!(
+        concat!(
+            r#"<w:r><w:br/><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" "#,
+            r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" distT="0" distB="0" distL="0" distR="0">"#,
+            r#"<wp:extent cx="{0}" cy="{1}"/><wp:docPr id="1" name="CV photo" descr="Photo"/>"#,
+            r#"<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#,
+            r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>"#,
+            r#"<pic:nvPicPr><pic:cNvPr id="1" name="CV photo"/><pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr></pic:nvPicPr>"#,
+            r#"<pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
+            r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{0}" cy="{1}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
+            r#"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+        ),
+        width, height
+    )
 }
 
 fn write_columns(
@@ -247,7 +260,7 @@ fn write_columns(
     headings: &[usize],
     widths: ColumnWidths,
     column_break: Option<usize>,
-    photo:Option<&cv_photo::RenderedPhoto>,
+    photo: Option<&cv_photo::RenderedPhoto>,
 ) -> io::Result<Vec<u8>> {
     let mut xml = format!(r#"<w:document xmlns:w="{WORD}"><w:body>"#);
     for (index, line) in paragraphs.iter().enumerate() {
@@ -284,8 +297,11 @@ fn write_columns(
         xml.push_str(&format!(
             r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#
         ));
-        if let Some(picture)=photo.filter(|_|index+1==body_start){
-            xml.push_str(&inline_picture(picture.metrics.width_emu,picture.metrics.height_emu));
+        if let Some(picture) = photo.filter(|_| index + 1 == body_start) {
+            xml.push_str(&inline_picture(
+                picture.metrics.width_emu,
+                picture.metrics.height_emu,
+            ));
         }
         xml.push_str("</w:p>");
     }
@@ -297,10 +313,13 @@ fn write_columns(
     xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols></w:sectPr></w:body></w:document>"#));
 
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-    let mut types=TYPES.to_owned();
-    let mut relationships=DOC_RELS.to_owned();
-    if photo.is_some(){
-        types=types.replace("</Types>",r#"<Override PartName="/word/media/cv-photo.png" ContentType="image/png"/></Types>"#);
+    let mut types = TYPES.to_owned();
+    let mut relationships = DOC_RELS.to_owned();
+    if photo.is_some() {
+        types = types.replace(
+            "</Types>",
+            r#"<Override PartName="/word/media/cv-photo.png" ContentType="image/png"/></Types>"#,
+        );
         relationships=relationships.replace("</Relationships>",r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/cv-photo.png"/></Relationships>"#);
     }
     let style_sheet = styles();
@@ -319,9 +338,13 @@ fn write_columns(
         )?;
         archive.write_all(value.as_bytes())?;
     }
-    if let Some(picture)=photo{
-        archive.start_file("word/media/cv-photo.png",SimpleFileOptions::default()
-               .compression_method(CompressionMethod::Stored).last_modified_time(zip::DateTime::default()))?;
+    if let Some(picture) = photo {
+        archive.start_file(
+            "word/media/cv-photo.png",
+            SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored)
+                .last_modified_time(zip::DateTime::default()),
+        )?;
         archive.write_all(&picture.png)?;
     }
     Ok(archive.finish()?.into_inner())

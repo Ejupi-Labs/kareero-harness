@@ -1,5 +1,8 @@
 //! Separate graphical review, original file claim and passive exact readback.
-use super::{commit_with_live_authority, layout_preview, read_with_store, retained_photo::{self,Decision as Photo,Evidence}};
+use super::{
+    commit_with_live_authority, layout_preview, read_with_store,
+    retained_photo::{self, Decision as Photo, Evidence},
+};
 use crate::{
     campaign::Error,
     campaign_materials::{
@@ -74,7 +77,8 @@ impl Input {
                 photo,
             } => {
                 composition.validate()?;
-                if !photo.valid() || !valid_id(*request_id)
+                if !photo.valid()
+                    || !valid_id(*request_id)
                     || !valid_digest(content_digest)
                     || *byte_length == 0
                     || *byte_length as usize > layout_preview::ARCHIVE_LIMIT
@@ -135,8 +139,12 @@ struct Frozen {
     request_id: Uuid,
     composition: layout_preview::Input,
     photo: Photo,
-    #[serde(default,skip_serializing_if="Option::is_none",deserialize_with="crate::campaign_materials::present_field")]
-    picture:Option<Evidence>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::campaign_materials::present_field"
+    )]
+    picture: Option<Evidence>,
     draft: Draft,
     parent: Option<Operation>,
     materials: Witness,
@@ -149,8 +157,15 @@ impl Frozen {
     fn operation(&self) -> Result<Operation, Error> {
         Ok(Operation {
             operation_id: self.request_id,
-            review_digest: evidence_digest(&(if self.version==1{"retained-graphical-cv-review-v1"}else{"retained-graphical-cv-review-v2"}, self))
-                .map_err(|_| Error::StoreUnavailable)?,
+            review_digest: evidence_digest(&(
+                if self.version == 1 {
+                    "retained-graphical-cv-review-v1"
+                } else {
+                    "retained-graphical-cv-review-v2"
+                },
+                self,
+            ))
+            .map_err(|_| Error::StoreUnavailable)?,
         })
     }
 
@@ -288,7 +303,7 @@ fn read_record(db: &Connection, materials: Witness, id: Uuid) -> Result<Option<R
         .map_err(|_| Error::StoreUnavailable)?;
     if frozen.version != frozen.photo.version()
         || !frozen.photo.valid()
-        || frozen.photo.choice().is_some()!=frozen.picture.is_some()
+        || frozen.photo.choice().is_some() != frozen.picture.is_some()
         || frozen.request_id != id
         || frozen.materials != materials
         || !valid_id(frozen.token)
@@ -535,8 +550,15 @@ fn review(
                 }) {
                     return Err(Error::RequestConflict);
                 }
-                let mut current = layout_preview::compose_current(root, db, &composition, selected)?;
-                let picture=retained_photo::include_confirmed(db,materials,&composition,photo,&mut current)?;
+                let mut current =
+                    layout_preview::compose_current(root, db, &composition, selected)?;
+                let picture = retained_photo::include_confirmed(
+                    db,
+                    materials,
+                    &composition,
+                    photo,
+                    &mut current,
+                )?;
                 if current.draft.request.facts.is_empty()
                     || current.content_digest != content_digest
                     || current.byte_length != byte_length
@@ -544,7 +566,10 @@ fn review(
                     return Err(Error::ReviewUnavailable);
                 }
                 if let Some(record) = existing {
-                    if record.frozen.picture!=picture || !record.frozen.matches(&current) || record.bytes != current.bytes {
+                    if record.frozen.picture != picture
+                        || !record.frozen.matches(&current)
+                        || record.bytes != current.bytes
+                    {
                         return Err(Error::StoreUnavailable);
                     }
                     return Ok((
@@ -651,8 +676,17 @@ pub(super) fn save_with_hook(
                     &record.frozen.composition,
                     selected,
                 )?;
-                let picture=retained_photo::include_confirmed(db,materials,&record.frozen.composition,record.frozen.photo,&mut current)?;
-                if record.frozen.picture!=picture || !record.frozen.matches(&current) || record.bytes != current.bytes {
+                let picture = retained_photo::include_confirmed(
+                    db,
+                    materials,
+                    &record.frozen.composition,
+                    record.frozen.photo,
+                    &mut current,
+                )?;
+                if record.frozen.picture != picture
+                    || !record.frozen.matches(&current)
+                    || record.bytes != current.bytes
+                {
                     return Err(Error::ReviewUnavailable);
                 }
                 let docs = DocumentStore::new(root);

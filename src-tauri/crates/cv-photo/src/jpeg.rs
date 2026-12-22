@@ -1,8 +1,8 @@
 mod entropy;
 
 use crate::{
-    buffer, checked_budget, half_up, orientation_from_tiff, oriented_index, Dimensions,
-    PhotoError, MAX_INPUT_BYTES, MAX_METADATA, MIB,
+    Dimensions, MAX_INPUT_BYTES, MAX_METADATA, MIB, PhotoError, buffer, checked_budget, half_up,
+    orientation_from_tiff, oriented_index,
 };
 use entropy::{Huffman, Scan};
 use jpeg_decoder::{Decoder, PixelFormat};
@@ -47,19 +47,37 @@ impl Frame {
             let h = usize::from(entry[1] >> 4);
             let v = usize::from(entry[1] & 15);
             let quant = usize::from(entry[2]);
-            if !(1..=4).contains(&h) || !(1..=4).contains(&v) || quant > 3
+            if !(1..=4).contains(&h)
+                || !(1..=4).contains(&v)
+                || quant > 3
                 || components.iter().any(|component| component.id == entry[0])
                 || (count == 1 && (h != 1 || v != 1))
             {
                 return Err(PhotoError::Unsupported);
             }
             components.push(Component {
-                id: entry[0], h, v, quant, block_width: 0, block_height: 0,
-                scan_width: 0, scan_height: 0, levels: [-1; 64], nonzero: Vec::new(),
+                id: entry[0],
+                h,
+                v,
+                quant,
+                block_width: 0,
+                block_height: 0,
+                scan_width: 0,
+                scan_height: 0,
+                levels: [-1; 64],
+                nonzero: Vec::new(),
             });
         }
-        let hmax = components.iter().map(|component| component.h).max().unwrap();
-        let vmax = components.iter().map(|component| component.v).max().unwrap();
+        let hmax = components
+            .iter()
+            .map(|component| component.h)
+            .max()
+            .unwrap();
+        let vmax = components
+            .iter()
+            .map(|component| component.v)
+            .max()
+            .unwrap();
         let width = dimensions.width as usize;
         let height = dimensions.height as usize;
         let mcu_width = width.div_ceil(hmax * 8);
@@ -94,11 +112,20 @@ impl Frame {
         if progressive {
             for component in &mut components {
                 let size = component.block_width * component.block_height;
-                component.nonzero.try_reserve_exact(size).map_err(|_| PhotoError::Budget)?;
+                component
+                    .nonzero
+                    .try_reserve_exact(size)
+                    .map_err(|_| PhotoError::Budget)?;
                 component.nonzero.resize(size, 0);
             }
         }
-        Ok(Self { dimensions, progressive, mcu_width, mcu_height, components })
+        Ok(Self {
+            dimensions,
+            progressive,
+            mcu_width,
+            mcu_height,
+            components,
+        })
     }
 }
 
@@ -115,7 +142,7 @@ fn scan_end(source: &[u8], mut at: usize) -> Result<usize, PhotoError> {
         }
         match source.get(at) {
             Some(0) if at == start + 1 => at += 1, // stuffed entropy data
-            Some(0xd0..=0xd7) => at += 1, // restart markers belong to the scan
+            Some(0xd0..=0xd7) => at += 1,          // restart markers belong to the scan
             Some(0) | None => return Err(PhotoError::Malformed),
             Some(_) => return Ok(start),
         }
@@ -135,7 +162,10 @@ fn quant_tables(mut data: &[u8], present: &mut [bool; 4]) -> Result<(), PhotoErr
         }
         let width = usize::from(precision + 1);
         let table = data.get(1..1 + width * 64).ok_or(PhotoError::Malformed)?;
-        if table.chunks_exact(width).any(|bytes| bytes.iter().all(|&byte| byte == 0)) {
+        if table
+            .chunks_exact(width)
+            .any(|bytes| bytes.iter().all(|&byte| byte == 0))
+        {
             return Err(PhotoError::Malformed);
         }
         present[index] = true;
@@ -144,7 +174,10 @@ fn quant_tables(mut data: &[u8], present: &mut [bool; 4]) -> Result<(), PhotoErr
     Ok(())
 }
 
-fn huffman_tables(mut data: &[u8], tables: &mut [[Option<Huffman>; 4]; 2]) -> Result<(), PhotoError> {
+fn huffman_tables(
+    mut data: &[u8],
+    tables: &mut [[Option<Huffman>; 4]; 2],
+) -> Result<(), PhotoError> {
     if data.is_empty() {
         return Err(PhotoError::Malformed);
     }
@@ -154,8 +187,15 @@ fn huffman_tables(mut data: &[u8], tables: &mut [[Option<Huffman>; 4]; 2]) -> Re
         if class > 1 || index > 3 {
             return Err(PhotoError::Malformed);
         }
-        let counts: &[u8; 16] = data.get(1..17).ok_or(PhotoError::Malformed)?.try_into().unwrap();
-        let size = counts.iter().map(|&count| usize::from(count)).sum::<usize>();
+        let counts: &[u8; 16] = data
+            .get(1..17)
+            .ok_or(PhotoError::Malformed)?
+            .try_into()
+            .unwrap();
+        let size = counts
+            .iter()
+            .map(|&count| usize::from(count))
+            .sum::<usize>();
         let symbols = data.get(17..17 + size).ok_or(PhotoError::Malformed)?;
         tables[class][index] = Some(Huffman::new(counts, symbols)?);
         data = &data[17 + size..];
@@ -165,7 +205,9 @@ fn huffman_tables(mut data: &[u8], tables: &mut [[Option<Huffman>; 4]; 2]) -> Re
 
 fn parse(source: &[u8]) -> Result<(Dimensions, u8, usize, Vec<u8>), PhotoError> {
     let mut clean = Vec::new();
-    clean.try_reserve_exact(source.len()).map_err(|_| PhotoError::Budget)?;
+    clean
+        .try_reserve_exact(source.len())
+        .map_err(|_| PhotoError::Budget)?;
     clean.extend_from_slice(b"\xff\xd8");
     let mut at = 2;
     let mut frame: Option<Frame> = None;
@@ -174,7 +216,8 @@ fn parse(source: &[u8]) -> Result<(Dimensions, u8, usize, Vec<u8>), PhotoError> 
     let mut scan_count = 0usize;
     let mut restart_interval = 0usize;
     let mut quant = [false; 4];
-    let mut huffman: [[Option<Huffman>; 4]; 2] = std::array::from_fn(|_| std::array::from_fn(|_| None));
+    let mut huffman: [[Option<Huffman>; 4]; 2] =
+        std::array::from_fn(|_| std::array::from_fn(|_| None));
     let mut adobe = false;
     let mut jfif = false;
     while at < source.len() {
@@ -189,16 +232,36 @@ fn parse(source: &[u8]) -> Result<(Dimensions, u8, usize, Vec<u8>), PhotoError> 
         at += 1;
         if marker == 0xd9 {
             let frame = frame.ok_or(PhotoError::Malformed)?;
-            if at != source.len() || scan_count == 0 || frame.components.iter().any(|component| component.levels.contains(&-1)) {
+            if at != source.len()
+                || scan_count == 0
+                || frame
+                    .components
+                    .iter()
+                    .any(|component| component.levels.contains(&-1))
+            {
                 return Err(PhotoError::Malformed);
             }
             clean.extend_from_slice(&source[start..at]);
-            return Ok((frame.dimensions, orientation.unwrap_or(1), frame.components.len(), clean));
+            return Ok((
+                frame.dimensions,
+                orientation.unwrap_or(1),
+                frame.components.len(),
+                clean,
+            ));
         }
-        if !matches!(marker, 0xc0 | 0xc2 | 0xc4 | 0xdb | 0xdd | 0xda | 0xe0..=0xef | 0xfe) {
+        if !matches!(
+            marker,
+            0xc0 | 0xc2 | 0xc4 | 0xdb | 0xdd | 0xda | 0xe0..=0xef | 0xfe
+        ) {
             return Err(PhotoError::Unsupported);
         }
-        let length = usize::from(u16::from_be_bytes(source.get(at..at + 2).ok_or(PhotoError::Malformed)?.try_into().unwrap()));
+        let length = usize::from(u16::from_be_bytes(
+            source
+                .get(at..at + 2)
+                .ok_or(PhotoError::Malformed)?
+                .try_into()
+                .unwrap(),
+        ));
         if length < 2 {
             return Err(PhotoError::Malformed);
         }
@@ -206,7 +269,9 @@ fn parse(source: &[u8]) -> Result<(Dimensions, u8, usize, Vec<u8>), PhotoError> 
         let data = source.get(at + 2..end).ok_or(PhotoError::Malformed)?;
         at = end;
         if matches!(marker, 0xe0..=0xef | 0xfe) {
-            metadata = metadata.checked_add(end - start).ok_or(PhotoError::Metadata)?;
+            metadata = metadata
+                .checked_add(end - start)
+                .ok_or(PhotoError::Metadata)?;
             if metadata > MAX_METADATA {
                 return Err(PhotoError::Metadata);
             }
@@ -219,8 +284,14 @@ fn parse(source: &[u8]) -> Result<(Dimensions, u8, usize, Vec<u8>), PhotoError> 
                 frame = Some(Frame::parse(data, marker == 0xc2, source.len())?);
                 true
             }
-            0xc4 => { huffman_tables(data, &mut huffman)?; true }
-            0xdb => { quant_tables(data, &mut quant)?; true }
+            0xc4 => {
+                huffman_tables(data, &mut huffman)?;
+                true
+            }
+            0xdb => {
+                quant_tables(data, &mut quant)?;
+                true
+            }
             0xdd => {
                 if data.len() != 2 {
                     return Err(PhotoError::Malformed);
@@ -240,13 +311,18 @@ fn parse(source: &[u8]) -> Result<(Dimensions, u8, usize, Vec<u8>), PhotoError> 
                 true
             }
             0xe0 if data.starts_with(b"JFIF\0") => {
-                if jfif || data.len() < 14 || data.len() != 14 + 3 * usize::from(data[12]) * usize::from(data[13]) {
+                if jfif
+                    || data.len() < 14
+                    || data.len() != 14 + 3 * usize::from(data[12]) * usize::from(data[13])
+                {
                     return Err(PhotoError::Metadata);
                 }
                 jfif = true;
                 // The reader needs only the color interpretation marker. It does
                 // not consume the actual embedded thumbnail or source metadata.
-                clean.extend_from_slice(b"\xff\xe0\x00\x10JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00");
+                clean.extend_from_slice(
+                    b"\xff\xe0\x00\x10JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00",
+                );
                 false
             }
             0xe1 if data.starts_with(b"Exif") => {
@@ -289,13 +365,15 @@ pub(crate) fn decode(source: &[u8]) -> Result<(Dimensions, u8, Vec<u8>), PhotoEr
             4 => PixelFormat::CMYK32,
             _ => return Err(PhotoError::Unsupported),
         };
-        if u32::from(info.width) != dimensions.width || u32::from(info.height) != dimensions.height
+        if u32::from(info.width) != dimensions.width
+            || u32::from(info.height) != dimensions.height
             || info.pixel_format != expected_format
         {
             return Err(PhotoError::Dimensions);
         }
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.decode()))
-            .map_err(|_| PhotoError::Decode)?.map_err(|_| PhotoError::Decode)?
+            .map_err(|_| PhotoError::Decode)?
+            .map_err(|_| PhotoError::Decode)?
     };
     if raw.len() != expected {
         return Err(PhotoError::Decode);
@@ -313,7 +391,10 @@ pub(crate) fn decode(source: &[u8]) -> Result<(Dimensions, u8, Vec<u8>), PhotoEr
             3 => rgb[at..at + 3].copy_from_slice(pixel),
             4 => {
                 for channel in 0..3 {
-                    rgb[at + channel] = half_up(u64::from(255 - pixel[channel]) * u64::from(255 - pixel[3]), 255) as u8;
+                    rgb[at + channel] = half_up(
+                        u64::from(255 - pixel[channel]) * u64::from(255 - pixel[3]),
+                        255,
+                    ) as u8;
                 }
             }
             _ => return Err(PhotoError::Unsupported),

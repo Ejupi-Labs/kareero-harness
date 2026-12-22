@@ -42,15 +42,30 @@ fn expect(remaining: &mut &str, prefix: &str) -> Result<(), Error> {
 
 /// Consume the one canonical inline picture as a child of the reviewed
 /// run, including both independent extent declarations and the internal ID.
-fn drawing(xml:&mut &str,width:u32,height:u32)->Result<(),Error>{
-    expect(xml,r#"<w:r><w:br/><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" distT="0" distB="0" distL="0" distR="0">"#)?;
-    let size=format!(r#"cx="{width}" cy="{height}""#);
-    expect(xml,&format!("<wp:extent {size}/>"))?;
-    expect(xml,r#"<wp:docPr id="1" name="CV photo" descr="Photo"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#)?;
-    expect(xml,r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="CV photo"/><pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr></pic:nvPicPr>"#)?;
-    expect(xml,r#"<pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/>"#)?;
-    expect(xml,&format!("<a:ext {size}/>"))?;
-    expect(xml,r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#)
+fn drawing(xml: &mut &str, width: u32, height: u32) -> Result<(), Error> {
+    expect(
+        xml,
+        r#"<w:r><w:br/><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" distT="0" distB="0" distL="0" distR="0">"#,
+    )?;
+    let size = format!(r#"cx="{width}" cy="{height}""#);
+    expect(xml, &format!("<wp:extent {size}/>"))?;
+    expect(
+        xml,
+        r#"<wp:docPr id="1" name="CV photo" descr="Photo"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#,
+    )?;
+    expect(
+        xml,
+        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="CV photo"/><pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr></pic:nvPicPr>"#,
+    )?;
+    expect(
+        xml,
+        r#"<pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/>"#,
+    )?;
+    expect(xml, &format!("<a:ext {size}/>"))?;
+    expect(
+        xml,
+        r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#,
+    )
 }
 
 fn document(frozen: &Frozen, mut xml: &str) -> Result<(), Error> {
@@ -94,11 +109,13 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<(), Error> {
             return Err(Error::StoreUnavailable);
         }
         xml = rest;
-        if let Some(picture)=frozen.picture.as_ref().filter(|p|p.anchor==index){
-            if index+1!=body_start{return Err(Error::StoreUnavailable)}
-            drawing(&mut xml,picture.width_emu,picture.height_emu)?;
+        if let Some(picture) = frozen.picture.as_ref().filter(|p| p.anchor == index) {
+            if index + 1 != body_start {
+                return Err(Error::StoreUnavailable);
+            }
+            drawing(&mut xml, picture.width_emu, picture.height_emu)?;
         }
-        expect(&mut xml,"</w:p>")?;
+        expect(&mut xml, "</w:p>")?;
     }
     let (left, right) = match frozen.composition.widths() {
         ColumnWidths::Equal => (4333, 4333),
@@ -126,7 +143,7 @@ pub(super) fn verify_archive(frozen: &Frozen, bytes: &[u8]) -> Result<(), Error>
         return Err(Error::StoreUnavailable);
     }
     let mut total = 0u64;
-    let mut seen_picture=false;
+    let mut seen_picture = false;
     let mut parts = BTreeMap::new();
     for index in 0..archive.len() {
         let mut file = archive
@@ -136,15 +153,17 @@ pub(super) fn verify_archive(frozen: &Frozen, bytes: &[u8]) -> Result<(), Error>
             .name()
             .map_err(|_| Error::StoreUnavailable)?
             .to_string();
-        let is_picture=name=="word/media/cv-photo.png";
-        if (!is_picture && !matches!(
-            name.as_str(),
-            "[Content_Types].xml"
-                | "_rels/.rels"
-                | "word/styles.xml"
-                | "word/_rels/document.xml.rels"
-                | "word/document.xml"
-        )) || file.compression() != CompressionMethod::Stored
+        let is_picture = name == "word/media/cv-photo.png";
+        if (!is_picture
+            && !matches!(
+                name.as_str(),
+                "[Content_Types].xml"
+                    | "_rels/.rels"
+                    | "word/styles.xml"
+                    | "word/_rels/document.xml.rels"
+                    | "word/document.xml"
+            ))
+            || file.compression() != CompressionMethod::Stored
             || parts.contains_key(&name)
         {
             return Err(Error::StoreUnavailable);
@@ -154,13 +173,22 @@ pub(super) fn verify_archive(frozen: &Frozen, bytes: &[u8]) -> Result<(), Error>
         if total > 8 * 1024 * 1024 {
             return Err(Error::StoreUnavailable);
         }
-        if is_picture{
-            let proof=frozen.picture.as_ref().filter(|_|!seen_picture).ok_or(Error::StoreUnavailable)?;
-            let mut png=Vec::new();
-            (&mut file).take(length+1).read_to_end(&mut png).map_err(|_|Error::StoreUnavailable)?;
-            if png.len() as u64!=length {return Err(Error::StoreUnavailable)}
-            proof.verify(frozen.photo.choice(),&frozen.draft,&png)?;
-            seen_picture=true;
+        if is_picture {
+            let proof = frozen
+                .picture
+                .as_ref()
+                .filter(|_| !seen_picture)
+                .ok_or(Error::StoreUnavailable)?;
+            let mut png = Vec::new();
+            (&mut file)
+                .take(length + 1)
+                .read_to_end(&mut png)
+                .map_err(|_| Error::StoreUnavailable)?;
+            if png.len() as u64 != length {
+                return Err(Error::StoreUnavailable);
+            }
+            proof.verify(frozen.photo.choice(), &frozen.draft, &png)?;
+            seen_picture = true;
             continue;
         }
         let mut text = String::new();
@@ -173,14 +201,24 @@ pub(super) fn verify_archive(frozen: &Frozen, bytes: &[u8]) -> Result<(), Error>
         }
         parts.insert(name, text);
     }
-    if seen_picture!=frozen.picture.is_some(){return Err(Error::StoreUnavailable)}
-    let mut content_types=CONTENT_TYPES.to_owned();
-    let mut relationships=DOC_RELS.to_owned();
-    if seen_picture{
-        let prefix=CONTENT_TYPES.strip_suffix("</Types>").ok_or(Error::StoreUnavailable)?;
-        content_types=format!(r#"{prefix}<Override PartName="/word/media/cv-photo.png" ContentType="image/png"/></Types>"#);
-        let prefix=DOC_RELS.strip_suffix("</Relationships>").ok_or(Error::StoreUnavailable)?;
-        relationships=format!(r#"{prefix}<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/cv-photo.png"/></Relationships>"#);
+    if seen_picture != frozen.picture.is_some() {
+        return Err(Error::StoreUnavailable);
+    }
+    let mut content_types = CONTENT_TYPES.to_owned();
+    let mut relationships = DOC_RELS.to_owned();
+    if seen_picture {
+        let prefix = CONTENT_TYPES
+            .strip_suffix("</Types>")
+            .ok_or(Error::StoreUnavailable)?;
+        content_types = format!(
+            r#"{prefix}<Override PartName="/word/media/cv-photo.png" ContentType="image/png"/></Types>"#
+        );
+        let prefix = DOC_RELS
+            .strip_suffix("</Relationships>")
+            .ok_or(Error::StoreUnavailable)?;
+        relationships = format!(
+            r#"{prefix}<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/cv-photo.png"/></Relationships>"#
+        );
     }
     let styles = expected_styles();
     for (part, expected) in [

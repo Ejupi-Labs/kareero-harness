@@ -1,7 +1,7 @@
 use cv_photo::{
-    photo_metrics, verify_embedded_png, Asset, Crop, Dimensions, PhotoMode, Rect, SourceKind,
+    Asset, Crop, Dimensions, PhotoMode, Rect, SourceKind, photo_metrics, verify_embedded_png,
 };
-use flate2::{write::ZlibEncoder, Compression};
+use flate2::{Compression, write::ZlibEncoder};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
 
@@ -21,7 +21,9 @@ fn chunk(output: &mut Vec<u8>, name: &[u8; 4], bytes: &[u8]) {
 
 fn tiff(orientation: u16) -> Vec<u8> {
     // Little-endian TIFF. IFD0 has exactly one inline SHORT, followed by no next IFD.
-    let mut bytes = vec![b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0];
+    let mut bytes = vec![
+        b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0,
+    ];
     bytes.extend_from_slice(&orientation.to_le_bytes());
     bytes.extend_from_slice(&[0; 6]);
     bytes
@@ -73,7 +75,10 @@ fn decode_rgb(png: &[u8]) -> (Dimensions, Vec<u8>) {
     let info = decoder.next_frame(&mut output).unwrap();
     assert_eq!(info.color_type, png::ColorType::Rgb);
     assert_eq!(info.bit_depth, png::BitDepth::Eight);
-    (dim(info.width, info.height), output[..info.buffer_size()].to_vec())
+    (
+        dim(info.width, info.height),
+        output[..info.buffer_size()].to_vec(),
+    )
 }
 
 fn rgb_at(rgb: &[u8], size: Dimensions, x: u32, y: u32) -> [u8; 3] {
@@ -86,7 +91,16 @@ fn all_orientations_apply_once_before_crop_and_alpha_flattens() {
     let size = dim(66, 64);
     let compressed = compress(&rgba_rows(size));
     // Destination coordinates of source (65, 2), independent of implementation.
-    let witnesses = [(65, 2), (0, 2), (0, 61), (65, 61), (2, 65), (61, 65), (61, 0), (2, 0)];
+    let witnesses = [
+        (65, 2),
+        (0, 2),
+        (0, 61),
+        (65, 61),
+        (2, 65),
+        (61, 65),
+        (61, 0),
+        (2, 0),
+    ];
     for (index, (x, y)) in witnesses.into_iter().enumerate() {
         let orientation = (index + 1) as u16;
         let exif = tiff(orientation);
@@ -98,16 +112,33 @@ fn all_orientations_apply_once_before_crop_and_alpha_flattens() {
         assert_eq!(asset.info().oriented_dimensions, expected);
         assert_eq!(asset.info().source_dimensions, size);
         assert_eq!(asset.info().source_bytes, png.len());
-        assert_eq!(asset.info().source_sha256, <[u8; 32]>::from(Sha256::digest(&png)));
+        assert_eq!(
+            asset.info().source_sha256,
+            <[u8; 32]>::from(Sha256::digest(&png))
+        );
         assert_eq!(rgb_at(asset.rgb(), expected, x, y), [160, 128, 127]);
-        assert_eq!(asset.info().rgb_sha256, <[u8; 32]>::from(Sha256::digest(asset.rgb())));
+        assert_eq!(
+            asset.info().rgb_sha256,
+            <[u8; 32]>::from(Sha256::digest(asset.rgb()))
+        );
         let recovered = Asset::restore(asset.info().clone(), asset.rgb().to_vec()).unwrap();
         assert_eq!(recovered.rgb(), asset.rgb());
-        assert_eq!(recovered.centered_crop(), if orientation >= 5 {
-            Crop { x: 0, y: 1, side: 64 }
-        } else {
-            Crop { x: 1, y: 0, side: 64 }
-        });
+        assert_eq!(
+            recovered.centered_crop(),
+            if orientation >= 5 {
+                Crop {
+                    x: 0,
+                    y: 1,
+                    side: 64,
+                }
+            } else {
+                Crop {
+                    x: 1,
+                    y: 0,
+                    side: 64,
+                }
+            }
+        );
     }
 }
 
@@ -115,12 +146,24 @@ fn all_orientations_apply_once_before_crop_and_alpha_flattens() {
 fn source_metadata_never_leaves_normalized_preview_or_embedded_png() {
     let size = dim(65, 64);
     let compressed = compress(&rgba_rows(size));
-    let png = png_with_stream(size, 6, 8, 0, &[
-        (b"tEXt", b"Camera\x00Synthetic camera and location"),
-        (b"zTXt", b"Location\x00\x00deliberately not inflated"),
-    ], &compressed);
+    let png = png_with_stream(
+        size,
+        6,
+        8,
+        0,
+        &[
+            (b"tEXt", b"Camera\x00Synthetic camera and location"),
+            (b"zTXt", b"Location\x00\x00deliberately not inflated"),
+        ],
+        &compressed,
+    );
     let asset = Asset::capture(&png).unwrap();
-    for rendered in [asset.preview(PhotoMode::Fit, asset.centered_crop()).unwrap(), asset.render(PhotoMode::Fit, asset.centered_crop()).unwrap()] {
+    for rendered in [
+        asset
+            .preview(PhotoMode::Fit, asset.centered_crop())
+            .unwrap(),
+        asset.render(PhotoMode::Fit, asset.centered_crop()).unwrap(),
+    ] {
         assert_eq!(rendered.png_dimensions, size);
         let (_, rgb) = decode_rgb(&rendered.png);
         assert_eq!(rgb, asset.rgb());
@@ -145,7 +188,10 @@ fn source_admission_rejects_bad_dimensions_orientation_chunks_and_expansion() {
     let too_large = vec![0; 64 * 1024 + 1];
     let oversized_skipped = vec![0; 256 * 1024 + 1];
     for ancillary in [
-        vec![(b"eXIf", identity.as_slice()), (b"eXIf", identity.as_slice())],
+        vec![
+            (b"eXIf", identity.as_slice()),
+            (b"eXIf", identity.as_slice()),
+        ],
         vec![(b"eXIf", bad_value.as_slice())],
         vec![(b"eXIf", duplicate_tag.as_slice())],
         vec![(b"eXIf", &[b'I', b'I'][..])],
@@ -161,7 +207,11 @@ fn source_admission_rejects_bad_dimensions_orientation_chunks_and_expansion() {
         (size, 1, good_stream.clone()),
         (size, 0, compress(&good_rows[..good_rows.len() - 1])),
         (size, 0, compress(&[good_rows.as_slice(), &[0]].concat())),
-        (size, 0, [good_stream.as_slice(), good_stream.as_slice()].concat()),
+        (
+            size,
+            0,
+            [good_stream.as_slice(), good_stream.as_slice()].concat(),
+        ),
         (size, 0, good_stream[..good_stream.len() - 4].to_vec()),
     ] {
         assert!(Asset::capture(&png_with_stream(size, 6, 8, interlace, &[], &stream)).is_err());
@@ -190,13 +240,21 @@ fn grayscale_jpeg(progressive: bool, exif: Option<&[u8]>) -> Vec<u8> {
     let mut quant = vec![0];
     quant.extend_from_slice(&[1; 64]);
     jpeg_segment(&mut jpeg, 0xdb, &quant);
-    jpeg_segment(&mut jpeg, if progressive { 0xc2 } else { 0xc0 }, &[8, 0, 64, 0, 64, 1, 1, 0x11, 0]);
+    jpeg_segment(
+        &mut jpeg,
+        if progressive { 0xc2 } else { 0xc0 },
+        &[8, 0, 64, 0, 64, 1, 1, 0x11, 0],
+    );
     for table in [0, 0x10] {
         let mut huffman = vec![table, 1];
         huffman.extend_from_slice(&[0; 16]);
         jpeg_segment(&mut jpeg, 0xc4, &huffman);
     }
-    jpeg_segment(&mut jpeg, 0xda, &[1, 1, 0, 0, if progressive { 0 } else { 63 }, 0]);
+    jpeg_segment(
+        &mut jpeg,
+        0xda,
+        &[1, 1, 0, 0, if progressive { 0 } else { 63 }, 0],
+    );
     jpeg.extend_from_slice(&vec![0; if progressive { 8 } else { 16 }]);
     if progressive {
         jpeg_segment(&mut jpeg, 0xda, &[1, 1, 0, 1, 63, 0]);
@@ -239,21 +297,50 @@ fn exact_fractional_overlap_mixed_cells_fitted_raster_and_print_metrics() {
         }
     }
     let asset = Asset::capture(&png_with_stream(size, 2, 8, 0, &[], &compress(&rows))).unwrap();
-    let crop = Crop { x: 10, y: 0, side: 64 };
+    let crop = Crop {
+        x: 10,
+        y: 0,
+        side: 64,
+    };
     let fit = asset.render(PhotoMode::Fit, crop).unwrap();
-    assert_eq!(fit.metrics.source_rect, Rect { x: 0, y: 0, width: 1201, height: 64 });
+    assert_eq!(
+        fit.metrics.source_rect,
+        Rect {
+            x: 0,
+            y: 0,
+            width: 1201,
+            height: 64
+        }
+    );
     assert_eq!(fit.metrics.embedded_dimensions, dim(1200, 64));
-    assert_eq!((fit.metrics.width_emu, fit.metrics.height_emu), (1_152_000, 61_389));
+    assert_eq!(
+        (fit.metrics.width_emu, fit.metrics.height_emu),
+        (1_152_000, 61_389)
+    );
     assert!(!fit.metrics.low_resolution);
-    assert_eq!(fit.metrics, photo_metrics(size, PhotoMode::Fit, crop).unwrap());
+    assert_eq!(
+        fit.metrics,
+        photo_metrics(size, PhotoMode::Fit, crop).unwrap()
+    );
     let (rendered_size, pixels) = decode_rgb(&fit.png);
     assert_eq!(rendered_size, dim(1200, 64));
     assert_eq!(rgb_at(&pixels, rendered_size, 0, 0), [0, 128, 255]);
     assert_eq!(rgb_at(&pixels, rendered_size, 1, 0), [255, 128, 0]);
     let cropped = asset.render(PhotoMode::Crop, crop).unwrap();
-    assert_eq!(cropped.metrics.source_rect, Rect { x: 10, y: 0, width: 64, height: 64 });
+    assert_eq!(
+        cropped.metrics.source_rect,
+        Rect {
+            x: 10,
+            y: 0,
+            width: 64,
+            height: 64
+        }
+    );
     assert_eq!(cropped.metrics.embedded_dimensions, dim(64, 64));
-    assert_eq!((cropped.metrics.width_emu, cropped.metrics.height_emu), (1_152_000, 1_152_000));
+    assert_eq!(
+        (cropped.metrics.width_emu, cropped.metrics.height_emu),
+        (1_152_000, 1_152_000)
+    );
     assert!(cropped.metrics.low_resolution);
     assert!((cropped.metrics.ppi_x() - 50.8).abs() < 0.00001);
     let preview = asset.preview(PhotoMode::Fit, crop).unwrap();
@@ -269,7 +356,11 @@ fn mixed_cells_round_once_and_crop_memory_is_valid_even_in_fit() {
     let size = dim(64, 64);
     let source = vec![0; 64 * (1 + 64 * 3)];
     let asset = Asset::capture(&png_with_stream(size, 2, 8, 0, &[], &compress(&source))).unwrap();
-    let invalid = Crop { x: 1, y: 0, side: 64 };
+    let invalid = Crop {
+        x: 1,
+        y: 0,
+        side: 64,
+    };
     assert!(asset.render(PhotoMode::Fit, invalid).is_err());
     assert!(asset.render(PhotoMode::Crop, invalid).is_err());
     let mut info = asset.info().clone();
@@ -285,12 +376,14 @@ fn mixed_cells_round_once_and_crop_memory_is_valid_even_in_fit() {
     for y in 0..size.height {
         rows.push(0);
         for x in 0..size.width {
-            let selected = (x+y).is_multiple_of(2);
+            let selected = (x + y).is_multiple_of(2);
             rows.extend_from_slice(if selected { &[1, 5, 0] } else { &[0, 0, 255] });
         }
     }
     let large = Asset::capture(&png_with_stream(size, 2, 8, 0, &[], &compress(&rows))).unwrap();
-    let preview = large.preview(PhotoMode::Fit, large.centered_crop()).unwrap();
+    let preview = large
+        .preview(PhotoMode::Fit, large.centered_crop())
+        .unwrap();
     let (dimensions, pixels) = decode_rgb(&preview.png);
     assert_eq!(dimensions, dim(512, 512));
     assert!(pixels.chunks_exact(3).all(|pixel| pixel == [1, 3, 128]));
@@ -306,13 +399,40 @@ fn png_indexed_transparency_and_full_precision_alpha_are_checked_before_mapping(
     }
     let palette = [0, 128, 255, 255, 128, 0];
     let opacity = [128, 0];
-    let png = png_with_stream(size, 3, 2, 0, &[(b"PLTE", &palette), (b"tRNS", &opacity)], &compress(&packed));
+    let png = png_with_stream(
+        size,
+        3,
+        2,
+        0,
+        &[(b"PLTE", &palette), (b"tRNS", &opacity)],
+        &compress(&packed),
+    );
     let asset = Asset::capture(&png).unwrap();
     assert_eq!(rgb_at(asset.rgb(), size, 0, 0), [127, 191, 255]);
     assert_eq!(rgb_at(asset.rgb(), size, 1, 0), [255, 255, 255]);
-    assert!(Asset::capture(&png_with_stream(size, 3, 2, 0, &[(b"PLTE", &palette), (b"tRNS", &[0, 0, 0])], &compress(&packed))).is_err());
+    assert!(
+        Asset::capture(&png_with_stream(
+            size,
+            3,
+            2,
+            0,
+            &[(b"PLTE", &palette), (b"tRNS", &[0, 0, 0])],
+            &compress(&packed)
+        ))
+        .is_err()
+    );
     packed[1] = 0x80; // The first sample is palette index two, which is absent.
-    assert!(Asset::capture(&png_with_stream(size, 3, 2, 0, &[(b"PLTE", &palette)], &compress(&packed))).is_err());
+    assert!(
+        Asset::capture(&png_with_stream(
+            size,
+            3,
+            2,
+            0,
+            &[(b"PLTE", &palette)],
+            &compress(&packed)
+        ))
+        .is_err()
+    );
 
     let pixel = [0u16, 65535, 32768, 32768].map(u16::to_be_bytes);
     let mut row = vec![0];
@@ -320,7 +440,12 @@ fn png_indexed_transparency_and_full_precision_alpha_are_checked_before_mapping(
     let rows = row.repeat(size.height as usize);
     let png = png_with_stream(size, 6, 16, 0, &[], &compress(&rows));
     let asset = Asset::capture(&png).unwrap();
-    assert!(asset.rgb().chunks_exact(3).all(|pixel| pixel == [127, 255, 191]));
+    assert!(
+        asset
+            .rgb()
+            .chunks_exact(3)
+            .all(|pixel| pixel == [127, 255, 191])
+    );
     let grayscale = vec![0; 64 * (1 + 64 / 8)];
     let png = png_with_stream(size, 0, 1, 0, &[(b"tRNS", &[0, 2])], &compress(&grayscale));
     assert!(Asset::capture(&png).is_err());
@@ -334,7 +459,11 @@ struct JpegBits {
 
 impl JpegBits {
     fn new() -> Self {
-        Self { bytes: Vec::new(), current: 0, used: 0 }
+        Self {
+            bytes: Vec::new(),
+            current: 0,
+            used: 0,
+        }
     }
 
     fn write(&mut self, value: u8, bits: u8) {
@@ -343,7 +472,9 @@ impl JpegBits {
             self.used += 1;
             if self.used == 8 {
                 self.bytes.push(self.current);
-                if self.current == 255 { self.bytes.push(0); }
+                if self.current == 255 {
+                    self.bytes.push(0);
+                }
                 self.current = 0;
                 self.used = 0;
             }
@@ -383,9 +514,18 @@ fn jpeg_huffman(jpeg: &mut Vec<u8>, table: u8, symbols: &[u8]) {
     jpeg_segment(jpeg, 0xc4, &data);
 }
 
-fn jpeg_scan(jpeg: &mut Vec<u8>, components: &[u8], first: u8, last: u8, approximation: u8, entropy: Vec<u8>) {
+fn jpeg_scan(
+    jpeg: &mut Vec<u8>,
+    components: &[u8],
+    first: u8,
+    last: u8,
+    approximation: u8,
+    entropy: Vec<u8>,
+) {
     let mut header = vec![components.len() as u8];
-    for id in components { header.extend_from_slice(&[*id, 0]); }
+    for id in components {
+        header.extend_from_slice(&[*id, 0]);
+    }
     header.extend_from_slice(&[first, last, approximation]);
     jpeg_segment(jpeg, 0xda, &header);
     jpeg.extend_from_slice(&entropy);
@@ -393,7 +533,9 @@ fn jpeg_scan(jpeg: &mut Vec<u8>, components: &[u8], first: u8, last: u8, approxi
 
 fn zero_bits(count: usize) -> Vec<u8> {
     let mut bits = JpegBits::new();
-    for _ in 0..count { bits.write(0, 1); }
+    for _ in 0..count {
+        bits.write(0, 1);
+    }
     bits.finish()
 }
 
@@ -407,8 +549,12 @@ fn progressive_refinement_reconstructs_the_same_nonzero_coefficients_as_baseline
         let mut entropy = JpegBits::new();
         if progressive {
             for index in 0..64 {
-                if index == 0 { entropy.write(0b10, 2); entropy.write(0b100, 3); }
-                else { entropy.write(0, 1); }
+                if index == 0 {
+                    entropy.write(0b10, 2);
+                    entropy.write(0b100, 3);
+                } else {
+                    entropy.write(0, 1);
+                }
             }
             jpeg_scan(&mut jpeg, &[1], 0, 0, 1, entropy.finish());
             let mut entropy = JpegBits::new();
@@ -427,8 +573,12 @@ fn progressive_refinement_reconstructs_the_same_nonzero_coefficients_as_baseline
             jpeg_scan(&mut jpeg, &[1], 1, 63, 0x10, entropy.finish());
         } else {
             for index in 0..64 {
-                if index == 0 { entropy.write(0b110, 3); entropy.write(0b1000, 4); }
-                else { entropy.write(0, 1); }
+                if index == 0 {
+                    entropy.write(0b110, 3);
+                    entropy.write(0b1000, 4);
+                } else {
+                    entropy.write(0, 1);
+                }
                 entropy.write(0b110, 3); // AC = +3 in a sequential scan.
                 entropy.write(0b11, 2);
                 entropy.write(0, 1);
@@ -441,8 +591,14 @@ fn progressive_refinement_reconstructs_the_same_nonzero_coefficients_as_baseline
     let baseline = Asset::capture(&make(false)).unwrap();
     let progressive = Asset::capture(&make(true)).unwrap();
     assert_eq!(baseline.rgb(), progressive.rgb());
-    assert_ne!(rgb_at(baseline.rgb(), size, 0, 0), rgb_at(baseline.rgb(), size, 7, 0));
-    assert_eq!(rgb_at(baseline.rgb(), size, 0, 0), rgb_at(baseline.rgb(), size, 8, 0));
+    assert_ne!(
+        rgb_at(baseline.rgb(), size, 0, 0),
+        rgb_at(baseline.rgb(), size, 7, 0)
+    );
+    assert_eq!(
+        rgb_at(baseline.rgb(), size, 0, 0),
+        rgb_at(baseline.rgb(), size, 8, 0)
+    );
 }
 
 #[test]
@@ -480,7 +636,10 @@ fn jpeg_subsampled_color_odd_edges_and_restart_intervals_have_complete_entropy()
     jpeg.extend_from_slice(&[0xff, 0xd9]);
     let asset = Asset::capture(&jpeg).unwrap();
     assert!(asset.rgb().iter().all(|&sample| sample == 128));
-    let restart = jpeg.windows(2).position(|bytes| bytes == [0xff, 0xd0]).unwrap();
+    let restart = jpeg
+        .windows(2)
+        .position(|bytes| bytes == [0xff, 0xd0])
+        .unwrap();
     jpeg[restart + 1] = 0xd1;
     assert!(Asset::capture(&jpeg).is_err());
 }
@@ -517,10 +676,18 @@ fn long_boundary_source_quantizes_the_short_edge_without_padding() {
     let crop = asset.centered_crop();
     let embedded = asset.render(PhotoMode::Fit, crop).unwrap();
     assert_eq!(embedded.png_dimensions, dim(1200, 19));
-    assert_eq!((embedded.metrics.width_emu, embedded.metrics.height_emu), (1_152_000, 18_000));
+    assert_eq!(
+        (embedded.metrics.width_emu, embedded.metrics.height_emu),
+        (1_152_000, 18_000)
+    );
     let preview = asset.preview(PhotoMode::Fit, crop).unwrap();
     assert_eq!(preview.png_dimensions, dim(512, 8));
-    verify_embedded_png(&embedded.png, embedded.png_dimensions, embedded.png_rgb_sha256).unwrap();
+    verify_embedded_png(
+        &embedded.png,
+        embedded.png_dimensions,
+        embedded.png_rgb_sha256,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -562,7 +729,10 @@ fn jpeg_rejects_out_of_range_dc_predictors_and_shifted_progressive_coefficients(
     }
     jpeg_scan(&mut baseline, &[1], 0, 63, 0, entropy.finish());
     baseline.extend_from_slice(&[0xff, 0xd9]);
-    assert_eq!(Asset::capture(&baseline).unwrap_err(), PhotoError::Malformed);
+    assert_eq!(
+        Asset::capture(&baseline).unwrap_err(),
+        PhotoError::Malformed
+    );
 
     let mut progressive = jpeg_frame(dim(64, 64), &[[1, 0x11, 0]], true);
     jpeg_huffman(&mut progressive, 0, &[0]);
@@ -577,5 +747,8 @@ fn jpeg_rejects_out_of_range_dc_predictors_and_shifted_progressive_coefficients(
     }
     jpeg_scan(&mut progressive, &[1], 1, 63, 1, entropy.finish());
     progressive.extend_from_slice(&[0xff, 0xd9]);
-    assert_eq!(Asset::capture(&progressive).unwrap_err(), PhotoError::Malformed);
+    assert_eq!(
+        Asset::capture(&progressive).unwrap_err(),
+        PhotoError::Malformed
+    );
 }

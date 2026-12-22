@@ -87,12 +87,24 @@ const GRAPHICAL_CV_OBJECTS: &[Object] = &[
 ];
 
 const PHOTO_OBJECTS: &[Object] = &[
-    ("table","cv_photo_assets","cv_photo_assets",
-    "CREATE TABLE cv_photo_assets(asset TEXT PRIMARY KEY NOT NULL,draft TEXT NOT NULL,rgb BLOB NOT NULL) STRICT"),
-    ("table","cv_photo_edits","cv_photo_edits",
-    "CREATE TABLE cv_photo_edits(request TEXT PRIMARY KEY NOT NULL,draft TEXT NOT NULL,ordinal INTEGER NOT NULL,generation TEXT NOT NULL UNIQUE,digest TEXT NOT NULL,record TEXT NOT NULL,UNIQUE(draft,ordinal)) STRICT"),
-    ("table","cv_photo_heads","cv_photo_heads",
-    "CREATE TABLE cv_photo_heads(draft TEXT PRIMARY KEY NOT NULL,ordinal INTEGER NOT NULL,request TEXT NOT NULL,digest TEXT NOT NULL) STRICT"),
+    (
+        "table",
+        "cv_photo_assets",
+        "cv_photo_assets",
+        "CREATE TABLE cv_photo_assets(asset TEXT PRIMARY KEY NOT NULL,draft TEXT NOT NULL,rgb BLOB NOT NULL) STRICT",
+    ),
+    (
+        "table",
+        "cv_photo_edits",
+        "cv_photo_edits",
+        "CREATE TABLE cv_photo_edits(request TEXT PRIMARY KEY NOT NULL,draft TEXT NOT NULL,ordinal INTEGER NOT NULL,generation TEXT NOT NULL UNIQUE,digest TEXT NOT NULL,record TEXT NOT NULL,UNIQUE(draft,ordinal)) STRICT",
+    ),
+    (
+        "table",
+        "cv_photo_heads",
+        "cv_photo_heads",
+        "CREATE TABLE cv_photo_heads(draft TEXT PRIMARY KEY NOT NULL,ordinal INTEGER NOT NULL,request TEXT NOT NULL,digest TEXT NOT NULL) STRICT",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -237,7 +249,9 @@ pub(super) fn enable_authored_drafts(db: &Connection) -> Result<(), Error> {
 /// Only admission of a new exact file operation may call this, inside its head-bound transaction.
 pub(super) fn enable_letter_file_claims(db: &Connection) -> Result<(), Error> {
     match recognize(db)? {
-        Catalogue::AuthoredFiles | Catalogue::GraphicalCvs | Catalogue::PhotoChoices => return Ok(()),
+        Catalogue::AuthoredFiles | Catalogue::GraphicalCvs | Catalogue::PhotoChoices => {
+            return Ok(());
+        }
         Catalogue::LetterDraft => enable_authored_drafts(db)?,
         Catalogue::Authored => (),
         _ => return Err(Error::ReviewUnavailable),
@@ -272,13 +286,20 @@ pub(super) fn enable_graphical_cvs(db: &Connection) -> Result<(), Error> {
 }
 
 /// Called only from the accepted edit transaction, after checking the exact draft.
-pub(super) fn enable_photo_choices(db: &Connection) -> Result<(),Error> {
-    if db.is_autocommit(){return Err(Error::ReviewUnavailable)}
-    if recognize(db)?.has_photo_choices(){return Ok(())}
+pub(super) fn enable_photo_choices(db: &Connection) -> Result<(), Error> {
+    if db.is_autocommit() {
+        return Err(Error::ReviewUnavailable);
+    }
+    if recognize(db)?.has_photo_choices() {
+        return Ok(());
+    }
     enable_graphical_cvs(db)?;
-    install(db,PHOTO_OBJECTS)?;
-    db.pragma_update(None,"user_version",7).map_err(|_|Error::StoreUnavailable)?;
-    if recognize(db)?!=Catalogue::PhotoChoices{return Err(Error::StoreUnavailable)}
+    install(db, PHOTO_OBJECTS)?;
+    db.pragma_update(None, "user_version", 7)
+        .map_err(|_| Error::StoreUnavailable)?;
+    if recognize(db)? != Catalogue::PhotoChoices {
+        return Err(Error::StoreUnavailable);
+    }
     Ok(())
 }
 
@@ -300,8 +321,11 @@ pub(super) fn require_no_graphical_review(db: &Connection, id: Uuid) -> Result<(
         .map_err(|_| Error::StoreUnavailable)?;
     match version {
         1..=5 => Ok(()),
-        7 => require_unused(db,
-           "SELECT EXISTS(SELECT 1 FROM graphical_cv_reviews WHERE operation=?1) OR EXISTS(SELECT 1 FROM cv_photo_edits WHERE request=?1)",id),
+        7 => require_unused(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM graphical_cv_reviews WHERE operation=?1) OR EXISTS(SELECT 1 FROM cv_photo_edits WHERE request=?1)",
+            id,
+        ),
         6 => require_unused(
             db,
             "SELECT EXISTS(SELECT 1 FROM graphical_cv_reviews WHERE operation=?1)",
@@ -315,8 +339,12 @@ pub(super) fn require_no_graphical_review(db: &Connection, id: Uuid) -> Result<(
 /// Run inside the same snapshot as the graphical admission or historical read.
 pub(super) fn require_no_other_graphical_owner(db: &Connection, id: Uuid) -> Result<(), Error> {
     let catalogue = recognize(db)?;
-    if catalogue.has_photo_choices(){
-        require_unused(db,"SELECT EXISTS(SELECT 1 FROM cv_photo_edits WHERE request=?1)",id)?;
+    if catalogue.has_photo_choices() {
+        require_unused(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM cv_photo_edits WHERE request=?1)",
+            id,
+        )?;
     }
     require_unused(
         db,
@@ -390,8 +418,8 @@ mod tests {
         if catalogue.has_graphical_cvs() {
             install(&db, GRAPHICAL_CV_OBJECTS).unwrap();
         }
-        if catalogue.has_photo_choices(){
-            install(&db,PHOTO_OBJECTS).unwrap();
+        if catalogue.has_photo_choices() {
+            install(&db, PHOTO_OBJECTS).unwrap();
         }
         db
     }
@@ -435,26 +463,44 @@ mod tests {
     }
 
     #[test]
-    fn only_a_committed_photo_change_extends_an_existing_draft(){
-        for old in [Catalogue::CvDraft,Catalogue::CvWording,Catalogue::LetterDraft,Catalogue::Authored,Catalogue::AuthoredFiles,Catalogue::GraphicalCvs]{
-            let mut db=empty_catalogue(old);
+    fn only_a_committed_photo_change_extends_an_existing_draft() {
+        for old in [
+            Catalogue::CvDraft,
+            Catalogue::CvWording,
+            Catalogue::LetterDraft,
+            Catalogue::Authored,
+            Catalogue::AuthoredFiles,
+            Catalogue::GraphicalCvs,
+        ] {
+            let mut db = empty_catalogue(old);
             assert!(enable_photo_choices(&db).is_err());
             {
-                let tx=db.transaction().unwrap();
+                let tx = db.transaction().unwrap();
                 enable_photo_choices(&tx).unwrap();
-                assert_eq!(recognize(&tx),Ok(Catalogue::PhotoChoices));
+                assert_eq!(recognize(&tx), Ok(Catalogue::PhotoChoices));
             }
-            assert_eq!(recognize(&db),Ok(old));
-            let tx=db.transaction().unwrap();
+            assert_eq!(recognize(&db), Ok(old));
+            let tx = db.transaction().unwrap();
             enable_photo_choices(&tx).unwrap();
             tx.commit().unwrap();
             assert!(recognize(&db).unwrap().has_photo_choices());
-            let id=Uuid::new_v4();
-            db.execute("INSERT INTO cv_photo_edits VALUES(?,'a',1,'g','d','r')",[id.to_string()]).unwrap();
-            assert!(matches!(require_no_graphical_review(&db,id),Err(Error::RequestConflict)));
-            assert!(matches!(require_no_other_graphical_owner(&db,id),Err(Error::RequestConflict)));
-            db.execute_batch("ALTER TABLE cv_photo_assets ADD COLUMN path TEXT").unwrap();
-            assert_eq!(recognize(&db),Err(Error::StoreUnavailable));
+            let id = Uuid::new_v4();
+            db.execute(
+                "INSERT INTO cv_photo_edits VALUES(?,'a',1,'g','d','r')",
+                [id.to_string()],
+            )
+            .unwrap();
+            assert!(matches!(
+                require_no_graphical_review(&db, id),
+                Err(Error::RequestConflict)
+            ));
+            assert!(matches!(
+                require_no_other_graphical_owner(&db, id),
+                Err(Error::RequestConflict)
+            ));
+            db.execute_batch("ALTER TABLE cv_photo_assets ADD COLUMN path TEXT")
+                .unwrap();
+            assert_eq!(recognize(&db), Err(Error::StoreUnavailable));
         }
     }
 

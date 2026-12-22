@@ -138,7 +138,9 @@ impl SelectionOwner {
             return Err(conflict());
         }
         state.photo_choosing = true;
-        Ok(PhotoChoiceGuard { owner: Arc::clone(self) })
+        Ok(PhotoChoiceGuard {
+            owner: Arc::clone(self),
+        })
     }
     fn accept_path(&self, root: &Path, generation: u64, path: Option<&Path>) -> Choice {
         if !self.is_current(generation) {
@@ -356,11 +358,12 @@ async fn native_choice(
                 let attached = dialog
                     .transient_for()
                     .is_some_and(|value| value == *parent.upcast_ref::<gtk::Window>());
-                let result = if attached && is_current() && dialog.run() == gtk::ResponseType::Accept {
-                    dialog.filename()
-                } else {
-                    None
-                };
+                let result =
+                    if attached && is_current() && dialog.run() == gtk::ResponseType::Accept {
+                        dialog.filename()
+                    } else {
+                        None
+                    };
                 dialog.destroy();
                 result
             })();
@@ -382,7 +385,9 @@ async fn native_choice(
     if !is_current() {
         return None;
     }
-    let dialog = rfd::AsyncFileDialog::new().set_title(kind.title()).set_parent(&window);
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title(kind.title())
+        .set_parent(&window);
     let dialog = match kind {
         PickerKind::Document => dialog.add_filter("Documents", &["pdf", "docx", "txt", "md"]),
         PickerKind::Photo => dialog.add_filter("JPEG or PNG", &["jpg", "jpeg", "png"]),
@@ -390,10 +395,7 @@ async fn native_choice(
     if !is_current() {
         return None;
     }
-    dialog
-        .pick_file()
-        .await
-        .map(|file| file.path().to_owned())
+    dialog.pick_file().await.map(|file| file.path().to_owned())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -490,9 +492,12 @@ pub(crate) async fn choose_cv_photo(
                 return Ok(None);
             }
             captured.map(Some)
-        }).await;
+        })
+        .await;
         if current() { captured } else { Ok(None) }
-    }).await.map_err(|_| VacancyError::store())?;
+    })
+    .await
+    .map_err(|_| VacancyError::store())?;
     if delivery_current() { result } else { Ok(None) }
 }
 #[tauri::command]

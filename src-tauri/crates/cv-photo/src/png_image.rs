@@ -1,8 +1,8 @@
 use crate::{
-    buffer, checked_budget, digest, half_up, orientation_from_tiff, oriented_index, Dimensions,
-    PhotoError, MAX_EMBEDDED_SIDE, MAX_INPUT_BYTES, MAX_METADATA, MAX_PNG_BYTES, MIB,
+    Dimensions, MAX_EMBEDDED_SIDE, MAX_INPUT_BYTES, MAX_METADATA, MAX_PNG_BYTES, MIB, PhotoError,
+    buffer, checked_budget, digest, half_up, orientation_from_tiff, oriented_index,
 };
-use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
+use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use png::{BitDepth, ColorType, Decoder, Limits, Transformations};
 use std::io::{Cursor, Write};
 
@@ -25,7 +25,9 @@ fn header(bytes: &[u8], embedded: bool) -> Result<Header, PhotoError> {
         height: u32::from_be_bytes(bytes[4..8].try_into().unwrap()),
     };
     if embedded {
-        if [dimensions.width, dimensions.height].into_iter().any(|side| !(1..=MAX_EMBEDDED_SIDE).contains(&side))
+        if [dimensions.width, dimensions.height]
+            .into_iter()
+            .any(|side| !(1..=MAX_EMBEDDED_SIDE).contains(&side))
             || bytes[8..10] != [8, 2]
         {
             return Err(PhotoError::Verification);
@@ -44,7 +46,12 @@ fn header(bytes: &[u8], embedded: bool) -> Result<Header, PhotoError> {
         _ => return Err(PhotoError::Unsupported),
     };
     let row = (u64::from(dimensions.width) * u64::from(depth) * channels).div_ceil(8) + 1;
-    Ok(Header { dimensions, color, depth, expanded_size: row * u64::from(dimensions.height) })
+    Ok(Header {
+        dimensions,
+        color,
+        depth,
+        expanded_size: row * u64::from(dimensions.height),
+    })
 }
 
 // The pinned PNG reader intentionally allows trailing compressed data and a missing
@@ -58,19 +65,36 @@ struct Expansion {
 
 impl Expansion {
     fn new(expected: u64) -> Self {
-        Self { stream: Decompress::new(true), expected, ended: false }
+        Self {
+            stream: Decompress::new(true),
+            expected,
+            ended: false,
+        }
     }
 
     fn feed(&mut self, mut input: &[u8], finish: bool) -> Result<(), PhotoError> {
         let mut scratch = [0; 32 * 1024];
         loop {
             if self.ended {
-                return if input.is_empty() { Ok(()) } else { Err(PhotoError::Malformed) };
+                return if input.is_empty() {
+                    Ok(())
+                } else {
+                    Err(PhotoError::Malformed)
+                };
             }
             let before_in = self.stream.total_in();
             let before_out = self.stream.total_out();
-            let status = self.stream.decompress(input, &mut scratch,
-                if finish { FlushDecompress::Finish } else { FlushDecompress::None })
+            let status = self
+                .stream
+                .decompress(
+                    input,
+                    &mut scratch,
+                    if finish {
+                        FlushDecompress::Finish
+                    } else {
+                        FlushDecompress::None
+                    },
+                )
                 .map_err(|_| PhotoError::Malformed)?;
             let consumed = (self.stream.total_in() - before_in) as usize;
             let produced = (self.stream.total_out() - before_out) as usize;
@@ -86,7 +110,11 @@ impl Expansion {
                 return Ok(());
             }
             if consumed == 0 && produced == 0 {
-                return if input.is_empty() && !finish { Ok(()) } else { Err(PhotoError::Malformed) };
+                return if input.is_empty() && !finish {
+                    Ok(())
+                } else {
+                    Err(PhotoError::Malformed)
+                };
             }
             if input.is_empty() && !finish && produced < scratch.len() {
                 return Ok(());
@@ -102,7 +130,9 @@ fn parse(source: &[u8], embedded: bool) -> Result<(Header, u8, Vec<u8>), PhotoEr
     // Only the image-critical byte stream is given to the library. One allocation
     // is bounded by the source length, regardless of compressed ancillary chunks.
     let mut clean = Vec::new();
-    clean.try_reserve_exact(source.len()).map_err(|_| PhotoError::Budget)?;
+    clean
+        .try_reserve_exact(source.len())
+        .map_err(|_| PhotoError::Budget)?;
     clean.extend_from_slice(SIGNATURE);
     let mut at = SIGNATURE.len();
     let mut orientation = None;
@@ -118,10 +148,16 @@ fn parse(source: &[u8], embedded: bool) -> Result<(Header, u8, Vec<u8>), PhotoEr
         let prefix = source.get(at..at + 8).ok_or(PhotoError::Malformed)?;
         let length = u32::from_be_bytes(prefix[..4].try_into().unwrap()) as usize;
         let name: &[u8; 4] = prefix[4..8].try_into().unwrap();
-        if length > 0x7fff_ffff || !name.iter().all(u8::is_ascii_alphabetic) || !name[2].is_ascii_uppercase() {
+        if length > 0x7fff_ffff
+            || !name.iter().all(u8::is_ascii_alphabetic)
+            || !name[2].is_ascii_uppercase()
+        {
             return Err(PhotoError::Malformed);
         }
-        let end = at.checked_add(12).and_then(|offset| offset.checked_add(length)).ok_or(PhotoError::Malformed)?;
+        let end = at
+            .checked_add(12)
+            .and_then(|offset| offset.checked_add(length))
+            .ok_or(PhotoError::Malformed)?;
         let data = source.get(at + 8..end - 4).ok_or(PhotoError::Malformed)?;
         let expected_crc = source.get(end - 4..end).ok_or(PhotoError::Malformed)?;
         let mut crc = crc32fast::Hasher::new();
@@ -138,7 +174,9 @@ fn parse(source: &[u8], embedded: bool) -> Result<(Header, u8, Vec<u8>), PhotoEr
         }
         at = end;
         if name[0].is_ascii_lowercase() {
-            metadata = metadata.checked_add(length + 12).ok_or(PhotoError::Metadata)?;
+            metadata = metadata
+                .checked_add(length + 12)
+                .ok_or(PhotoError::Metadata)?;
             if embedded || metadata > MAX_METADATA {
                 return Err(PhotoError::Metadata);
             }
@@ -152,16 +190,26 @@ fn parse(source: &[u8], embedded: bool) -> Result<(Header, u8, Vec<u8>), PhotoEr
                 // The input, clean copy, row decoder allocations, owned RGB and
                 // conservative zlib/reader scratch allowance can overlap. No full
                 // decoded RGBA/16-bit image is allocated: normalization is per row.
-                checked_budget(MAX_INPUT_BYTES as u64 + source.len() as u64 + info.dimensions.area() * 3
-                    + DECODER_LIMIT as u64 + 2 * MIB as u64)?;
+                checked_budget(
+                    MAX_INPUT_BYTES as u64
+                        + source.len() as u64
+                        + info.dimensions.area() * 3
+                        + DECODER_LIMIT as u64
+                        + 2 * MIB as u64,
+                )?;
                 expanded = Some(Expansion::new(info.expanded_size));
                 hdr = Some(info);
                 true
             }
             b"PLTE" => {
                 let info = hdr.as_ref().unwrap();
-                if embedded || palette_entries != 0 || transparency || idat || matches!(info.color, 0 | 4)
-                    || !(3..=768).contains(&length) || !length.is_multiple_of(3)
+                if embedded
+                    || palette_entries != 0
+                    || transparency
+                    || idat
+                    || matches!(info.color, 0 | 4)
+                    || !(3..=768).contains(&length)
+                    || !length.is_multiple_of(3)
                     || (info.color == 3 && length / 3 > (1usize << info.depth))
                 {
                     return Err(PhotoError::Malformed);
@@ -180,8 +228,11 @@ fn parse(source: &[u8], embedded: bool) -> Result<(Header, u8, Vec<u8>), PhotoEr
                     3 if (1..=palette_entries).contains(&length) => (),
                     _ => return Err(PhotoError::Malformed),
                 }
-                if matches!(info.color, 0 | 2) && data.chunks_exact(2).any(|sample|
-                    u32::from(u16::from_be_bytes([sample[0], sample[1]])) >= (1u32 << info.depth))
+                if matches!(info.color, 0 | 2)
+                    && data.chunks_exact(2).any(|sample| {
+                        u32::from(u16::from_be_bytes([sample[0], sample[1]]))
+                            >= (1u32 << info.depth)
+                    })
                 {
                     return Err(PhotoError::Malformed);
                 }
@@ -189,7 +240,10 @@ fn parse(source: &[u8], embedded: bool) -> Result<(Header, u8, Vec<u8>), PhotoEr
                 true
             }
             b"IDAT" => {
-                if after_idat || (embedded && idat) || (hdr.as_ref().unwrap().color == 3 && palette_entries == 0) {
+                if after_idat
+                    || (embedded && idat)
+                    || (hdr.as_ref().unwrap().color == 3 && palette_entries == 0)
+                {
                     return Err(PhotoError::Malformed);
                 }
                 idat = true;
@@ -223,7 +277,12 @@ fn parse(source: &[u8], embedded: bool) -> Result<(Header, u8, Vec<u8>), PhotoEr
 }
 
 fn decode_rows(clean: &[u8], header: Header, orientation: u8) -> Result<Vec<u8>, PhotoError> {
-    let mut decoder = Decoder::new_with_limits(Cursor::new(clean), Limits { bytes: DECODER_LIMIT });
+    let mut decoder = Decoder::new_with_limits(
+        Cursor::new(clean),
+        Limits {
+            bytes: DECODER_LIMIT,
+        },
+    );
     // The pinned EXPAND path replaces invalid palette indices with opaque black.
     // Keep indexed samples packed and validate the index before mapping it.
     if header.color != 3 {
@@ -255,7 +314,10 @@ fn decode_rows(clean: &[u8], header: Header, orientation: u8) -> Result<Vec<u8>,
     let stride = channels * sample_bytes;
     let mut rgb = buffer((dimensions.area() * 3) as usize)?;
     for y in 0..dimensions.height {
-        let row = reader.next_row().map_err(|_| PhotoError::Decode)?.ok_or(PhotoError::Decode)?;
+        let row = reader
+            .next_row()
+            .map_err(|_| PhotoError::Decode)?
+            .ok_or(PhotoError::Decode)?;
         if row.data().len() != dimensions.width as usize * stride {
             return Err(PhotoError::Decode);
         }
@@ -268,7 +330,11 @@ fn decode_rows(clean: &[u8], header: Header, orientation: u8) -> Result<Vec<u8>,
                     u64::from(u16::from_be_bytes([pixel[offset], pixel[offset + 1]]))
                 }
             };
-            let opacity = if alpha { sample(channels - 1) } else { max_sample };
+            let opacity = if alpha {
+                sample(channels - 1)
+            } else {
+                max_sample
+            };
             let index = oriented_index(dimensions, orientation, x as u32, y);
             for channel in 0..3 {
                 let value = sample(if grayscale { 0 } else { channel });
@@ -289,25 +355,38 @@ fn decode_indexed<R: std::io::BufRead + std::io::Seek>(
     orientation: u8,
     depth: u8,
 ) -> Result<Vec<u8>, PhotoError> {
-    let palette = reader.info().palette.as_deref().ok_or(PhotoError::Decode)?.to_vec();
+    let palette = reader
+        .info()
+        .palette
+        .as_deref()
+        .ok_or(PhotoError::Decode)?
+        .to_vec();
     let alpha = reader.info().trns.as_deref().unwrap_or(&[]).to_vec();
     let depth = usize::from(depth);
     let mask = (1u16 << depth) - 1;
     let row_bytes = (dimensions.width as usize * depth).div_ceil(8);
     let mut rgb = buffer((dimensions.area() * 3) as usize)?;
     for y in 0..dimensions.height {
-        let row = reader.next_row().map_err(|_| PhotoError::Decode)?.ok_or(PhotoError::Decode)?;
+        let row = reader
+            .next_row()
+            .map_err(|_| PhotoError::Decode)?
+            .ok_or(PhotoError::Decode)?;
         if row.data().len() != row_bytes {
             return Err(PhotoError::Decode);
         }
         for x in 0..dimensions.width {
             let bit = x as usize * depth;
             let pixel = ((u16::from(row.data()[bit / 8]) >> (8 - depth - bit % 8)) & mask) as usize;
-            let color = palette.get(pixel * 3..pixel * 3 + 3).ok_or(PhotoError::Malformed)?;
+            let color = palette
+                .get(pixel * 3..pixel * 3 + 3)
+                .ok_or(PhotoError::Malformed)?;
             let opacity = u64::from(alpha.get(pixel).copied().unwrap_or(255));
             let at = oriented_index(dimensions, orientation, x, y);
             for channel in 0..3 {
-                rgb[at + channel] = half_up(u64::from(color[channel]) * opacity + 255 * (255 - opacity), 255) as u8;
+                rgb[at + channel] = half_up(
+                    u64::from(color[channel]) * opacity + 255 * (255 - opacity),
+                    255,
+                ) as u8;
             }
         }
     }
@@ -336,7 +415,9 @@ fn chunk(output: &mut Vec<u8>, tag: &[u8; 4], bytes: &[u8]) {
 
 pub(crate) fn encode(dimensions: Dimensions, rgb: &[u8]) -> Result<Vec<u8>, PhotoError> {
     let mut compressed = Vec::new();
-    compressed.try_reserve_exact(rgb.len() + dimensions.height as usize + 64 * 1024).map_err(|_| PhotoError::Budget)?;
+    compressed
+        .try_reserve_exact(rgb.len() + dimensions.height as usize + 64 * 1024)
+        .map_err(|_| PhotoError::Budget)?;
     let mut zlib = ZlibEncoder::new(compressed, Compression::default());
     for row in rgb.chunks_exact(dimensions.width as usize * 3) {
         zlib.write_all(&[0]).map_err(|_| PhotoError::Encode)?;
@@ -344,7 +425,9 @@ pub(crate) fn encode(dimensions: Dimensions, rgb: &[u8]) -> Result<Vec<u8>, Phot
     }
     let compressed = zlib.finish().map_err(|_| PhotoError::Encode)?;
     let mut output = Vec::new();
-    output.try_reserve_exact(compressed.len() + 57).map_err(|_| PhotoError::Budget)?;
+    output
+        .try_reserve_exact(compressed.len() + 57)
+        .map_err(|_| PhotoError::Budget)?;
     output.extend_from_slice(SIGNATURE);
     let mut header = [0; 13];
     header[..4].copy_from_slice(&dimensions.width.to_be_bytes());
@@ -359,7 +442,11 @@ pub(crate) fn encode(dimensions: Dimensions, rgb: &[u8]) -> Result<Vec<u8>, Phot
     Ok(output)
 }
 
-pub(crate) fn verify(png: &[u8], dimensions: Dimensions, rgb_sha256: [u8; 32]) -> Result<(), PhotoError> {
+pub(crate) fn verify(
+    png: &[u8],
+    dimensions: Dimensions,
+    rgb_sha256: [u8; 32],
+) -> Result<(), PhotoError> {
     if png.len() > MAX_PNG_BYTES {
         return Err(PhotoError::Verification);
     }

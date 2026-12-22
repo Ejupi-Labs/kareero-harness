@@ -1,11 +1,9 @@
-use super::{Choice, SelectionOwner, photo_source::{self, SourcePoint}};
-use crate::vacancies::VacancyError;
-use std::{
-    cell::Cell,
-    fs,
-    path::Path,
-    sync::Arc,
+use super::{
+    Choice, SelectionOwner,
+    photo_source::{self, SourcePoint},
 };
+use crate::vacancies::VacancyError;
+use std::{cell::Cell, fs, path::Path, sync::Arc};
 
 fn bytes(path: &Path) -> Result<Vec<u8>, VacancyError> {
     photo_source::with_photo_bytes(path, || true, |_| Ok(()), |bytes| Ok(bytes.to_vec()))
@@ -31,12 +29,28 @@ fn photo_and_document_choosers_hold_one_reservation_without_discarding_an_inspec
     let _ = owner.finish(document, None);
     assert!(owner.begin().is_err());
     assert_eq!(
-        owner.0.lock().unwrap().selected.as_ref().unwrap().metadata().token,
+        owner
+            .0
+            .lock()
+            .unwrap()
+            .selected
+            .as_ref()
+            .unwrap()
+            .metadata()
+            .token,
         selected
     );
     drop(photo);
     assert_eq!(
-        owner.0.lock().unwrap().selected.as_ref().unwrap().metadata().token,
+        owner
+            .0
+            .lock()
+            .unwrap()
+            .selected
+            .as_ref()
+            .unwrap()
+            .metadata()
+            .token,
         selected
     );
     assert!(!root.exists());
@@ -75,14 +89,20 @@ fn regular_photo_source_is_bounded_and_capture_retirement_prevents_delivery() {
     );
     assert!(result.is_err());
     assert!(!consumed.get());
-    assert!(photo_source::with_photo_bytes::<()>(
-        &chosen,
-        || active.get(),
-        |_| panic!("retired capture opened the source"),
-        |_| panic!("retired capture decoded the source"),
-    ).is_err());
+    assert!(
+        photo_source::with_photo_bytes::<()>(
+            &chosen,
+            || active.get(),
+            |_| panic!("retired capture opened the source"),
+            |_| panic!("retired capture decoded the source"),
+        )
+        .is_err()
+    );
 
-    fs::File::create(&chosen).unwrap().set_len(cv_photo::MAX_INPUT_BYTES as u64 + 1).unwrap();
+    fs::File::create(&chosen)
+        .unwrap()
+        .set_len(cv_photo::MAX_INPUT_BYTES as u64 + 1)
+        .unwrap();
     assert!(bytes(&chosen).is_err());
     fs::File::create(&chosen).unwrap();
     assert!(bytes(&chosen).is_err());
@@ -92,7 +112,10 @@ fn regular_photo_source_is_bounded_and_capture_retirement_prevents_delivery() {
 #[cfg(unix)]
 #[test]
 fn source_refuses_links_and_named_special_files_before_read() {
-    use std::{ffi::CString, os::unix::{ffi::OsStrExt, fs::symlink}};
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
     let dir = tempfile::tempdir().unwrap();
     let regular = dir.path().join("synthetic-input");
     fs::write(&regular, b"synthetic input").unwrap();

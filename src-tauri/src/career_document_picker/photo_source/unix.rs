@@ -59,7 +59,9 @@ pub(super) struct BoundSource<'a> {
 impl<'a> BoundSource<'a> {
     pub(super) fn open(path: &'a Path) -> Result<Self, VacancyError> {
         if path.file_name().is_none()
-            || path.components().any(|part| matches!(part, Component::ParentDir))
+            || path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
         {
             return Err(unavailable());
         }
@@ -73,9 +75,11 @@ impl<'a> BoundSource<'a> {
             use std::os::fd::AsRawFd;
             // O_PATH acquires a descriptor without opening a device, stream
             // or FIFO for data access if the name changes at this boundary.
-            let pin = OpenOptions::new().read(true)
+            let pin = OpenOptions::new()
+                .read(true)
                 .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-                .open(path).map_err(|_| unavailable())?;
+                .open(path)
+                .map_err(|_| unavailable())?;
             if opened(&pin)? != original {
                 return Err(unavailable());
             }
@@ -86,11 +90,15 @@ impl<'a> BoundSource<'a> {
             (pin, file)
         };
         #[cfg(not(target_os = "linux"))]
-        let file = OpenOptions::new().read(true)
+        let file = OpenOptions::new()
+            .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path).map_err(|_| unavailable())?;
+            .open(path)
+            .map_err(|_| unavailable())?;
         let result = Self {
-            path, file, original,
+            path,
+            file,
+            original,
             #[cfg(target_os = "linux")]
             pin,
             #[cfg(target_os = "linux")]
@@ -111,7 +119,8 @@ impl<'a> BoundSource<'a> {
 
     pub(super) fn current(&self) -> bool {
         #[cfg(target_os = "linux")]
-        let route_current = || self.continuity.current() && opened(&self.pin).ok() == Some(self.original);
+        let route_current =
+            || self.continuity.current() && opened(&self.pin).ok() == Some(self.original);
         #[cfg(not(target_os = "linux"))]
         let route_current = || self.route.current();
         route_current()
