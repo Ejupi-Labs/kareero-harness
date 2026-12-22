@@ -20,7 +20,10 @@ impl Mail for DisconnectedMail {
 
 fn fixture() -> Fixture {
     let f = Fixture::new();
-    f.fact(None, "Mapped coastal plants and documented the observations.");
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
     f
 }
 
@@ -51,7 +54,13 @@ fn delivered(
         .unwrap()
 }
 
-fn accepted(f: &Fixture, goal: &str, posting: &str, mail: &FakeMail, provider: &str) -> Application {
+fn accepted(
+    f: &Fixture,
+    goal: &str,
+    posting: &str,
+    mail: &FakeMail,
+    provider: &str,
+) -> Application {
     let app = delivered(f, goal, posting, mail, MailResult::Sent(provider.into()));
     assert_eq!(app.status, DeliveryStatus::Sent);
     let receipt = app.receipt.as_ref().unwrap();
@@ -116,8 +125,14 @@ fn assert_report(row: &Value, request: &Value, revision: u64) {
     assert_eq!(row["requestId"], request["requestId"]);
     assert_eq!(row["revision"], revision);
     for key in [
-        "applicationId", "reviewDigest", "attemptId", "providerRef", "settledAt", "response",
-        "receivedOn", "note",
+        "applicationId",
+        "reviewDigest",
+        "attemptId",
+        "providerRef",
+        "settledAt",
+        "response",
+        "receivedOn",
+        "note",
     ] {
         assert_eq!(row[key], request["action"][key], "{key}");
     }
@@ -140,35 +155,57 @@ fn database(root: &Path) -> Connection {
 
 fn ownership(root: &Path) -> Ownership {
     let db = database(root);
-    let mut claims = db.prepare(
-        "SELECT delivery_key,attempt_id,goal_id FROM delivery_claims ORDER BY attempt_id",
-    ).unwrap();
-    let claims = claims.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+    let mut claims = db
+        .prepare("SELECT delivery_key,attempt_id,goal_id FROM delivery_claims ORDER BY attempt_id")
+        .unwrap();
+    let claims = claims
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .unwrap()
         .collect::<std::result::Result<Vec<_>, _>>()
         .unwrap();
     let mut reservations = db.prepare(
         "SELECT posting_key,url_key,attempt,goal,channel,settled FROM submission_sources ORDER BY attempt",
     ).unwrap();
-    let reservations = reservations.query_map([], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
-    })
+    let reservations = reservations
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
         .unwrap()
         .collect::<std::result::Result<Vec<_>, _>>()
         .unwrap();
-    Ownership { claims, reservations }
+    Ownership {
+        claims,
+        reservations,
+    }
 }
 
 fn assert_ownership(ownership: &Ownership, goal: &str, app: &Application, settled: bool) {
     let key = delivery::delivery_key(&app.review).unwrap();
     let attempt = app.attempt_id.as_ref().unwrap();
-    assert!(ownership.claims.iter().any(|(delivery_key, attempt_id, goal_id)| {
-        delivery_key == &key && attempt_id == attempt && goal_id == goal
-    }));
-    assert!(ownership.reservations.iter().any(|(posting, _, attempt_id, owner, channel, state)| {
-        posting == &app.review.posting_identity && attempt_id == attempt && owner == goal
-            && channel == "mail" && *state == i64::from(settled)
-    }));
+    assert!(
+        ownership
+            .claims
+            .iter()
+            .any(|(delivery_key, attempt_id, goal_id)| {
+                delivery_key == &key && attempt_id == attempt && goal_id == goal
+            })
+    );
+    assert!(ownership.reservations.iter().any(
+        |(posting, _, attempt_id, owner, channel, state)| {
+            posting == &app.review.posting_identity
+                && attempt_id == attempt
+                && owner == goal
+                && channel == "mail"
+                && *state == i64::from(settled)
+        }
+    ));
 }
 
 #[test]
@@ -266,8 +303,14 @@ fn older_same_title_application_retains_its_reports_after_newer_attempts_and_tri
     assert_report(&two_rows[1], &second, second_saved.revision);
     let second_event = second_saved.events.last().unwrap().id.clone();
     assert_ne!(second_event, first_event);
-    assert_eq!(serde_json::to_value(&second_saved.applications).unwrap(), original_applications);
-    assert_eq!(serde_json::to_value(&second_saved.packet).unwrap(), original_packet);
+    assert_eq!(
+        serde_json::to_value(&second_saved.applications).unwrap(),
+        original_applications
+    );
+    assert_eq!(
+        serde_json::to_value(&second_saved.packet).unwrap(),
+        original_packet
+    );
     assert_eq!(ownership(f.root()), original_ownership);
 
     // Reusing the older receipt for a same-title newer or uncertain sibling cannot transfer it.
@@ -280,7 +323,10 @@ fn older_same_title_application_retains_its_reports_after_newer_attempts_and_tri
     }
     let cross_goal = request(SECOND, before_other.revision, &older, "rejection", None, "");
     assert!(submit(f.root(), &cross_goal).is_err());
-    assert_eq!(serde_json::to_value(reopen(f.root(), SECOND)).unwrap(), original_other);
+    assert_eq!(
+        serde_json::to_value(reopen(f.root(), SECOND)).unwrap(),
+        original_other
+    );
     assert_eq!(reopen(f.root(), FIRST).revision, second_saved.revision);
 
     // The local note writer normally replaces session JSON and keeps only 64 activity events.
@@ -310,14 +356,32 @@ fn older_same_title_application_retains_its_reports_after_newer_attempts_and_tri
     let cold = reopen(f.root(), FIRST);
     assert_eq!(cold.revision, revision);
     assert_eq!(cold.events.len(), 64);
-    assert!(cold.events.iter().all(|event| event.id != first_event && event.id != second_event));
+    assert!(
+        cold.events
+            .iter()
+            .all(|event| event.id != first_event && event.id != second_event)
+    );
     assert_eq!(cold.context.note, "Unrelated local decision 64");
     assert_eq!(replies(&cold), two_rows);
-    assert_eq!(serde_json::to_value(&cold.applications).unwrap(), original_applications);
+    assert_eq!(
+        serde_json::to_value(&cold.applications).unwrap(),
+        original_applications
+    );
     assert_eq!(serde_json::to_value(&cold.packet).unwrap(), original_packet);
     assert_eq!(ownership(f.root()), original_ownership);
-    assert_eq!(serde_json::to_value(reopen(f.root(), SECOND)).unwrap(), original_other);
-    assert_eq!(cold.applications[0].followup.as_ref().unwrap().reminder_on.as_deref(), Some("2029-01-02"));
+    assert_eq!(
+        serde_json::to_value(reopen(f.root(), SECOND)).unwrap(),
+        original_other
+    );
+    assert_eq!(
+        cold.applications[0]
+            .followup
+            .as_ref()
+            .unwrap()
+            .reminder_on
+            .as_deref(),
+        Some("2029-01-02")
+    );
     assert_eq!(cold.applications[2].status, DeliveryStatus::Uncertain);
     assert!(cold.applications[2].receipt.is_none());
 }
@@ -350,14 +414,20 @@ fn a_competing_request_cannot_share_the_revision_or_recover_as_the_winner() {
         (Err(refused), Ok(saved)) => (&right, &left, saved, refused),
         outcomes => panic!("expected one successful writer and one refusal: {outcomes:?}"),
     };
-    assert!(matches!(refused.code, "stale_revision" | "store_unavailable"));
+    assert!(matches!(
+        refused.code,
+        "stale_revision" | "store_unavailable"
+    ));
     assert_eq!(saved.revision, revision + 1);
     let cold = reopen(f.root(), FIRST);
     assert_eq!(cold.revision, revision + 1);
     let rows = replies(&cold);
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_report(&rows[0], winner, revision + 1);
-    assert_eq!(submit(f.root(), loser).unwrap_err(), AgentError::stale(revision + 1));
+    assert_eq!(
+        submit(f.root(), loser).unwrap_err(),
+        AgentError::stale(revision + 1)
+    );
     let replayed = submit(f.root(), winner).unwrap();
     assert_eq!(replayed.revision, cold.revision);
     assert_eq!(replies(&replayed), rows);
@@ -377,20 +447,44 @@ fn failure_after_creating_the_first_report_rolls_back_migration_revision_and_req
     let before = reopen(f.root(), FIRST);
     let original = serde_json::to_value(&before).unwrap();
     let original_ownership = ownership(f.root());
-    let wire = request(FIRST, before.revision, &app, "rejection", None, "A local report.");
+    let wire = request(
+        FIRST,
+        before.revision,
+        &app,
+        "rejection",
+        None,
+        "A local report.",
+    );
     let input: UpdateInput = serde_json::from_value(wire.clone()).unwrap();
-    assert_eq!(database(f.root()).pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 2);
+    assert_eq!(
+        database(f.root())
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
 
     let injected = std::cell::Cell::new(false);
     let failure = Store::new(f.root()).apply(input.request(), "update", &input, |tx, session| {
         employer_replies::record(tx, session, &input)?;
         assert_eq!(session.revision, before.revision + 1);
-        assert_eq!(tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
-        assert_eq!(tx.query_row("SELECT count(*) FROM employer_reply_reports", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM employer_reply_reports", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
         // Force the actual request insert at the end of Store::apply to fail. The
         // migration, report and updated session have all happened within this transaction.
         let binding = store::digest(&("update", &input))?;
-        tx.execute("INSERT INTO requests VALUES (?1,?2,?3)", params![input.request_id, input.goal_id, binding.as_slice()])?;
+        tx.execute(
+            "INSERT INTO requests VALUES (?1,?2,?3)",
+            params![input.request_id, input.goal_id, binding.as_slice()],
+        )?;
         injected.set(true);
         Ok(())
     });
@@ -398,11 +492,34 @@ fn failure_after_creating_the_first_report_rolls_back_migration_revision_and_req
     assert_eq!(failure.err().unwrap().code, "store_unavailable");
 
     let db = database(f.root());
-    assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 2);
-    assert_eq!(db.query_row("SELECT count(*) FROM sqlite_schema WHERE name='employer_reply_reports'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-    assert_eq!(db.query_row("SELECT count(*) FROM requests WHERE id=?1", [&input.request_id], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='employer_reply_reports'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM requests WHERE id=?1",
+            [&input.request_id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
     drop(db);
-    assert_eq!(serde_json::to_value(reopen(f.root(), FIRST)).unwrap(), original);
+    assert_eq!(
+        serde_json::to_value(reopen(f.root(), FIRST)).unwrap(),
+        original
+    );
     assert_eq!(ownership(f.root()), original_ownership);
 
     let saved = submit(f.root(), &wire).unwrap();
@@ -427,7 +544,12 @@ fn failure_after_creating_the_first_report_rolls_back_migration_revision_and_req
     assert_eq!(after_ownership.reservations.len(), 2);
     assert_ownership(&after_ownership, FIRST, &app, true);
     assert_ownership(&after_ownership, FIRST, &later, true);
-    assert_eq!(database(f.root()).pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
+    assert_eq!(
+        database(f.root())
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
 }
 
 #[test]
@@ -459,11 +581,13 @@ fn a_modified_existing_report_cannot_be_read_or_replayed_as_verified_history() {
         "UPDATE employer_reply_reports SET record = replace(record, ?1, ?2) WHERE goal_id=?3 AND request_id=?4",
         params![note, replacement, FIRST, request_id],
     ).unwrap(), 1);
-    let tampered: String = db.query_row(
-        "SELECT record FROM employer_reply_reports WHERE goal_id=?1 AND request_id=?2",
-        [FIRST, request_id],
-        |row| row.get(0),
-    ).unwrap();
+    let tampered: String = db
+        .query_row(
+            "SELECT record FROM employer_reply_reports WHERE goal_id=?1 AND request_id=?2",
+            [FIRST, request_id],
+            |row| row.get(0),
+        )
+        .unwrap();
     let tampered: Value = serde_json::from_str(&tampered).unwrap();
     assert_eq!(tampered["reply"]["note"], replacement);
     drop(db);

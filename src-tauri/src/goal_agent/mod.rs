@@ -365,7 +365,10 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
             }
             RecordEmployerReply { .. } => {
                 employer_replies::record(tx, session, &input)?;
-                ("employer_reply_recorded", "The person saved a local employer response.")
+                (
+                    "employer_reply_recorded",
+                    "The person saved a local employer response.",
+                )
             }
         };
         session.event(kind, detail)

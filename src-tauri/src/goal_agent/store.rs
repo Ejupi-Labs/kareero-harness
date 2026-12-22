@@ -408,7 +408,11 @@ impl<'a> Store<'a> {
             let hash = digest(&(command, input))?;
             if replay(conn, request, &hash)? {
                 let session = load(conn, request.goal)?;
-                return if session.reported_replies.is_some() { Ok(Some(session)) } else { Err(unavailable()) };
+                return if session.reported_replies.is_some() {
+                    Ok(Some(session))
+                } else {
+                    Err(unavailable())
+                };
             }
             Ok(None)
         })
@@ -434,7 +438,9 @@ impl<'a> Store<'a> {
         input: &impl Serialize,
         action: impl FnOnce(&Transaction<'_>, &mut Session) -> Result<T>,
     ) -> Result<Mutation<T>> {
-        self.apply_session(request, command, input, false, |tx, session, _| action(tx, session))
+        self.apply_session(request, command, input, false, |tx, session, _| {
+            action(tx, session)
+        })
     }
 
     pub(super) fn apply_with_materials<T>(
@@ -543,7 +549,11 @@ fn verify_schema(conn: &Connection, version: i64) -> Result<()> {
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let extensions: &[(&str, &str)] = if version >= 2 { &HISTORY_SCHEMA } else { &[] };
     let mandates: &[(&str, &str)] = if version >= 3 { &MANDATE_SCHEMA } else { &[] };
-    let reports: &[(&str, &str)] = if version >= 4 { &employer_replies::SCHEMA } else { &[] };
+    let reports: &[(&str, &str)] = if version >= 4 {
+        &employer_replies::SCHEMA
+    } else {
+        &[]
+    };
     if schema.len() != SCHEMA.len() + extensions.len() + mandates.len() + reports.len()
         || !SCHEMA
             .iter()
@@ -703,7 +713,10 @@ fn write_state(tx: &Transaction<'_>, session: &mut Session) -> Result<()> {
     let fields = state.as_object_mut().ok_or_else(unavailable)?;
     fields.remove("reportedReplies");
     if session.employer_reply_count != 0 {
-        fields.insert("employerReplyCount".into(), serde_json::json!(session.employer_reply_count));
+        fields.insert(
+            "employerReplyCount".into(),
+            serde_json::json!(session.employer_reply_count),
+        );
     }
     let state = serde_json::to_string(&state).map_err(|_| unavailable())?;
     tx.execute("INSERT INTO sessions VALUES (?1,?2,?3) ON CONFLICT(goal_id) DO UPDATE SET revision=excluded.revision,state=excluded.state",

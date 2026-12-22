@@ -20,17 +20,28 @@ fn accepted(f: &Fixture, posting: &str) -> Application {
     let send = f.approve(FIRST, app);
     let mail = FakeMail::default();
     let session = tauri::async_runtime::block_on(delivery::send(
-        f.root(), &LiveOperations::default(), &mail, send,
-    )).unwrap();
+        f.root(),
+        &LiveOperations::default(),
+        &mail,
+        send,
+    ))
+    .unwrap();
     assert_eq!(mail.sends.load(Ordering::SeqCst), 1);
-    let app = session.applications.into_iter().find(|app| app.id == id).unwrap();
+    let app = session
+        .applications
+        .into_iter()
+        .find(|app| app.id == id)
+        .unwrap();
     assert_eq!(app.status, DeliveryStatus::Sent);
     app
 }
 
 fn fixture() -> (Fixture, Application) {
     let f = Fixture::new();
-    f.fact(None, "Mapped coastal plants and documented the observations.");
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
     let app = accepted(&f, "example/coast");
     (f, app)
 }
@@ -49,12 +60,18 @@ fn report(f: &Fixture, app: &Application) -> Value {
 }
 
 fn submit(f: &Fixture, wire: &Value) -> Result<Session> {
-    update(f.root(), &OfflineMail, serde_json::from_value(wire.clone()).unwrap())
+    update(
+        f.root(),
+        &OfflineMail,
+        serde_json::from_value(wire.clone()).unwrap(),
+    )
 }
 
 fn projection(session: &Session) -> Value {
     let wire = serde_json::to_value(session).unwrap();
-    wire.get("reportedReplies").expect("The native reply includes its verified projection").clone()
+    wire.get("reportedReplies")
+        .expect("The native reply includes its verified projection")
+        .clone()
 }
 
 fn database(f: &Fixture) -> rusqlite::Connection {
@@ -62,15 +79,22 @@ fn database(f: &Fixture) -> rusqlite::Connection {
 }
 
 fn version(f: &Fixture) -> i64 {
-    database(f).pragma_query_value(None, "user_version", |r| r.get(0)).unwrap()
+    database(f)
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap()
 }
 
 #[test]
 fn records_the_original_accepted_attempt_offline_and_replays_its_exact_request() {
     let (f, app) = fixture();
-    f.update(FIRST, UpdateAction::SaveFollowup {
-        application_id: app.id.clone(), note: "Keep the reminder separate.".into(), reminder_on: Some("2026-12-30".into()),
-    });
+    f.update(
+        FIRST,
+        UpdateAction::SaveFollowup {
+            application_id: app.id.clone(),
+            note: "Keep the reminder separate.".into(),
+            reminder_on: Some("2026-12-30".into()),
+        },
+    );
     let _later = f.review(FIRST, "example/other-coast");
     let before = f.session(FIRST);
     assert_eq!(projection(&before), json!([]));
@@ -79,14 +103,29 @@ fn records_the_original_accepted_attempt_offline_and_replays_its_exact_request()
     let saved = submit(&f, &request).unwrap();
     assert_eq!(saved.revision, before.revision + 1);
     assert_eq!(version(&f), 4);
-    assert_eq!(serde_json::to_value(&saved.applications).unwrap(), serde_json::to_value(&before.applications).unwrap());
-    assert_eq!(serde_json::to_value(&saved.packet).unwrap(), serde_json::to_value(&before.packet).unwrap());
+    assert_eq!(
+        serde_json::to_value(&saved.applications).unwrap(),
+        serde_json::to_value(&before.applications).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&saved.packet).unwrap(),
+        serde_json::to_value(&before.packet).unwrap()
+    );
     let rows = projection(&saved);
     let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     let action = &request["action"];
-    for key in ["applicationId", "reviewDigest", "attemptId", "providerRef", "settledAt", "response", "receivedOn", "note"] {
+    for key in [
+        "applicationId",
+        "reviewDigest",
+        "attemptId",
+        "providerRef",
+        "settledAt",
+        "response",
+        "receivedOn",
+        "note",
+    ] {
         assert_eq!(row[key], action[key], "{key}");
     }
     assert_eq!(row["goalId"], FIRST);
@@ -101,13 +140,19 @@ fn records_the_original_accepted_attempt_offline_and_replays_its_exact_request()
     assert_eq!(replay.revision, saved.revision);
     assert_eq!(projection(&replay), projection(&saved));
     assert_eq!(replay.events.len(), saved.events.len());
-    let ordinary = f.update(FIRST, UpdateAction::SaveContext { note: "A different decision.".into() });
+    let ordinary = f.update(
+        FIRST,
+        UpdateAction::SaveContext {
+            note: "A different decision.".into(),
+        },
+    );
     let replay = submit(&f, &request).unwrap();
     assert_eq!(replay.revision, ordinary.revision);
     assert_eq!(projection(&replay), projection(&saved));
 
     let mut second = request.clone();
-    second["requestId"] = json!(new_id()); second["expectedRevision"] = json!(ordinary.revision);
+    second["requestId"] = json!(new_id());
+    second["expectedRevision"] = json!(ordinary.revision);
     let saved_again = submit(&f, &second).unwrap();
     let rows = projection(&saved_again);
     assert_eq!(rows.as_array().unwrap().len(), 2);
@@ -115,11 +160,18 @@ fn records_the_original_accepted_attempt_offline_and_replays_its_exact_request()
     assert_eq!(rows[1]["requestId"], second["requestId"]);
     assert_eq!(rows[1]["note"], row["note"]);
     assert_eq!(rows[1]["revision"], saved_again.revision);
-    let mut changed = second.clone(); changed["action"]["note"] = json!("A different set of words.");
+    let mut changed = second.clone();
+    changed["action"]["note"] = json!("A different set of words.");
     assert_eq!(submit(&f, &changed).unwrap_err().code, "request_conflict");
     assert_eq!(projection(&f.session(FIRST)), rows);
     assert_eq!(projection(&f.session(SECOND)), json!([]));
-    let raw: String = database(&f).query_row("SELECT state FROM sessions WHERE goal_id=?1", [FIRST], |row| row.get(0)).unwrap();
+    let raw: String = database(&f)
+        .query_row(
+            "SELECT state FROM sessions WHERE goal_id=?1",
+            [FIRST],
+            |row| row.get(0),
+        )
+        .unwrap();
     let state: Value = serde_json::from_str(&raw).unwrap();
     assert!(state.get("reportedReplies").is_none());
     assert!(!raw.contains("An interview invitation."));
@@ -130,20 +182,32 @@ fn malformed_or_unowned_first_reports_cannot_migrate_or_change_the_session() {
     let (f, app) = fixture();
     let original = report(&f, &app);
     let revision = f.session(FIRST).revision;
-    let mut missing = original.clone(); missing["action"].as_object_mut().unwrap().remove("receivedOn");
-    let mut extra = original.clone(); extra["action"]["extra"] = json!(true);
+    let mut missing = original.clone();
+    missing["action"]
+        .as_object_mut()
+        .unwrap()
+        .remove("receivedOn");
+    let mut extra = original.clone();
+    extra["action"]["extra"] = json!(true);
     for mut malformed in [missing, extra] {
         assert!(serde_json::from_value::<UpdateInput>(malformed.take()).is_err());
     }
     for (field, invalid) in [
-        ("response", json!("unknown")), ("receivedOn", json!("2027-02-29")),
-        ("receivedOn", json!("2028-2-29")), ("receivedOn", json!("0000-01-01")),
-        ("note", json!(" leading")), ("note", json!("line\u{0007}bad")), ("note", json!("x".repeat(2001))),
-        ("reviewDigest", json!("0".repeat(64))), ("attemptId", json!(new_id())),
-        ("providerRef", json!("different-provider-reference")), ("settledAt", json!("2026-12-10T00:00:00Z")),
+        ("response", json!("unknown")),
+        ("receivedOn", json!("2027-02-29")),
+        ("receivedOn", json!("2028-2-29")),
+        ("receivedOn", json!("0000-01-01")),
+        ("note", json!(" leading")),
+        ("note", json!("line\u{0007}bad")),
+        ("note", json!("x".repeat(2001))),
+        ("reviewDigest", json!("0".repeat(64))),
+        ("attemptId", json!(new_id())),
+        ("providerRef", json!("different-provider-reference")),
+        ("settledAt", json!("2026-12-10T00:00:00Z")),
         ("applicationId", json!(new_id())),
     ] {
-        let mut bad = original.clone(); bad["action"][field] = invalid;
+        let mut bad = original.clone();
+        bad["action"][field] = invalid;
         if let Ok(input) = serde_json::from_value::<UpdateInput>(bad) {
             assert!(update(f.root(), &OfflineMail, input).is_err(), "{field}");
         }
@@ -151,13 +215,18 @@ fn malformed_or_unowned_first_reports_cannot_migrate_or_change_the_session() {
         assert_eq!(f.session(FIRST).revision, revision);
         assert_eq!(projection(&f.session(FIRST)), json!([]));
     }
-    let mut stale = original.clone(); stale["expectedRevision"] = json!(revision - 1);
+    let mut stale = original.clone();
+    stale["expectedRevision"] = json!(revision - 1);
     assert_eq!(submit(&f, &stale).unwrap_err(), AgentError::stale(revision));
-    database(&f).execute("UPDATE submission_sources SET goal=?1", [SECOND]).unwrap();
+    database(&f)
+        .execute("UPDATE submission_sources SET goal=?1", [SECOND])
+        .unwrap();
     assert!(submit(&f, &original).is_err());
     assert_eq!(version(&f), 2);
     assert_eq!(f.session(FIRST).revision, revision);
-    database(&f).execute("UPDATE submission_sources SET goal=?1, settled=0", [FIRST]).unwrap();
+    database(&f)
+        .execute("UPDATE submission_sources SET goal=?1, settled=0", [FIRST])
+        .unwrap();
     assert!(submit(&f, &original).is_err());
     assert_eq!(version(&f), 2);
 }
@@ -171,17 +240,26 @@ fn compatible_earlier_schemas_remain_passive_and_upgrade_only_on_the_first_repor
                 DROP TABLE submission_sources; DROP TABLE history_reviews; DROP TABLE history_requests; DROP TABLE history_rows;
                 PRAGMA user_version=1;").unwrap();
         } else {
-            Store::new(f.root()).write_history(|tx| store::ensure_mandates(tx)).unwrap();
+            Store::new(f.root())
+                .write_history(|tx| store::ensure_mandates(tx))
+                .unwrap();
         }
         assert_eq!(version(&f), prior);
         assert_eq!(projection(&f.session(FIRST)), json!([]));
         assert_eq!(version(&f), prior);
-        let mut first = report(&f, &app); first["action"]["receivedOn"] = Value::Null; first["action"]["note"] = json!("");
+        let mut first = report(&f, &app);
+        first["action"]["receivedOn"] = Value::Null;
+        first["action"]["note"] = json!("");
         let row = submit(&f, &first).unwrap();
         assert_eq!(version(&f), 4);
         assert_eq!(projection(&row)[0]["receivedOn"], Value::Null);
         assert_eq!(projection(&f.session(FIRST)), projection(&row));
-        Store::new(f.root()).write_history(|tx| { store::ensure_mandates(tx)?; store::ensure_history(tx) }).unwrap();
+        Store::new(f.root())
+            .write_history(|tx| {
+                store::ensure_mandates(tx)?;
+                store::ensure_history(tx)
+            })
+            .unwrap();
         assert_eq!(version(&f), 4);
         assert_eq!(projection(&f.session(FIRST)), projection(&row));
     }
@@ -193,7 +271,12 @@ fn loss_of_a_persisted_report_is_not_an_empty_history_or_successful_replay() {
     let original = report(&f, &app);
     let recorded = submit(&f, &original).unwrap();
     assert_eq!(projection(&recorded).as_array().unwrap().len(), 1);
-    database(&f).execute("DELETE FROM employer_reply_reports WHERE goal_id=?1", [FIRST]).unwrap();
+    database(&f)
+        .execute(
+            "DELETE FROM employer_reply_reports WHERE goal_id=?1",
+            [FIRST],
+        )
+        .unwrap();
     let read = f.session(FIRST);
     assert_eq!(read.revision, recorded.revision);
     assert_eq!(projection(&read), Value::Null);
