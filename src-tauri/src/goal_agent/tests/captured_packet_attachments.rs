@@ -393,6 +393,16 @@ fn captured_read_refuses_unknown_wire_fields_and_contradictory_saved_record() {
     let mut packet = save(&f, FIRST, &vacancy, "Approved motivation.");
     let request = json!({"operation": packet.operation, "version": packet.version});
     for malformed in [
+        json!([packet.operation, packet.version]),
+        json!({
+            "operation": [
+                packet.operation.goal_id,
+                packet.operation.vacancy_id,
+                packet.operation.operation_id,
+                packet.operation.digest
+            ],
+            "version": packet.version
+        }),
         json!({"operation": packet.operation, "version": packet.version, "path": "anything"}),
         json!({"operation": packet.operation, "version": packet.version, "bytes": []}),
         json!({"operation": packet.operation, "version": packet.version, "accountId": "synthetic"}),
