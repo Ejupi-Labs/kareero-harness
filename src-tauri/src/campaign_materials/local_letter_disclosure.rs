@@ -226,7 +226,10 @@ pub(crate) fn resolve_provided_passage(
     }
     let part_end = active.offset.checked_add(count).ok_or(Hold::InvalidInput)?;
     let next_offset = scalars.next().map(|_| part_end);
-    if part != active.text || next_offset != active.next_offset || selected != selection.selected_text {
+    if part != active.text
+        || next_offset != active.next_offset
+        || selected != selection.selected_text
+    {
         return Err(Hold::SourceChanged);
     }
     let span = ByteSpan {
