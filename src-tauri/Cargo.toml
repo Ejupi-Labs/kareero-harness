@@ -12,7 +12,7 @@ owned-portal-qualification = ["provider-connections/owned-portal-keychain"]
 local-letter-counter = []
 
 [workspace]
-members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections", "crates/campaign-launcher"]
+members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections", "crates/campaign-launcher", "crates/cv-photo"]
 exclude = ["crates/panta-source", "crates/private-sqlite"]
 default-members = ["."]
 resolver = "3"
@@ -37,6 +37,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["macros", "net", "signal", "sync", "time"] }
 controlled-portal = { path = "crates/controlled-portal" }
+cv-photo = { path = "crates/cv-photo" }
 zeroize = "1"
 reqwest = { version = "=0.13.5", default-features = false }
 raw-window-handle = "=0.6.2"
