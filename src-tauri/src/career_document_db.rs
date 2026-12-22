@@ -29,12 +29,16 @@ pub(crate) fn try_packet_read() -> Result<MutexGuard<'static, ()>, VacancyError>
 
 #[cfg(test)]
 pub(crate) fn letter_attempt_read_guard() -> Result<MutexGuard<'static, ()>, VacancyError> {
-    LETTER_ATTEMPT_LOCK.lock().map_err(|_| VacancyError::store())
+    LETTER_ATTEMPT_LOCK
+        .lock()
+        .map_err(|_| VacancyError::store())
 }
 
 #[cfg(test)]
 pub(crate) fn try_letter_attempt_read_guard() -> Result<MutexGuard<'static, ()>, VacancyError> {
-    LETTER_ATTEMPT_LOCK.try_lock().map_err(|_| VacancyError::store())
+    LETTER_ATTEMPT_LOCK
+        .try_lock()
+        .map_err(|_| VacancyError::store())
 }
 
 pub(crate) enum StoreKind {

@@ -279,7 +279,8 @@ impl ReviewedLetterSession {
     }
 
     async fn complete_by(self, deadline: Instant) -> LetterHandoffOutcome {
-        self.complete_bound(deadline, std::future::ready(()), || Some(()), || {}).await
+        self.complete_bound(deadline, std::future::ready(()), || Some(()), || {})
+            .await
     }
 
     async fn complete_bound<C>(

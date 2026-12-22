@@ -39,15 +39,26 @@ fn receive_header(socket: &mut BufReader<TcpStream>) -> Option<(String, usize)> 
     let mut line = String::new();
     match socket.read_line(&mut line) {
         Ok(0) => return None,
-        Err(error) if matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => return None,
-        result => { result.unwrap(); }
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            ) =>
+        {
+            return None;
+        }
+        result => {
+            result.unwrap();
+        }
     }
     let first = line.trim_end().to_owned();
     let mut length = 0;
     loop {
         line.clear();
         assert!(socket.read_line(&mut line).unwrap() > 0);
-        if line == "\r\n" { break; }
+        if line == "\r\n" {
+            break;
+        }
         let (name, value) = line.split_once(':').unwrap();
         assert!(!name.eq_ignore_ascii_case("transfer-encoding"));
         if name.eq_ignore_ascii_case("content-length") {
@@ -58,7 +69,12 @@ fn receive_header(socket: &mut BufReader<TcpStream>) -> Option<(String, usize)> 
 }
 
 fn respond(socket: &mut BufReader<TcpStream>, body: &[u8]) {
-    write!(socket.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n", body.len()).unwrap();
+    write!(
+        socket.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
     socket.get_mut().write_all(body).unwrap();
 }
 
@@ -74,15 +90,24 @@ impl Receiver {
             let socket = loop {
                 match serving.accept() {
                     Ok((socket, _)) => break socket,
-                    Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                    Err(error)
+                        if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5))
+                    }
                     result => panic!("receiver accept failed: {result:?}"),
                 }
             };
             socket.set_nonblocking(false).unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(12)))
+                .unwrap();
             let mut socket = BufReader::with_capacity(if partial { 1 } else { 8192 }, socket);
             for (path, body) in metadata("fixture-model") {
-                assert_eq!(receive_header(&mut socket), Some((format!("GET {path} HTTP/1.1"), 0)));
+                assert_eq!(
+                    receive_header(&mut socket),
+                    Some((format!("GET {path} HTTP/1.1"), 0))
+                );
                 respond(&mut socket, body.to_string().as_bytes());
             }
             if let Some((header, length)) = receive_header(&mut socket) {
@@ -90,36 +115,64 @@ impl Receiver {
                 assert!(length > 17);
                 let mut bytes = vec![0; if partial { 17 } else { length }];
                 socket.read_exact(&mut bytes).unwrap();
-                sent.send(Receipt { bytes, complete: !partial }).unwrap();
+                sent.send(Receipt {
+                    bytes,
+                    complete: !partial,
+                })
+                .unwrap();
                 if partial {
                     stalled.recv_timeout(Duration::from_secs(12)).unwrap();
                     return;
                 }
                 respond(&mut socket, RESPONSE);
-                assert!(receive_header(&mut socket).is_none(), "a duplicate request arrived");
+                assert!(
+                    receive_header(&mut socket).is_none(),
+                    "a duplicate request arrived"
+                );
             }
         });
-        Self { listener, receipts, release, thread }
+        Self {
+            listener,
+            receipts,
+            release,
+            thread,
+        }
     }
 
-    fn port(&self) -> u16 { self.listener.local_addr().unwrap().port() }
+    fn port(&self) -> u16 {
+        self.listener.local_addr().unwrap().port()
+    }
 
     fn finish(self) -> Vec<Receipt> {
         let _ = self.release.send(());
         self.thread.join().unwrap();
-        assert_eq!(self.listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(
+            self.listener.accept().unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
         self.receipts.try_iter().collect()
     }
 }
 
-async fn session(port: u16, applicant: ApplicantBinding, expires_soon: bool) -> (ReviewedLetterSession, Arc<LetterHandoffOwner>, LetterOwnerSnapshot) {
+async fn session(
+    port: u16,
+    applicant: ApplicantBinding,
+    expires_soon: bool,
+) -> (
+    ReviewedLetterSession,
+    Arc<LetterHandoffOwner>,
+    LetterOwnerSnapshot,
+) {
     let connection = LetterConnection::inspect(port).await.unwrap();
     let request = super::super::tests::request();
     let mut snapshot = super::super::tests::snapshot(&connection, &request);
     snapshot.revisions.expected_applicant = applicant;
-    if expires_soon { snapshot.expires_at = Instant::now() + Duration::from_secs(2); }
+    if expires_soon {
+        snapshot.expires_at = Instant::now() + Duration::from_secs(2);
+    }
     let owner = Arc::new(LetterHandoffOwner::new(snapshot.clone()));
-    let session = super::super::tests::review(connection, owner.clone(), &snapshot, request, 42).unwrap();
+    let session =
+        super::super::tests::review(connection, owner.clone(), &snapshot, request, 42).unwrap();
     (session, owner, snapshot)
 }
 
@@ -141,12 +194,21 @@ fn counts(ledger: &Ledger) -> (u64, u64) {
     let db = rusqlite::Connection::open_with_flags(
         ledger.identity.root.join(LEAF),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    ).unwrap();
-    db.query_row("SELECT count(*),count(claim) FROM letter_attempts", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT count(*),count(claim) FROM letter_attempts",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
 }
 
 fn status(ledger: &Ledger, operation: Uuid) -> AttemptStatus {
-    ledger.check(&current(&ledger.identity), operation).unwrap().unwrap()
+    ledger
+        .check(&current(&ledger.identity), operation)
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
@@ -163,20 +225,30 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
         let competing = Uuid::new_v4();
         let barrier = Barrier::new(4);
         let results = thread::scope(|scope| {
-            let jobs: Vec<_> = [operation, operation, competing].into_iter().map(|id| {
-                let ledger = &ledger;
-                let approval = &approval;
-                let barrier = &barrier;
-                scope.spawn(move || { barrier.wait(); ledger.admit(id, approval) })
-            }).collect();
+            let jobs: Vec<_> = [operation, operation, competing]
+                .into_iter()
+                .map(|id| {
+                    let ledger = &ledger;
+                    let approval = &approval;
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        ledger.admit(id, approval)
+                    })
+                })
+                .collect();
             barrier.wait();
-            jobs.into_iter().map(|job| job.join().unwrap()).collect::<Vec<_>>()
+            jobs.into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
         });
         let mut executors = Vec::new();
         for result in results {
             match result {
                 Ok(Admission::First(executor)) => executors.push(executor),
-                Ok(Admission::Existing(AttemptStatus::Unclaimed)) | Err(AttemptError::Conflict) => (),
+                Ok(Admission::Existing(AttemptStatus::Unclaimed)) | Err(AttemptError::Conflict) => {
+                    ()
+                }
                 _ => panic!("unexpected competing admission"),
             }
         }
@@ -184,26 +256,44 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
         let executor = executors.pop().unwrap();
         let winner = executor.operation();
         assert_eq!(counts(&ledger), (1, 0));
-        assert!(matches!(ledger.admit(winner, &approval), Ok(Admission::Existing(AttemptStatus::Unclaimed))));
-        let loser = if winner == operation { competing } else { operation };
-        assert!(matches!(ledger.admit(loser, &approval), Err(AttemptError::Conflict)));
+        assert!(matches!(
+            ledger.admit(winner, &approval),
+            Ok(Admission::Existing(AttemptStatus::Unclaimed))
+        ));
+        let loser = if winner == operation {
+            competing
+        } else {
+            operation
+        };
+        assert!(matches!(
+            ledger.admit(loser, &approval),
+            Err(AttemptError::Conflict)
+        ));
         let mut altered = approval.clone();
         let mut altered_intent: Value = serde_json::from_slice(&altered.intent).unwrap();
         altered_intent["facts"][0]["revision"] = json!("same wording from a different version");
         altered_intent.sort_all_objects();
         altered.intent = encode(&altered_intent).unwrap();
-        assert!(matches!(ledger.admit(winner, &altered), Err(AttemptError::Conflict)));
+        assert!(matches!(
+            ledger.admit(winner, &altered),
+            Err(AttemptError::Conflict)
+        ));
         let dispatch = executor.claim(session).unwrap();
         assert_eq!(counts(&ledger), (1, 1));
         assert_eq!(status(&ledger, winner), AttemptStatus::Unconfirmed);
         assert!(executor.retire().is_err());
-        let result = dispatch.run(std::future::ready(()), || {
-            assert_eq!(counts(&ledger), (1, 1));
-        }).await;
+        let result = dispatch
+            .run(std::future::ready(()), || {
+                assert_eq!(counts(&ledger), (1, 1));
+            })
+            .await;
         let claim = result.binding.clone();
         let barrier = Barrier::new(3);
         let (original, competing) = thread::scope(|scope| {
-            let original = scope.spawn(|| { barrier.wait(); result.settle() });
+            let original = scope.spawn(|| {
+                barrier.wait();
+                result.settle()
+            });
             // Competing delivery of the same captured bytes is a controlled
             // duplicate observation, never a second sender or live permit.
             let competing = scope.spawn(|| {
@@ -213,14 +303,37 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
             barrier.wait();
             (original.join().unwrap(), competing.join().unwrap())
         });
-        let expected = AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) };
-        assert!(matches!((&original,&competing), (Ok(status),Err(AttemptError::Conflict)) | (Err(AttemptError::Conflict),Ok(status)) if status == &expected));
-        assert!(ledger.record_result(&claim, &LetterHandoffOutcome::Received(b"substitute".to_vec())).is_err());
-        assert_eq!(status(&ledger, winner), AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) });
+        let expected = AttemptStatus::Received {
+            bytes: RESPONSE.to_vec(),
+            digest: hash(RESPONSE),
+        };
+        assert!(
+            matches!((&original,&competing), (Ok(status),Err(AttemptError::Conflict)) | (Err(AttemptError::Conflict),Ok(status)) if status == &expected)
+        );
+        assert!(
+            ledger
+                .record_result(
+                    &claim,
+                    &LetterHandoffOutcome::Received(b"substitute".to_vec())
+                )
+                .is_err()
+        );
+        assert_eq!(
+            status(&ledger, winner),
+            AttemptStatus::Received {
+                bytes: RESPONSE.to_vec(),
+                digest: hash(RESPONSE)
+            }
+        );
         assert_eq!(owner.first_handoffs(), 1);
         assert_eq!(receiver.finish().len(), 1);
         assert_eq!(counts(&ledger), (1, 1));
-        assert!(ledger.check(&current(&ledger.identity), loser).unwrap().is_none());
+        assert!(
+            ledger
+                .check(&current(&ledger.identity), loser)
+                .unwrap()
+                .is_none()
+        );
     });
 }
 
@@ -228,12 +341,21 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
 fn retirement_claim_and_native_mutation_orders_cannot_replay() {
     let _scenario = SCENARIOS.lock().unwrap();
     tauri::async_runtime::block_on(async {
-        for mode in ["retire", "race", "disputed", "restored", "handoff", "expiry", "store-swap"] {
+        for mode in [
+            "retire",
+            "race",
+            "disputed",
+            "restored",
+            "handoff",
+            "expiry",
+            "store-swap",
+        ] {
             let root = tempfile::tempdir().unwrap();
             let applicant = input(root.path()).expected_applicant;
             let ledger = Ledger::provision(&applicant).unwrap();
             let receiver = Receiver::new(false);
-            let (session, owner, snapshot) = session(receiver.port(), applicant, mode == "expiry").await;
+            let (session, owner, snapshot) =
+                session(receiver.port(), applicant, mode == "expiry").await;
             let approval = session.approval().unwrap();
             let operation = Uuid::new_v4();
             let executor = admitted(ledger.admit(operation, &approval));
@@ -243,8 +365,14 @@ fn retirement_claim_and_native_mutation_orders_cannot_replay() {
             } else if mode == "race" {
                 let barrier = Barrier::new(3);
                 let (claim, closed) = thread::scope(|scope| {
-                    let claim = scope.spawn(|| { barrier.wait(); executor.claim(session) });
-                    let closed = scope.spawn(|| { barrier.wait(); executor.retire() });
+                    let claim = scope.spawn(|| {
+                        barrier.wait();
+                        executor.claim(session)
+                    });
+                    let closed = scope.spawn(|| {
+                        barrier.wait();
+                        executor.retire()
+                    });
                     barrier.wait();
                     (claim.join().unwrap(), closed.join().unwrap())
                 });
@@ -256,7 +384,10 @@ fn retirement_claim_and_native_mutation_orders_cannot_replay() {
                     assert_eq!(closed.unwrap(), AttemptStatus::Unused);
                 }
             } else if mode == "disputed" {
-                assert!(matches!(executor.claim_observed(session, || false), Err(AttemptError::Disputed)));
+                assert!(matches!(
+                    executor.claim_observed(session, || false),
+                    Err(AttemptError::Disputed)
+                ));
                 assert_eq!(status(&ledger, operation), AttemptStatus::Unconfirmed);
             } else {
                 let dispatch = executor.claim(session).unwrap();
@@ -268,33 +399,45 @@ fn retirement_claim_and_native_mutation_orders_cannot_replay() {
                 let retained_path = root.path().join("retained-original.sqlite3");
                 let before_live = live_path.clone();
                 let before_retained = retained_path.clone();
-                let result = dispatch.run(async move {
-                    if mode == "restored" {
-                        let mut changed = before.clone();
-                        changed.revisions.facts[0].revision = "changed".into();
-                        before_owner.replace(changed);
-                        before_owner.replace(before);
-                    } else if mode == "expiry" {
-                        // Hold before the final synchronous guard, not after enqueue.
-                        tokio::time::sleep_until(before.expires_at.into()).await;
-                    } else if mode == "store-swap" {
-                        fs::rename(&before_live,&before_retained).unwrap();
-                        fs::copy(&before_retained,&before_live).unwrap();
+                let result = dispatch
+                    .run(
+                        async move {
+                            if mode == "restored" {
+                                let mut changed = before.clone();
+                                changed.revisions.facts[0].revision = "changed".into();
+                                before_owner.replace(changed);
+                                before_owner.replace(before);
+                            } else if mode == "expiry" {
+                                // Hold before the final synchronous guard, not after enqueue.
+                                tokio::time::sleep_until(before.expires_at.into()).await;
+                            } else if mode == "store-swap" {
+                                fs::rename(&before_live, &before_retained).unwrap();
+                                fs::copy(&before_retained, &before_live).unwrap();
+                            }
+                        },
+                        move || {
+                            if mode == "handoff" {
+                                let mut changed = after;
+                                changed.worker.settings_sha256 = [9; 32];
+                                after_owner.replace(changed);
+                            }
+                        },
+                    )
+                    .await;
+                let expected = if mode == "handoff" {
+                    AttemptStatus::Received {
+                        bytes: RESPONSE.to_vec(),
+                        digest: hash(RESPONSE),
                     }
-                }, move || {
-                    if mode == "handoff" {
-                        let mut changed = after;
-                        changed.worker.settings_sha256 = [9; 32];
-                        after_owner.replace(changed);
-                    }
-                }).await;
-                let expected = if mode == "handoff" { AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) } } else { AttemptStatus::Unused };
+                } else {
+                    AttemptStatus::Unused
+                };
                 if mode == "store-swap" {
                     assert!(result.settle().is_err());
                     assert!(ledger.check(&current(&ledger.identity), operation).is_err());
                     fs::remove_file(&live_path).unwrap();
-                    fs::rename(retained_path,live_path).unwrap();
-                    assert_eq!(status(&ledger,operation), AttemptStatus::Unconfirmed);
+                    fs::rename(retained_path, live_path).unwrap();
+                    assert_eq!(status(&ledger, operation), AttemptStatus::Unconfirmed);
                 } else {
                     assert_eq!(result.settle().unwrap(), expected);
                 }
@@ -326,7 +469,10 @@ fn history_rejects_changed_intent_foreign_owner_and_substituted_store_without_re
         receiver.finish();
         let receiver = Receiver::new(false);
         let (second, _, _) = session(receiver.port(), applicant.clone(), false).await;
-        assert!(matches!(ledger.admit(operation, &second.approval().unwrap()), Err(AttemptError::Conflict)));
+        assert!(matches!(
+            ledger.admit(operation, &second.approval().unwrap()),
+            Err(AttemptError::Conflict)
+        ));
         drop(second);
         receiver.finish();
         let mut foreign = applicant.clone();
@@ -337,7 +483,10 @@ fn history_rejects_changed_intent_foreign_owner_and_substituted_store_without_re
         assert!(ledger.check(&changed, operation).is_err());
         changed = applicant.clone();
         changed.selection_generation = Uuid::new_v4();
-        assert_eq!(ledger.check(&changed, operation).unwrap(), Some(AttemptStatus::Unused));
+        assert_eq!(
+            ledger.check(&changed, operation).unwrap(),
+            Some(AttemptStatus::Unused)
+        );
         let path = root.path().join(LEAF);
         let bytes = fs::read(&path).unwrap();
         let sidecar = root.path().join(format!("{LEAF}-journal"));
@@ -362,7 +511,8 @@ fn history_rejects_changed_intent_foreign_owner_and_substituted_store_without_re
 
 fn child(ledger: &Ledger, operation: Uuid, mode: &str) -> Command {
     let mut child = Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", CHILD, "--test-threads=1", "--nocapture"])
+    child
+        .args(["--exact", CHILD, "--test-threads=1", "--nocapture"])
         .env(MODE, mode)
         .env(IDENTITY, serde_json::to_string(&ledger.identity).unwrap())
         .env(OPERATION, operation.to_string());
@@ -372,15 +522,23 @@ fn child(ledger: &Ledger, operation: Uuid, mode: &str) -> Command {
 fn wait_marker(writer: &mut Child, marker: &Path) {
     let deadline = Instant::now() + Duration::from_secs(12);
     while !marker.exists() {
-        assert!(writer.try_wait().unwrap().is_none(), "writer exited before the intended cut");
-        assert!(Instant::now() < deadline, "writer did not reach the intended cut");
+        assert!(
+            writer.try_wait().unwrap().is_none(),
+            "writer exited before the intended cut"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "writer did not reach the intended cut"
+        );
         thread::sleep(Duration::from_millis(5));
     }
 }
 
 fn stop_at(marker: &Path) -> ! {
     fs::write(marker, b"reached").unwrap();
-    loop { thread::park(); }
+    loop {
+        thread::park();
+    }
 }
 
 #[test]
@@ -396,10 +554,18 @@ fn crashed_writer_is_read_in_a_fresh_process_at_each_real_cut_without_replay() {
         let operation = Uuid::new_v4();
         let marker = artifacts.path().join("cut");
         let handoff = marker.with_extension("handoff");
-        let mut writer = child(&ledger, operation, cut).env(PORT, receiver.port().to_string()).env(MARKER, &marker).stdout(Stdio::null()).spawn().unwrap();
+        let mut writer = child(&ledger, operation, cut)
+            .env(PORT, receiver.port().to_string())
+            .env(MARKER, &marker)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
         let partial_receipt = if cut == "partial" {
             wait_marker(&mut writer, &handoff);
-            let receipt = receiver.receipts.recv_timeout(Duration::from_secs(12)).unwrap();
+            let receipt = receiver
+                .receipts
+                .recv_timeout(Duration::from_secs(12))
+                .unwrap();
             assert!(!receipt.complete);
             assert_eq!(receipt.bytes, super::super::tests::request().body()[..17]);
             Some(receipt)
@@ -408,26 +574,45 @@ fn crashed_writer_is_read_in_a_fresh_process_at_each_real_cut_without_replay() {
             None
         };
         assert_eq!(counts(&ledger), (1, u64::from(cut != "admission")));
-        assert_eq!(handoff.exists(), matches!(cut, "partial" | "response" | "committed"));
+        assert_eq!(
+            handoff.exists(),
+            matches!(cut, "partial" | "response" | "committed")
+        );
         writer.kill().unwrap();
         assert!(!writer.wait().unwrap().success());
         let mut arrivals = receiver.finish();
-        if let Some(receipt) = partial_receipt { arrivals.push(receipt); }
-        assert_eq!(arrivals.len(), usize::from(matches!(cut, "partial" | "response" | "committed")));
+        if let Some(receipt) = partial_receipt {
+            arrivals.push(receipt);
+        }
+        assert_eq!(
+            arrivals.len(),
+            usize::from(matches!(cut, "partial" | "response" | "committed"))
+        );
         if matches!(cut, "response" | "committed") {
             assert!(arrivals[0].complete);
             assert_eq!(arrivals[0].bytes, super::super::tests::request().body());
         }
         let expected = match cut {
             "admission" => AttemptStatus::Unclaimed,
-            "committed" => AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) },
+            "committed" => AttemptStatus::Received {
+                bytes: RESPONSE.to_vec(),
+                digest: hash(RESPONSE),
+            },
             _ => AttemptStatus::Unconfirmed,
         };
         let bytes = fs::read(root.join(LEAF)).unwrap();
         for _ in 0..2 {
             assert_eq!(status(&ledger, operation), expected);
-            let report = child(&ledger, operation, "read").env(EXPECTED, serde_json::to_string(&expected).unwrap()).output().unwrap();
-            assert!(report.status.success(), "cold reader failed: {}{}", String::from_utf8_lossy(&report.stdout), String::from_utf8_lossy(&report.stderr));
+            let report = child(&ledger, operation, "read")
+                .env(EXPECTED, serde_json::to_string(&expected).unwrap())
+                .output()
+                .unwrap();
+            assert!(
+                report.status.success(),
+                "cold reader failed: {}{}",
+                String::from_utf8_lossy(&report.stdout),
+                String::from_utf8_lossy(&report.stderr)
+            );
             assert!(String::from_utf8_lossy(&report.stdout).contains("fresh letter history read"));
         }
         assert_eq!(fs::read(root.join(LEAF)).unwrap(), bytes);
@@ -438,13 +623,16 @@ fn crashed_writer_is_read_in_a_fresh_process_at_each_real_cut_without_replay() {
 
 #[test]
 fn letter_attempt_child() {
-    let Ok(mode) = std::env::var(MODE) else { return; };
+    let Ok(mode) = std::env::var(MODE) else {
+        return;
+    };
     let identity: LedgerIdentity = serde_json::from_str(&std::env::var(IDENTITY).unwrap()).unwrap();
     let operation = Uuid::parse_str(&std::env::var(OPERATION).unwrap()).unwrap();
     let applicant = current(&identity);
     let ledger = Ledger::from_identity(identity);
     if mode == "read" {
-        let expected: AttemptStatus = serde_json::from_str(&std::env::var(EXPECTED).unwrap()).unwrap();
+        let expected: AttemptStatus =
+            serde_json::from_str(&std::env::var(EXPECTED).unwrap()).unwrap();
         assert_eq!(ledger.check(&applicant, operation).unwrap(), Some(expected));
         println!("fresh letter history read");
         return;
@@ -455,12 +643,28 @@ fn letter_attempt_child() {
         let (session, _, _) = session(port, applicant, false).await;
         let approval = session.approval().unwrap();
         let executor = admitted(ledger.admit(operation, &approval));
-        if mode == "admission" { stop_at(&marker); }
+        if mode == "admission" {
+            stop_at(&marker);
+        }
         let dispatch = executor.claim(session).unwrap();
-        if mode == "claim" { stop_at(&marker); }
-        let result = dispatch.run(std::future::ready(()), || fs::write(marker.with_extension("handoff"), b"enqueued").unwrap()).await;
-        if mode == "response" { stop_at(&marker); }
-        assert_eq!(result.settle().unwrap(), AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) });
+        if mode == "claim" {
+            stop_at(&marker);
+        }
+        let result = dispatch
+            .run(std::future::ready(()), || {
+                fs::write(marker.with_extension("handoff"), b"enqueued").unwrap()
+            })
+            .await;
+        if mode == "response" {
+            stop_at(&marker);
+        }
+        assert_eq!(
+            result.settle().unwrap(),
+            AttemptStatus::Received {
+                bytes: RESPONSE.to_vec(),
+                digest: hash(RESPONSE)
+            }
+        );
         assert_eq!(mode, "committed");
         stop_at(&marker);
     });

@@ -223,7 +223,10 @@ pub(super) fn request() -> FrozenLetterRequest {
     FrozenLetterRequest::for_selected(MODEL, &selected()).unwrap()
 }
 
-pub(super) fn snapshot(connection: &LetterConnection, request: &FrozenLetterRequest) -> LetterOwnerSnapshot {
+pub(super) fn snapshot(
+    connection: &LetterConnection,
+    request: &FrozenLetterRequest,
+) -> LetterOwnerSnapshot {
     let worker = LetterWorkerProof {
         inspection: connection.inspection().clone(),
         listener: Uuid::new_v4(),
