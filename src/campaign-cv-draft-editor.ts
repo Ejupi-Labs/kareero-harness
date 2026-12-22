@@ -399,8 +399,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return next;
   }
   function comparisonHold() {
-    if (pending || filePending || fileReview?.state === 'save_pending' || view.review.state === 'save_pending' ||
-        unsettledHeadReceipt || recovery.heldOrders(view).length) return 'Check the earlier save before comparing layouts.';
+    if (pending || filePending || unsettledHeadReceipt || recovery.heldOrders(view).length)
+      return 'Check the earlier save before comparing layouts.';
+    // A cold read can still describe a pending claim after Check has recovered
+    // the exact receipt. A receipt for any other head cannot release the hold.
+    const claimed = fileReview?.state === 'save_pending' || view.review.state === 'save_pending';
+    if (claimed && !(confirmedFile && savedFile && exactExport(confirmedFile, exportReference()) &&
+        exactOperation(confirmedFile.origin.review, view.head.operation) && sameValue(confirmedFile.document, savedFile)))
+      return 'Check the earlier file in Document review history before comparing layouts.';
     if (conflictingHistory || refreshRequired || view.review.state === 'file_unavailable' || view.review.state === 'file_unconfirmed')
       return 'Refresh the saved CV draft before comparing layouts.';
     if (nextSave || readingSaves) return 'Finish checking the CV saves before comparing layouts.';
@@ -1172,6 +1178,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     } else if (saveActions.childElementCount) section.append(saveActions);
 
     const files = doc.createElement('section');
+    let updateComparison: (() => void) | undefined;
     files.className = 'campaign-cv-file';
     const fileHeading = heading('h2', 'CV file', undefined, 'cv-file');
     files.append(fileHeading);
@@ -1283,6 +1290,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           for (const control of controlsHeldForReview) {
             if (control !== review) control.removeAttribute('aria-disabled');
           }
+          updateComparison?.();
           if (reviewed) {
             // A late success is available for deliberate navigation. Rebuilding
             // this section would refocus the reader and speak over their action.
@@ -1335,16 +1343,24 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       }
     }
     if (service.previewLayout) {
-      const hold = comparisonHold();
-      const compare = button('Compare CV layouts', 'compare-layouts', compareLayouts, !!hold && !reviewingFile);
-      if (hold && !reviewingFile) {
-        const help = text('p', hold, 'layout-comparison-step');
-        help.id = 'cv-layout-comparison-step';
-        help.className = 'hint';
-        compare.setAttribute('aria-describedby', help.id);
-        files.append(help);
-      }
-      files.append(compare);
+      const compare = button('Compare CV layouts', 'compare-layouts', compareLayouts);
+      const help = text('p', '', 'layout-comparison-step');
+      help.id = 'cv-layout-comparison-step';
+      help.className = 'hint';
+      updateComparison = () => {
+        const hold = comparisonHold();
+        help.hidden = !hold;
+        help.textContent = hold;
+        if (hold) {
+          compare.setAttribute('aria-disabled', 'true');
+          compare.setAttribute('aria-describedby', help.id);
+        } else {
+          compare.removeAttribute('aria-disabled');
+          compare.removeAttribute('aria-describedby');
+        }
+      };
+      updateComparison();
+      files.append(help, compare);
     }
     section.append(files);
     for (const control of files.querySelectorAll<HTMLElement>('[data-cv-focus]')) controlIdentity.set(control, exportReference());
