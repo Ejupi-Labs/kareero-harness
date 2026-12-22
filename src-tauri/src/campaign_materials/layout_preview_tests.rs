@@ -46,7 +46,7 @@ fn stored_tree(root: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
 fn ordered_xml(bytes: &[u8]) -> (String, Vec<(bool, String)>) {
     let mut package = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     assert_eq!(package.len(), 5);
-    let mut names = package.file_names().collect::<Vec<_>>();
+    let mut names = package.file_names().collect::<Result<Vec<_>, _>>().unwrap();
     names.sort_unstable();
     assert_eq!(
         names,
