@@ -82,6 +82,15 @@ impl<'a> Bits<'a> {
         Ok(output)
     }
 
+    fn signed(&mut self, length: u8) -> Result<i32, PhotoError> {
+        if length == 0 {
+            return Ok(0);
+        }
+        let value = self.read(length)? as i32;
+        let threshold = 1 << (length - 1);
+        Ok(if value < threshold { value - ((1 << length) - 1) } else { value })
+    }
+
     fn align(&mut self) -> Result<(), PhotoError> {
         let padding = (1u16 << self.remaining) - 1;
         if u16::from(self.byte) & padding != padding {
@@ -124,6 +133,7 @@ pub(super) struct Scan {
     first: usize,
     last: usize,
     high: u8,
+    low: u8,
 }
 
 impl Scan {
@@ -184,7 +194,7 @@ impl Scan {
         if count > 1 && blocks_per_mcu > 10 {
             return Err(PhotoError::Unsupported);
         }
-        Ok(Self { components, first, last, high })
+        Ok(Self { components, first, last, high, low })
     }
 
     pub(super) fn validate(&self, bytes: &[u8], frame: &mut Frame, huffman: &[[Option<Huffman>; 4]; 2], restart_interval: usize) -> Result<(), PhotoError> {
@@ -199,6 +209,7 @@ impl Scan {
         };
         let progressive = frame.progressive;
         let mut restart_index = 0;
+        let mut dc_predictors = [0i32; 4];
         for y in 0..height {
             for x in 0..width {
                 let mcu = y * width + x;
@@ -207,6 +218,7 @@ impl Scan {
                         return Err(PhotoError::Malformed);
                     }
                     bits.restart(restart_index)?;
+                    dc_predictors = [0; 4];
                     restart_index = (restart_index + 1) % 8;
                 }
                 for spec in &self.components {
@@ -222,7 +234,15 @@ impl Scan {
                                     if length > 11 {
                                         return Err(PhotoError::Malformed);
                                     }
-                                    bits.read(length)?;
+                                    // For 8-bit sequential/progressive DCT data the DC
+                                    // coefficient is signed 11-bit. The pinned pixel
+                                    // decoder wraps malicious predictor additions.
+                                    let predictor = &mut dc_predictors[spec.index];
+                                    *predictor += bits.signed(length)?;
+                                    let coefficient = *predictor * (1 << self.low);
+                                    if !(-1024..=1023).contains(&coefficient) {
+                                        return Err(PhotoError::Malformed);
+                                    }
                                 } else {
                                     bits.read(1)?;
                                 }
@@ -272,7 +292,10 @@ impl Scan {
             if length > 10 || position > self.last {
                 return Err(PhotoError::Malformed);
             }
-            bits.read(length)?;
+            let coefficient = bits.signed(length)? * (1 << self.low);
+            if !(-1023..=1023).contains(&coefficient) {
+                return Err(PhotoError::Malformed);
+            }
             *mask |= 1u64 << position;
             position += 1;
         }
