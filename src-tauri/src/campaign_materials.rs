@@ -796,6 +796,7 @@ fn lookup_review_row(
     operation: &Operation,
 ) -> Result<Option<Stored>, Error> {
     validate_operation(operation)?;
+    storage_schema::require_no_graphical_review(db, operation.operation_id)?;
     #[cfg(all(test, unix))]
     draft_order::historical_row_reads::material();
     type MaterialRow = (String, String, String, Vec<u8>, String, i64, String);

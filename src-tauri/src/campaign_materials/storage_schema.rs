@@ -1,6 +1,7 @@
 //! The exact Materials catalogues accepted by legacy and authored operations.
 use super::{APP, Error, SCHEMA, schema_version};
 use rusqlite::{Connection, OptionalExtension};
+use uuid::Uuid;
 
 type Object = (&'static str, &'static str, &'static str, &'static str);
 const MATERIAL_REVIEWS: Object = ("table", "material_reviews", "material_reviews", SCHEMA);
@@ -70,6 +71,21 @@ const LETTER_FILE_CLAIM: Object = (
     "CREATE TABLE letter_file_claims(request TEXT PRIMARY KEY NOT NULL,original TEXT NOT NULL,revision TEXT NOT NULL,frozen TEXT NOT NULL,binding_digest TEXT NOT NULL,docx BLOB NOT NULL,executor TEXT,receipt TEXT,CHECK(receipt IS NULL OR executor IS NOT NULL)) STRICT",
 );
 
+const GRAPHICAL_CV_OBJECTS: &[Object] = &[
+    (
+        "table",
+        "graphical_cv_reviews",
+        "graphical_cv_reviews",
+        "CREATE TABLE graphical_cv_reviews(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,review_digest TEXT NOT NULL,record TEXT NOT NULL,docx BLOB NOT NULL,claim TEXT,receipt TEXT) STRICT",
+    ),
+    (
+        "index",
+        "graphical_cv_reviews_by_goal",
+        "graphical_cv_reviews",
+        "CREATE INDEX graphical_cv_reviews_by_goal ON graphical_cv_reviews(goal,operation DESC)",
+    ),
+];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Catalogue {
     Legacy,
@@ -78,6 +94,7 @@ pub(super) enum Catalogue {
     LetterDraft,
     Authored,
     AuthoredFiles,
+    GraphicalCvs,
 }
 
 impl Catalogue {
@@ -86,14 +103,19 @@ impl Catalogue {
     }
 
     pub(super) fn has_cv_wording(self) -> bool {
-        matches!(self, Self::CvWording | Self::Authored | Self::AuthoredFiles)
+        matches!(self, Self::CvWording | Self::Authored) || self.has_letter_files()
     }
 
     pub(super) fn has_letter_drafts(self) -> bool {
-        matches!(
-            self,
-            Self::LetterDraft | Self::Authored | Self::AuthoredFiles
-        )
+        matches!(self, Self::LetterDraft | Self::Authored) || self.has_letter_files()
+    }
+
+    pub(super) fn has_letter_files(self) -> bool {
+        matches!(self, Self::AuthoredFiles | Self::GraphicalCvs)
+    }
+
+    pub(super) fn has_graphical_cvs(self) -> bool {
+        self == Self::GraphicalCvs
     }
 }
 
@@ -112,6 +134,7 @@ pub(super) fn recognize_with_header(
         (APP, 3, 9) => Catalogue::LetterDraft,
         (APP, 4, 10) => Catalogue::Authored,
         (APP, 5, 11) => Catalogue::AuthoredFiles,
+        (APP, 6, 13) => Catalogue::GraphicalCvs,
         _ => return Err(Error::StoreUnavailable),
     };
     let sets = [
@@ -119,9 +142,10 @@ pub(super) fn recognize_with_header(
         (catalogue.has_cv_wording(), CV_WORDING_OBJECTS),
         (catalogue.has_letter_drafts(), LETTER_DRAFT_OBJECTS),
         (
-            catalogue == Catalogue::AuthoredFiles,
+            catalogue.has_letter_files(),
             std::slice::from_ref(&LETTER_FILE_CLAIM),
         ),
+        (catalogue.has_graphical_cvs(), GRAPHICAL_CV_OBJECTS),
     ];
     let objects = std::iter::once(MATERIAL_REVIEWS).chain(
         sets.into_iter()
@@ -177,7 +201,7 @@ pub(super) fn enable_authored_drafts(db: &Connection) -> Result<(), Error> {
     if !catalogue.has_cv_drafts() {
         return Err(Error::StoreUnavailable);
     }
-    if matches!(catalogue, Catalogue::Authored | Catalogue::AuthoredFiles) {
+    if catalogue == Catalogue::Authored || catalogue.has_letter_files() {
         return Ok(());
     }
     if !catalogue.has_cv_wording() {
@@ -197,7 +221,7 @@ pub(super) fn enable_authored_drafts(db: &Connection) -> Result<(), Error> {
 /// Only admission of a new exact file operation may call this, inside its head-bound transaction.
 pub(super) fn enable_letter_file_claims(db: &Connection) -> Result<(), Error> {
     match recognize(db)? {
-        Catalogue::AuthoredFiles => return Ok(()),
+        Catalogue::AuthoredFiles | Catalogue::GraphicalCvs => return Ok(()),
         Catalogue::LetterDraft => enable_authored_drafts(db)?,
         Catalogue::Authored => (),
         _ => return Err(Error::ReviewUnavailable),
@@ -207,6 +231,70 @@ pub(super) fn enable_letter_file_claims(db: &Connection) -> Result<(), Error> {
         .map_err(|_| Error::StoreUnavailable)?;
     if recognize(db)? != Catalogue::AuthoredFiles {
         return Err(Error::StoreUnavailable);
+    }
+    Ok(())
+}
+
+/// The first deliberate graphical review owns this migration and its rollback.
+pub(super) fn enable_graphical_cvs(db: &Connection) -> Result<(), Error> {
+    let catalogue = recognize(db)?;
+    if catalogue.has_graphical_cvs() {
+        return Ok(());
+    }
+    if db.is_autocommit() || !catalogue.has_cv_drafts() {
+        return Err(Error::ReviewUnavailable);
+    }
+    enable_authored_drafts(db)?;
+    enable_letter_file_claims(db)?;
+    install(db, GRAPHICAL_CV_OBJECTS)?;
+    db.pragma_update(None, "user_version", 6)
+        .map_err(|_| Error::StoreUnavailable)?;
+    if recognize(db)? != Catalogue::GraphicalCvs {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(())
+}
+
+fn require_unused(db: &Connection, query: &str, id: Uuid) -> Result<(), Error> {
+    let used: bool = db.query_row(query, [id.to_string()], |row| row.get(0))
+        .map_err(|_| Error::StoreUnavailable)?;
+    if used {
+        return Err(Error::RequestConflict);
+    }
+    Ok(())
+}
+
+/// All ordinary readers enter through the checked catalogue. A read of an
+/// earlier revision can occur many times while its ancestry is being proved.
+pub(super) fn require_no_graphical_review(db: &Connection, id: Uuid) -> Result<(), Error> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|_| Error::StoreUnavailable)?;
+    match version {
+        1..=5 => Ok(()),
+        6 => require_unused(db, "SELECT EXISTS(SELECT 1 FROM graphical_cv_reviews WHERE operation=?1)", id),
+        _ => Err(Error::StoreUnavailable),
+    }
+}
+
+/// A pending edit reserves its identifier even before a material row exists.
+/// Run inside the same snapshot as the graphical admission or historical read.
+pub(super) fn require_no_other_graphical_owner(db: &Connection, id: Uuid) -> Result<(), Error> {
+    let catalogue = recognize(db)?;
+    require_unused(db, "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=?1)", id)?;
+    if catalogue.has_cv_drafts() {
+        require_unused(db, "SELECT EXISTS(SELECT 1 FROM cv_draft_revisions WHERE operation=?1)
+            OR EXISTS(SELECT 1 FROM cv_draft_file_claims WHERE operation=?1)
+            OR EXISTS(SELECT 1 FROM cv_order_saves WHERE request=?1)", id)?;
+    }
+    if catalogue.has_cv_wording() {
+        require_unused(db, "SELECT EXISTS(SELECT 1 FROM cv_wording_saves WHERE request=?1)", id)?;
+    }
+    if catalogue.has_letter_drafts() {
+        require_unused(db, "SELECT EXISTS(SELECT 1 FROM letter_draft_revisions WHERE revision=?1)
+            OR EXISTS(SELECT 1 FROM letter_draft_saves WHERE request=?1)", id)?;
+    }
+    if catalogue.has_letter_files() {
+        require_unused(db, "SELECT EXISTS(SELECT 1 FROM letter_file_claims WHERE request=?1)", id)?;
     }
     Ok(())
 }

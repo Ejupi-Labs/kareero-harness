@@ -141,7 +141,19 @@ fn open_access(
     create: bool,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
     let guard = store_lock(kind).lock().map_err(|_| VacancyError::store())?;
-    open_guarded(root, leaf, writable, create, guard)
+    open_guarded(root, leaf, writable, create, None, guard)
+}
+
+/// Only the original claim may create a previously absent Documents store.
+/// A competing creator requires a new decision about the destination.
+pub(crate) fn create_claimed_documents(
+    root: &Path,
+    leaf: &'static str,
+    profile: (u64, u64),
+) -> Result<BoundDatabase, VacancyError> {
+    let guard = DOCUMENT_LOCK.lock().map_err(|_| VacancyError::store())?;
+    open_guarded(root, leaf, true, true, Some(profile), guard)?
+        .ok_or_else(VacancyError::store)
 }
 
 fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
@@ -175,7 +187,7 @@ pub(crate) fn open_for_reservation(
     let deadline = Instant::now() + Duration::from_millis(500);
     loop {
         match lock.try_lock() {
-            Ok(guard) => return open_guarded(root, leaf, true, false, guard),
+            Ok(guard) => return open_guarded(root, leaf, true, false, None, guard),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -189,6 +201,7 @@ fn open_guarded(
     leaf: &'static str,
     writable: bool,
     create: bool,
+    new_in_profile: Option<(u64, u64)>,
     guard: MutexGuard<'static, ()>,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
     if !directory_exists(root).map_err(|_| VacancyError::store())? {
@@ -205,8 +218,14 @@ fn open_guarded(
         }
     }
     let path = root.join(leaf);
+    if let Some(expected) = new_in_profile
+        && crate::store_file::directory_identity(root).map_err(|_| VacancyError::store())? != expected
+    {
+        return Err(VacancyError::store());
+    }
+    let mut created = None;
     match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_file() => (),
+        Ok(meta) if meta.file_type().is_file() && new_in_profile.is_none() => (),
         Err(error) if error.kind() == ErrorKind::NotFound && !create => return Ok(None),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             let mut options = OpenOptions::new();
@@ -217,14 +236,25 @@ fn open_guarded(
                 options.mode(0o600);
             }
             match options.open(&path) {
-                Ok(file) => drop(file),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+                Ok(file) if new_in_profile.is_some() => created = Some(file),
+                Ok(_) => (),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists && new_in_profile.is_none() => (),
                 Err(_) => return Err(VacancyError::store()),
             }
         }
         _ => return Err(VacancyError::store()),
     }
     let witness = StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;
+    if let Some(expected) = new_in_profile {
+        let file = created.ok_or_else(VacancyError::store)?;
+        if witness.witness().map_err(|_| VacancyError::store())?.0 != expected
+            || !witness.matches_handle(&file).map_err(|_| VacancyError::store())?
+        {
+            return Err(VacancyError::store());
+        }
+        // Close the creation handle before SQLite takes any advisory locks.
+        drop(file);
+    }
     #[cfg(not(unix))]
     witness
         .rollback_header(create)
