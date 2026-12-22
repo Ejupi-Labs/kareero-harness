@@ -7,6 +7,8 @@ import { createStatusPublisher } from './workspace-controls';
 import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
+import { dragSurface } from './campaign-cv-section-drag.test-fixture';
+import { activateCv, cvControl, flushRestore, openSectionRestoreRoute, sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
 import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
 import { occurrence, validProposedParagraph, wordingKey, type WordingRequest, type WordingReview, type WordingReceipt } from './campaign-cv-wording';
 
@@ -24,15 +26,15 @@ const button = (root: HTMLElement, label: string) => {
 };
 const press = (node: HTMLButtonElement) => { node.focus(); node.click(); };
 const dispatch = (root: HTMLElement, label: string) => press(button(root, label));
-const action = 'Edit paragraph 2 · Checked stock.';
+const action = 'Edit paragraph 2 · Section 1';
 afterEach(() => {
   document.getSelection()?.removeAllRanges(); document.body.replaceChildren();
   document.documentElement.scrollTop = 0; vi.restoreAllMocks();
 });
 
-function setup(usePageAnnouncer = true, context = draftContext, realStatus = false) {
+function setup(usePageAnnouncer = true, context = draftContext, realStatus = false, makeDraft = draftFixture) {
   const identity = context.pantaContextId ? { authority: 'lever', tenant: 'sample', postingId: fixtureId(211) } : draftIdentity;
-  let view = draftFixture(context, identity), next = 280;
+  let view = makeDraft(context, identity), next = 280;
   let exact: WordingReceipt | null = null;
   let sourceChanged = false, stagedReplyLost = false, postpone: Promise<void> | null = null;
   let refuseFirstStage = false, stageBarrier: Promise<void> | null = null;
@@ -76,7 +78,7 @@ function setup(usePageAnnouncer = true, context = draftContext, realStatus = fal
         if (postpone) await postpone;
         if (!exact || exact.wording.request.parent.operationId !== view.head.operation.operationId) return { ok: false as const, reason: 'stale_parent' };
         const { candidate, request, contentDigest } = exact.wording;
-        const parent = view.head, next = draftFixture(context, identity, parent.ordinal + 1, parent.order, parent);
+        const parent = view.head, next = makeDraft(context, identity, parent.ordinal + 1, parent.order, parent);
         next.head.operation = candidate; next.head.authoredWordingDigest = '9'.repeat(64);
         next.review.operation = candidate; next.review.contentDigest = contentDigest;
         next.review.draft.request.operationId = candidate.operationId;
@@ -107,7 +109,7 @@ function setup(usePageAnnouncer = true, context = draftContext, realStatus = fal
     advanceWording() { view = changedWording(view); },
     advanceOrder() {
       const prior = view, overlay = prior.review.draft.authoredWording;
-      view = draftFixture(context, identity, prior.head.ordinal + 1, [...prior.head.order].reverse(), prior.head);
+      view = makeDraft(context, identity, prior.head.ordinal + 1, [...prior.head.order].reverse(), prior.head);
       if (!overlay) return;
       view.head.authoredWordingDigest = prior.head.authoredWordingDigest;
       view.review.draft.authoredWording = overlay;
@@ -116,6 +118,89 @@ function setup(usePageAnnouncer = true, context = draftContext, realStatus = fal
         provenance.id === anchor.factId)[anchor.emittedOrdinal - 1].text = text;
     },
   };
+}
+
+const repeatedSentence = 'I checked 12 deliveries on 8 March 2024.';
+const warehouseSources = ['Warehouse shift note A', 'Warehouse shift note B'];
+const referenceFor = (index: number) => ({ id: fixtureId(220 + index), revision: fixtureId(230 + index) });
+
+function paragraphDraft(sources: string[], initialOrder = sources.map((_source, index) => index),
+  contributions = sources.map(() => `${repeatedSentence}\n\n${repeatedSentence}`)): typeof draftFixture {
+  return (context, identity, ordinal, references, previous, requests) => {
+    const view = draftFixture(context, identity, ordinal, references ?? initialOrder.map(referenceFor), previous, requests);
+    const draft = view.review.draft;
+    draft.facts = draft.facts.map(fact => {
+      const index = sources.findIndex((_source, position) => referenceFor(position).id === fact.id);
+      return { ...fact, source: sources[index], contribution: contributions[index] };
+    });
+    draft.request.facts = draft.facts.map(({ id, revision, contribution }) => ({ id, revision, wording: contribution }));
+    draft.paragraphs = [draft.paragraphs[0], ...draft.facts.flatMap(fact => fact.contribution.split('\n').filter(line => line.trim()).map(text => ({
+      text, provenance: { kind: 'fact' as const, id: fact.id, revision: fact.revision },
+    })))];
+    return view;
+  };
+}
+
+const displayedRows = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLLIElement>('.campaign-cv-sections > li'));
+const rowFor = (root: HTMLElement, index: number) => displayedRows(root).find(row =>
+  row.querySelector('h3')?.dataset.cvFocus === `section-${referenceFor(index).id}`)!;
+const openerFor = (root: HTMLElement, index: number, ordinal: number) => {
+  const { id, revision } = referenceFor(index);
+  return cvControl(root, `edit-wording-${id}-${revision}-${ordinal}`);
+};
+const wordsFor = (root: HTMLElement, index: number, ordinal: number) => {
+  const { id, revision } = referenceFor(index);
+  return root.querySelector<HTMLElement>(`[data-cv-paragraph="${id}-${revision}-${ordinal}"]`)!;
+};
+function accessibleName(node: HTMLElement) {
+  const ids = node.getAttribute('aria-labelledby');
+  return ids ? ids.split(/\s+/u).map(id => document.getElementById(id)?.textContent).join(' ').trim()
+    : node.getAttribute('aria-label') ?? node.textContent?.trim();
+}
+function expectOpeners(root: HTMLElement, order: number[], cues: string[], paragraphCounts = cues.map(() => 2)) {
+  const buttons = order.flatMap(index => Array.from({ length: paragraphCounts[index] }, (_item, offset) => {
+    const opener = openerFor(root, index, offset + 1);
+    const expected = `Edit paragraph ${offset + 1} · ${cues[index]}`;
+    expect(opener).toBeTruthy();
+    expect(opener.textContent).toBe(expected);
+    expect(accessibleName(opener)).toBe(expected);
+    expect(opener.tabIndex).toBe(0);
+    expect(opener.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+    expect(opener.closest('li')).toBe(rowFor(root, index));
+    const words = wordsFor(root, index, offset + 1);
+    expect(words.compareDocumentPosition(opener) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    return opener;
+  }));
+  expect([...root.querySelectorAll('[data-cv-focus^="edit-wording-"]')]).toEqual(buttons);
+  expect(new Set(buttons.map(button => accessibleName(button))).size).toBe(buttons.length);
+}
+function expectPositions(root: HTMLElement, order: number[]) {
+  const rows = displayedRows(root);
+  expect(rows).toEqual(order.map(index => rowFor(root, index)));
+  expect(rows[0].parentElement?.tagName).toBe('OL');
+  for (const [rank, row] of rows.entries()) {
+    const label = `CV position ${rank + 1}`;
+    const separate = (node: HTMLElement) => !node.closest('button, h3, [hidden], [aria-hidden="true"]');
+    const positionNames = [row, ...row.querySelectorAll<HTMLElement>('[aria-label], [aria-labelledby], [aria-describedby]')]
+      .filter(separate).flatMap(node => [node.getAttribute('aria-label'), ...['aria-labelledby', 'aria-describedby'].map(attribute =>
+        node.getAttribute(attribute)?.split(/\s+/u).map(id => document.getElementById(id)?.textContent).join(' '))]);
+    const matchesRank = (name: string | null | undefined) => name === label || name === `${label} of ${order.length}`;
+    const visibleRank = Array.from(row.querySelectorAll<HTMLElement>('*'))
+      .some(node => separate(node) && node.childElementCount === 0 && matchesRank(node.textContent?.trim()));
+    expect(positionNames.some(matchesRank) || visibleRank).toBe(true);
+    expect(row.querySelector(':scope > h3')?.textContent).not.toContain('CV position');
+    expect([...row.querySelectorAll<HTMLButtonElement>('[data-cv-focus^="edit-wording-"]')]
+      .every(node => !accessibleName(node)?.includes('CV position'))).toBe(true);
+  }
+}
+function expectSectionCue(root: HTMLElement, index: number, cue: string) {
+  const row = rowFor(root, index);
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  const passages: string[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.parentElement?.closest('button, [hidden], [aria-hidden="true"]')) passages.push(node.textContent ?? '');
+  }
+  expect(passages.join(' ')).toContain(cue);
 }
 
 async function review(root: HTMLElement, proposal: string) {
@@ -169,7 +254,7 @@ describe('shared CV wording review and exact recovery', () => {
     try {
       press(root.querySelector<HTMLButtonElement>(`[data-cv-focus="down-${fixtureId(220)}"]`)!);
       const check = (grouped: boolean) => {
-        const first = button(root, 'Edit paragraph 1 · Checked stock.'), last = button(root, action);
+        const first = button(root, 'Edit paragraph 1 · Section 1'), last = button(root, action);
         const row = grouped ? last.parentElement! : last;
         const source = row.nextElementSibling!;
         expect(first.previousElementSibling?.textContent).toBe('Checked stock.');
@@ -731,22 +816,16 @@ describe('shared CV wording review and exact recovery', () => {
   }
 
   it.each(['Direct', 'Agent'])('reads the exact repeated source and compares independently labelled wording before the %s decision', async entry => {
-    const root = el(), fixture = setup(true, comparisonContext(entry));
-    const draft = fixture.view().review.draft;
-    const sentence = 'Checked stock.', contribution = `${sentence}\n\n${sentence}`;
-    const repeated = [fixtureId(220), fixtureId(221)];
-    draft.facts = draft.facts.map(fact => repeated.includes(fact.id) ? { ...fact, contribution } : fact);
-    draft.request.facts = draft.request.facts.map(fact => repeated.includes(fact.id) ? { ...fact, wording: contribution } : fact);
-    draft.paragraphs = [draft.paragraphs[0], ...draft.facts.flatMap(fact => fact.contribution.split('\n').filter(Boolean).map(text => ({
-      text, provenance: { kind: 'fact' as const, id: fact.id, revision: fact.revision },
-    })))];
+    const root = el(), fixture = setup(true, comparisonContext(entry), false,
+      paragraphDraft(warehouseSources, [1, 0]));
+    const sentence = repeatedSentence, contribution = `${sentence}\n\n${sentence}`;
     const editor = fixture.mount(root, () => { throw Error('No source correction was chosen'); });
     try {
       const opener = root.querySelector<HTMLButtonElement>(`[data-cv-focus="edit-wording-${fixtureId(220)}-${fixtureId(230)}-2"]`)!;
       const other = root.querySelector<HTMLButtonElement>(`[data-cv-focus="edit-wording-${fixtureId(221)}-${fixtureId(231)}-2"]`)!;
       expect([opener.textContent, other.textContent]).toEqual([
-        'Edit paragraph 2 · Section 1 · Checked stock.',
-        'Edit paragraph 2 · Section 2 · Checked stock.',
+        'Edit paragraph 2 · Warehouse shift note A',
+        'Edit paragraph 2 · Warehouse shift note B',
       ]);
       press(opener);
       const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
@@ -757,11 +836,11 @@ describe('shared CV wording review and exact recovery', () => {
       const saved = panel.querySelector<HTMLElement>('#campaign-cv-wording-current')!;
       expect(document.activeElement).toBe(field);
       expect(field.labels?.[0]?.textContent).toBe('Your CV wording');
-      expect(panel.querySelector('#campaign-cv-wording-occurrence')?.textContent).toBe(`Paragraph 2 · Synthetic work log · Revision ${fixtureId(230)}`);
+      expect(panel.querySelector('#campaign-cv-wording-occurrence')?.textContent).toBe(`Paragraph 2 · Warehouse shift note A · Revision ${fixtureId(230)}`);
       expect(source.previousElementSibling?.textContent).toBe('Confirmed source');
       expect(source.textContent).toBe(contribution);
       expect.soft(provenance.tagName).toBe('P');
-      expect(provenance.textContent).toBe(`Confirmed fact · Synthetic work log · Revision ${fixtureId(230)} · Source line 3`);
+      expect(provenance.textContent).toBe(`Confirmed fact · Warehouse shift note A · Revision ${fixtureId(230)} · Source line 3`);
       expect(source.compareDocumentPosition(provenance) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(original.previousElementSibling?.textContent).toBe('Original paragraph');
       expect(saved.previousElementSibling?.textContent).toBe('Current saved wording');
@@ -4258,5 +4337,212 @@ describe('shared CV wording review and exact recovery', () => {
     expect(validProposedParagraph('𐀀'.repeat(2_001))).toBe(false);
     for (const unsafe of ['a\nb', 'a\u0085b', '\uFDD0', '\u{10FFFF}', '\ud800']) expect(validProposedParagraph(unsafe)).toBe(false);
     expect(validProposedParagraph('  e\u0301  ')).toBe(true);
+  });
+});
+
+describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', entry => {
+  const context = entry === 'Agent'
+    ? { assessmentId: draftContext.assessmentId, selection: draftContext.selection, pantaContextId: fixtureId(210) }
+    : draftContext;
+
+  it('returns to the same named second occurrence after Save and deliberately reopens its saved words', async () => {
+    const root = el(), fixture = setup(true, context, false, paragraphDraft(warehouseSources, [1, 0]));
+    const initial = structuredClone(fixture.view()), proposal = 'On 8 March 2024, I checked 12 deliveries.';
+    const target = { factId: referenceFor(0).id, factRevision: referenceFor(0).revision, emittedOrdinal: 2 };
+    expect(validHistoricalMaterial(initial.review, context.selection.goalId)).toBe(true);
+    let mounted = fixture.mount(root);
+    try {
+      const assertList = (edited: boolean) => {
+        expectOpeners(root, [1, 0], warehouseSources);
+        expectPositions(root, [1, 0]);
+        for (const index of [0, 1]) for (const ordinal of [1, 2]) {
+          expect(wordsFor(root, index, ordinal).textContent).toBe(edited && index === 0 && ordinal === 2 ? proposal : repeatedSentence);
+        }
+      };
+      const targetName = 'Edit paragraph 2 · Warehouse shift note A';
+      assertList(false);
+      dispatch(root, targetName);
+      const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe(repeatedSentence);
+      expect(root.querySelector('#campaign-cv-wording-origin')?.textContent).toBe(
+        `Confirmed fact · Warehouse shift note A · Revision ${target.factRevision} · Source line 3`);
+      change(field, proposal);
+      dispatch(root, 'Review wording'); await wait();
+      expect(fixture.service.wording.review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        binding: initial.binding, parent: initial.head.operation, target, proposed: proposal,
+      }));
+      root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+      fixture.announce.mockClear();
+      dispatch(root, 'Save CV wording'); await wait();
+      assertList(true);
+      const returned = openerFor(root, 0, 2);
+      expect(document.activeElement).toBe(returned);
+      expect(accessibleName(returned)).toBe(targetName);
+      const result = document.getElementById(returned.getAttribute('aria-details')!);
+      expect(result?.parentElement).toBe(returned.parentElement);
+      expect(returned.nextElementSibling).toBe(result);
+      expect(result?.textContent).toMatch(/^CV wording saved in revision 2\. Local editor · /u);
+      expect([...root.querySelectorAll('[data-cv-focus^="edit-wording-"][aria-details]')]).toEqual([returned]);
+      expect(fixture.announce.mock.calls.filter(([text]) => text?.startsWith('CV wording saved in revision 2.'))).toHaveLength(1);
+      const text = wordsFor(root, 0, 2).firstChild!;
+      document.getSelection()!.setBaseAndExtent(text, 0, text, proposal.length);
+      expect(document.getSelection()!.toString()).toBe(proposal);
+      document.getSelection()!.removeAllRanges();
+      expect(fixture.view().root).toEqual(initial.root);
+      expect(fixture.view().binding).toEqual(initial.binding);
+      expect(fixture.view().review.draft.facts).toEqual(initial.review.draft.facts);
+      expect(fixture.view().head.order).toEqual(initial.head.order);
+      expect(fixture.view().review.draft.authoredWording?.edits.map(edit => ({ anchor: edit.anchor, text: edit.text })))
+        .toEqual([{ anchor: target, text: proposal }]);
+      mounted.dispose(); mounted = fixture.mount(root);
+      assertList(true);
+      const readCount = vi.mocked(fixture.service.read).mock.calls.length;
+      dispatch(root, targetName);
+      expect(document.activeElement).toBe(root.querySelector('textarea'));
+      expect(root.querySelector('textarea')?.value).toBe(proposal);
+      expect(root.querySelector('#campaign-cv-wording-original')?.textContent).toBe(repeatedSentence);
+      expect(root.querySelector('#campaign-cv-wording-current')?.textContent).toBe(proposal);
+      expect(root.querySelector('#campaign-cv-wording-source')?.textContent).toBe(`${repeatedSentence}\n\n${repeatedSentence}`);
+      expect(root.querySelector('#campaign-cv-wording-origin')?.textContent).toBe(
+        `Confirmed fact · Warehouse shift note A · Revision ${target.factRevision} · Source line 3`);
+      dispatch(root, 'Cancel edit');
+      expect(document.activeElement).toBe(openerFor(root, 0, 2));
+      expect(fixture.service.read).toHaveBeenCalledTimes(readCount);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+      expect(fixture.service.save).not.toHaveBeenCalled();
+      expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it.each([
+    { sources: ['Cafe\u0301   Log', 'CAFÉ LOG', 'Warehouse · packing'], cues: ['Section 1', 'Section 2', 'Warehouse · packing'] },
+    { sources: ['Daily\t\t check', 'Daily check annex', 'Section 2'], cues: ['Daily check', 'Daily check annex', 'Section 3'] },
+    { sources: ['📒'.repeat(48), '📝'.repeat(49), 'SECTION 2'], cues: ['📒'.repeat(48), 'Section 2', 'Section 3'] },
+    { sources: ['Section 2', 'Work log '.repeat(5) + 'long', 'Café · dispatch'], cues: ['Section 1', 'Section 2', 'Café · dispatch'] },
+    { sources: ['Cafe\u0301  dispatch', 'Receiving', 'Lab · weekend'], cues: ['Café dispatch', 'Receiving', 'Lab · weekend'] },
+  ])('normalizes complete short source names and reserves every stable section cue: $sources', ({ sources, cues }) => {
+    const root = el();
+    const contributions = ['Logged arrivals.\n\nChecked totals.', 'Packed boxes.\n\nChecked labels.', 'Prepared the van.\n\nChecked the route.'];
+    const fixture = setup(true, context, false, paragraphDraft(sources, [2, 0, 1], contributions));
+    expect(validHistoricalMaterial(fixture.view().review, context.selection.goalId)).toBe(true);
+    const mounted = fixture.mount(root);
+    try {
+      expectOpeners(root, [2, 0, 1], cues);
+      expectPositions(root, [2, 0, 1]);
+      for (const [index, cue] of cues.entries()) {
+        if (/^Section /u.test(cue)) expectSectionCue(root, index, cue);
+        expect(rowFor(root, index).textContent).toContain(sources[index]);
+      }
+      const reviewCalls = vi.mocked(fixture.service.wording.review).mock.calls.length;
+      press(openerFor(root, 0, 2));
+      expect(root.querySelector('#campaign-cv-wording-origin')?.textContent).toBe(
+        `Confirmed fact · ${sources[0]} · Revision ${referenceFor(0).revision} · Source line 3`);
+      expect(root.querySelector('textarea')?.value).toBe('Checked totals.');
+      dispatch(root, 'Cancel edit');
+      expect(document.activeElement).toBe(openerFor(root, 0, 2));
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(reviewCalls);
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it.each([false, true])('changes rank alone through Move, drag and Undo, preserving selection backward=%s', backward => {
+    const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
+    const fixture = setup(true, context, false, paragraphDraft(cues, [1, 0, 2])), mounted = fixture.mount(root);
+    try {
+      const originalOrder = [1, 0, 2];
+      const headings = originalOrder.map(index => rowFor(root, index).querySelector('h3')!.textContent);
+      const check = (order: number[]) => {
+        expectOpeners(root, order, cues); expectPositions(root, order);
+        expect(originalOrder.map(index => rowFor(root, index).querySelector('h3')!.textContent)).toEqual(headings);
+      };
+      check(originalOrder);
+      activateCv(root, `up-${referenceFor(0).id}`); check([0, 1, 2]);
+      activateCv(root, 'undo'); check(originalOrder);
+      const selection = document.getSelection()!;
+      for (const wholeRow of [false, true]) {
+        const list = displayedRows(root)[0].parentElement!;
+        const sourceKey = `[data-cv-text="source-${referenceFor(1).id}-${referenceFor(1).revision}"]`;
+        const row = rowFor(root, 1), heading = row.querySelector('h3')!.firstChild!, source = row.querySelector(sourceKey)!.firstChild!;
+        if (wholeRow) selection.setBaseAndExtent(list, backward ? 1 : 0, list, backward ? 0 : 1);
+        else selection.setBaseAndExtent(backward ? source : heading, backward ? 8 : 2, backward ? heading : source, backward ? 2 : 8);
+        const copied = selection.toString(); expect(copied).toContain(repeatedSentence);
+        const drag = dragSurface(root, referenceFor(2).id);
+        try { drag.start(); drag.move(61); drag.finish(61); } finally { drag.dispose(); }
+        check([2, 1, 0]);
+        expect(selection.toString()).toBe(copied);
+        expect(selection.isCollapsed).toBe(false);
+        const movedRow = rowFor(root, 1);
+        if (wholeRow) {
+          expect(selection.anchorNode).toBe(movedRow.parentElement);
+          expect(selection.focusNode).toBe(movedRow.parentElement);
+          expect([selection.anchorOffset, selection.focusOffset]).toEqual(backward ? [2, 1] : [1, 2]);
+        } else {
+          const movedHeading = movedRow.querySelector('h3')!.firstChild!, movedSource = movedRow.querySelector(sourceKey)!.firstChild!;
+          expect(selection.anchorNode).toBe(backward ? movedSource : movedHeading);
+          expect(selection.focusNode).toBe(backward ? movedHeading : movedSource);
+          expect([selection.anchorOffset, selection.focusOffset]).toEqual(backward ? [8, 2] : [2, 8]);
+        }
+        selection.removeAllRanges();
+        activateCv(root, 'undo'); check(originalOrder);
+      }
+      expect(fixture.service.stage).not.toHaveBeenCalled();
+      expect(fixture.service.wording.review).not.toHaveBeenCalled();
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it('keeps a root-wide collision after local omission and restores the same names on Undo', () => {
+    const root = el(), sources = ['Dock   log', 'DOCK LOG', 'Section 2'], cues = ['Section 1', 'Section 2', 'Section 3'];
+    const fixture = setup(true, context, false, paragraphDraft(sources, [1, 0, 2])), mounted = fixture.mount(root);
+    try {
+      expectOpeners(root, [1, 0, 2], cues);
+      activateCv(root, `omit-${referenceFor(1).id}`);
+      expectOpeners(root, [0, 2], cues); expectPositions(root, [0, 2]);
+      expect(openerFor(root, 0, 2).getAttribute('aria-disabled')).toBe('true');
+      expectSectionCue(root, 0, 'Section 1');
+      expect(openerFor(root, 1, 2)).toBeNull();
+      activateCv(root, 'undo-omission');
+      expectOpeners(root, [1, 0, 2], cues); expectPositions(root, [1, 0, 2]);
+      expect(openerFor(root, 0, 2).getAttribute('aria-disabled')).not.toBe('true');
+      expect(fixture.service.stage).not.toHaveBeenCalled();
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it('keeps an omitted saved root sibling reserved through Restore, Undo and a fresh mount', async () => {
+    const { before, root, target } = sectionRestoreFixture(context);
+    const sources = ['Dock log', 'DOCK   LOG', 'Section 2'];
+    const cues = ['Section 1', 'Section 2', 'Section 3'];
+    for (const draft of [root.draft, before.review.draft]) for (const fact of draft.facts) {
+      fact.source = sources.find((_source, index) => referenceFor(index).id === fact.id)!;
+    }
+    const read = () => structuredClone(before);
+    const native = vi.fn(async (command: string) => {
+      if (command === 'list_profile_facts') return { facts: root.draft.facts };
+      throw Error('Unexpected native request ' + command);
+    });
+    for (let visit = 0; visit < 2; visit++) {
+      const { host, dispose } = await openSectionRestoreRoute(entry, root, read, native);
+      try {
+        const check = (order: number[]) => {
+          expectOpeners(host, order, cues, [2, 1, 1]); expectPositions(host, order);
+          for (const index of order) expectSectionCue(host, index, cues[index]);
+        };
+        check([0, 2]);
+        expect(openerFor(host, 1, 1)).toBeNull();
+        const callsBefore = native.mock.calls.length;
+        activateCv(host, `restore-section-${target.id}`); await flushRestore();
+        check([0, 1, 2]);
+        expect(openerFor(host, 1, 1).getAttribute('aria-disabled')).toBe('true');
+        activateCv(host, 'undo-restoration'); await flushRestore();
+        check([0, 2]);
+        expect(openerFor(host, 0, 2).getAttribute('aria-disabled')).not.toBe('true');
+        expect(native.mock.calls.slice(callsBefore).map(([command]) => command)).toEqual(['list_profile_facts']);
+      } finally { dispose(); }
+    }
   });
 });
