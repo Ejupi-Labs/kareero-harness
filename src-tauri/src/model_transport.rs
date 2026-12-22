@@ -5,7 +5,10 @@ use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{net::{SocketAddr, SocketAddrV4}, time::Duration};
+use std::{
+    net::{SocketAddr, SocketAddrV4},
+    time::Duration,
+};
 use tokio::{net::TcpStream, time::timeout};
 
 pub(crate) mod reviewed_letter;
@@ -49,7 +52,8 @@ impl ModelServer {
             let stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, self.port))
                 .await
                 .map_err(|_| "unavailable")?;
-            let SocketAddr::V4(client_address) = stream.local_addr().map_err(|_| "unavailable")? else {
+            let SocketAddr::V4(client_address) = stream.local_addr().map_err(|_| "unavailable")?
+            else {
                 return Err("unavailable");
             };
             let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))

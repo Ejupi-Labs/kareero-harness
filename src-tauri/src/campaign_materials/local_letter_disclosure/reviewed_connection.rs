@@ -27,7 +27,13 @@ impl FrozenMeasuredLetter {
         {
             return Err(Hold::SourceChanged);
         }
-        check_budget(&request, destination, Some(source), Some(measured), Instant::now)?;
+        check_budget(
+            &request,
+            destination,
+            Some(source),
+            Some(measured),
+            Instant::now,
+        )?;
         Ok(Self {
             request,
             revisions,
@@ -52,9 +58,7 @@ impl FrozenMeasuredLetter {
     ) -> Result<(), Hold> {
         // Equal text from a different fact version, applicant, posting or selected
         // occurrence must never adopt the original measurement and approval.
-        if &self.revisions != current_revisions
-            || self.request_sha256 != approved_request_sha256
-        {
+        if &self.revisions != current_revisions || self.request_sha256 != approved_request_sha256 {
             return Err(Hold::SourceChanged);
         }
         let count = MeasuredLetterInput {

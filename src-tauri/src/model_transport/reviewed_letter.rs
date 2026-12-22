@@ -55,7 +55,9 @@ impl LetterWorkerProof {
                 self.template_sha256,
                 self.tokenizer_sha256,
                 self.settings_sha256,
-            ].iter().all(|digest| *digest != [0; 32])
+            ]
+            .iter()
+            .all(|digest| *digest != [0; 32])
             && self.context_tokens.get() == 8192
             && self.output_tokens == 512
             && self.inspection.inspected_at <= now
@@ -198,7 +200,10 @@ pub(crate) struct LetterConnection {
 impl LetterConnection {
     pub(crate) async fn inspect(port: u16) -> Result<Self, LetterRefusal> {
         let mut server = ModelServer::new(port).map_err(|_| LetterRefusal::Unavailable)?;
-        let model = server.inspect().await.map_err(|_| LetterRefusal::Unavailable)?;
+        let model = server
+            .inspect()
+            .await
+            .map_err(|_| LetterRefusal::Unavailable)?;
         let client = server.client_address.ok_or(LetterRefusal::Unavailable)?;
         let inspection = LetterInspection {
             id: Uuid::new_v4(),
@@ -223,9 +228,15 @@ impl LetterConnection {
         revisions: DisclosureInput,
         measured: &MeasuredLetterInput<'_>,
     ) -> Result<ReviewedLetterSession, LetterRefusal> {
-        let guard = owner.state.try_lock().map_err(|_| LetterRefusal::Unavailable)?;
+        let guard = owner
+            .state
+            .try_lock()
+            .map_err(|_| LetterRefusal::Unavailable)?;
         let original = &guard.current;
-        if guard.retired || original.worker.inspection != self.inspection || guard.first_handoffs != 0 {
+        if guard.retired
+            || original.worker.inspection != self.inspection
+            || guard.first_handoffs != 0
+        {
             return Err(LetterRefusal::Changed);
         }
         if !original.valid_at(Instant::now()) {
@@ -234,11 +245,23 @@ impl LetterConnection {
         let destination = original.destination();
         let source = original.worker.count_source();
         let input = FrozenMeasuredLetter::new(request, revisions, &destination, &source, measured)?;
-        input.check(&original.revisions, original.request_sha256, &destination, &source, &source)?;
+        input.check(
+            &original.revisions,
+            original.request_sha256,
+            &destination,
+            &source,
+            &source,
+        )?;
         let continuity = guard.continuity;
         let original = original.clone();
         drop(guard);
-        Ok(ReviewedLetterSession { connection: self, owner, original, continuity, input })
+        Ok(ReviewedLetterSession {
+            connection: self,
+            owner,
+            original,
+            continuity,
+            input,
+        })
     }
 }
 
@@ -269,14 +292,18 @@ impl ReviewedLetterSession {
         let Some(sender) = self.connection.server.connection.as_mut() else {
             return Refused(LetterRefusal::Unavailable);
         };
-        if !matches!(timeout_at(deadline.into(), sender.ready()).await, Ok(Ok(()))) {
+        if !matches!(
+            timeout_at(deadline.into(), sender.ready()).await,
+            Ok(Ok(()))
+        ) {
             return Refused(LetterRefusal::Unavailable);
         }
         let response = {
             let Ok(mut guard) = self.owner.state.try_lock() else {
                 return Refused(LetterRefusal::Unavailable);
             };
-            if guard.retired || guard.first_handoffs != 0
+            if guard.retired
+                || guard.first_handoffs != 0
                 || guard.continuity != self.continuity
                 || guard.current != self.original
                 || guard.current.worker.inspection != self.connection.inspection

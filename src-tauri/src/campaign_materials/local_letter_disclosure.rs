@@ -17,10 +17,8 @@ use crate::{
         official_observation::{OfficialIdentity, OfficialObservation},
     },
 };
+use generation_request::{FACT_BYTES, FACT_LIMIT, LITERAL_BYTES, VACANCY_BYTES};
 pub(crate) use generation_request::{FrozenLetterRequest, SelectedText};
-use generation_request::{
-    FACT_BYTES, FACT_LIMIT, LITERAL_BYTES, VACANCY_BYTES,
-};
 use provided_excerpt::ProvidedExcerpt;
 use serde::Serialize;
 use std::{
