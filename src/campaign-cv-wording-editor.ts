@@ -77,21 +77,35 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   heading.id = `${identity}-heading`; heading.tabIndex = -1;
   panel.setAttribute('aria-labelledby', heading.id);
   const occurrenceLabel = make('p'); occurrenceLabel.id = `${identity}-occurrence`;
+  occurrenceLabel.className = 'campaign-cv-wording-occurrence';
+  const occurrenceName = make('span'); occurrenceName.className = 'campaign-cv-wording-occurrence-name';
+  const occurrenceRevision = make('span'); occurrenceRevision.className = 'campaign-cv-wording-revision';
+  occurrenceLabel.append(occurrenceName, occurrenceRevision);
   const sourceHeading = make('h3', 'Confirmed source');
   const full = make('p'); full.id = `${identity}-source`; full.className = 'profile-text';
-  const origin = make('small'); origin.id = `${identity}-origin`;
+  const origin = make('p'); origin.id = `${identity}-origin`; origin.className = 'campaign-cv-wording-origin';
+  const sourceGroup = make('div'); sourceGroup.className = 'campaign-cv-wording-source';
+  sourceGroup.append(sourceHeading, full, origin);
   const originalHeading = make('h3', 'Original paragraph');
   const original = make('p'); original.id = `${identity}-original`; original.className = 'profile-text';
+  const originalGroup = make('div'); originalGroup.className = 'campaign-cv-wording-value';
+  originalGroup.append(originalHeading, original);
   const savedHeading = make('h3', 'Current saved wording');
   const savedText = make('p'); savedText.id = `${identity}-current`; savedText.className = 'profile-text';
-  const facts = make('div'); facts.append(sourceHeading, full, origin, originalHeading, original, savedHeading, savedText);
+  const savedGroup = make('div'); savedGroup.className = 'campaign-cv-wording-value';
+  savedGroup.append(savedHeading, savedText);
+  const wordingValues = make('div'); wordingValues.className = 'campaign-cv-wording-values';
+  wordingValues.append(originalGroup, savedGroup);
+  const facts = make('div'); facts.append(sourceGroup, wordingValues);
   const proposal = make('textarea'); proposal.rows = 4; proposal.id = `${identity}-proposal`;
   const label = make('label', 'Your CV wording'); label.htmlFor = proposal.id;
   const hint = make('p', 'Use one paragraph and up to 2,000 characters.'); hint.id = `${identity}-help`;
-  proposal.setAttribute('aria-describedby', `${occurrenceLabel.id} ${savedText.id} ${hint.id}`);
+  const guidance = make('p', 'Review wording requires a valid change to the saved paragraph. Undo wording change restores the saved wording for this edit when the current wording can be verified.');
+  guidance.id = `${identity}-guidance`;
+  proposal.setAttribute('aria-describedby', `${occurrenceLabel.id} ${savedText.id} ${hint.id} ${guidance.id}`);
   const proposalField = make('div'); proposalField.className = 'campaign-cv-wording-field';
-  proposalField.append(label, proposal, hint);
-  const comparison = make('section');
+  proposalField.append(label, proposal, hint, guidance);
+  const comparison = make('section'); comparison.className = 'campaign-cv-wording-decision';
   const reviewHeading = make('h3', 'Review CV wording'); reviewHeading.id = `${identity}-review`; reviewHeading.tabIndex = -1;
   reviewHeading.className = 'campaign-cv-wording-review-heading';
   comparison.setAttribute('aria-labelledby', reviewHeading.id);
@@ -188,7 +202,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   openButton.setAttribute('aria-describedby', `${occurrenceLabel.id} ${live.id}`);
   checkButton.setAttribute('aria-describedby', live.id);
   continueButton.setAttribute('aria-describedby', `${occurrenceLabel.id} ${live.id}`);
-  actions.append(reviewButton, undo, restore, cancel, correct, checkButton, continueButton, reapplyButton, openButton);
+  const sourceAction = make('div'); sourceAction.className = 'campaign-cv-wording-source-action';
+  sourceAction.append(correct);
+  actions.append(reviewButton, undo, restore, cancel, sourceAction, checkButton, continueButton, reapplyButton, openButton);
   const leavePanel = make('div'); leavePanel.className = 'feedback';
   const leavePrompt = make('p', 'Your wording has not been saved.');
   leavePrompt.id = `${identity}-leave`;
@@ -564,9 +580,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     const receipt = publishNow(pending.message); pending.guard?.delivered?.(receipt);
   }
 
-  function showAnswer(message: string) {
+  function showAnswer(message: string, keepReviewStatus = false) {
     reapplyGuidance = false; waitingReapplyGuidance = false;
-    accuracyStatus = null; decisionAnswered = false; reviewArrival = false; reviewInstruction = false;
+    accuracyStatus = null; decisionAnswered = false; reviewArrival = keepReviewStatus; reviewInstruction = false;
     returnStatusToActions(); showStatus(message);
   }
   function announce(message: string, waitForDetails = false) {
@@ -576,7 +592,11 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     const message = accuracy.checked ? 'CV wording is ready to save.'
       : reviewMessage;
     if (accuracyStatus === message) return;
-    announce(message); accuracyStatus = message; reviewDescription();
+    // Keep an ordinary accuracy decision with its review. A selection over the
+    // status retains the existing safe release to the separate action area.
+    const keepReviewStatus = statusArea.parentElement === comparison && !statusSelection() && canRemove(statusArea);
+    showAnswer(message, keepReviewStatus); requestPublication(message);
+    accuracyStatus = message; reviewDescription();
   }
   function replaceAccuracyStatus(message: string) {
     pendingPublication = undefined;
@@ -588,12 +608,15 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     replaceAccuracyStatus(message);
     accuracyStatus = null; reviewDescription();
   }
-  function describeOccurrence(anchor: ParagraphTarget, fact: Fact) {
-    return `Paragraph ${anchor.emittedOrdinal} · ${fact.source} · Revision ${anchor.factRevision}`;
+  function occurrenceWrites(anchor?: ParagraphTarget, fact?: Fact): [HTMLElement, string][] {
+    return [
+      [occurrenceName, anchor && fact ? `Paragraph ${anchor.emittedOrdinal} · ${fact.source}` : ''],
+      [occurrenceRevision, anchor && fact ? ` · Revision ${anchor.factRevision}` : ''],
+    ];
   }
   function sourceWrites(anchor: typeof target, detail: typeof source, includeSaved = true): [HTMLElement, string][] {
     const writes: [HTMLElement, string][] = [
-      [occurrenceLabel, detail && anchor ? describeOccurrence(anchor, detail.fact) : ''],
+      ...occurrenceWrites(anchor, detail?.fact),
       [shortContext, detail && anchor ? `Paragraph ${anchor.emittedOrdinal} · ${detail.fact.source}` : ''],
       [full, detail?.fact.contribution ?? ''],
       [origin, detail ? `Confirmed fact · ${detail.fact.source} · Revision ${detail.fact.revision} · Source line ${detail.original.sourceLine}` : ''],
@@ -632,6 +655,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (cancel.textContent !== cancelLabel && !selected(cancel)) cancel.textContent = cancelLabel;
     setDisabled(cancel, busy && !comparingRefusal);
     setHidden(correct, !source || !options.correctSource);
+    setHidden(sourceAction, correct.hidden);
     setDisabled(correct, busy || !!pending || !!settled);
     accuracy.disabled = busy || !!deferredDetails || !!pending || !!settled || !reviewed;
     setDisabled(saveButton, busy || !!deferredDetails || !reviewed || !accuracy.checked || !!pending || !!settled);
@@ -1065,14 +1089,17 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
           currentHeading = make('h3');
           currentText = make('p'); currentText.className = 'profile-text';
         }
-        earlier.append(make('small', `Wording save · ${revision.operationId}`), currentHeading, currentText, previousCheck);
+        earlier.append(make('small', `Wording save · ${revision.operationId}`));
+        if (target) earlier.append(currentHeading, currentText);
+        else earlier.append(savedGroup);
+        earlier.append(previousCheck);
         if (!target) {
           const { fact, originalText, originalSourceLine, effectiveText } = comparisonSource;
           full.textContent = fact.contribution;
           origin.textContent = `Confirmed fact · ${fact.source} · Revision ${fact.revision} · Source line ${originalSourceLine}`;
           original.textContent = originalText;
           const prior = make('p', effectiveText); prior.className = 'profile-text';
-          earlier.append(make('h3', 'Wording before this save'), prior, sourceHeading, full, origin, originalHeading, original);
+          earlier.append(make('h3', 'Wording before this save'), prior, sourceGroup, originalGroup);
         }
         earlier.hidden = false;
       }
@@ -1088,7 +1115,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       }
       if (!target && occurrenceLabel.hidden) {
         statusArea.prepend(occurrenceLabel);
-        occurrenceLabel.textContent = describeOccurrence(anchor, comparisonSource.fact);
+        for (const [node, text] of occurrenceWrites(anchor, comparisonSource.fact)) if (node.textContent !== text) node.textContent = text;
         occurrenceLabel.hidden = false;
       }
       update();
@@ -1150,7 +1177,8 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       if (recheckingPending && !deferredComparison) showComparison('Wording before this save', receiptSource.effective);
       update();
     };
-    const blocked = () => sourceWrites(anchor, receiptSource, !recheckingPending).some(([node, text]) => node.textContent !== text && selected(node))
+    const blocked = () => sourceWrites(anchor, receiptSource, !recheckingPending).some(([node, text]) => node.textContent !== text
+      && selected(node === occurrenceName || node === occurrenceRevision ? occurrenceLabel : node))
       || (firstPendingDisplay && (selected(facts) || selected(proposalField) || selected(occurrenceLabel) || selected(cancel)));
     deferDetails('pending', blocked, renderPending);
     busy = true; update();
