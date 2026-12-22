@@ -412,7 +412,7 @@ it.each(routes)('reopens the original authored file operation and its older immu
   expect(detail.textContent).toContain('Saved document version: ' + app.saved.document.fileVersionId);
   expect(detail.textContent).not.toContain(earlier.document!.fileVersionId);
   const scope = { goalId: current.draft.request.selection.goalId, before: null };
-  expect(app.native.mock.calls).toEqual([scope, ...[current, earlier, current].map(row => ({
+  expect(app.native.mock.calls).toEqual([{ ...scope, view: 'document_history' }, ...[current, earlier, current].map(row => ({
     ...scope, operationId: row.operation.operationId,
   }))].map(input => ['list_campaign_materials', { input }]));
 });
