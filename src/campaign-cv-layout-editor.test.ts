@@ -76,7 +76,7 @@ function fileSequence(source = draftFixture()) {
     document: { filename: 'CV variant.docx', fileVersionId: fixtureId(931), parentVersionId: null,
       format: 'docx', interpretation: 'document', byteLength: 4157, duplicateOf: fixtureId(922),
       contentDigest: review.contentDigest } };
-  const call = vi.fn<(command: string, args: Record<string, unknown>) => Promise<unknown>>(async () => {
+  const call = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => {
     throw Error('A file command must be explicitly expected');
   });
   const f = openEditor(draft, createNativeCvDraftService(call).graphicalFile);

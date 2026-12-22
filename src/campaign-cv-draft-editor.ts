@@ -1,4 +1,5 @@
 import { mountCvLayoutComparison } from './campaign-cv-layout-editor';
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
 import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
@@ -28,6 +29,7 @@ type Options = {
   focusOnMount?: boolean;
   service: CvDraftService;
   receipts?: SavedCvReceipts;
+  onGraphicalHistory?: (file: GraphicalFileReference) => void;
   onBack: () => void;
   makeId: () => string;
   announce?: (text: string) => StatusPublication | void;
@@ -423,6 +425,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     original.inert = true;
     const visit = mountCvLayoutComparison(host, {
       draft: revision, preview: service.previewLayout,
+      graphicalFile: service.graphicalFile, makeId: options.makeId, onHistory: options.onGraphicalHistory,
       active: () => !disposed && mountedSection === original && original.parentElement === host && view === revision,
       back() {
         if (layoutVisit !== visit) return;
