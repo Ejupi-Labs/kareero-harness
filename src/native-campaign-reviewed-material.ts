@@ -1,3 +1,4 @@
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { createLetterFileService } from './campaign-letter-file';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { invoke } from '@tauri-apps/api/core';
@@ -15,7 +16,7 @@ import { createGraphicalFileService, validGraphicalReview, type GraphicalReview 
 import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -321,6 +322,6 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     saveLetterDraft: createNativeLetterSave(call),
     letterFile: original => createLetterFileService(call, letterAnchor(options.context, original.operation), original),
     letterRecovery: original => createLetterRecovery(call, { goal: options.context.selection.goalId, original }),
-    onLetterHistory: options.onLetterHistory, onBack: options.onBack,
+    onLetterHistory: options.onLetterHistory, onGraphicalHistory: options.onGraphicalHistory, onBack: options.onBack,
     announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, makeId: options.makeId, correctSource: options.correctSource, cvDraftWorkspace: options.cvDraftWorkspace });
 }

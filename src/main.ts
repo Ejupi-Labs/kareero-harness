@@ -14,7 +14,7 @@ import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-disc
 import { mountOnlineDiscovery } from './online-discovery';
 import { mountApplicationPacket } from './application-packet';
 import { samePublication, sameSelection, type PacketEntryTarget } from './campaign-packet-row';
-import { mountGoalMaterialHistory, type HistoryLetterEntry } from './goal-material-history';
+import { mountGoalMaterialHistory, type HistoryLetterEntry, type HistoryGraphicalEntry } from './goal-material-history';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
 import { mountCampaignGmailMandate } from './campaign-gmail-mandate';
 import type { PacketReceipt } from './campaign-document-packet';
@@ -53,7 +53,7 @@ import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
 import type { ProfileAdapter } from './local-profile-facts';
 import { createNativeCareerDocuments } from './native-career-documents';
-import { createGoalAdapter, newGoalId, validateDraft, validateGoalField, type Field, type Goal, type GoalAdapter, type GoalSummary, type Invoke } from './local-goals';
+import { createGoalAdapter, isGoalId, newGoalId, validateDraft, validateGoalField, type Field, type Goal, type GoalAdapter, type GoalSummary, type Invoke } from './local-goals';
 
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
 type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
@@ -72,7 +72,7 @@ type FollowedCompaniesRoute = {
   child?: SavedGoalFeatureEntry<'followed_companies'>;
   status: string;
 };
-type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
+type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry; graphical?: HistoryGraphicalEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
 type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
@@ -431,12 +431,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'goal-material-history') {
-      const { from } = route;
+      const page = route;
+      const { from } = page;
       materialHistory ??= mountGoalMaterialHistory(content, from.id, () => {
-        if (route.kind !== 'goal-material-history') return;
+        if (route !== page) return;
         route = from;
         render('open-material-history');
-      }, options.careerDocumentsInvoke, route.letter);
+      }, options.careerDocumentsInvoke, page.letter, page.graphical, cvDraftWorkspace);
       return;
     }
     if (route.kind === 'agent') {
@@ -783,6 +784,20 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           epoch++;
           const letter = { ...anchor, focusOnMount: doc.hasFocus() && doc.activeElement === initialFocus };
           route = { kind: 'goal-material-history', from: from.from, letter };
+          render();
+        });
+      },
+      onGraphicalHistory(file) {
+        if (route !== origin || disposed || from.from.id !== from.goal.id || file.goalId !== from.goal.id ||
+            !isGoalId(file.requestId) || (file.reviewDigest !== null && !/^[a-f0-9]{64}$/u.test(file.reviewDigest))) return;
+        const initialFocus = doc.activeElement, initialFocusVersion = focusVersion;
+        const reference = structuredClone(file);
+        leaveCurrentGoal(() => {
+          if (route !== origin || disposed) return;
+          epoch++;
+          const graphical = { ...reference, focusOnMount: doc.hasFocus() && !!initialFocus && host.contains(initialFocus) &&
+            doc.activeElement === initialFocus && initialFocusVersion === focusVersion };
+          route = { kind: 'goal-material-history', from: from.from, graphical };
           render();
         });
       },
