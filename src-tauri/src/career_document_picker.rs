@@ -11,6 +11,9 @@ use std::{
     sync::Mutex,
 };
 
+#[cfg(test)]
+mod photo_tests;
+
 const MAX_SOURCE: u64 = 16 * 1024 * 1024;
 fn invalid() -> VacancyError {
     VacancyError::new("document_invalid")
