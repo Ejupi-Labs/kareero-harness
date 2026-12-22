@@ -731,10 +731,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     Object.assign(mailDraft, { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' });
   }
   function canLeave() {
-    if (replyHistory.hasDraft()) {
-      setStatus('Save or cancel your unfinished employer reply in Applications before leaving this session.', true);
-      return false;
-    }
+    if (!replyHistory.canLeave()) return false;
     const held = captured?.busy || captured?.phase === 'uncertain-use' || captured?.phase === 'uncertain-review';
     // Any child tool can be followed by Today or Settings. Keep the sole
     // in-memory draft here until the person clears it or reviews its message.

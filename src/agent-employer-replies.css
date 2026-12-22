@@ -72,6 +72,7 @@
 .agent-employer-replies .actions { gap: .55rem; }
 .agent-reply-status { color: var(--muted); margin-block-start: .65rem; }
 .agent-reply-status:empty { margin: 0; }
+.agent-reply-status:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 .agent-employer-replies[data-phase="saved"] .agent-reply-status { color: var(--success); }
 .agent-employer-replies:is([data-phase="refused"], [data-phase="unconfirmed"]) .agent-reply-status {
   color: var(--ink);

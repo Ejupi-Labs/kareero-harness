@@ -137,9 +137,13 @@ export function createReplyHistory(host: HTMLElement, options: Options) {
     render(state: AgentSnapshot) {
       for (const [key, entry] of entries) if (mounted(entry)) paint(entry, key, state);
     },
-    hasDraft() {
-      for (const entry of entries.values()) if (mounted(entry) && entry.panel.hasDraft()) return true;
-      return false;
+    canLeave() {
+      for (const entry of entries.values()) {
+        if (!mounted(entry) || !entry.panel.hasDraft()) continue;
+        entry.panel.showUnfinishedReply();
+        return false;
+      }
+      return true;
     },
   };
 }

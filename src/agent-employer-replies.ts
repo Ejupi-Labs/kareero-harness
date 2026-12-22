@@ -2,6 +2,7 @@ import './agent-employer-replies.css';
 import { validReplyDay, validReplyNote, type EmployerReply, type ReplyDraft } from './employer-reply';
 import type { AgentApplication } from './local-agent-session';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
+import { focusWorkspaceControl } from './workspace-focus';
 
 export type ReplyPanelState = {
   reports: EmployerReply[] | null;
@@ -137,6 +138,7 @@ export function createReplyPanel(
   form.append(formHeading, identity, fields, noteField, formActions, cancelHint);
 
   const status = el('p', undefined, 'agent-reply-status');
+  status.tabIndex = -1;
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
   status.setAttribute('aria-atomic', 'true');
@@ -247,8 +249,17 @@ export function createReplyPanel(
   }
 
   function hasDraft() {
+    // A recovered request can still be checked after the person deliberately
+    // cleared the form. It does not recreate a draft on the next visit.
     return !!(response.value || received.value || note.value || received.validity.badInput)
-      || (awaitingReply() && !dismissedPending);
+      || (submitted !== null && !dismissedPending);
+  }
+
+  function showUnfinishedReply() {
+    status.textContent = awaitingReply()
+      ? 'Check this reply or cancel the form before leaving. Cancel does not stop a pending save.'
+      : 'Save or cancel this reply before leaving Applications.';
+    focusWorkspaceControl(status, cancel);
   }
 
   function refreshControls() {
@@ -360,5 +371,5 @@ export function createReplyPanel(
   }
 
   update(state);
-  return { element, update, hasDraft };
+  return { element, update, hasDraft, showUnfinishedReply };
 }
