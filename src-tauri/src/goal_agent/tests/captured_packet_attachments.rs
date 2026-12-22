@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     application_packet::{self, PacketVersion, VersionId},
-    packet_export, packet_store::PacketStore,
+    packet_export,
+    packet_store::PacketStore,
     vacancies::GetInput,
 };
 use serde_json::{Value, json};
@@ -77,6 +78,12 @@ fn input(packet: &PacketVersion) -> CapturedPacketAttachmentsInput {
         .unwrap()
 }
 
+fn refusal(f: &Fixture, packet: &PacketVersion) -> &'static str {
+    captured_packet_attachments(f.root(), input(packet))
+        .unwrap_err()
+        .code
+}
+
 fn id(packet: &PacketVersion) -> VersionId {
     VersionId {
         goal_id: packet.operation.goal_id.clone(),
@@ -90,7 +97,10 @@ fn replace_saved_record(f: &Fixture, packet: &PacketVersion) {
     assert_eq!(
         db.execute(
             "UPDATE packet_versions SET record=? WHERE operation=?",
-            [serde_json::to_string(packet).unwrap(), packet.operation.operation_id.clone()],
+            [
+                serde_json::to_string(packet).unwrap(),
+                packet.operation.operation_id.clone(),
+            ],
         )
         .unwrap(),
         1
@@ -118,11 +128,7 @@ fn extracted_text(bytes: &[u8]) -> Vec<String> {
 }
 
 fn stored_tree(root: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-    fn collect(
-        root: &Path,
-        dir: &Path,
-        files: &mut BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
-    ) {
+    fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<std::path::PathBuf, Option<Vec<u8>>>) {
         for entry in fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
@@ -143,12 +149,18 @@ fn stored_tree(root: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
 #[test]
 fn captured_read_matches_the_ordered_word_files_reviewed_and_delivered_to_local_mail() {
     let f = Fixture::new();
-    f.fact(None, "Documented synthetic observations of coastal conditions.");
+    f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
     let vacancy = capture(&f, FIRST, "First captured coastal listing.");
     let other = capture(&f, FIRST, "Another captured listing at the same URL.");
     let _earlier = save(&f, FIRST, &vacancy, "Earlier approved motivation.");
     let packet = save(
-        &f, FIRST, &vacancy, "I want to work with the laboratory & field teams.",
+        &f,
+        FIRST,
+        &vacancy,
+        "I want to work with the laboratory & field teams.",
     );
 
     let before = stored_tree(f.root());
@@ -156,7 +168,11 @@ fn captured_read_matches_the_ordered_word_files_reviewed_and_delivered_to_local_
     assert_eq!(result.packet, packet);
     assert_eq!(result.attachments.len(), 2);
     assert_eq!(
-        result.attachments.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(),
+        result
+            .attachments
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>(),
         ["CV.docx", "Cover letter.docx"]
     );
     assert_eq!(
@@ -180,7 +196,10 @@ fn captured_read_matches_the_ordered_word_files_reviewed_and_delivered_to_local_
     let before = stored_tree(f.root());
     let other_selection = captured_packet_attachments(f.root(), input(&packet)).unwrap();
     assert_eq!(other_selection.attachments, result.attachments);
-    assert_eq!(serde_json::to_value(f.session(FIRST)).unwrap(), session_before);
+    assert_eq!(
+        serde_json::to_value(f.session(FIRST)).unwrap(),
+        session_before
+    );
     assert_eq!(stored_tree(f.root()), before);
     assert!(!f.root().join("application-exports").exists());
 
@@ -215,7 +234,10 @@ fn captured_read_matches_the_ordered_word_files_reviewed_and_delivered_to_local_
     .pop()
     .unwrap();
     assert_eq!(app.review.packet_version, packet.version);
-    assert_eq!(app.review.packet_operation_id, packet.operation.operation_id);
+    assert_eq!(
+        app.review.packet_operation_id,
+        packet.operation.operation_id
+    );
     assert_eq!(app.review.attachments, result.attachments);
     assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
     let send = f.approve(FIRST, app);
@@ -248,7 +270,10 @@ fn captured_read_matches_the_ordered_word_files_reviewed_and_delivered_to_local_
         let text = extracted_text(&actual.bytes);
         assert_eq!(
             text,
-            paragraphs.iter().map(|p| p.text.clone()).collect::<Vec<_>>()
+            paragraphs
+                .iter()
+                .map(|p| p.text.clone())
+                .collect::<Vec<_>>()
         );
         assert!(text.contains(&NAME.to_string()));
         assert!(text.contains(&[CV, LETTER][index].to_string()));
@@ -258,7 +283,10 @@ fn captured_read_matches_the_ordered_word_files_reviewed_and_delivered_to_local_
 #[test]
 fn captured_read_refuses_substituted_identity_history_source_or_fact_without_writes() {
     let f = Fixture::new();
-    let fact = f.fact(None, "Documented synthetic observations of coastal conditions.");
+    let fact = f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
     let target = capture(&f, FIRST, "Original listing.");
     let another = capture(&f, FIRST, "Different capture, identical title and URL.");
     let foreign = capture(&f, SECOND, "A listing attached to a different goal.");
@@ -267,7 +295,12 @@ fn captured_read_refuses_substituted_identity_history_source_or_fact_without_wri
     let other = save(&f, FIRST, &another, "Other motivation.");
     let foreign = save(&f, SECOND, &foreign, "Foreign motivation.");
     let ordinary = f.vacancy(FIRST, "example/coast");
-    let ordinary = save(&f, FIRST, &ordinary.vacancy_id, "Same title from another source.");
+    let ordinary = save(
+        &f,
+        FIRST,
+        &ordinary.vacancy_id,
+        "Same title from another source.",
+    );
     let official = super::saved_manual_listings::adopt_official(&f);
     let official_choice = crate::assessment_store::choices(
         f.root(),
@@ -326,23 +359,36 @@ fn captured_read_refuses_substituted_identity_history_source_or_fact_without_wri
             assert!(captured_packet_attachments(f.root(), request).is_err());
         }
     }
-    assert_eq!(captured_packet_attachments(f.root(), input(&earlier)).err().unwrap().code, "stale_packet");
+    assert_eq!(refusal(&f, &earlier), "stale_packet");
     assert!(captured_packet_attachments(f.root(), input(&ordinary)).is_err());
     assert!(captured_packet_attachments(f.root(), input(&official)).is_err());
-    assert_eq!(captured_packet_attachments(f.root(), input(&other)).unwrap().packet, other);
-    assert_eq!(captured_packet_attachments(f.root(), input(&foreign)).unwrap().packet, foreign);
+    assert_eq!(
+        captured_packet_attachments(f.root(), input(&other))
+            .unwrap()
+            .packet,
+        other
+    );
+    assert_eq!(
+        captured_packet_attachments(f.root(), input(&foreign))
+            .unwrap()
+            .packet,
+        foreign
+    );
     assert_eq!(stored_tree(f.root()), before);
 
     f.fact(Some(&fact), "Revised and documented coastal observations.");
     let before = stored_tree(f.root());
-    assert_eq!(captured_packet_attachments(f.root(), input(&current)).err().unwrap().code, "stale_fact");
+    assert_eq!(refusal(&f, &current), "stale_fact");
     assert_eq!(stored_tree(f.root()), before);
 }
 
 #[test]
 fn captured_read_refuses_unknown_wire_fields_and_contradictory_saved_record() {
     let f = Fixture::new();
-    f.fact(None, "Documented synthetic observations of coastal conditions.");
+    f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
     let vacancy = capture(&f, FIRST, "Synthetic capture.");
     let mut packet = save(&f, FIRST, &vacancy, "Approved motivation.");
     let request = json!({"operation": packet.operation, "version": packet.version});
@@ -375,14 +421,17 @@ fn captured_read_refuses_unknown_wire_fields_and_contradictory_saved_record() {
     packet.operation.digest = application_packet::evidence_digest(&packet.reviewed).unwrap();
     replace_saved_record(&f, &packet);
     let before = stored_tree(f.root());
-    assert_eq!(captured_packet_attachments(f.root(), input(&packet)).err().unwrap().code, "stale_evidence");
+    assert_eq!(refusal(&f, &packet), "stale_evidence");
     assert_eq!(stored_tree(f.root()), before);
 }
 
 #[test]
 fn captured_read_rechecks_source_facts_and_latest_version_after_generating_documents() {
     let f = Fixture::new();
-    let fact = f.fact(None, "Documented synthetic observations of coastal conditions.");
+    let fact = f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
     let vacancy = capture(&f, FIRST, "Synthetic capture.");
     let first = save(&f, FIRST, &vacancy, "Original motivation.");
     let mut latest = None;
@@ -391,40 +440,69 @@ fn captured_read_rechecks_source_facts_and_latest_version_after_generating_docum
     });
     assert_eq!(superseded.err().unwrap().code, "stale_packet");
     let latest = latest.unwrap();
-    assert_eq!(captured_packet_attachments(f.root(), input(&latest)).unwrap().packet, latest);
+    assert_eq!(
+        captured_packet_attachments(f.root(), input(&latest))
+            .unwrap()
+            .packet,
+        latest
+    );
 
     let changed = captured_packet_attachments_checked(f.root(), input(&latest), || {
         f.fact(Some(&fact), "Revised and documented coastal observations.");
     });
     assert_eq!(changed.err().unwrap().code, "stale_fact");
-    let latest = save(&f, FIRST, &vacancy, "Motivation with revised supporting fact.");
+    let latest = save(
+        &f,
+        FIRST,
+        &vacancy,
+        "Motivation with revised supporting fact.",
+    );
 
     let changed = captured_packet_attachments_checked(f.root(), input(&latest), || {
         let db = rusqlite::Connection::open(f.root().join("goals.sqlite3")).unwrap();
         assert_eq!(
-            db.execute("UPDATE goals SET title=? WHERE id=?", ["Revised synthetic goal", FIRST])
-                .unwrap(),
+            db.execute(
+                "UPDATE goals SET title=? WHERE id=?",
+                ["Revised synthetic goal", FIRST],
+            )
+            .unwrap(),
             1
         );
     });
     assert_eq!(changed.err().unwrap().code, "stale_evidence");
-    assert_eq!(captured_packet_attachments(f.root(), input(&latest)).err().unwrap().code, "stale_evidence");
-    assert_eq!(PacketStore::new(f.root()).get(&id(&latest)).unwrap(), Some(latest));
+    assert_eq!(refusal(&f, &latest), "stale_evidence");
+    assert_eq!(
+        PacketStore::new(f.root()).get(&id(&latest)).unwrap(),
+        Some(latest)
+    );
 }
 
 #[test]
 fn captured_read_cannot_return_a_capture_removed_from_the_goal_during_generation() {
     let f = Fixture::new();
-    f.fact(None, "Documented synthetic observations of coastal conditions.");
+    f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
     let vacancy = capture(&f, FIRST, "Synthetic capture.");
     let packet = save(&f, FIRST, &vacancy, "Approved motivation.");
-    let receipt = packet.reviewed.source.browser_observation.as_ref().unwrap().commit_receipt_id.clone();
+    let receipt = packet
+        .reviewed
+        .source
+        .browser_observation
+        .as_ref()
+        .unwrap()
+        .commit_receipt_id
+        .clone();
     let mut after_change = None;
     let changed = captured_packet_attachments_checked(f.root(), input(&packet), || {
         let db = rusqlite::Connection::open(f.root().join("browser-listings.sqlite3")).unwrap();
         assert_eq!(
-            db.execute("UPDATE listings SET goal_id=? WHERE receipt=?", [SECOND, receipt.as_str()])
-                .unwrap(),
+            db.execute(
+                "UPDATE listings SET goal_id=? WHERE receipt=?",
+                [SECOND, receipt.as_str()],
+            )
+            .unwrap(),
             1
         );
         drop(db);

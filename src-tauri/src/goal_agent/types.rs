@@ -94,6 +94,13 @@ pub(crate) struct ReadInput {
     pub goal_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CapturedPacketAttachmentsInput {
+    pub operation: crate::application_packet::PacketOperation,
+    pub version: u32,
+}
+
 mutation!(UpdateInput {
     action: UpdateAction
 });
@@ -251,6 +258,12 @@ pub(crate) struct Attachment {
     pub name: String,
     pub sha256: String,
     pub bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct CapturedPacketAttachments {
+    pub packet: crate::application_packet::PacketVersion,
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

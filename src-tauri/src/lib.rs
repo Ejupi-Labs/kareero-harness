@@ -472,6 +472,7 @@ pub fn run() {
             provider_connection_actions::list_provider_models,
             employer_exclusion::get_employer_exclusion_access,
             goal_agent::get_goal_agent_session,
+            goal_agent::get_captured_packet_attachments,
             goal_agent::get_goal_agent_choices,
             goal_agent::update_goal_agent_session,
             goal_agent::run_goal_agent_turn,
