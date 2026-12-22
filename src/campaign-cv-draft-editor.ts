@@ -30,6 +30,7 @@ type Options = {
   service: CvDraftService;
   receipts?: SavedCvReceipts;
   onGraphicalHistory?: (file: GraphicalFileReference) => void;
+  backLabel?: string;
   onBack: () => void;
   makeId: () => string;
   announce?: (text: string) => StatusPublication | void;
@@ -693,7 +694,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const goalTitle = 'goalTitle' in source && typeof source.goalTitle === 'string' ? source.goalTitle : source.goalId;
     const resultHeading = heading('h2', source.listingTitle, 'result');
     section.append(heading('h1', 'Campaign CV draft', 'heading'),
-      button('Back to document preparation', 'back', () => {
+      button(options.backLabel ?? 'Back to document preparation', 'back', () => {
         if (wordingEditor) wordingEditor.requestLeave(options.onBack); else options.onBack();
       }), resultHeading,
       text('p', `Goal ${goalTitle} · Opportunity ${publication.authority} / ${publication.tenant} / ${publication.postingId}`, 'draft-opportunity'),

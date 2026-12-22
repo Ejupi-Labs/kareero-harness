@@ -640,22 +640,39 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     const active = () => current() && target.isConnected && doc.activeElement === owner &&
       position.unchanged() && doc.getSelection()?.isCollapsed !== false;
     const location = captureDocumentScroll(doc);
-    const opened = await resumeGraphicalDraft(target, {
-      review: structuredClone(file), call, workspace, active,
-      onBack() {
-        if (editor?.target !== target || !currentHost()) return;
-        const keep = doc.hasFocus() && target.contains(doc.activeElement);
-        editor.dispose(); editor = undefined;
-        target.remove();
-        section.hidden = false; section.inert = false;
+    function returnToHistory(reference?: GraphicalFileReference) {
+      if (editor?.target !== target || !currentHost()) return;
+      if (reference && (reference.goalId !== goalId || !isGoalId(reference.requestId))) return;
+      const keep = doc.hasFocus() && target.contains(doc.activeElement);
+      editor.dispose(); editor = undefined;
+      target.remove();
+      section.hidden = false; section.inert = false;
+      if (reference) {
+        // The editor requested its own review. Never leave the previous
+        // receipt in place while this exact file is being checked.
+        openedGraphical = undefined;
+        detail.replaceChildren();
+        clearValidation();
+        idField.value = reference.requestId;
+        if (keep) heading.focus();
+        void loadPage(null);
+        void openGraphical(reference, heading, ++lookupVersion);
+        return;
+      }
+      if (!openedGraphical?.held) {
         view.edit.removeAttribute('aria-disabled');
         view.notice.textContent = 'You are viewing the earlier graphical review. The current draft is separate.';
-        if (keep && view.edit.isConnected) {
-          location.restore();
-          view.edit.focus({ preventScroll: true });
-          revealWorkspaceControl(view.edit, view.notice);
-        }
-      },
+      }
+      if (keep && view.edit.isConnected) {
+        location.restore();
+        view.edit.focus({ preventScroll: true });
+        revealWorkspaceControl(view.edit, view.notice);
+      }
+    }
+    const opened = await resumeGraphicalDraft(target, {
+      review: structuredClone(file), call, workspace, active,
+      onBack: () => returnToHistory(),
+      onGraphicalHistory: returnToHistory,
     }).catch(() => null);
     if (!opened || !current()) {
       opened?.dispose(); target.remove();

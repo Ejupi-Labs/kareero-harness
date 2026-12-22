@@ -3,6 +3,7 @@ import { bindingForReview, exactOperation, sameValue, validDraftSaveHistory, val
   type CvDraftWorkspace, type DraftView, type OrderRevision } from './campaign-cv-draft';
 import { matches, validLayoutPreview, type CvLayout } from './campaign-cv-layout';
 import { validGraphicalReview, type GraphicalReview } from './campaign-cv-graphical-file';
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { validHistoricalMaterial, type MaterialOperation, type MaterialReview } from './campaign-reviewed-material';
 import { validDocument } from './campaign-material-document';
 import { createNativeCvDraftService, readMaterialPage } from './native-campaign-reviewed-material';
@@ -16,6 +17,7 @@ type Options = {
   workspace?: CvDraftWorkspace;
   active: () => boolean;
   onBack: () => void;
+  onGraphicalHistory?: (file: GraphicalFileReference) => void;
 };
 const automatic: CvLayout = { profile: 'two_columns_v1', widths: 'equal', startNext: null };
 
@@ -100,6 +102,8 @@ export async function resumeGraphicalDraft(host: HTMLElement, options: Options):
         const byId = new Map(current.value.map(fact => [fact.id, fact]));
         return byId.size === current.value.length && original.draft.facts.every(fact => sameValue(byId.get(fact.id), fact));
       },
+      backLabel: 'Back to document review history',
+      onGraphicalHistory: options.onGraphicalHistory,
       onBack() { if (!disposed) options.onBack(); },
     });
     return { dispose() {

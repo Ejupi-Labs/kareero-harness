@@ -88,6 +88,11 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       control = undefined;
     }
     action = next;
+    if (requestId && (next === 'check-review' || next === 'check-file') && !receipt.hasChildNodes()) {
+      const reference = doc.createElement('p');
+      reference.textContent = 'Review ID ' + requestId;
+      receipt.append(reference);
+    }
     if (next && !control) {
       const button = doc.createElement('button');
       button.type = 'button';
