@@ -66,12 +66,8 @@ impl Edit {
                     && self
                         .choice
                         .is_some_and(|v| v.photo.mode == *mode && v.photo.crop == *crop) =>
-            {
-                ()
-            }
-            Change::Remove if self.choice.is_none() && self.previous.is_some() && self.can_undo => {
-                ()
-            }
+            {}
+            Change::Remove if self.choice.is_none() && self.previous.is_some() && self.can_undo => {}
             Change::Clear if self.choice.is_none() && !self.can_undo => (),
             Change::Undo if !self.can_undo => (),
             _ => return Err(Error::StoreUnavailable),
@@ -154,10 +150,11 @@ pub(super) fn load(
         "SELECT ordinal,CASE WHEN length(request)=36 THEN request END,CASE WHEN length(digest)=64 THEN digest END
         FROM cv_photo_heads WHERE draft=?",[&id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))
         .optional().map_err(|_|Error::StoreUnavailable)?;
+    let limit = i64::try_from(LIMIT).map_err(|_| Error::StoreUnavailable)?;
     let latest:Option<(i64,String,String,String,String)>=db.query_row(
         "SELECT ordinal,CASE WHEN length(request)=36 THEN request END,CASE WHEN length(digest)=64 THEN digest END,
         CASE WHEN length(generation)=36 THEN generation END,CASE WHEN length(CAST(record AS BLOB))<=?2 THEN record END
-        FROM cv_photo_edits WHERE draft=?1 ORDER BY ordinal DESC LIMIT 1",params![id,LIMIT],
+        FROM cv_photo_edits WHERE draft=?1 ORDER BY ordinal DESC LIMIT 1",params![id,limit],
         |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).optional().map_err(|_|Error::StoreUnavailable)?;
     let Some((ordinal, request, digest, generation, raw)) = latest else {
         return if head.is_none() {
