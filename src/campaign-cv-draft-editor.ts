@@ -304,6 +304,34 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return collide ? `Section ${stableIds.indexOf(id) + 1} · ${names[index]}` : names[index];
   };
   const actionCue = (reference: FactReference) => labelFor(reference, actionNames);
+  // Opener names describe immutable occurrences, independent of the headings
+  // used by Move, Omit and Restore. Reserve the complete root's section cues,
+  // including when their owners are currently omitted from the CV.
+  const sectionName = ({ id }: FactReference) => `Section ${stableIds.indexOf(id) + 1}`;
+  const nameKey = (name: string) => normalizeLabel(name).toLowerCase().normalize();
+  const repeatedNames = (names: string[]) => {
+    const seen = new Set<string>(), repeated = new Set<string>();
+    for (const name of names) {
+      if (seen.has(name)) repeated.add(name);
+      seen.add(name);
+    }
+    return repeated;
+  };
+  const reservedNames = new Set(facts.map(fact => nameKey(sectionName(fact))));
+  const repeatedSources = repeatedNames(facts.map(fact => nameKey(fact.shortSource)));
+  const editName = (ordinal: number, cue: string) => `Edit paragraph ${ordinal} · ${cue}`;
+  const proposedOpeners = facts.map(fact => {
+    const source = fact.shortSource, key = nameKey(source);
+    const distinct = source.length > 0 && Array.from(source).length <= 48 && !reservedNames.has(key) && !repeatedSources.has(key);
+    const section = sectionName(fact), cue = distinct ? source : section;
+    const names = fact.contribution.split('\n').filter(line => line.trim())
+      .map((_line, index) => nameKey(editName(index + 1, cue)));
+    return { fact, section, cue, names };
+  });
+  const repeatedActions = repeatedNames(proposedOpeners.flatMap(item => item.names));
+  const openerCues = proposedOpeners.map(({ fact, section, cue, names }) => ({
+    fact, section, cue: names.some(name => repeatedActions.has(name)) ? section : cue,
+  }));
   const sourceCue = (reference: FactReference) => {
     const fact = labels.find(item => sameSection(item, reference));
     const label = labelFor(reference);
@@ -582,6 +610,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       section.append(text('p', 'The saved order changed. Your unsaved order is shown below.', 'order-changed'));
     }
     let groups = doc.createElement('ol'); groups.className = 'campaign-cv-sections'; groups.dataset.cvText = 'section-list';
+    groups.setAttribute('role', 'list');
     if (order.length > 1) groups.classList.add('campaign-cv-spaced');
     const savedMembership = view.review.draft.sectionMembership;
     const editHeld = editsHeld();
@@ -605,15 +634,28 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const item = doc.createElement('li'); item.className = 'profile-fact';
       item.dataset.cvText = `item-${fact.id}-${fact.revision}`;
       const label = labelFor(fact);
+      const opener = openerCues.find(({ fact: source }) => sameSection(source, reference));
       item.append(heading('h3', label, `section-${fact.id}`, `heading-${fact.id}-${fact.revision}`));
+      const position = `CV position ${index + 1}`;
+      item.setAttribute('aria-label', position);
+      // A labelled list item has one accessible rank. Its visual marker is
+      // excluded from the accessibility tree and has no selectable text node.
+      const marker = doc.createElement('span');
+      marker.className = 'campaign-cv-position'; marker.dataset.cvPosition = position;
+      marker.setAttribute('aria-hidden', 'true'); item.append(marker);
+      if (service.wording && opener && opener.cue === opener.section &&
+          label !== opener.section && !label.startsWith(`${opener.section} · `)) {
+        const cue = text('span', opener.section, `opener-cue-${fact.id}-${fact.revision}`);
+        cue.className = 'campaign-cv-opener-cue'; item.append(cue);
+      }
       let emittedOrdinal = 0;
       const words = restored?.effectiveParagraphs ?? sectionParagraphs(view.review.draft.paragraphs, reference).map(p => p.text);
       for (const value of words) {
         const wording = text('p', value); wording.className = 'profile-text'; item.append(wording);
         emittedOrdinal++; wording.dataset.cvParagraph = `${fact.id}-${fact.revision}-${emittedOrdinal}`;
-        if (service.wording) {
+        if (service.wording && opener) {
           const target = { factId: fact.id, factRevision: fact.revision, emittedOrdinal };
-          const name = `Edit paragraph ${emittedOrdinal} · ${label}`;
+          const name = editName(emittedOrdinal, opener.cue);
           const edit = markCvWordingOpener(button(name, wordingFocus(target), () => openWording(target), wordingHeld));
           if (wordingResult && edit.dataset.cvFocus === wordingFocus(wordingResult.target)) {
             const group = doc.createElement('div'); group.className = 'campaign-cv-wording-result';

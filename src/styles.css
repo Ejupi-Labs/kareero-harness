@@ -247,7 +247,14 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   font-weight: 400;
   line-height: 1.5;
 }
-.campaign-cv-sections { padding-inline-start: 1.5rem; }
+.campaign-cv-sections { list-style: none; padding-inline-start: 1.5rem; }
+.campaign-cv-position, .campaign-cv-opener-cue {
+  display: inline-block; margin-block-start: .25rem; max-width: 100%; color: var(--muted);
+  font-size: .875rem; line-height: 1.35; overflow-wrap: anywhere;
+}
+.campaign-cv-position { user-select: none; -webkit-user-select: none; }
+.campaign-cv-position::before { content: attr(data-cv-position); }
+.campaign-cv-opener-cue { margin-inline-start: .75rem; }
 .campaign-cv-sections .profile-fact { padding-block: 1rem; }
 .campaign-cv-sections .profile-fact .button { margin-top: 0; }
 .campaign-cv-sections .profile-fact > .button[data-cv-focus^="edit-wording-"],

@@ -152,7 +152,7 @@ function recordReveals() {
 it.each(routes)('reveals the label and field when opening a moved paragraph from the %s', async route => {
   const app = await openAuthoredDraft(route);
   await app.click('Move down');
-  const edit = app.find('Edit paragraph 2 · Checked stock.')!;
+  const edit = app.find('Edit paragraph 2 · Section 1')!;
   expect(edit.closest('li')).toBe(app.root.querySelectorAll('.campaign-cv-sections li')[1]);
   const reveal = recordReveals();
   await app.click(edit.textContent!);
@@ -168,7 +168,7 @@ it.each(routes)('reveals the label and field when opening a moved paragraph from
 
 it.each(routes)('reveals the entire labelled wording field after Undo from the %s', async route => {
   const app = await openAuthoredDraft(route);
-  await app.click('Edit paragraph 2 · Checked stock.');
+  await app.click('Edit paragraph 2 · Section 1');
   const field = app.root.querySelector<HTMLTextAreaElement>('textarea')!;
   const label = field.labels![0];
   const group = field.parentElement!;
@@ -192,13 +192,13 @@ it.each(routes)('returns passive Check feedback alongside the exact paragraph ac
   const expose = recordReveals();
   await app.click('Check this save');
 
-  const returnedAction = app.find('Edit paragraph 2 · Checked stock.')!;
+  const returnedAction = app.find('Edit paragraph 2 · Section 1')!;
   expect(document.activeElement).toBe(returnedAction);
   const result = document.getElementById(returnedAction.getAttribute('aria-details')!);
   expect(result?.textContent).toMatch(/^CV wording saved in revision 2\. Local editor · /);
   const group = returnedAction.parentElement!;
   expect(result?.parentElement).toBe(group);
-  expect(app.find('Edit paragraph 1 · Checked stock.')?.hasAttribute('aria-details')).toBe(false);
+  expect(app.find('Edit paragraph 1 · Section 1')?.hasAttribute('aria-details')).toBe(false);
   expect(expose.mock.contexts).toEqual([group]);
   expect(expose).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   expect(Array.from(app.root.querySelectorAll('[role="status"]')).filter(node => node.textContent === result?.textContent)).toHaveLength(1);
