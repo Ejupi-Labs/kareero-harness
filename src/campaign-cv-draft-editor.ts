@@ -308,7 +308,20 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   // used by Move, Omit and Restore. Reserve the complete root's section cues,
   // including when their owners are currently omitted from the CV.
   const sectionName = ({ id }: FactReference) => `Section ${stableIds.indexOf(id) + 1}`;
-  const nameKey = (name: string) => normalizeLabel(name).toLowerCase().normalize();
+  const withoutInvisibleNameCharacters = (name: string) => name.replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\u2800]/gu, '');
+  const nameKey = (name: string) => {
+    // Invisible characters cannot distinguish two painted names. Compare the
+    // raw source before whitespace folding (which also treats BOM as space).
+    const visible = normalizeLabel(withoutInvisibleNameCharacters(name));
+    const printable = normalizeLabel(visible.replace(/\p{Cc}/gu, ''));
+    // Fold each scalar independently to avoid contextual final sigma and
+    // include expanding case pairs such as both sharp s forms. Dotless i
+    // remains distinct under default (non-Turkic) caseless matching.
+    return Array.from(printable.normalize('NFD'), character => {
+      const lower = character.toLowerCase();
+      return lower === '\u0131' ? lower : lower.toUpperCase().toLowerCase();
+    }).join('').normalize();
+  };
   const repeatedNames = (names: string[]) => {
     const seen = new Set<string>(), repeated = new Set<string>();
     for (const name of names) {
@@ -318,11 +331,13 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return repeated;
   };
   const reservedNames = new Set(facts.map(fact => nameKey(sectionName(fact))));
-  const repeatedSources = repeatedNames(facts.map(fact => nameKey(fact.shortSource)));
+  const sourceKeys = facts.map(fact => nameKey(fact.source));
+  const repeatedSources = repeatedNames(sourceKeys);
   const editName = (ordinal: number, cue: string) => `Edit paragraph ${ordinal} · ${cue}`;
-  const proposedOpeners = facts.map(fact => {
-    const source = fact.shortSource, key = nameKey(source);
-    const distinct = source.length > 0 && Array.from(source).length <= 48 && !reservedNames.has(key) && !repeatedSources.has(key);
+  const proposedOpeners = facts.map((fact, index) => {
+    const source = fact.shortSource, key = sourceKeys[index];
+    const readable = key.length > 0 && withoutInvisibleNameCharacters(fact.source) === fact.source && !/\p{Cc}/u.test(source);
+    const distinct = readable && Array.from(source).length <= 48 && !reservedNames.has(key) && !repeatedSources.has(key);
     const section = sectionName(fact), cue = distinct ? source : section;
     const names = fact.contribution.split('\n').filter(line => line.trim())
       .map((_line, index) => nameKey(editName(index + 1, cue)));
@@ -401,18 +416,23 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const keyFor = (element: HTMLElement) =>
       element.dataset.cvText ?? element.dataset.cvParagraph ?? element.dataset.cvFocus;
     const range = selection.getRangeAt(0);
-    const included = (section: HTMLElement, span: Range) => [...section.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')]
-      .filter(row => span.intersectsNode(row)).map(keyFor);
-    const before = moving ? { rows: included(mountedSection, range), text: selection.toString() } : undefined;
+    const list = mountedSection.querySelector<HTMLOListElement>('.campaign-cv-sections');
+    const rowsIn = (section: HTMLElement) => [...section.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')];
+    const included = (rows: HTMLElement[], span: Range) => rows.filter(row => span.intersectsNode(row)).map(keyFor);
+    const rows = rowsIn(mountedSection), selected = included(rows, range);
+    const listEdge = selection.anchorNode === list || selection.focusNode === list;
+    const before = moving || listEdge || selected.length ? { rows: selected, order: rows.map(keyFor), text: selection.toString() } : undefined;
     const endpoint = (node: Node | null, offset: number) => {
       if (!node || !mountedSection?.contains(node)) return;
       const element = node instanceof HTMLElement ? node : node.parentElement;
       if (!element || (node !== element && (element.childNodes.length !== 1 || node.nodeType !== Node.TEXT_NODE))) return;
-      // A range can include a whole row with neither endpoint inside its text.
-      if (moving && element.dataset.cvText === 'section-list' && node === element) {
+      // At an OL boundary, remember the actual selected row and its edge,
+      // independent of its position. The range identifies the edge for either
+      // selection direction, including keyboard Move, Omit and both Undos.
+      if (element === list && node === element) {
         const edge = range.startContainer === node && range.startOffset === offset ? 0 : 1;
         const row = element.children[offset - edge] as HTMLElement | undefined;
-        if (row) return { key: keyFor(row), edge, offset, text: row.textContent, inText: false };
+        if (row?.tagName === 'LI') return { key: keyFor(row), edge, offset, text: row.textContent, inText: false };
       }
       const key = keyFor(element);
       if (key) return { key, offset, text: node.textContent, inText: node !== element };
@@ -422,9 +442,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (!anchor || !end) return;
     return (section: HTMLElement) => {
       const candidates = [...section.querySelectorAll<HTMLElement>('[data-cv-text], [data-cv-paragraph], [data-cv-focus]')];
+      const nextList = section.querySelector<HTMLOListElement>('.campaign-cv-sections'), nextRows = rowsIn(section);
+      // If the list changes, interior rows are part of the proof even when
+      // both endpoints were inside text. Keep ordinary non-list redraws as before.
+      const guarded = before && (moving || listEdge || !sameValue(before.order, nextRows.map(keyFor))) ? before : undefined;
       const resolve = (point: typeof anchor) => {
         const element = candidates.find(item => keyFor(item) === point.key && item.textContent === point.text
-          && (point.edge !== undefined || point.inText || point.offset <= item.childNodes.length));
+          && (point.edge !== undefined ? item.tagName === 'LI' && item.parentElement === nextList
+            : point.inText || point.offset <= item.childNodes.length));
         if (point.edge !== undefined && element?.parentElement) {
           const node = element.parentElement;
           return { node, offset: [...node.children].indexOf(element) + point.edge };
@@ -433,9 +458,13 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         return node && { node, offset: point.offset };
       };
       const first = resolve(anchor), last = resolve(end);
-      if (!first || !last) return;
+      if (!first || !last) {
+        if (guarded && (listEdge || guarded.rows.length) && !selection.isCollapsed && selection.rangeCount &&
+            selection.getRangeAt(0).intersectsNode(section)) selection.removeAllRanges();
+        return;
+      }
       selection.setBaseAndExtent(first.node, first.offset, last.node, last.offset);
-      if (before && (selection.toString() !== before.text || !sameValue(included(section, selection.getRangeAt(0)), before.rows))) {
+      if (guarded && (selection.toString() !== guarded.text || !sameValue(included(nextRows, selection.getRangeAt(0)), guarded.rows))) {
         selection.collapse(last.node, last.offset);
       }
     };
