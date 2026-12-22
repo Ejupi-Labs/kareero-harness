@@ -224,7 +224,7 @@ fn original_proof(
         })
         .ok_or_else(|| AgentError::new("delivery_unconfirmed"))?;
     if app.expiry_before_handoff.is_some()
-        || !app.mandate_id.as_deref().is_some_and(|id| uuid(id).is_ok())
+        || app.mandate_id.as_deref().is_none_or(|id| uuid(id).is_err())
         || session
             .applications
             .iter()
