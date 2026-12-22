@@ -448,6 +448,7 @@ pub fn run() {
             cv_order_feedback::announce_cv_order_outcome,
             applicant_check_feedback::announce_applicant_check_outcome,
             campaign_materials_commands::campaign_cv_wording,
+            campaign_materials_commands::preview_campaign_cv_layout,
             campaign_materials_commands::present_campaign_cv_draft_export,
             campaign_materials_commands::save_campaign_cv_draft_export,
             campaign_materials_commands::check_campaign_cv_draft_export,

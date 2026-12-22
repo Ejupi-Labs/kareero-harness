@@ -1,0 +1,225 @@
+//! Passive, in-memory composition from the exact current retained CV head.
+use super::{
+    DraftBinding, Error, ExportInput, FactReference, METADATA_LIMIT, Operation, RetainedDraft,
+    Revision, SaveOutcome, confirmed_file_claim, current_export, decode_record, encode, permutation,
+    read, require_current_authority, storage_schema, validate_operation, verified_material,
+    with_export_source, wording,
+};
+use crate::{
+    campaign_materials::{DraftParagraph, required_option, saved_document},
+    packet_export::graphical_cv::{ColumnWidths, compose_retained},
+};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Profile {
+    TwoColumnsV1,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Layout {
+    profile: Profile,
+    widths: ColumnWidths,
+    #[serde(deserialize_with = "required_option")]
+    start_next: Option<FactReference>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Input {
+    binding: DraftBinding,
+    root: Operation,
+    revision: Operation,
+    layout: Layout,
+}
+
+impl Input {
+    pub(crate) fn parse(value: &Value) -> Result<Self, Error> {
+        encode(value)?;
+        let input = Self::deserialize(value).map_err(|_| Error::InvalidRequest)?;
+        // Serde supports positional struct encoding and alternate UUID spellings.
+        // Accept only the named, canonical representation of the retained binding.
+        if serde_json::to_value(&input).map_err(|_| Error::InvalidRequest)? != *value {
+            return Err(Error::InvalidRequest);
+        }
+        input.validate()?;
+        Ok(input)
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        self.binding.validate_request(self.revision.operation_id)?;
+        validate_operation(&self.root)?;
+        validate_operation(&self.revision)?;
+        if self
+            .layout
+            .start_next
+            .as_ref()
+            .is_some_and(|fact| !fact.is_valid())
+        {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(())
+    }
+
+    fn export(&self) -> ExportInput {
+        ExportInput {
+            scope: self.binding.scope.clone(),
+            draft_id: self.binding.draft_id,
+            revision: self.revision.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Preview {
+    binding: DraftBinding,
+    root: Operation,
+    revision: Operation,
+    layout: Layout,
+    paragraphs: Vec<DraftParagraph>,
+    byte_length: u32,
+    content_digest: String,
+}
+
+fn current_lineage(db: &Connection, draft: &RetainedDraft, input: &Input) -> Result<Revision, Error> {
+    let root = draft.exact_revision(db, &input.root)?;
+    if root.ordinal != 1 || draft.root != input.root.operation_id {
+        return Err(Error::ReviewUnavailable);
+    }
+    let head = draft.head(db)?;
+    if head.operation != input.revision {
+        return Err(Error::StaleParent);
+    }
+    let mut revision = head.clone();
+    while let Some(parent) = &revision.parent {
+        let previous = draft.exact_revision(db, parent)?;
+        if revision.section_membership_digest.is_none()
+            && !permutation(&revision.order, &previous.order)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        // The current membership decoder has already verified the continuous
+        // membership ancestry. Verify any earlier ordinary or authored material too.
+        if previous.section_membership_digest.is_none() {
+            verified_material(db, &draft.scope, &previous)?;
+        }
+        revision = previous;
+    }
+    if revision != root {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(head)
+}
+
+fn settled<T: DeserializeOwned>(
+    db: &Connection,
+    query: &str,
+    draft: &RetainedDraft,
+    pending: impl Fn(T) -> bool,
+) -> Result<(), Error> {
+    let mut statement = db.prepare(query).map_err(|_| Error::StoreUnavailable)?;
+    let outcomes = statement
+        .query_map(params![draft.id.to_string(), METADATA_LIMIT], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .map_err(|_| Error::StoreUnavailable)?;
+    for outcome in outcomes {
+        let record = outcome
+            .map_err(|_| Error::StoreUnavailable)?
+            .ok_or(Error::StoreUnavailable)?;
+        if pending(decode_record(&record)?) {
+            return Err(Error::ReviewUnavailable);
+        }
+    }
+    Ok(())
+}
+
+fn require_settled(db: &Connection, draft: &RetainedDraft) -> Result<(), Error> {
+    settled(
+        db,
+        "SELECT CASE WHEN length(CAST(outcome AS BLOB))<=?2 THEN outcome END FROM cv_order_saves WHERE draft=?1",
+        draft,
+        |outcome: SaveOutcome| outcome == SaveOutcome::Pending,
+    )?;
+    if storage_schema::recognize(db)?.has_cv_wording() {
+        settled(
+            db,
+            "SELECT CASE WHEN length(CAST(outcome AS BLOB))<=?2 THEN outcome END FROM cv_wording_saves WHERE draft=?1",
+            draft,
+            |outcome: wording::Outcome| outcome == wording::Outcome::Pending,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn preview(root: &Path, input: Input) -> Result<Preview, Error> {
+    preview_bytes(root, input).map(|(preview, _)| preview)
+}
+
+pub(super) fn preview_bytes(root: &Path, input: Input) -> Result<(Preview, Vec<u8>), Error> {
+    input.validate()?;
+    let export = input.export();
+    // The existing draft-source guard holds the live typed source, publication,
+    // selection and profile revisions. The nested Materials snapshot holds the
+    // exact current ledger until composition and receipt construction finish.
+    let (paragraphs, byte_length, content_digest, bytes) =
+        with_export_source(root, &export, |selected, expires_at| {
+            let result = read(root, |db| {
+                let draft = RetainedDraft::exact(db, &export.scope, export.draft_id)?;
+                let stored = current_export(db, &export)?;
+                if &stored.draft != selected {
+                    return Err(Error::StoreUnavailable);
+                }
+                let head = current_lineage(db, &draft, &input)?;
+                require_settled(db, &draft)?;
+                confirmed_file_claim(db, &export, &stored)?;
+                if stored.save_attempted && saved_document(root, &input.revision, &stored)?.is_none() {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let start = input
+                    .layout
+                    .start_next
+                    .as_ref()
+                    .map(|source| {
+                        let index = head
+                            .order
+                            .iter()
+                            .position(|fact| fact == source)
+                            .filter(|&index| index > 0)
+                            .ok_or(Error::InvalidRequest)?;
+                        stored.draft.request.facts.get(index).ok_or(Error::StoreUnavailable)
+                    })
+                    .transpose()?;
+                let bytes = compose_retained(&stored.draft, input.layout.widths, start)
+                    .map_err(|_| Error::ReviewUnavailable)?;
+                if bytes.is_empty() || bytes.len() > 6 * 1024 * 1024 {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let byte_length = u32::try_from(bytes.len()).map_err(|_| Error::ReviewUnavailable)?;
+                let content_digest = format!("{:x}", Sha256::digest(&bytes));
+                Ok((stored.draft.paragraphs, byte_length, content_digest, bytes))
+            })?
+            .ok_or(Error::ReviewUnavailable)?;
+            require_current_authority(expires_at, crate::campaign::now())?;
+            Ok(result)
+        })?;
+    Ok((
+        Preview {
+            binding: input.binding,
+            root: input.root,
+            revision: input.revision,
+            layout: input.layout,
+            paragraphs,
+            byte_length,
+            content_digest,
+        },
+        bytes,
+    ))
+}

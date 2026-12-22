@@ -127,6 +127,9 @@ fn saved_layout_read_preserves_authored_duplicate_occurrences_widths_and_plain_c
                 content_digest: earlier.document.content_digest.clone(),
             }]).unwrap().pop().unwrap().bytes;
             let plain = earlier_bytes();
+            let before = stored_tree(root);
+            compare_bytes(root, &original, &input(&original, "equal", None), None, 4333, 4333);
+            assert_eq!(stored_tree(root), before);
             let authored = append_authored_paragraph(root, &original, AUTHORED);
             let reordered = stage(root, request(&authored, vec![authored.head.order[1].clone(), authored.head.order[0].clone(), authored.head.order[2].clone()])).unwrap();
             settle(root, &reordered).unwrap();
@@ -202,6 +205,16 @@ fn stale_mixed_pending_and_revised_sources_cannot_return_a_layout() {
         let latest = reopen(root, &original);
         let current = input(&latest, "equal", None);
         assert!(read_preview(root, &current).is_ok());
+        let other_request = input(&other, "equal", None);
+        assert!(read_preview(root, &other_request).is_ok());
+        let context = other.binding.scope.context.panta_context_id.unwrap();
+        let goal_id = Uuid::parse_str(&other.binding.scope.context.selection.goal_id).unwrap();
+        let next = draft_order_fixture::prepare_panta_verification(root, goal_id, context).await;
+        let verified = draft_order_fixture::persist_panta_verification(root, &next, &"b".repeat(64)).await.unwrap();
+        assert_eq!(verified["status"], "verified");
+        let before = stored_tree(root);
+        assert!(read_preview(root, &other_request).is_err());
+        assert_eq!(stored_tree(root), before);
         let fact = &latest.review.draft.facts[0];
         ProfileFactStore::new(root).confirm(ConfirmationInput {
             request_id: Uuid::new_v4().to_string(), fact_id: Some(fact.id.clone()), expected_revision: Some(fact.revision.clone()),
