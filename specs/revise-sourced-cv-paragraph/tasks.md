@@ -15,6 +15,10 @@
 - [ ] T004d Reproduce a [held opening key while reading](quickstart.md#read-the-proposal-before-releasing-enter) before adjusting the helper. Update the previous copy and in-field navigation expectations, keeping independent editing, departure and fresh activation checks. Exercise physical wheel input, pointer selection and the controlled repeat cases on both routes. [FR-010, SC-005]
 - [ ] T004e Reproduce the obscured right edge on forward Tab before adjusting the paragraph action and adjacent source. Check the [keyboard arrivals and painted focus](quickstart.md#check-paragraph-focus-clearance) in both directions. [FR-009, SC-002]
 - [ ] T004f Reproduce the [clipped accuracy confirmation](quickstart.md#read-the-entire-accuracy-confirmation-on-tab) with physical Tab and add mounted sequential focus, explicit confirmation and delayed ownership controls. Apply the scoped [confirmation layout](contracts/sourced-cv-wording.md#reach-the-accuracy-confirmation), then verify the exact installed candidate with the focused frame, accessibility geometry and protected-state readback. [FR-002, FR-003, FR-009, SC-002, SC-003]
+- [ ] T004g Reproduce [a change between review and Save](quickstart.md#change-the-saved-cv-after-review) before any request is admitted. Distinguish the two proven refusals from lost replies and from a later refusal during settlement. Preserve wording, selection and later navigation. Verify explicit reapplication on the current paragraph, dirty departure and no automatic write on both entry paths.
+- [ ] T004h Reproduce the stale instruction and [verify accuracy feedback](quickstart.md#check-and-withdraw-an-accuracy-decision) through checking, withdrawal, editing, reapplication and receipt states. Check both entry paths, selection, announcements and the separate Save decision.
+- [ ] T004i Reproduce missing decision speech, rapid replacement of the first refusal and the review outline touching the length hint. Add failing decision, comparison, layout, selected-feedback and activation tests. Preserve exact source navigation and separately verified hearing on both routes.
+- [ ] T004j Reproduce a [selection across a pending answer](quickstart.md#copy-through-a-later-reply), including an occupied live publisher and no writable in-editor boundary. Verify actual copied text, current eligibility, immediate or safely deferred feedback, silent consolidation, supersession, blur and disposal. Confirm the installed clipboard and reader separately.
 
 ## Separate file custody and acceptance
 
@@ -23,3 +27,8 @@
 - [ ] T007 Bind both implementation-lead verdicts, independent QA and UX to the exact base/topic/assembly and measured package. Recheck platform and protected-state claims before delivery.
 
 T001 precedes native writes and T002 precedes T003. T003 precedes UI and file integration. Acceptance reuses already qualified order-only behavior and binds the new wording and file paths separately.
+
+### Verify the explanation on return
+
+- [ ] T004k Cover immediate, delayed and blocked first-refusal answers on both routes. Confirm the exact visible reason before the owned handoff, the later comparison, current descriptions on deliberate revisits, selection retirement and independent saved-state readback. Verify the stationary checkbox instruction and the returning focus answer separately in the installed app. Keep each unobserved outcome open.
+- [ ] T004l Reproduce the [obsolete instruction after reapplication](quickstart.md#check-the-old-comparison-after-reapplication) before changing the shared editor. Verify publication ownership, selected and delayed replies, supersession, the next answer after clearing and the local fallback. Keep the separate installed, hearing and storage checks open until observed.

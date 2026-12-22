@@ -54,6 +54,18 @@ I can hold Return or keypad Enter on **Restore previous order** and read the con
   - On ordinary keyboard arrival at the [accuracy confirmation](contracts/sourced-cv-wording.md#reach-the-accuracy-confirmation), show the native checkbox, every line of its label and the full focus indicator within the viewport when the group fits. Preserve sequential focus, source comparison and a separate deliberate confirmation and Save. Keep later focus, scroll and selection when an earlier Review replies.
 - **FR-010** Require [a fresh activation for each CV decision](contracts/sourced-cv-wording.md#one-press-per-decision) across focus changes, redraws and delayed replies. A modifier or lock change alone cannot make the same held Enter a new press, even if the platform resets its repeat flag. Keep the [directly opened proposal](contracts/sourced-cv-wording.md#reading-the-directly-opened-field) intact during reading, caret movement, selection and copy. Preserve both Enter keys independently, ordinary section movement, typing, composition and later reading. Existing request and receipt rules apply to every eligible deliberate action.
 
+- **FR-011** When the [first attempt to save the reviewed wording is refused](contracts/sourced-cv-wording.md#when-the-saved-cv-changes-after-review), keep the proposed paragraph editable and explain which information changed. Clear the old review and accuracy confirmation. Protect the unsaved wording on departure. Present a current comparison only for a verified matching paragraph. Require deliberate reapplication, a new review, fresh confirmation and a separate Save before writing a revision. Preserve exact receipt recovery whenever the outcome is uncertain or the request was admitted.
+
+- **FR-012** Make the [accuracy instruction](contracts/sourced-cv-wording.md#show-when-the-reviewed-paragraph-can-be-saved) agree with the current review. A person who has confirmed the exact paragraph can tell it is ready to save. Withdrawing confirmation or changing the words removes that assurance. Only a verified successful Save can report a saved revision.
+
+- **FR-013** When I review wording, confirm or withdraw accuracy, or encounter a changed saved CV, I need to [hear the decision I can make now](contracts/sourced-cv-wording.md#read-the-current-wording-decision). Keep the exact source and text comparison available without making me listen to internal identifiers to find the next step. Keep a refusal understandable even if checking the newer revision finishes immediately.
+
+- **FR-014** When a reply arrives while I am selecting text, [keep the words I can copy unchanged](contracts/sourced-cv-wording.md#keep-the-selection-while-an-answer-changes). If the selection covers every safe place to show an update, distinguish the previous answer and show the latest applicable answer when there is room. A selected older message can never authorize Save.
+
+### Return from a comparison to a fresh review
+
+When the saved CV has changed, I can compare my words and choose **Reapply to current revision**. Once the editor has verified the new review, the workspace must stop offering the old comparison as my next step. Keep the new confirmation instruction available. Preserve my selection and any message that has since taken its place. Apply [the same rule](contracts/sourced-cv-wording.md#finish-the-previous-comparison) on both entry paths.
+
 ## Success criteria
 
 - **SC-001** In a fixture with byte-identical paragraphs from the same and a second fact, only the selected native occurrence changes. Unedited text, source snapshots and their exact confirmed revisions compare equal.

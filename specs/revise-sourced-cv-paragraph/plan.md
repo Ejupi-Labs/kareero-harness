@@ -42,3 +42,35 @@ Check the direct paragraph action, its grouped form and the following source in 
 ## Accuracy confirmation layout
 
 Reproduce the clipped accuracy checkbox in the real renderer and exercise the shared wording view through both ordinary mounts in `src/campaign-cv-wording-editor.test.ts`. Work within the confirmation controls in `src/campaign-cv-wording-editor.ts` and their scoped styles in `src/styles.css`. Preserve the native checkbox and label, reviewed proposal, tab order and existing interaction ownership. Check visibility of the whole focused group on arrival while letting later user movement stand. Follow the [installed walkthrough](quickstart.md#read-the-entire-accuracy-confirmation-on-tab) independently before acceptance.
+
+## A changed CV between review and Save
+
+Use the shared wording editor and the [existing request boundary](contracts/sourced-cv-wording.md#when-the-saved-cv-changes-after-review). Keep the native service, command payload, stored receipts and exact Check path unchanged. First prove what happens when Stage rejects a fresh request before recording it. Keep the existing admitted request whose later Commit fails as a separate regression. Bind the independent UX and functional review to both entry paths. Verify that focus has somewhere visible to go when the old confirmation disappears. Keep later keyboard travel, held keys, text selection and scrolling under the person's control.
+
+Use [the controlled comparison](quickstart.md#change-the-saved-cv-after-review) before the installed check. A competing writer may use only the ordinary local order operation on disposable data. Verify the winning revision, the absence of a receipt for the refused request and all older document identities. No new writer, provider or delivery authority is part of this correction.
+
+## Feedback for an accuracy decision
+
+Scope the status to the same checked review as the Save action in the shared wording editor. Use the existing feedback region and announcement path. Keep selected text readable through a newer answer. Preserve the native review, save, comparison and recovery protocols. Reproduce the stale confirmation instruction before the change, then follow [the accuracy decision](quickstart.md#check-and-withdraw-an-accuracy-decision) through both entry paths.
+
+## Make the next wording decision readable
+
+Use a small WebKitGTK and Orca comparison to distinguish the existing long control descriptions and shared hidden announcement from concise review guidance and a stable exposed local status. Check a change while the native checkbox keeps focus. Check immediate and delayed comparison with the reason attached before the existing Review wording handoff. Keep the current answer discoverable in the editor even when an announcement is missed. Measure actual speech and focus independently of the accessibility tree. A failed positive control is inconclusive.
+
+Limit the change to this editor and its spacing. Preserve the programmatic connection from the native decision controls to the exact review and occurrence. Keep the full revision and individually labelled values readable, with the original order and source authority intact. Keep the existing selected-feedback behavior and one live publisher for each outcome. Do not solve a timing issue with repeated focus, a hidden copy, a timer, or a duplicate app announcement. Review a different focus destination separately before adopting it.
+
+## Keep a selection through a newer answer
+
+Treat the rendered message and its announcement as separate obligations of the same editor outcome. Check both the candidate parent and the actual insertion boundary. A selected publisher with text stays in place. A selection covering the entire editor can leave no safe in-panel position. In that case preserve the range, mark the previous answer without adding copied text and defer the unsafe writes. Keep status state bounded to the current editor. Discard replaced work, including a superseded deferred clear. The view and action permissions still reflect the latest actual state. Do not change the shared publisher, native commands or storage contracts for this case.
+
+## Recovery on the shared paragraph editor
+
+Use the current status area, its existing safe positions, the existing focus handoff and the existing publisher. Keep first refusal, later comparison and accuracy decisions distinguishable through immediate replies, delayed replies and selection release. Update control descriptions from the current visible result. Keep the saved, proposed and original words available independently. Do not change the native request sequence, permissions, stored records, host publisher or keyboard order.
+
+Test the shared editor on both entry paths first. Include the currently missing pre-focus reason and the loss of retention wording after comparison. Distinguish the information delivered through one owned focus move from any later addition. Test the real host publisher as well as local feedback. Observe actual installed speech independently of those tests.
+
+## Retire the previous comparison in the wording editor
+
+Use the existing publication receipt from the workspace and the existing editor-owned fallback. Keep the current-only snapshot for guarding pending work. A snapshot cannot retire a publication. Track only a comparison that actually reached the status and retire it at the verified transition described in [Finish the previous comparison](contracts/sourced-cv-wording.md#finish-the-previous-comparison). Preserve selection checks, safe release and the next real publication after a successful clear. Keep the host publisher, stored data, review sequence, Save authority, presentation routes and permissions unchanged.
+
+Run the shared editor against the ordinary publisher and a callback with no receipt. Verify the immediate and selected transitions independently from the separate stationary checkbox announcement and the installed first-refusal checks.

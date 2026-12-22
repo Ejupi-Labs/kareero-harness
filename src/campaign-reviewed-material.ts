@@ -12,7 +12,7 @@ import { bindingForReview, exactOperation, validDraftContext, validDraftView, ty
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { mountCampaignLetterEditor } from './campaign-letter-editor';
 import { validLetterRevision, type LetterRevision, type SaveLetterWording } from './campaign-letter-draft';
-import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 import { authoredParagraphs, type AuthoredWording } from './campaign-cv-wording';
 import { captureDocumentScroll, documentRecoveryFeedback, focusDocumentRecovery, materialFocusFits, visibleMaterialFocus, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
@@ -57,7 +57,7 @@ export type ActiveLetter = { status: 'editable' | 'held'; original: MaterialRevi
 export type LetterDraftSave = (context: PacketContext, original: MaterialOperation, input: Parameters<SaveLetterWording>[0]) => ReturnType<SaveLetterWording>;
 export type LetterRead = (context: PacketContext, original: MaterialOperation) => Promise<ActiveLetter | null>;
 export type LetterHistoryAnchor = { original: MaterialOperation; file: SavedDocument | null; recordedFile?: SavedDocument };
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; deadlineMs?: number; makeId?: () => string };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -1344,7 +1344,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     draftEditor = mountCampaignCvDraft(root, {
       initial: savedDraft, focusOnMount: feedbackControl !== null, service: drafts, makeId: options.makeId ?? newGoalId,
       receipts: options.cvReceipts,
-      announce: options.announce, workspace: options.cvDraftWorkspace, correctSource: options.correctSource, reviewIsValid: draftReviewIsValid, documentIsValid: validDocument,
+      announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, workspace: options.cvDraftWorkspace, correctSource: options.correctSource, reviewIsValid: draftReviewIsValid, documentIsValid: validDocument,
       async readEarlierSection(operation) {
         const goalId = context.selection.goalId;
         const page = await bounded(service.list(goalId, null, operation.operationId), options.deadlineMs ?? 10_000);

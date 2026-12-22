@@ -235,10 +235,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
   const publishStatus = createStatusPublisher(live);
+  let lastAppStatusPublication: Readonly<{ current(): boolean }> | undefined;
   let announcedProblem: Draft['error'] = null;
   function announce(message: string, problem: Draft['error'] = null) {
     announcedProblem = problem;
-    return publishStatus(message);
+    const publication = publishStatus(message);
+    lastAppStatusPublication = Object.freeze({ current: publication.current });
+    return publication;
   }
 
   function restoreFocus(key: string | null, selection?: [number | null, number | null, 'backward' | 'forward' | 'none' | null],
@@ -772,7 +775,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (origin.kind === 'detail') leaveCurrentGoal(handback); else handback();
     }
     return mountCampaignPacketPicker(host, {
-      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, call: options.careerDocumentsInvoke, cvDraftWorkspace,
+      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
       onLetterHistory(anchor) {
         if (route !== origin || from.from.id !== from.goal.id) return;
         const initialFocus = doc.activeElement;
