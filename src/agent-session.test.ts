@@ -116,7 +116,7 @@ function edit(root: HTMLElement, id: string, value: string) {
 
 describe('direct saved-search arrival in the goal session', () => {
   const offline = { models: [], accounts: [] };
-  function session(native: Call, view: AgentView, readChoices = vi.fn(async () => offline)) {
+  function session(native: Call, view: AgentView, readChoices: Parameters<typeof mountAgentSession>[1]['readChoices'] = vi.fn(async () => offline)) {
     const host = document.createElement('div');
     document.body.append(host);
     const back = vi.fn();
