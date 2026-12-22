@@ -295,3 +295,235 @@ fn mixed_cells_round_once_and_crop_memory_is_valid_even_in_fit() {
     assert_eq!(dimensions, dim(512, 512));
     assert!(pixels.chunks_exact(3).all(|pixel| pixel == [1, 3, 128]));
 }
+
+#[test]
+fn png_indexed_transparency_and_full_precision_alpha_are_checked_before_mapping() {
+    let size = dim(64, 64);
+    let mut packed = Vec::new();
+    for _ in 0..size.height {
+        packed.push(0);
+        packed.extend_from_slice(&[0x11; 16]); // Four 2-bit pixels: 0, 1, 0, 1.
+    }
+    let palette = [0, 128, 255, 255, 128, 0];
+    let opacity = [128, 0];
+    let png = png_with_stream(size, 3, 2, 0, &[(b"PLTE", &palette), (b"tRNS", &opacity)], &compress(&packed));
+    let asset = Asset::capture(&png).unwrap();
+    assert_eq!(rgb_at(asset.rgb(), size, 0, 0), [127, 191, 255]);
+    assert_eq!(rgb_at(asset.rgb(), size, 1, 0), [255, 255, 255]);
+    assert!(Asset::capture(&png_with_stream(size, 3, 2, 0, &[(b"PLTE", &palette), (b"tRNS", &[0, 0, 0])], &compress(&packed))).is_err());
+    packed[1] = 0x80; // The first sample is palette index two, which is absent.
+    assert!(Asset::capture(&png_with_stream(size, 3, 2, 0, &[(b"PLTE", &palette)], &compress(&packed))).is_err());
+
+    let mut rows = Vec::new();
+    for _ in 0..size.height {
+        rows.push(0);
+        for _ in 0..size.width {
+            for sample in [0u16, 65535, 32768, 32768] {
+                rows.extend_from_slice(&sample.to_be_bytes());
+            }
+        }
+    }
+    let png = png_with_stream(size, 6, 16, 0, &[], &compress(&rows));
+    let asset = Asset::capture(&png).unwrap();
+    assert!(asset.rgb().chunks_exact(3).all(|pixel| pixel == [127, 255, 191]));
+    let grayscale = vec![0; 64 * (1 + 64 / 8)];
+    let png = png_with_stream(size, 0, 1, 0, &[(b"tRNS", &[0, 2])], &compress(&grayscale));
+    assert!(Asset::capture(&png).is_err());
+}
+
+struct JpegBits {
+    bytes: Vec<u8>,
+    current: u8,
+    used: u8,
+}
+
+impl JpegBits {
+    fn new() -> Self {
+        Self { bytes: Vec::new(), current: 0, used: 0 }
+    }
+
+    fn write(&mut self, value: u8, bits: u8) {
+        for bit in (0..bits).rev() {
+            self.current = (self.current << 1) | ((value >> bit) & 1);
+            self.used += 1;
+            if self.used == 8 {
+                self.bytes.push(self.current);
+                if self.current == 255 { self.bytes.push(0); }
+                self.current = 0;
+                self.used = 0;
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.used != 0 {
+            let padding = 8 - self.used;
+            self.write((1u8 << padding) - 1, padding);
+        }
+        self.bytes
+    }
+}
+
+fn jpeg_frame(size: Dimensions, components: &[[u8; 3]], progressive: bool) -> Vec<u8> {
+    let mut jpeg = vec![0xff, 0xd8];
+    let mut quant = vec![0];
+    quant.extend_from_slice(&[1; 64]);
+    jpeg_segment(&mut jpeg, 0xdb, &quant);
+    let mut header = vec![8];
+    header.extend_from_slice(&(size.height as u16).to_be_bytes());
+    header.extend_from_slice(&(size.width as u16).to_be_bytes());
+    header.push(components.len() as u8);
+    for component in components {
+        header.extend_from_slice(component);
+    }
+    jpeg_segment(&mut jpeg, if progressive { 0xc2 } else { 0xc0 }, &header);
+    jpeg
+}
+
+fn jpeg_huffman(jpeg: &mut Vec<u8>, table: u8, symbols: &[u8]) {
+    // Canonical table with codes 0, 10, 110, ...; no all-ones symbol.
+    let mut data = vec![table];
+    data.extend((0..16).map(|index| u8::from(index < symbols.len())));
+    data.extend_from_slice(symbols);
+    jpeg_segment(jpeg, 0xc4, &data);
+}
+
+fn jpeg_scan(jpeg: &mut Vec<u8>, components: &[u8], first: u8, last: u8, approximation: u8, entropy: Vec<u8>) {
+    let mut header = vec![components.len() as u8];
+    for id in components { header.extend_from_slice(&[*id, 0]); }
+    header.extend_from_slice(&[first, last, approximation]);
+    jpeg_segment(jpeg, 0xda, &header);
+    jpeg.extend_from_slice(&entropy);
+}
+
+fn zero_bits(count: usize) -> Vec<u8> {
+    let mut bits = JpegBits::new();
+    for _ in 0..count { bits.write(0, 1); }
+    bits.finish()
+}
+
+#[test]
+fn progressive_refinement_reconstructs_the_same_nonzero_coefficients_as_baseline() {
+    let size = dim(64, 64);
+    let make = |progressive| {
+        let mut jpeg = jpeg_frame(size, &[[1, 0x11, 0]], progressive);
+        jpeg_huffman(&mut jpeg, 0, &[0, 3, 4]); // DC differences are 0, 4, or 8.
+        jpeg_huffman(&mut jpeg, 0x10, &[0, 1, 2]); // AC EOB, size 1, size 2.
+        let mut entropy = JpegBits::new();
+        if progressive {
+            for index in 0..64 {
+                if index == 0 { entropy.write(0b10, 2); entropy.write(0b100, 3); }
+                else { entropy.write(0, 1); }
+            }
+            jpeg_scan(&mut jpeg, &[1], 0, 0, 1, entropy.finish());
+            let mut entropy = JpegBits::new();
+            for _ in 0..64 {
+                entropy.write(0b10, 2); // First AC coefficient = +1 at approximation one.
+                entropy.write(1, 1);
+                entropy.write(0, 1); // EOB.
+            }
+            jpeg_scan(&mut jpeg, &[1], 1, 63, 1, entropy.finish());
+            jpeg_scan(&mut jpeg, &[1], 0, 0, 0x10, zero_bits(64));
+            let mut entropy = JpegBits::new();
+            for _ in 0..64 {
+                entropy.write(0, 1); // EOB run of one block.
+                entropy.write(1, 1); // Refine the previous AC value from 2 to 3.
+            }
+            jpeg_scan(&mut jpeg, &[1], 1, 63, 0x10, entropy.finish());
+        } else {
+            for index in 0..64 {
+                if index == 0 { entropy.write(0b110, 3); entropy.write(0b1000, 4); }
+                else { entropy.write(0, 1); }
+                entropy.write(0b110, 3); // AC = +3 in a sequential scan.
+                entropy.write(0b11, 2);
+                entropy.write(0, 1);
+            }
+            jpeg_scan(&mut jpeg, &[1], 0, 63, 0, entropy.finish());
+        }
+        jpeg.extend_from_slice(&[0xff, 0xd9]);
+        jpeg
+    };
+    let baseline = Asset::capture(&make(false)).unwrap();
+    let progressive = Asset::capture(&make(true)).unwrap();
+    assert_eq!(baseline.rgb(), progressive.rgb());
+    assert_ne!(rgb_at(baseline.rgb(), size, 0, 0), rgb_at(baseline.rgb(), size, 7, 0));
+    assert_eq!(rgb_at(baseline.rgb(), size, 0, 0), rgb_at(baseline.rgb(), size, 8, 0));
+}
+
+#[test]
+fn jpeg_subsampled_color_odd_edges_and_restart_intervals_have_complete_entropy() {
+    let size = dim(129, 131); // Triggers the pinned decoder's worker threads.
+    let components = [[1, 0x22, 0], [2, 0x11, 0], [3, 0x11, 0]];
+    for progressive in [false, true] {
+        let mut jpeg = jpeg_frame(size, &components, progressive);
+        jpeg_huffman(&mut jpeg, 0, &[0]);
+        jpeg_huffman(&mut jpeg, 0x10, &[0]);
+        if progressive {
+            jpeg_scan(&mut jpeg, &[1, 2, 3], 0, 0, 0, zero_bits(9 * 9 * 6));
+            jpeg_scan(&mut jpeg, &[1], 1, 63, 0, zero_bits(17 * 17));
+            jpeg_scan(&mut jpeg, &[2], 1, 63, 0, zero_bits(9 * 9));
+            jpeg_scan(&mut jpeg, &[3], 1, 63, 0, zero_bits(9 * 9));
+        } else {
+            jpeg_scan(&mut jpeg, &[1, 2, 3], 0, 63, 0, zero_bits(9 * 9 * 6 * 2));
+        }
+        jpeg.extend_from_slice(&[0xff, 0xd9]);
+        let asset = Asset::capture(&jpeg).unwrap();
+        assert_eq!(asset.info().source_dimensions, size);
+        assert!(asset.rgb().iter().all(|&sample| sample == 128));
+    }
+    let mut jpeg = jpeg_frame(dim(64, 64), &[[1, 0x11, 0]], false);
+    jpeg_huffman(&mut jpeg, 0, &[0]);
+    jpeg_huffman(&mut jpeg, 0x10, &[0]);
+    jpeg_segment(&mut jpeg, 0xdd, &[0, 3]);
+    let mut entropy = Vec::new();
+    for interval in 0..21 {
+        entropy.extend_from_slice(&zero_bits(6));
+        entropy.extend_from_slice(&[0xff, 0xd0 + interval % 8]);
+    }
+    entropy.extend_from_slice(&zero_bits(2));
+    jpeg_scan(&mut jpeg, &[1], 0, 63, 0, entropy);
+    jpeg.extend_from_slice(&[0xff, 0xd9]);
+    let asset = Asset::capture(&jpeg).unwrap();
+    assert!(asset.rgb().iter().all(|&sample| sample == 128));
+    let restart = jpeg.windows(2).position(|bytes| bytes == [0xff, 0xd0]).unwrap();
+    jpeg[restart + 1] = 0xd1;
+    assert!(Asset::capture(&jpeg).is_err());
+}
+
+#[test]
+fn jpeg_refuses_excess_scan_and_progressive_workspace_before_pixel_decode() {
+    use cv_photo::PhotoError;
+    let components = [[1, 0x11, 0], [2, 0x11, 0], [3, 0x11, 0]];
+    let mut excessive = jpeg_frame(dim(4096, 4096), &components, true);
+    excessive.extend_from_slice(&[0xff, 0xd9]);
+    assert_eq!(Asset::capture(&excessive).unwrap_err(), PhotoError::Budget);
+
+    let mut jpeg = jpeg_frame(dim(64, 64), &[[1, 0x11, 0]], true);
+    jpeg_huffman(&mut jpeg, 0, &[0]);
+    jpeg_huffman(&mut jpeg, 0x10, &[0]);
+    jpeg_scan(&mut jpeg, &[1], 0, 0, 0, zero_bits(64));
+    for coefficient in 1..=32 {
+        jpeg_scan(&mut jpeg, &[1], coefficient, coefficient, 0, zero_bits(64));
+    }
+    jpeg.extend_from_slice(&[0xff, 0xd9]);
+    assert_eq!(Asset::capture(&jpeg).unwrap_err(), PhotoError::Unsupported);
+}
+
+#[test]
+fn long_boundary_source_quantizes_the_short_edge_without_padding() {
+    let size = dim(4096, 64);
+    let mut rows = Vec::new();
+    for _ in 0..size.height {
+        rows.push(0);
+        rows.extend_from_slice(&vec![128; size.width as usize]);
+    }
+    let asset = Asset::capture(&png_with_stream(size, 0, 8, 0, &[], &compress(&rows))).unwrap();
+    assert_eq!(asset.info().source_dimensions, size);
+    let crop = asset.centered_crop();
+    let embedded = asset.render(PhotoMode::Fit, crop).unwrap();
+    assert_eq!(embedded.png_dimensions, dim(1200, 19));
+    assert_eq!((embedded.metrics.width_emu, embedded.metrics.height_emu), (1_152_000, 18_000));
+    let preview = asset.preview(PhotoMode::Fit, crop).unwrap();
+    assert_eq!(preview.png_dimensions, dim(512, 8));
+    verify_embedded_png(&embedded.png, embedded.png_dimensions, embedded.png_rgb_sha256).unwrap();
+}
