@@ -5,7 +5,8 @@ import {
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
   type AgentVacancy, type CampaignMailPacket, type ReadAgentChoices, type SavedVacancySearch,
 } from './local-agent-session';
-import type { Goal } from './local-goals';
+import { isGoalId, type Goal } from './local-goals';
+import type { CapturedPacketEntry } from './captured-packet';
 import { browserAssessmentId, type BrowserInbox } from './browser-listings';
 import { browserListingEvidence, consistentBrowserListings } from './browser-inbox';
 import { savedTime } from './saved-opportunities';
@@ -16,6 +17,7 @@ import { trimUnicodeWhitespace } from './unicode-whitespace';
 
 export type AgentView = {
   instruction?: string; terms?: string; returnFocus?: string; handback?: AgentAction;
+  returnPacketVacancy?: AgentVacancy;
   searchSavedVacanciesFirst?: boolean; savedVacancySearchTerms?: string;
   choosingSource?: boolean;
   // Source tools can temporarily unmount this view. Await the same attempt on
@@ -37,7 +39,7 @@ type Options = {
   verifiedOpenings?: () => void;
   panta: () => void;
   assess: (vacancyId: string) => void;
-  packet: (vacancyId: string) => void;
+  packet: (vacancyId: string, entry?: Extract<CapturedPacketEntry, { origin: 'agent' }>) => void;
   campaignPacket?: () => void;
   gmailApprovals?: () => void;
 };
@@ -77,6 +79,19 @@ function isLocalSearch(request: Request): request is SavedSearchRequest {
 function sameSummary(left: AgentVacancy, right: AgentVacancy) {
   return left.id === right.id && left.provider === right.provider && left.observedAt === right.observedAt
     && left.title === right.title && left.employer === right.employer;
+}
+
+function capturedVacancy(item: AgentVacancy) {
+  const [kind, receipt, operation, digest, ...rest] = item.id.split(':');
+  return item.provider === 'Browser' && kind === 'browser' && !rest.length && isGoalId(receipt) && isGoalId(operation)
+    && /^[a-f0-9]{64}$/u.test(digest);
+}
+
+function packetViewKey(state: AgentSnapshot) {
+  const choice = state.context.selectedVacancy;
+  const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
+  return JSON.stringify([state.context.selectedVacancyId, choice?.id, choice?.title, choice?.employer,
+    choice?.provider, choice?.observedAt, packet]);
 }
 
 const planState = { ready: 'Ready', pending: 'Pending', complete: 'Complete', blocked: 'Blocked' };
@@ -519,7 +534,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function apply(next: AgentSnapshot) {
     if (next.goalId !== goal.id || (snapshot && next.revision < snapshot.revision)) return false;
     const previous = snapshot;
-    const changed = !previous || next.revision > previous.revision ||
+    const changed = !previous || next.revision > previous.revision || packetViewKey(next) !== packetViewKey(previous) ||
       next.turns.some(item => previous.turns.find(turn => turn.id === item.id)?.status !== item.status) ||
       next.applications.some(item => previous.applications.find(app => app.id === item.id)?.status !== item.status);
     snapshot = next;
@@ -1491,17 +1506,33 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
   function drawPacket(state: AgentSnapshot) {
     const parent = section('Application materials', 'agent-materials');
-    if (options.campaignPacket) {
-      parent.append(actions(button('Review campaign documents', 'open-campaign-packet', options.campaignPacket)));
-    }
     const choice = selected(state);
+    const isCaptured = !!choice && state.context.selectedVacancyId === choice.id && capturedVacancy(choice);
+    const campaign = options.campaignPacket && actions(button('Review campaign documents', 'open-campaign-packet', options.campaignPacket));
+    if (!isCaptured && campaign) parent.append(campaign);
     const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
     if (!choice) { parent.append(el('p', 'Select a saved vacancy to prepare materials.', 'supporting')); return parent; }
+    if (!isCaptured && (choice.provider === 'Browser' || choice.id.startsWith('browser:'))) {
+      parent.append(el('p', 'The selected Browser listing could not be confirmed. Check the saved session before preparing documents.', 'supporting'));
+      return parent;
+    }
     parent.append(el('p', packet?.version
       ? 'Selected reviewed version ' + packet.version + ' for ' + choice.title + '.'
       : 'Choose a reviewed version for ' + choice.title + '.', 'supporting'));
     if (packet) parent.append(el('p', packet.facts.length + (packet.facts.length === 1 ? ' confirmed fact' : ' confirmed facts')));
-    parent.append(actions(button('Open application packet', 'open-packet', () => options.packet(choice.id))));
+    const key = packetViewKey(state);
+    const open = button(isCaptured ? 'Prepare or reopen CV and letter' : 'Open application packet', 'open-packet', () => {
+      if (!snapshot || key !== packetViewKey(snapshot)) return;
+      const currentChoice = selected(snapshot);
+      if (!currentChoice) return;
+      if (isCaptured) {
+        if (!usable()) return;
+        const currentPacket = snapshot.packet?.vacancyId === currentChoice.id ? snapshot.packet : null;
+        options.packet(currentChoice.id, structuredClone({ origin: 'agent' as const, vacancy: currentChoice, packet: currentPacket }));
+      } else options.packet(currentChoice.id);
+    }, isCaptured, isCaptured && !usable());
+    parent.append(actions(open));
+    if (isCaptured && campaign) parent.append(campaign);
     return parent;
   }
 
@@ -1719,8 +1750,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     updateEvents(state.events);
     const choice = selected(state);
     const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
-    const packetKey = JSON.stringify([choice?.id, choice?.title, packet]);
+    const packetKey = packetViewKey(state);
     if (materials?.key !== packetKey) materials = { key: packetKey, node: drawPacket(state) };
+    if (choice && capturedVacancy(choice)) {
+      const open = materials.node.querySelector<HTMLElement>('[data-agent-focus="open-packet"]');
+      if (open) block(open, !usable());
+    }
 
     // A change to a previous attempt can block Send without invalidating
     // a later draft or follow-up on a different application.
@@ -1763,7 +1798,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     // A pending request may be the first successful read on returning from
     // an inbox. The slower passive read must not restore the action twice.
     if (snapshot && view.returnFocus) {
-      if (doc.activeElement === title) focusKey(view.returnFocus);
+      const returnedPacket = view.returnPacketVacancy;
+      const currentChoice = selected(snapshot);
+      const matches = !returnedPacket || !!currentChoice && sameSummary(returnedPacket, currentChoice);
+      if (!matches) {
+        if (view.handback?.kind === 'use_reviewed_packet') delete view.handback;
+        setStatus('The previously selected Browser listing is no longer the current choice for this session.');
+      } else if (doc.activeElement === title) focusKey(view.returnFocus);
+      delete view.returnPacketVacancy;
       delete view.returnFocus;
     }
     restorePassage?.();

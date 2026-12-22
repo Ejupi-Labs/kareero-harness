@@ -11,6 +11,15 @@ import {
   type Reviewed,
 } from './local-packets';
 import type { AssessmentScope, EvidenceSource } from './local-assessments';
+import {
+  currentCapturedVersion,
+  selectedPacketVersion,
+  validateCapturedContext,
+  validateCapturedPreview,
+  validateCapturedVersion,
+  type CapturedPacketEntry,
+} from './captured-packet';
+import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
 
 export function mountApplicationPacket(
   host: HTMLElement,
@@ -18,34 +27,56 @@ export function mountApplicationPacket(
   back: () => void,
   api: PacketApi = packetAdapter(),
   useInSession?: (item: Saved) => void,
+  entry?: CapturedPacketEntry,
 ) {
   const doc = host.ownerDocument;
-  let closeApplication: (() => void) | null = null;
+  const captured = scope.vacancyId.startsWith('browser:');
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
-  let alive = true,
-    busy = false,
-    notice = '';
-  let context: PacketContext,
-    draft: PacketDraft,
-    preview: Preview | null = null,
-    saved: Saved | null = null,
-    pending: Operation | null = null;
-  let checkedAbsent = false;
+  let closeApplication: (() => void) | null = null;
+  let visit: ReturnType<typeof followPacketVisit> | undefined;
+  let alive = true, busy = false, choosing = false, changed = false;
+  let context: PacketContext, draft: PacketDraft;
+  let preview: Preview | null = null, saved: Saved | null = null;
+  let pending: Operation | null = null, checkedAbsent = false;
+  let notice = '', storageWarning = '', marker: string | null = null;
+  let confirmation: HTMLElement | null = null;
+  let originalSelection: Saved | undefined;
+  let cancelFeedback: (() => void) | undefined;
+  let conflict: string | null = null;
+
+  function warnPersistence() {
+    storageWarning = 'This device could not keep the save reference. Check the saved versions before starting again.';
+  }
   try {
-    const prior = JSON.parse(doc.defaultView?.localStorage.getItem(key) ?? 'null');
+    marker = doc.defaultView?.localStorage.getItem(key) ?? null;
+    const prior: unknown = JSON.parse(marker ?? 'null');
     if (isPacketOperation(prior, scope)) pending = prior;
+    else if (marker) warnPersistence();
   } catch {
-    /* Storage may be unavailable in the webview. */
+    warnPersistence();
   }
   function remember(op: Operation | null) {
+    // A previous visit must never erase the marker of another pending save.
+    try {
+      const storage = doc.defaultView?.localStorage;
+      if (storage && storage.getItem(key) !== marker) return false;
+      if (op) storage?.setItem(key, JSON.stringify(op));
+      else storage?.removeItem(key);
+      marker = op ? JSON.stringify(op) : null;
+      storageWarning = '';
+    } catch {
+      warnPersistence();
+    }
+    if (op?.operationId !== conflict) conflict = null;
     pending = op;
     checkedAbsent = false;
-    try {
-      if (op) doc.defaultView?.localStorage.setItem(key, JSON.stringify(op));
-      else doc.defaultView?.localStorage.removeItem(key);
-    } catch {
-      /* Native receipts and history remain available. */
-    }
+    return true;
+  }
+  function announce(text: string) {
+    notice = text;
+    const status = host.querySelector<HTMLElement>('.packet-editor > [role=status]');
+    cancelFeedback?.();
+    if (status) cancelFeedback = updatePacketStatus(status, [notice, storageWarning].filter(Boolean).join(' '));
   }
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
     const node = doc.createElement(tag);
@@ -56,8 +87,9 @@ export function mountApplicationPacket(
     const b = el('button', label);
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
-    b.disabled = busy;
-    b.onclick = run;
+    b.onclick = () => {
+      if (alive && host.contains(b) && (!busy || run === back)) run();
+    };
     return b;
   }
   const blank = (ctx: PacketContext): PacketDraft => ({
@@ -74,7 +106,7 @@ export function mountApplicationPacket(
     const input = multi ? el('textarea') : el('input');
     input.value = value;
     input.maxLength = max;
-    input.oninput = () => set(input.value);
+    input.oninput = () => { edited(); set(input.value); };
     l.append(input);
     return l;
   }
@@ -84,7 +116,7 @@ export function mountApplicationPacket(
     const input = el('input');
     input.type = 'checkbox';
     input.checked = value;
-    input.onchange = () => set(input.checked);
+    input.onchange = () => { edited(); set(input.checked); };
     l.append(input, doc.createTextNode(label));
     return { l, input };
   }
@@ -105,7 +137,7 @@ export function mountApplicationPacket(
   }
   function exact(review: Reviewed) {
     const part = el('section');
-    part.append(source(review.source));
+    if (!captured) part.append(source(review.source));
     const details = el('details');
     details.append(el('summary', 'Evidence used in this version'));
     for (const f of review.facts)
@@ -123,17 +155,21 @@ export function mountApplicationPacket(
     return part;
   }
   function correct(d: PacketDraft) {
+    choosing = false;
+    changed = true;
     draft = structuredClone(d);
     const chosen = context.postings.find((p) => p.selection.revision === draft.selection.revision);
     if (!chosen) {
       draft.selection = context.postings[0].selection;
-      notice = 'The listing changed. Review the current posting before saving a new version.';
+      notice += captured
+        ? ' The goal title changed. Review the current goal before saving.'
+        : ' The listing changed. Review the current posting before saving a new version.';
     }
     const current = draft.facts.filter((p) =>
       context.facts.some((f) => f.id === p.id && f.revision === p.revision),
     );
     if (current.length !== draft.facts.length) {
-      notice += ' A selected fact changed. Select its current version to use it.';
+      notice += ' A selected fact changed or is no longer available. Select its current version and confirm the wording to use it.';
       draft.facts = current;
     }
     draft.baseVersion = context.history[0]?.version ?? 0;
@@ -161,7 +197,7 @@ export function mountApplicationPacket(
       panel.append(label);
     }
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
-    if (selected) panel.append(source(selected.source));
+    if (selected && !captured) panel.append(source(selected.source));
     const approve = tick('I approve this motivation for the letter', draft.narrativeApproved, (v) => {
       draft.narrativeApproved = v;
     });
@@ -250,6 +286,7 @@ export function mountApplicationPacket(
       if (index > 0)
         group.append(
           button('Move fact earlier', () => {
+            edited();
             [draft.facts[index - 1], draft.facts[index]] = [p, draft.facts[index - 1]];
             draw();
           }),
@@ -257,206 +294,373 @@ export function mountApplicationPacket(
       panel.append(group);
     });
     panel.append(
-      button(
-        'Review CV and cover letter',
-        () =>
-          action(async () => {
-            const result = await api.preview(draft);
-            if (!alive) return;
-            if (result.questions.length) {
-              notice = result.questions.join(' ');
-            } else {
-              preview = result;
-              notice = '';
-            }
-          }),
-        true,
-      ),
+      button('Review CV and cover letter', () => {
+        const input = structuredClone(draft);
+        void action('review', () => api.preview(input), result => {
+          if (captured) validateCapturedPreview(context, result);
+          if (result.questions.length) {
+            announce(result.questions.join(' '));
+            return;
+          }
+          preview = result;
+          notice = '';
+          draw(true);
+        });
+      }, true),
     );
   }
-  async function action(work: () => Promise<void>) {
+  function edited() {
+    changed = true;
+    confirmation?.remove();
+    confirmation = null;
+  }
+  const progress = {
+    load: 'Loading the listing and saved versions…',
+    open: 'Opening the saved CV and letter…',
+    revise: 'Checking the latest listing and career facts…',
+    review: 'Preparing both documents for review…',
+    save: 'Saving the reviewed CV and letter…',
+    check: 'Checking this save…',
+    export: 'Exporting the Word documents…',
+  };
+  async function action<T>(
+    kind: keyof typeof progress,
+    read: () => Promise<T>,
+    finish: (value: T) => void,
+  ) {
     if (busy || !alive) return;
     busy = true;
     host.setAttribute('aria-busy', 'true');
-    for (const b of host.querySelectorAll('button,input,textarea,select'))
-      (b as HTMLButtonElement).disabled = true;
+    announce(progress[kind]);
+    visit = followPacketVisit(host);
     try {
-      await work();
-    } catch (e) {
+      const result = await read();
       if (!alive) return;
-      const code = typeof e === 'object' && e !== null && 'code' in e ? String(e.code) : '';
-      if (['stale_fact', 'stale_evidence', 'packet_conflict', 'packet_review_expired'].includes(code)) {
-        remember(null);
+      if (!visit.current() && kind !== 'export') {
+        announce(pending ? 'Check this save to confirm the result.' : 'Your place was kept. Choose the action again to continue.');
+        return;
+      }
+      finish(result);
+    } catch (error) {
+      if (!alive) return;
+      const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : '';
+      const refused = ['stale_fact', 'stale_evidence', 'packet_review_expired'].includes(code);
+      if (kind === 'save' && code === 'packet_conflict' && pending && captured) conflict = pending.operationId;
+      if (kind === 'save' && (refused || (!captured && code === 'packet_conflict')) && visit.current() && remember(null)) {
+        const retained = preview?.reviewed.draft;
         preview = null;
-        notice =
-          'The reviewed version can no longer be saved. Check the latest listing and facts, then review again.';
-        try {
-          context = await api.context(scope);
-          if (alive && draft) correct(draft);
-        } catch {
-          notice = 'Current evidence could not be read. Return to this listing and try again.';
-        }
-      } else
-        notice = pending
-          ? 'Kareero could not confirm this save. Check the same save before starting another.'
-          : 'Kareero could not complete this action. You can try again.';
+        choosing = !retained && !!context.history.length;
+        notice = 'The reviewed version can no longer be saved. Check the current listing and facts, then review again.';
+        if (retained) correct(retained);
+        draw(true);
+        if (retained) offerRefresh();
+      } else if (pending && kind !== 'load') {
+        announce('Kareero could not confirm this save. Check the same save before starting another.');
+      } else if (kind === 'load') {
+        announce('The listing or saved versions could not be verified. Load the packet again or go back.');
+      } else if (kind === 'open' || kind === 'revise') {
+        announce('Kareero could not verify this version. Your work is still here. Try again or go back.');
+      } else if (kind === 'review' && refused && visit.current()) {
+        announce('The listing or a fact changed. Refresh the evidence and check your wording before reviewing again.');
+        offerRefresh();
+      } else {
+        announce(kind === 'export'
+          ? 'Kareero could not confirm the export. Check your files before trying again.'
+          : 'Kareero could not complete this action. You can try again.');
+      }
     } finally {
       if (alive) {
+        visit?.stop();
+        visit = undefined;
         busy = false;
         host.removeAttribute('aria-busy');
-        draw(true);
       }
     }
   }
-  function accept(value: Saved) {
+  function offerRefresh() {
+    const panel = host.querySelector<HTMLElement>('.packet-editor');
+    if (!panel || panel.querySelector('.refresh-packet')) return;
+    const refresh = button('Refresh listing and facts', () => revise(draft));
+    refresh.classList.add('refresh-packet');
+    panel.querySelector('[role=status]')?.after(refresh);
+  }
+  function loadContext() {
+    return api.context(scope).then(current => {
+      if (captured) validateCapturedContext(scope, current, entry, context);
+      return current;
+    });
+  }
+  function revise(words: PacketDraft) {
+    void action('revise', loadContext, current => {
+      context = current;
+      notice = '';
+      correct(words);
+      draw(true);
+    });
+  }
+  function showVersion(value: Saved) {
     saved = value;
+    if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
+      originalSelection = value;
+    choosing = changed = false;
     preview = null;
-    remember(null);
     notice = '';
-    const summary = {
-      version: value.version,
-      savedAt: value.savedAt,
-      operationId: value.operation.operationId,
-    };
-    context.history = [summary, ...context.history.filter((v) => v.operationId !== summary.operationId)].sort(
-      (a, b) => b.version - a.version,
-    );
+    draw(true);
+  }
+  function accept(value: Saved, operation: Operation) {
+    if (captured) validateCapturedVersion(context, value, { operation, preview });
+    if (!remember(null)) {
+      announce('Another save needs checking. Return to this listing to check it.');
+      return;
+    }
+    const row = { version: value.version, savedAt: value.savedAt, operationId: value.operation.operationId };
+    const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
+      .sort((a, b) => b.version - a.version);
+    context = { ...context, history };
+    showVersion(value);
   }
   function save(op: Operation) {
-    return action(async () => {
-      remember(op);
-      const done = await api.save(op);
-      if (alive) accept(done);
+    if (!remember(op)) {
+      announce('Another save needs checking. Return to this listing to check it.');
+      return;
+    }
+    draw(true);
+    void action('save', () => api.save(op), value => accept(value, op));
+  }
+  function check(op: Operation) {
+    checkedAbsent = false;
+    host.querySelector('.retry-packet')?.remove();
+    void action('check', () => api.check(op), value => {
+      if (value) accept(value, op);
+      else if (captured && context.history.some(row => row.operationId === op.operationId)) {
+        announce('Saved history and the receipt disagree. Check this save again before continuing.');
+      } else {
+        checkedAbsent = true;
+        notice = 'No receipt was found for this save.';
+        draw(true);
+      }
+    });
+  }
+  function recoverReview(operation: Operation, retained: Preview) {
+    if (!checkedAbsent || conflict !== operation.operationId || retained.operation?.operationId !== conflict) return;
+    void action('revise', loadContext, current => {
+      const words = retained.reviewed.draft;
+      const next = current.history.find(row => row.version === words.baseVersion + 1);
+      if (!next || current.history.some(row => row.operationId === operation.operationId) || !remember(null)) {
+        announce('A different save could not be verified. Check the original save again.');
+        return;
+      }
+      context = current;
+      notice = 'Another version was saved first. Check your wording against the latest version before saving.';
+      correct(words);
+      draw(true);
     });
   }
   function panelFocus(key: string) {
     [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
-      .find((el) => el.dataset.packetFocus === key)
-      ?.focus();
+      .find(el => el.dataset.packetFocus === key)?.focus();
+  }
+  function protectDraft(from: HTMLButtonElement, choice: string, run: () => void) {
+    confirmation?.remove();
+    if (!changed) {
+      run();
+      return;
+    }
+    const group = el('div');
+    group.className = 'packet-confirm';
+    const close = () => {
+      group.remove();
+      confirmation = null;
+      from.focus();
+    };
+    const keep = button('Keep editing', close);
+    group.append(
+      el('p', 'Your edits have not been saved. Changing versions will discard them.'),
+      keep,
+      button('Discard edits and ' + choice, () => { close(); run(); }),
+    );
+    from.after(group);
+    confirmation = group;
+    keep.focus();
+  }
+  function historyPanel() {
+    const history = el('section');
+    history.className = 'packet-history';
+    history.append(el('h3', 'Saved versions'));
+    const selected = captured ? selectedPacketVersion(context, entry, originalSelection) : null;
+    if (entry?.origin === 'agent' && entry.packet && selected === null)
+      history.append(el('p', 'The version selected in this session could not be confirmed.'));
+    const versions = el('ol');
+    for (const [index, item] of context.history.entries()) {
+      const row = el('li');
+      const open = button(
+        captured ? 'Open saved version ' + item.version : 'Open version ' + item.version + ' · ' + item.savedAt,
+        () => protectDraft(open, 'open version ' + item.version, () => {
+          void action('open', () => api.get(scope, item.operationId), value => {
+            if (!value) {
+              announce('This version could not be found. Try again or choose another saved version.');
+              return;
+            }
+            if (captured) validateCapturedVersion(context, value, { row: item });
+            showVersion(value);
+          });
+        }),
+        choosing && index === 0,
+      );
+      row.append(open);
+      if (captured) {
+        const date = el('time', item.savedAt);
+        date.dateTime = item.savedAt;
+        const caption = el('span', index === 0 ? 'Latest · ' : 'Saved · ');
+        caption.append(date);
+        if (item.version === selected) caption.append(el('strong', 'Selected in Agent · Version ' + selected));
+        row.append(caption);
+      }
+      versions.append(row);
+    }
+    history.append(versions);
+    if (captured) {
+      const start = button('Start a new version', () => protectDraft(start, 'start a new version', () => {
+        void action('revise', loadContext, current => {
+          context = current;
+          draft = blank(context);
+          choosing = changed = false;
+          preview = saved = null;
+          notice = 'Starting a new version. Your saved versions stay available.';
+          draw(true);
+        });
+      }));
+      history.append(start);
+    }
+    return history;
+  }
+  function listing() {
+    const { source: evidence } = context.postings[0];
+    const capture = evidence.browserObservation!;
+    const part = el('header');
+    part.className = 'packet-listing';
+    const time = el('time', evidence.observedAt);
+    time.dateTime = evidence.observedAt;
+    const employer = capture.payload.employer;
+    const byline = el('p', (employer ? employer + ' · ' : '') + 'Captured ');
+    byline.append(time);
+    const receipt = el('p', 'Receipt ');
+    receipt.append(el('span', capture.commitReceiptId));
+    const details = el('details');
+    details.append(el('summary', 'Original listing'), el('p', capture.payload.source.originalUrl));
+    if (capture.payload.excerpt) details.append(el('p', capture.payload.excerpt));
+    part.append(el('p', evidence.goalTitle + ' · Browser'), el('h3', evidence.listingTitle), byline, receipt, details);
+    return part;
+  }
+  function savedView(panel: HTMLElement, value: Saved) {
+    const current = !captured || currentCapturedVersion(context, value);
+    const version = 'Version ' + value.version;
+    const label = value.version === context.history[0]?.version ? 'Latest saved' : 'Earlier copy';
+    panel.append(
+      el('h3', captured ? 'CV and letter · ' + version + ' · ' + label : version),
+      el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt),
+    );
+    if (!current) {
+      const old = value.reviewed.source.goalTitle;
+      if (old !== context.postings[0].source.goalTitle)
+        panel.append(el('p', 'Previous goal title · ' + old));
+      panel.append(el('p', value.version < context.history[0].version
+        ? 'A newer version is available. You can export this copy or revise it as a new version.'
+        : 'The listing or selected facts have changed. Revise this version before using it again.'));
+    }
+    panel.append(exact(value.reviewed));
+    const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured);
+    if (captured) panel.append(reviseButton);
+    panel.append(button('Export Word documents', () => {
+      void action('export', () => api.export(scope, value.operation.operationId), paths => {
+        announce('Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter);
+      });
+    }, !captured));
+    if (current) panel.append(useInSession
+      ? button('Use this version in agent session', () => {
+          if (isPacketOperation(value.operation, scope)) useInSession(value);
+        })
+      : button('Review application', () => {
+          closeApplication = mountApplicationSend(host, { ...scope, operationId: value.operation.operationId }, () => {
+            closeApplication?.();
+            closeApplication = null;
+            draw(true);
+          });
+        }));
+    if (!captured) panel.append(reviseButton);
   }
   function draw(focus = false) {
     if (!alive) return;
+    cancelFeedback?.();
+    confirmation = null;
     const panel = el('section');
-    panel.className = 'packet-editor';
+    panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
     const heading = el('h2', 'Application packet');
     heading.tabIndex = -1;
     panel.append(heading);
-    const message = el('p', notice);
+    if (captured && context) panel.append(listing());
+    const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
     if (!context) {
       panel.append(button('Load packet', load));
     } else if (pending) {
+      const op = pending;
       panel.append(
-        el('p', 'Checking a specific save keeps the same reviewed contents.'),
-        button(
-          'Check this save',
-          () =>
-            action(async () => {
-              const op = pending!;
-              const done = await api.check(op);
-              if (!alive) return;
-              if (done) accept(done);
-              else {
-                checkedAbsent = true;
-                notice = 'No receipt was found for this save.';
-              }
-            }),
-          true,
-        ),
+        el('p', 'Check the outcome of this save before starting another. Checking will not save a second copy.'),
+        button('Check this save', () => check(op), true),
       );
-      if (checkedAbsent)
-        panel.append(
-          button('Retry the same save', () => {
-            void save(pending!);
-          }),
-        );
+      if (checkedAbsent) {
+        const actions = el('div');
+        actions.className = 'retry-packet';
+        actions.append(button('Retry the same save', () => save(op)));
+        const retained = preview;
+        if (conflict === op.operationId && retained?.operation?.operationId === conflict) {
+          actions.append(
+            el('p', 'Another version may have been saved first. Check for it and keep your own wording for review.'),
+            button('Review against latest version', () => recoverReview(op, retained)),
+          );
+        }
+        panel.append(actions);
+      }
+      if (preview) panel.append(exact(preview.reviewed));
     } else if (saved) {
-      panel.append(
-        el('h3', 'Version ' + saved.version),
-        el('p', 'Saved ' + saved.savedAt + ' · evidence reviewed ' + saved.reviewed.reviewedAt),
-        exact(saved.reviewed),
-      );
-      panel.append(
-        button(
-          'Export Word documents',
-          () =>
-            action(async () => {
-              const paths = await api.export(scope, saved!.operation.operationId);
-              if (alive)
-                notice = 'Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter;
-            }),
-          true,
-        ),
-        useInSession ? button('Use this version in agent session', () => {
-          if (saved && isPacketOperation(saved.operation, scope)) useInSession(saved);
-        }) : button('Review application', () => {
-          if (!saved) return;
-          closeApplication = mountApplicationSend(host, {...scope,operationId:saved.operation.operationId}, () => {
-            closeApplication?.();closeApplication=null;draw(true);
-          });
-        }),
-        button('Revise this version', () =>
-          action(async () => {
-            const current = await api.context(scope);
-            if (!alive) return;
-            context = current;
-            notice = '';
-            correct(saved!.reviewed.draft);
-          }),
-        ),
-      );
+      savedView(panel, saved);
     } else if (preview?.operation) {
       const op = preview.operation;
       panel.append(
         el('h3', 'Review both documents'),
         exact(preview.reviewed),
-        button(
-          'Save reviewed version',
-          () => {
-            void save(op);
-          },
-          true,
-        ),
+        button('Save reviewed version', () => save(op), true),
         button('Return to editing', () => {
           preview = null;
           notice = '';
           draw(true);
         }),
       );
-    } else editor(panel);
-    if (context && !pending && context.history.length) {
-      const history = el('section');
-      history.append(el('h3', 'Saved versions'));
-      for (const item of context.history)
-        history.append(
-          button('Open version ' + item.version + ' · ' + item.savedAt, () =>
-            action(async () => {
-              const value = await api.get(scope, item.operationId);
-              if (alive) accept(value);
-            }),
-          ),
-        );
-      panel.append(history);
-    }
+    } else if (!choosing) editor(panel);
+    if (context && !pending && context.history.length) panel.append(historyPanel());
     panel.append(button('Back to listing', back));
     host.replaceChildren(panel);
     if (focus) heading.focus();
   }
   function load() {
-    void action(async () => {
-      const current = await api.context(scope);
-      if (!alive) return;
+    void action('load', loadContext, current => {
       context = current;
       draft = blank(current);
+      choosing = captured && current.history.length > 0;
       notice = '';
+      draw(true);
     });
   }
-  host.textContent = 'Loading packet…';
+  draw();
   load();
   return {
     dispose() {
       alive = false;
+      cancelFeedback?.();
+      visit?.stop();
+      host.removeAttribute('aria-busy');
       closeApplication?.();
     },
   };

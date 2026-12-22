@@ -13,6 +13,7 @@ import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAda
 import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-discovery';
 import { mountOnlineDiscovery } from './online-discovery';
 import { mountApplicationPacket } from './application-packet';
+import type { CapturedPacketEntry } from './captured-packet';
 import { samePublication, sameSelection, type PacketEntryTarget } from './campaign-packet-row';
 import { mountGoalMaterialHistory, type HistoryLetterEntry } from './goal-material-history';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
@@ -60,7 +61,8 @@ type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: s
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
 type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
 type AgentTool = { kind: 'verified-openings' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
-  | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment' | 'packet'; vacancyId: string };
+  | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment'; vacancyId: string }
+  | { kind: 'packet'; vacancyId: string; captured?: Extract<CapturedPacketEntry, { origin: 'agent' }> };
 type PriorHistoryRoute = { kind: 'prior-application-history'; from: Detail; posting: SelectedHistoryPosting;
   child: ReturnType<RetainedSearchEntry['openApplicationHistory']> };
 type VerifiedChild = SavedGoalFeatureEntry<'verified_openings'>;
@@ -456,7 +458,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           online: () => openAgentTool(session, { kind: 'online-discovery' }),
           panta: () => openAgentTool(session, { kind: 'panta' }),
           assess: vacancyId => openAgentTool(session, { kind: 'assessment', vacancyId }),
-          packet: vacancyId => openAgentTool(session, { kind: 'packet', vacancyId }),
+          packet: (vacancyId, captured) => openAgentTool(session, { kind: 'packet', vacancyId, captured }),
           campaignPacket: () => openAgentTool(session, { kind: 'campaign-packet' }),
           gmailApprovals: () => openAgentTool(session, { kind: 'gmail-approvals' }),
         });
@@ -812,6 +814,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     function back(action?: AgentAction) {
       if (route !== page) return;
       if (action) from.view.handback = action;
+      from.view.returnPacketVacancy = tool.kind === 'packet' ? tool.captured?.vacancy : undefined;
       from.entry = tool.kind === 'verified-openings' ? page.child?.returnToParent() : page.entry?.move('enter_person_agent');
       from.view.returnFocus = {
         'verified-openings': 'verified-openings', panta: 'search-panta', 'browser-inbox': 'source-inbox', 'online-discovery': 'source-online',
@@ -859,7 +862,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
           back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
         }
-      });
+      }, tool.captured);
   }
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {
