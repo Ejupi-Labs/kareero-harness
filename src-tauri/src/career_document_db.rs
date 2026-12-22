@@ -240,9 +240,7 @@ fn open_guarded(
                 Ok(_) => (),
                 Err(error)
                     if error.kind() == ErrorKind::AlreadyExists && new_in_profile.is_none() =>
-                {
-                    ()
-                }
+                {}
                 Err(_) => return Err(VacancyError::store()),
             }
         }
