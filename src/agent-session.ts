@@ -280,7 +280,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const identification = el('div');
   identification.append(title, el('p', goal.title, 'intro'));
   sessionHeader.append(identification, actions(
-    button('Back to goal', 'back', () => leaveSession(options.back, false)),
+    button('Back to goal', 'back', () => leaveSession(options.back)),
     button('Go to conversation', 'conversation', () => doc.getElementById('agent-instruction-heading')?.focus()),
   ));
   panel.append(sessionHeader);
@@ -727,29 +727,27 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function clearMail() {
     Object.assign(mailDraft, { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' });
   }
-  function canLeave(retainsView = false) {
+  function canLeave() {
     const held = captured?.busy || captured?.phase === 'uncertain-use' || captured?.phase === 'uncertain-review';
-    if (held || (dirtyMail() && (!retainsView || (!!captured && mailDraft.binding === requestedMailBinding())))) {
-      const message = held ? 'Resolve the current document or application check before leaving.' :
+    // Any child tool can be followed by Today or Settings. Keep the sole
+    // in-memory draft here until the person clears it or reviews its message.
+    if (!held && !dirtyMail()) return true;
+    const message = held ? 'Resolve the current document or application check before leaving.' :
+      captured && mailDraft.binding !== requestedMailBinding() ?
+        'An unfinished application is held in Applications. Read or clear that draft before leaving this session.' :
         'Clear or finish your application draft before leaving this session.';
-      if (captured) {
-        captured.message = message;
-        updateText(capturedStatus, message);
-      }
-      setStatus(message, !!captured);
-      return false;
+    if (captured) {
+      captured.message = message;
+      updateText(capturedStatus, message);
     }
-    return true;
+    setStatus(message, !!captured);
+    return false;
   }
-  function leaveSession(run: () => void, retainsView = true) {
-    if (canLeave(retainsView)) run();
+  function leaveSession(run: () => void) {
+    if (canLeave()) run();
   }
   function returnToCapturedDocuments() {
-    if (!captured || captured.busy) return;
-    if (dirtyMail() && mailDraft.binding === requestedMailBinding()) {
-      capturedNotice('Clear or finish your application draft before returning to the documents.');
-      return;
-    }
+    if (!captured || !canLeave()) return;
     const packet = current && snapshot && captured.target && sameVacancy(selected(snapshot), captured.target) &&
       snapshot.packet?.vacancyId === captured.target.id ? structuredClone(snapshot.packet) : null;
     if (options.returnCapturedMail) options.returnCapturedMail(packet);
@@ -1079,8 +1077,33 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     scheduleRead();
   }
 
+  function matchesOrdinaryMailReview(item: AgentApplication, action: MailReviewAction, before: AgentSnapshot) {
+    const { review } = item;
+    const at = action.recipient.lastIndexOf('@');
+    const canonicalRecipient = action.recipient.slice(0, at + 1) + action.recipient.slice(at + 1).toLowerCase();
+    if (item.status !== 'review' || review.accountId !== action.accountId || review.accountGeneration !== action.accountGeneration ||
+      review.recipient !== canonicalRecipient || review.subject !== trimUnicodeWhitespace(action.subject) ||
+      review.body !== trimUnicodeWhitespace(action.body)) return false;
+    const campaign = action.campaignPacket ?? action.pantaPacket;
+    if (campaign) {
+      const recorded = review.campaignMail?.packet;
+      if (!recorded || recorded.assessmentId !== campaign.assessmentId ||
+        recorded.operation.packetVersionId !== campaign.operation.packetVersionId ||
+        recorded.operation.reviewDigest !== campaign.operation.reviewDigest) return false;
+      return 'campaignId' in campaign ? 'campaignId' in recorded && recorded.campaignId === campaign.campaignId :
+        'contextId' in recorded && recorded.contextId === campaign.contextId;
+    }
+    const vacancy = before.context.selectedVacancy;
+    return !review.campaignMail && !!vacancy && before.packet?.vacancyId === vacancy.id &&
+      review.vacancyId === vacancy.id && review.vacancyTitle === vacancy.title &&
+      review.packetOperationId === before.packet.operationId && review.packetVersion === before.packet.version;
+  }
+
   async function perform(request: Request) {
     const { mutation } = request;
+    const before = snapshot;
+    const submittedMailBinding = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'review_application' && before
+      ? currentMailBinding(before) : null;
     const initiating = doc.activeElement instanceof HTMLElement ? doc.activeElement.dataset.agentFocus : undefined;
     const model = mutation.command === 'run_goal_agent_turn' ||
       (mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume');
@@ -1112,16 +1135,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       setStatus(sending ? 'Application outcome checked.' : 'Session updated.');
       if (mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'review_application') {
         const action = mutation.action;
-        if (mailDraft.accountGeneration === action.accountGeneration && mailDraft.recipient.trim() === action.recipient &&
-          mailDraft.subject === action.subject && mailDraft.body === action.body && result.value.applications.some(item =>
-            item.status === 'review' && item.review.accountId === action.accountId && item.review.accountGeneration === action.accountGeneration &&
-            item.review.recipient === action.recipient && item.review.subject === action.subject && item.review.body === action.body)) {
+        if (!before || !result.value.applications.some(item => matchesOrdinaryMailReview(item, action, before))) {
+          setStatus('Could not confirm the application review for these materials. Your draft remains here.');
+        } else if (mailDraft.binding === submittedMailBinding && mailDraft.accountGeneration === action.accountGeneration &&
+          mailDraft.recipient.trim() === action.recipient && mailDraft.subject === action.subject && mailDraft.body === action.body) {
           clearMail();
-          for (const id of ['agent-account', 'agent-recipient', 'agent-subject', 'agent-message']) {
+          if (snapshot && currentMailBinding(snapshot) !== submittedMailBinding) applications = undefined;
+          else for (const id of ['agent-account', 'agent-recipient', 'agent-subject', 'agent-message']) {
             const field = doc.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
             if (field) field.value = '';
           }
-        }
+        } else if (dirtyMail()) setStatus('The earlier application review is recorded. Your current draft remains here.');
       }
     } else {
       const code = result.ok ? 'unconfirmed' : result.code;
@@ -1886,7 +1910,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (capturedReview) {
           syncCapturedReturn();
           capturedNotice('The application draft was cleared.');
-        }
+        } else setStatus('The application draft was cleared.');
       })));
   }
   function syncCapturedReturn() {
@@ -2001,6 +2025,22 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         kind: 'save_followup', applicationId: item.id, note: note.value, reminderOn: reminder.value || null,
       }))));
   }
+  function clearHeldMail() {
+    if (mutating || captured?.busy || captured?.phase === 'uncertain-use' || captured?.phase === 'uncertain-review') return;
+    clearMail();
+    applications = undefined;
+    if (captured) capturedNotice('The held application draft was cleared. Return to the documents to make a fresh choice.');
+    else setStatus('The held application draft was cleared.');
+    draw();
+  }
+  function heldMailDraft(parent: HTMLElement) {
+    const details = el('details');
+    details.append(el('summary', 'Read unfinished application draft'), facts([
+      ['Recipient', mailDraft.recipient], ['Subject', mailDraft.subject], ['Message', mailDraft.body],
+    ]));
+    parent.append(el('p', 'An unfinished application is held with its original materials. Read or clear that draft before leaving this session.', 'supporting'),
+      details, actions(button('Clear held mail draft', 'clear-held-mail', clearHeldMail)));
+  }
   function applicationForm(state: AgentSnapshot) {
     const parent = section('Applications', 'agent-applications');
     if (options.gmailApprovals) {
@@ -2011,7 +2051,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const campaign = options.view.campaignMail;
     const packetSelected = !!campaign || !!packet?.operationId;
     const binding = currentMailBinding(state);
-    if (captured) { parent.append(applicationList); return parent; }
+    if (captured) {
+      if (dirtyMail() && mailDraft.binding !== requestedMailBinding()) heldMailDraft(parent);
+      parent.append(applicationList);
+      return parent;
+    }
     if (campaign) {
       parent.append(el('p', 'Selected campaign packet for ' + campaign.title + '.', 'supporting'));
       parent.append(actions(button('Clear campaign packet', 'clear-campaign-mail', () => {
@@ -2022,13 +2066,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       })));
     }
     if (dirtyMail() && mailDraft.binding !== binding) {
-      parent.append(el('p', 'An unfinished mail draft is held for other materials. Return to the original packet or clear that draft.', 'supporting'),
-        actions(button('Clear held mail draft', 'clear-held-mail', () => { clearMail(); applications = undefined; draw(); })));
+      heldMailDraft(parent);
     } else if (packetSelected && choices.accounts.length) drawReviewForm(parent, binding);
     else {
       parent.append(el('p', packetSelected ? 'Connect a Gmail account to review an application.' :
         'Choose a reviewed packet version to prepare an application.', 'supporting'));
-      if (dirtyMail()) parent.append(actions(button('Clear held mail draft', 'clear-held-mail', () => { clearMail(); applications = undefined; draw(); })));
+      if (dirtyMail()) heldMailDraft(parent);
     }
     parent.append(applicationList);
     return parent;
