@@ -7,7 +7,7 @@ use crate::{
         draft_order::{
             self, CheckInput as OrderCheckInput, DraftBinding, DraftView, ExportCheck, ExportInput,
             ExportReceipt, ExportReview, HistoryInput, OrderCheck, OrderSave, OrderSavePage,
-            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, layout_preview,
+            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, graphical_file, layout_preview,
             saved_binding, wording,
         },
         letter_draft,
@@ -57,11 +57,29 @@ pub(crate) struct OriginInput {
 pub(crate) struct ListInput {
     goal_id: Uuid,
     #[serde(default)]
+    view: Option<ListView>,
+    #[serde(default)]
     operation_id: Option<Uuid>,
     #[serde(default)]
     original_letter: Option<Operation>,
     #[serde(deserialize_with = "required_option")]
     before: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ListView {
+    DocumentHistory,
+}
+
+impl ListInput {
+    fn is_history_page(&self) -> Result<bool, Error> {
+        match self.view {
+            None => Ok(false),
+            Some(ListView::DocumentHistory) if self.original_letter.is_none() && self.operation_id.is_none() => Ok(true),
+            Some(ListView::DocumentHistory) => Err(Error::ReviewUnavailable),
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -131,7 +149,9 @@ pub(crate) async fn list_campaign_materials<R: Runtime>(
     let path = root(&app)?;
     let reviews = state.inner().clone();
     local(move || {
-        if let Some(original) = input.original_letter {
+        if input.is_history_page()? {
+            reviews.mixed_catalogue(&path, input.goal_id, input.before)
+        } else if let Some(original) = input.original_letter {
             if input.before.is_some() || input.operation_id.is_some() {
                 return Err(Error::ReviewUnavailable);
             }
@@ -523,6 +543,19 @@ pub(crate) async fn preview_campaign_cv_layout<R: Runtime>(
     let input = layout_preview::Input::parse(value)?;
     let path = root(&app)?;
     local(move || layout_preview::preview(&path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn campaign_graphical_cv_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, Arc<Reviews>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<graphical_file::GraphicalReview>, Error> {
+    let value = saved_cv_reference_input(request.body()).ok_or(Error::InvalidRequest)?;
+    let input = graphical_file::Input::parse(value)?;
+    let path = root(&app)?;
+    let reviews = state.inner().clone();
+    local(move || graphical_file::handle(&reviews, &path, input)).await
 }
 
 #[tauri::command]
