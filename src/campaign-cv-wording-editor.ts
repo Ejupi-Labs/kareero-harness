@@ -3,7 +3,7 @@ import { exactOperation, sameValue, validWordingHistory, type DraftView } from '
 import { captureDocumentScroll } from './document-recovery-feedback';
 import type { Fact, ProfileAdapter } from './local-profile-facts';
 import { observeReviewText } from './review-text-interaction';
-import { revealWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 import {
   occurrence, validProposedParagraph, validWordingReceipt, validWordingReview, wordingKey,
   type ParagraphTarget, type WordingReceipt, type WordingReview, type WordingService,
@@ -185,6 +185,24 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   statusArea.append(live, selectedSettlement);
   if (!options.announce) statusArea.append(fallbackAnnouncer);
   const actions = make('div'); actions.className = 'campaign-cv-actions';
+  const lookupScope = target ? undefined : make('p');
+  const lookupGuidance = lookupScope && make('span',
+    'Check reads the latest recorded wording save for this CV. It may concern an earlier revision. Checking is read-only.');
+  if (lookupScope && lookupGuidance) {
+    lookupScope.id = `${identity}-lookup-scope`;
+    lookupScope.className = 'campaign-cv-wording-occurrence';
+    const title = make('strong', view.review.draft.source.listingTitle);
+    title.className = 'campaign-cv-wording-occurrence-name';
+    const { authority, tenant, postingId } = view.binding.scope.publication.identity;
+    const publication = make('span', `Publication: ${authority} / ${tenant} / ${postingId}`);
+    publication.className = 'campaign-cv-wording-revision';
+    lookupScope.append(title, '\n', publication, `\nOpen CV revision ${view.head.ordinal}.\n`, lookupGuidance);
+    actions.append(lookupScope);
+  }
+  const latestLookup = () => !target && !pending && !settled;
+  // The initial lookup only reads. It can be abandoned before the reply without
+  // disturbing the leave protections for an edit or known request.
+  const leaveHeld = () => busy && !comparingRefusal && !latestLookup();
   const reviewButton = control('Review wording', () => void reviewProposal());
   const undo = markCvWordingOpener(control('Undo wording change', () => {
     const current = baseline();
@@ -396,7 +414,11 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     else reapplyButton.removeAttribute('aria-describedby');
     if (!reviewInstruction || accuracyStatus === null || !resultId) reviewHeading.removeAttribute('aria-describedby');
     else reviewHeading.setAttribute('aria-describedby', resultId);
-    if (resultId) checkButton.setAttribute('aria-describedby', resultId);
+    // Once a receipt identifies its request, Check belongs to that exact
+    // operation. A selected introduction can still be copied until release.
+    const lookupId = lookupScope && latestLookup() ? lookupScope.id : undefined;
+    const checkDescription = [lookupId, resultId].filter(Boolean).join(' ');
+    if (checkDescription) checkButton.setAttribute('aria-describedby', checkDescription);
     else checkButton.removeAttribute('aria-describedby');
     for (const button of [openButton, continueButton]) {
       button.setAttribute('aria-describedby', resultId ? `${occurrenceLabel.id} ${resultId}` : occurrenceLabel.id);
@@ -681,13 +703,16 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     setHidden(accuracyRow, retainedFeedback || retainedRefusalReview);
     setHidden(saveButton, retainedFeedback || retainedRefusalReview);
     saveButton.tabIndex = settled ? -1 : 0;
+    if (lookupGuidance) setHidden(lookupGuidance, !latestLookup());
+    setHidden(reviewButton, !target);
+    setHidden(undo, !target);
     setDisabled(reviewButton, busy || !!deferredDetails || retainedRefusalReview || !!pending || !!settled || !sourceCurrent || !source || !validProposedParagraph(proposal.value) || proposal.value === baseline());
     setDisabled(undo, busy || !!pending || !!settled || baseline() === undefined || proposal.value === baseline());
     setHidden(restore, !source || source.original.text === baseline());
     setDisabled(restore, busy || !!pending || !!settled);
     const cancelLabel = target ? 'Cancel edit' : 'Back to CV draft';
     if (cancel.textContent !== cancelLabel && !selected(cancel)) cancel.textContent = cancelLabel;
-    setDisabled(cancel, busy && !comparingRefusal);
+    setDisabled(cancel, leaveHeld());
     const hideCorrection = !source || !options.correctSource;
     setHidden(correct, hideCorrection);
     setHidden(sourceAction, hideCorrection);
@@ -730,7 +755,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     if (accuracy.matches(':focus-visible')) revealWorkspaceControl(accuracy, accuracyLabel);
   });
   panel.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && (!busy || comparingRefusal)) { event.preventDefault(); requestLeave(returnToDraft); }
+    if (event.key === 'Escape' && !leaveHeld()) { event.preventDefault(); requestLeave(returnToDraft); }
   });
   function returnToDraft() {
     if (saved) options.openSaved(saved, true);
@@ -738,7 +763,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   }
   const dirty = () => !pending && !settled && !!source && proposal.value !== baseline();
   function requestLeave(next: () => void, keepEditing?: () => void) {
-    if ((busy && !comparingRefusal) || leave || profile) { keepEditing?.(); return; }
+    if (leaveHeld() || leave || profile) { keepEditing?.(); return; }
     pendingPublication = undefined; comparisonPublication = undefined;
     if (comparingRefusal) { comparingRefusal = null; busy = false; update(); }
     if (dirty()) {
@@ -747,7 +772,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   }
   function beforeLeave(): true | Promise<boolean> {
     if (disposed) return true;
-    if ((busy && !comparingRefusal) || leave || profile) return Promise.resolve(false);
+    if (leaveHeld() || leave || profile) return Promise.resolve(false);
     if (!dirty()) { pendingPublication = undefined; comparisonPublication = undefined; return true; }
     return new Promise(resolve => requestLeave(() => {
       const current = baseline();
@@ -1111,6 +1136,13 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
         && (!exactOperation(view.head.operation, request.parent) || current.head.ordinal > view.head.ordinal + 1) ? current : null;
     }
     const verifiedHead = checkedHead;
+    // The mounted draft and any subsequent read have passed the receipt's
+    // history checks. Use matching revision metadata to identify its ordinal.
+    const savedRevision = [current?.head, current?.previous, view.head, view.previous].find(row =>
+      row && exactOperation(row.operation, revision) && exactOperation(row.parent, request.parent));
+    const saveReference = savedRevision && lookupScope
+      ? `Wording save · Revision ${savedRevision.ordinal} · ${revision.operationId}`
+      : `Wording save · ${revision.operationId}`;
     const renderReceipt = () => {
       if (disposed || settled !== receipt) return;
       if (!active && earlier.hidden) {
@@ -1124,7 +1156,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
           currentHeading = make('h3');
           currentText = make('p'); currentText.className = 'profile-text';
         }
-        earlier.append(make('small', `Wording save · ${revision.operationId}`));
+        earlier.append(make('small', saveReference));
         if (target) earlier.append(currentHeading, currentText, previousCheck);
         else {
           savedGroup.append(previousCheck);
@@ -1197,7 +1229,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     busy = false;
     if (!result.ok || !result.value || !validWordingReceipt(result.value, view, original ?? undefined)
         || (settled && result.value.outcome.state !== 'committed')) {
-      update(); announce('This wording save could not be verified. You can check again.'); return;
+      const noLatest = !original && result.ok && result.value === null;
+      update(); announce(noLatest ? 'No save was returned for this check.'
+        : 'This wording save could not be verified. You can check again.'); return;
     }
     const receipt = result.value;
     if (receipt.outcome.state === 'committed') { await complete(receipt, owns, !original); return; }
@@ -1246,6 +1280,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   if (source) change(source.effective);
   showSource(); update();
   if (source) focusProposal();
+  else if (lookupScope) focusWorkspaceControl(checkButton, actions);
   else focusWordingControl(checkButton);
   return { requestLeave, beforeLeave, dispose() {
     disposed = true; pendingPublication = undefined; comparisonPublication = undefined; clearedPublisher = undefined;
