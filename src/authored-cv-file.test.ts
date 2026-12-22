@@ -430,6 +430,12 @@ it.each(routes)('requires a refresh after a stale Review and keeps an earlier pe
   await app.click('Review CV file');
   expect(app.root.textContent).toContain('An earlier file save is unconfirmed');
   expect(app.root.textContent).toContain('document review history');
+  const compare = app.find('Compare CV layouts')!;
+  expect(compare.getAttribute('aria-disabled')).toBe('true');
+  const reason = document.getElementById(compare.getAttribute('aria-describedby')!);
+  expect(reason?.textContent).toMatch(/document review history/i);
+  compare.click();
+  expect(app.root.querySelector('.campaign-cv-comparison')).toBeNull();
   expect(app.find('Save this document')).toBeUndefined();
   expect(app.save).not.toHaveBeenCalled();
   expect(app.check).not.toHaveBeenCalled();

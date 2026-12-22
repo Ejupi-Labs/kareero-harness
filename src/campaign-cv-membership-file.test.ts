@@ -259,8 +259,19 @@ it.each(entries)('checks an uncertain save after cold entry on the same %s bindi
     await click(host, 'file-check');
     expect(host.textContent).not.toContain(receipt.document.fileVersionId);
     expect(cvControl(host, 'save-file')).toBeNull();
+    expect(cvControl(host, 'compare-layouts').getAttribute('aria-disabled')).toBe('true');
+    cvControl(host, 'compare-layouts').click();
+    expect(host.querySelector('.campaign-cv-comparison')).toBeNull();
   }
   await click(host, 'file-check');
+  expect(cvControl(host, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
+  expect(cvControl(host, 'compare-layouts').hasAttribute('aria-disabled')).toBe(false);
+  await click(host, 'compare-layouts');
+  const panel = host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
+  expect(panel.textContent).toContain(view.review.draft.source.listingTitle);
+  const close = [...panel.querySelectorAll('button')].find(item => item.textContent === 'Back to CV')!;
+  close.focus(); close.click();
+  expect(document.activeElement).toBe(cvControl(host, 'compare-layouts'));
   expect(cvControl(host, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
   expect(f.requests.slice(2)).toEqual(Array(7).fill([check, f.input]));
   dispose();
