@@ -2,6 +2,8 @@ import { mountApplicationSend } from './application-send';
 import {
   packetAdapter,
   isPacketOperation,
+  sameCapturedAttachments,
+  type CapturedAttachments,
   type PacketApi,
   type PacketContext,
   type PacketDraft,
@@ -13,8 +15,10 @@ import {
 import type { AssessmentScope, EvidenceSource } from './local-assessments';
 import {
   currentCapturedVersion,
+  sameCapturedVersion,
   selectedPacketVersion,
   validateCapturedContext,
+  validateCapturedPacketRecord,
   validateCapturedPreview,
   validateCapturedVersion,
   type CapturedPacketEntry,
@@ -28,6 +32,8 @@ export function mountApplicationPacket(
   api: PacketApi = packetAdapter(),
   useInSession?: (item: Saved) => void,
   entry?: CapturedPacketEntry,
+  continueToGmail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
+  resume?: Saved,
 ) {
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
@@ -43,6 +49,15 @@ export function mountApplicationPacket(
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
+  let attachmentReview: CapturedAttachments | null = null;
+  const reviewedAttachments = new Map<string, CapturedAttachments>();
+  let continuationSequence = 0;
+  let returning = captured && resume ? structuredClone(resume) : undefined;
+
+  function leaveListing() {
+    continuationSequence++;
+    back();
+  }
 
   function warnPersistence() {
     storageWarning = 'This device could not keep the save reference. Check the saved versions before starting again.';
@@ -88,7 +103,7 @@ export function mountApplicationPacket(
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
-      if (alive && host.contains(b) && (!busy || run === back)) run();
+      if (alive && host.contains(b) && (!busy || run === leaveListing)) run();
     };
     return b;
   }
@@ -135,21 +150,27 @@ export function mountApplicationPacket(
     );
     return part;
   }
-  function exact(review: Reviewed) {
-    const part = el('section');
-    if (!captured) part.append(source(review.source));
+  function factEvidence(review: Reviewed) {
     const details = el('details');
     details.append(el('summary', 'Evidence used in this version'));
     for (const f of review.facts)
       details.append(el('p', f.contribution + ' — ' + f.source + ' · confirmed ' + f.confirmedAt));
-    part.append(details);
+    return details;
+  }
+  function documentText(section: HTMLElement, paragraphs: Reviewed['documents']['cv']) {
+    for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
+  }
+  function exact(review: Reviewed) {
+    const part = el('section');
+    if (!captured) part.append(source(review.source));
+    part.append(factEvidence(review));
     for (const [name, paragraphs] of [
       ['CV', review.documents.cv],
       ['Cover letter', review.documents.letter],
     ] as const) {
       const section = el('section');
       section.append(el('h3', name));
-      for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
+      documentText(section, paragraphs);
       part.append(section);
     }
     return part;
@@ -173,6 +194,7 @@ export function mountApplicationPacket(
       draft.facts = current;
     }
     draft.baseVersion = context.history[0]?.version ?? 0;
+    attachmentReview = null;
     saved = null;
     preview = null;
   }
@@ -322,6 +344,7 @@ export function mountApplicationPacket(
     save: 'Saving the reviewed CV and letter…',
     check: 'Checking this save…',
     export: 'Exporting the Word documents…',
+    attachments: 'Checking the two Word attachments…',
   };
   async function action<T>(
     kind: keyof typeof progress,
@@ -360,6 +383,10 @@ export function mountApplicationPacket(
         announce('The listing or saved versions could not be verified. Load the packet again or go back.');
       } else if (kind === 'open' || kind === 'revise') {
         announce('Kareero could not verify this version. Your work is still here. Try again or go back.');
+      } else if (kind === 'attachments') {
+        announce(visit.current()
+          ? 'Kareero could not confirm these Word attachments. Check the listing and facts, or try the review again.'
+          : 'Your place was kept. Choose the action again to continue.');
       } else if (kind === 'review' && refused && visit.current()) {
         announce('The listing or a fact changed. Refresh the evidence and check your wording before reviewing again.');
         offerRefresh();
@@ -399,6 +426,7 @@ export function mountApplicationPacket(
     });
   }
   function showVersion(value: Saved) {
+    attachmentReview = null;
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
@@ -406,6 +434,18 @@ export function mountApplicationPacket(
     preview = null;
     notice = '';
     draw(true);
+  }
+  function reviewWordAttachments(value: Saved) {
+    if (!captured || pending || saved !== value || !currentCapturedVersion(context, value)) return;
+    void action('attachments', () => api.attachments(value), result => {
+      if (saved !== value || !sameCapturedVersion(value, result.packet)) throw new Error('packet_response_unavailable');
+      const previous = reviewedAttachments.get(value.operation.operationId);
+      if (previous && !sameCapturedAttachments(previous, result)) throw new Error('packet_response_unavailable');
+      reviewedAttachments.set(value.operation.operationId, result);
+      attachmentReview = result;
+      notice = '';
+      draw(true);
+    });
   }
   function accept(value: Saved, operation: Operation) {
     if (captured) validateCapturedVersion(context, value, { operation, preview });
@@ -491,6 +531,7 @@ export function mountApplicationPacket(
     if (entry?.origin === 'agent' && entry.packet && selected === null)
       history.append(el('p', 'The version selected in this session could not be confirmed.'));
     const versions = el('ol');
+    if (!context.history.length) history.append(el('p', 'No saved versions were found for this listing.'));
     for (const [index, item] of context.history.entries()) {
       const row = el('li');
       const open = button(
@@ -525,6 +566,7 @@ export function mountApplicationPacket(
           context = current;
           draft = blank(context);
           choosing = changed = false;
+          attachmentReview = null;
           preview = saved = null;
           notice = 'Starting a new version. Your saved versions stay available.';
           draw(true);
@@ -571,6 +613,11 @@ export function mountApplicationPacket(
     panel.append(exact(value.reviewed));
     const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured);
     if (captured) panel.append(reviseButton);
+    if (captured && current) {
+      const review = button('Review Word attachments', () => reviewWordAttachments(value));
+      review.dataset.packetFocus = 'review-attachments';
+      panel.append(review);
+    }
     panel.append(button('Export Word documents', () => {
       void action('export', () => api.export(scope, value.operation.operationId), paths => {
         announce('Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter);
@@ -580,7 +627,7 @@ export function mountApplicationPacket(
       ? button('Use this version in agent session', () => {
           if (isPacketOperation(value.operation, scope)) useInSession(value);
         })
-      : button('Review application', () => {
+      : button(captured ? 'Review application at test portal' : 'Review application', () => {
           closeApplication = mountApplicationSend(host, { ...scope, operationId: value.operation.operationId }, () => {
             closeApplication?.();
             closeApplication = null;
@@ -589,13 +636,53 @@ export function mountApplicationPacket(
         }));
     if (!captured) panel.append(reviseButton);
   }
+  function attachmentsView(panel: HTMLElement, review: CapturedAttachments) {
+    const value = review.packet;
+    panel.append(
+      el('h3', 'CV and letter · Version ' + value.version + ' · Latest saved'),
+      el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt),
+      el('p', 'Saved operation · ' + value.operation.operationId),
+      el('p', 'These files are generated from saved wording. Their page layout has not been inspected. A previously exported copy may differ.'),
+      factEvidence(value.reviewed),
+    );
+    for (const [index, attachment] of review.attachments.entries()) {
+      const section = el('section');
+      section.className = 'packet-attachment';
+      const digest = el('details');
+      const hash = el('p', attachment.sha256);
+      hash.className = 'packet-attachment-digest';
+      digest.append(el('summary', 'SHA-256'), hash);
+      section.append(el('h3', attachment.name), el('p', attachment.bytes.toLocaleString() + ' bytes'), digest);
+      documentText(section, index === 0 ? value.reviewed.documents.cv : value.reviewed.documents.letter);
+      panel.append(section);
+    }
+    const actions = el('div');
+    actions.className = 'actions';
+    if (continueToGmail) {
+      const next = button('Continue to Gmail in Agent', () => {
+        const sequence = ++continuationSequence;
+        const stillHere = () => alive && host.isConnected && host.contains(next) && continuationSequence === sequence &&
+          attachmentReview === review && !!saved && !pending && sameCapturedVersion(saved, value) && currentCapturedVersion(context, saved);
+        if (stillHere()) continueToGmail(structuredClone(review), stillHere);
+      }, true);
+      actions.append(next);
+    }
+    actions.append(button('Back to saved version', () => {
+      continuationSequence++;
+      attachmentReview = null;
+      notice = '';
+      draw();
+      panelFocus('review-attachments');
+    }));
+    panel.append(actions);
+  }
   function draw(focus = false) {
     if (!alive) return;
     cancelFeedback?.();
     confirmation = null;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
-    const heading = el('h2', 'Application packet');
+    const heading = el('h2', attachmentReview ? 'Review Word attachments' : 'Application packet');
     heading.tabIndex = -1;
     panel.append(heading);
     if (captured && context) panel.append(listing());
@@ -624,6 +711,8 @@ export function mountApplicationPacket(
         panel.append(actions);
       }
       if (preview) panel.append(exact(preview.reviewed));
+    } else if (attachmentReview) {
+      attachmentsView(panel, attachmentReview);
     } else if (saved) {
       savedView(panel, saved);
     } else if (preview?.operation) {
@@ -639,25 +728,63 @@ export function mountApplicationPacket(
         }),
       );
     } else if (!choosing) editor(panel);
-    if (context && !pending && context.history.length) panel.append(historyPanel());
-    panel.append(button('Back to listing', back));
+    if (context && !pending && !attachmentReview && (context.history.length || captured && choosing)) panel.append(historyPanel());
+    panel.append(button('Back to listing', leaveListing));
     host.replaceChildren(panel);
     if (focus) heading.focus();
   }
-  function load() {
-    void action('load', loadContext, current => {
+  async function load() {
+    let loaded: PacketContext | undefined;
+    await action('load', loadContext, current => {
       context = current;
       draft = blank(current);
-      choosing = captured && current.history.length > 0;
+      choosing = captured && (current.history.length > 0 || !!returning);
       notice = '';
+      loaded = current;
       draw(true);
+    });
+    if (!loaded || !returning || !alive || !host.isConnected || context !== loaded) return;
+    const target = returning;
+    returning = undefined;
+    if (pending) return;
+    try { validateCapturedPacketRecord(target); }
+    catch {
+      announce('The saved version you were returning to could not be verified. Choose a version from history or go back.');
+      return;
+    }
+    const row = context.history.find(item => item.operationId === target.operation.operationId &&
+      item.version === target.version && item.savedAt === target.savedAt);
+    if (!row) {
+      announce('The saved version you were returning to is unavailable. Choose a version from history or go back.');
+      return;
+    }
+    try {
+      validateCapturedVersion(context, target, { row });
+    } catch {
+      announce('The saved version you were returning to could not be verified. Choose a version from history or go back.');
+      return;
+    }
+    if (busy || saved || !choosing) return;
+    if (doc.activeElement !== host.querySelector('.packet-editor > h2')) {
+      announce('Your place was kept. Open the saved version from history to continue.');
+      return;
+    }
+    void action('open', () => api.get(scope, row.operationId), value => {
+      if (!value) {
+        announce('The saved version you were returning to could not be found. Choose a version from history or go back.');
+        return;
+      }
+      validateCapturedVersion(context, value, { row });
+      if (!sameCapturedVersion(target, value)) throw new Error('packet_response_unavailable');
+      showVersion(value);
     });
   }
   draw();
-  load();
+  void load();
   return {
     dispose() {
       alive = false;
+      continuationSequence++;
       cancelFeedback?.();
       visit?.stop();
       host.removeAttribute('aria-busy');

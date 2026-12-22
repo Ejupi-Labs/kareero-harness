@@ -61,6 +61,10 @@
 .packet-confirm { flex-basis: 100%; background: var(--soft); padding: .8rem; }
 .packet-confirm p { margin-block: 0 .65rem; }
 .packet-confirm .button { margin: .25rem .4rem .25rem 0; }
+.packet-attachment { padding-block-start: 1rem; border-block-start: 1px solid var(--border); min-inline-size: 0; }
+.packet-attachment :is(h3,h4,p,details) { margin-block: .4rem; overflow-wrap: anywhere; }
+.packet-attachment summary { color: var(--action); cursor: pointer; }
+.packet-attachment-digest { font-variant-numeric: tabular-nums; user-select: all; }
 
 .panta-start .actions { margin-block-start: 1rem; }
 .saved-group .vacancy-saved-row {

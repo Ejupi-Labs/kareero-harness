@@ -238,11 +238,14 @@ describe('continuing from a saved Browser application to the ordinary email form
       expect(args).toEqual({ input: { operation: version2.operation, version: version2.version } });
       return structuredClone({ packet: version2, attachments: files });
     });
-    const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> =>
-      command === 'get_captured_packet_attachments' ? read(args) : peer.native(command, args));
+    let linked: (() => Promise<BrowserListing[]>) | undefined;
+    const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
+      if (command === 'get_goal_browser_listings' && linked && args?.goalId === goal.id) return linked();
+      return command === 'get_captured_packet_attachments' ? read(args) : peer.native(command, args);
+    });
     const access = { ...peer, native };
     const external = installPeer(access);
-    return { access, external, read };
+    return { access, external, read, onReturn: (lookup: () => Promise<BrowserListing[]>) => { linked = lookup; } };
   }
   async function openPair(view: ReturnType<typeof mount>, origin: 'goal' | 'agent') {
     await view.openGoal();
@@ -280,6 +283,29 @@ describe('continuing from a saved Browser application to the ordinary email form
     await settle();
     assertSaved(view, version2);
   });
+  it.each(['same title', 'changed listing', 'later focus'] as const)(
+    'does not reopen the wrong documents after an email return with %s', async reason => {
+      const { access, onReturn } = withAttachments();
+      const view = mount(access);
+      await openPair(view, 'goal');
+      await press(button(view.root, 'Continue to Gmail in Agent'));
+      let finish!: (rows: BrowserListing[]) => void;
+      const waiting = new Promise<BrowserListing[]>(resolve => { finish = resolve; });
+      onReturn(() => waiting);
+      await press(button(view.root, 'Return to saved documents'));
+      const other = button(view.root, 'Open agent session');
+      if (reason === 'later focus') other.focus();
+      const changed = structuredClone(listing);
+      changed.payload.excerpt = 'Changed posting at the same address.';
+      finish(reason === 'same title' ? [namesake] : [reason === 'later focus' ? listing : changed]);
+      await settle();
+      expect(view.root.querySelector(panelSelector)).toBeNull();
+      expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1]]);
+      expect(access.requestsBy('update_goal_agent_session')).toEqual([]);
+      if (reason === 'later focus') expect(document.activeElement).toBe(other);
+      else expect(view.root.textContent).toContain('The previously opened Browser listing could not be matched.');
+      expect(access.unexpected).toEqual([]);
+    });
   it.each(['goal', 'agent'] as const)('uses just the confirmed pair from %s for a blank message without reviewing or sending', async origin => {
     const { access, external, read } = withAttachments();
     const prior = access.session();

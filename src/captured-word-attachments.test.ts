@@ -43,7 +43,7 @@ function reader(): AttachmentReader {
   return read!;
 }
 type MountWithAttachments = (host: HTMLElement, scope: AssessmentScope, back: () => void, api?: PacketApi,
-  use?: (packet: Saved) => void, entry?: CapturedPacketEntry, continuation?: (review: AttachmentReview) => void,
+  use?: (packet: Saved) => void, entry?: CapturedPacketEntry, continuation?: (review: AttachmentReview, stillHere?: () => boolean) => void,
   resume?: Saved) => ReturnType<typeof mountApplicationPacket>;
 const mountWithAttachments = mountApplicationPacket as MountWithAttachments;
 
@@ -123,7 +123,7 @@ afterEach(() => {
 
 function fixture(origin: 'goal' | 'agent', withContinuation = true) {
   const host = document.body.appendChild(document.createElement('main'));
-  const continuation = vi.fn<(review: AttachmentReview) => void>();
+  const continuation = vi.fn<(review: AttachmentReview, stillHere?: () => boolean) => void>();
   const use = vi.fn<(value: Saved) => void>();
   const back = vi.fn();
   const entry: CapturedPacketEntry = origin === 'goal' ? { origin, listing } : { origin, vacancy: browserVacancy,
@@ -236,7 +236,8 @@ describe('Review Word attachments from the saved Browser version', () => {
     await f.press(reviewLabel);
     expect(f.inputs(command)).toEqual([request, request]);
     await f.press(continueLabel);
-    expect(f.continuation).toHaveBeenCalledExactlyOnceWith(valid);
+    expect(f.continuation).toHaveBeenCalledExactlyOnceWith(valid, expect.any(Function));
+    expect(f.continuation.mock.calls[0][1]?.()).toBe(true);
     expect(f.use).not.toHaveBeenCalled();
     expect(f.calls.mock.calls.map(([name]) => name)).toEqual(['get_packet_context', 'get_application_packet', command, command]);
   });
@@ -265,7 +266,24 @@ describe('Review Word attachments from the saved Browser version', () => {
     expect(f.inputs(command)).toEqual([request]);
     noHandoff(f);
     await f.press(continueLabel);
-    expect(f.continuation).toHaveBeenCalledExactlyOnceWith(valid);
+    expect(f.continuation).toHaveBeenCalledExactlyOnceWith(valid, expect.any(Function));
+  });
+
+  it('withdraws a delayed parent continuation when the comparison is left, even after reopening the exact same version', async () => {
+    const f = fixture('goal'); f.mount(); await settle(); await f.openVersion(2); await f.press(reviewLabel);
+    await f.press(continueLabel);
+    const firstGuard = f.continuation.mock.calls[0][1]!;
+    expect(firstGuard()).toBe(true);
+    await f.press(backLabel);
+    expect(firstGuard()).toBe(false);
+    await f.press(reviewLabel); await f.press(continueLabel);
+    const secondGuard = f.continuation.mock.calls[1][1]!;
+    expect(firstGuard()).toBe(false);
+    expect(secondGuard()).toBe(true);
+    await f.press('Back to listing');
+    expect(secondGuard()).toBe(false);
+    expect(f.inputs(command)).toEqual([request, request]);
+    expect(f.use).not.toHaveBeenCalled();
   });
 
   it('keeps the ordinary Panta packet actions and does not request Browser attachments', async () => {
