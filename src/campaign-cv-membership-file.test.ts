@@ -8,6 +8,7 @@ import type { WordingReceipt } from './campaign-cv-wording';
 
 const entries = ['Direct', 'Agent'] as const;
 const present = 'present_campaign_cv_draft_export', save = 'save_campaign_cv_draft_export', check = 'check_campaign_cv_draft_export';
+const compareLayout = 'preview_campaign_cv_layout';
 const click = async (host: HTMLElement, key: string) => { activateCv(host, key); await flushRestore(); };
 
 function files(entry: typeof entries[number], restored = false) {
@@ -27,6 +28,7 @@ function files(entry: typeof entries[number], restored = false) {
   const presentFile = vi.fn<() => Promise<unknown>>(async () => structuredClone(presented));
   const saveFile = vi.fn<() => Promise<unknown>>(async () => structuredClone(receipt));
   const checkFile = vi.fn<() => Promise<unknown>>(async () => structuredClone(receipt));
+  const previewLayout = vi.fn<() => Promise<unknown>>(async () => { throw Error('Unexpected layout preview'); });
   const requests: [string, unknown][] = [];
   const block = before.review.draft.sectionMembership!.omitted[0];
   const fact = root.draft.facts.find(item => item.id === target.id)!;
@@ -44,10 +46,11 @@ function files(entry: typeof entries[number], restored = false) {
     if (name === present) return presentFile();
     if (name === save) return saveFile();
     if (name === check) return checkFile();
+    if (name === compareLayout) return previewLayout();
     if (name === 'campaign_cv_wording' && (args?.input as { action: string }).action === 'latest') return earlier;
     throw Error(name);
   });
-  return { mount, requests, input, view, after, pending, saved, presented, receipt, presentFile, saveFile, checkFile, target,
+  return { mount, requests, input, view, after, pending, saved, presented, receipt, presentFile, saveFile, checkFile, previewLayout, target,
     setCurrent: (next: DraftView) => { current = next; } };
 }
 
@@ -414,4 +417,130 @@ it('retains a selected Review label until release without accepting a stale acti
   expect(document.activeElement).toBe(cvControl(host, 'back'));
   expect(f.requests).toEqual([[present, f.input]]);
   dispose();
+});
+
+// The same settled, saved head can be opened through either real document
+// entry. Neither appearance starts a new file review or changes custody.
+it.each(entries)('compares the same saved CV through both real entries starting with %s', async entry => {
+  const restored = entry === 'Agent';
+  const f = files(entry, restored);
+  const head = structuredClone({ ...f.view, review: f.saved });
+  f.setCurrent(head);
+  const { binding, root, review } = head;
+  const layout = { profile: 'two_columns_v1', widths: 'wider_left', startNext: head.head.order[1] };
+  const request = { binding, root, revision: head.head.operation, layout };
+  const paragraphs = review.draft.paragraphs, words = paragraphs.map(paragraph => paragraph.text);
+  const graphicalDigest = '8'.repeat(64), graphicalBytes = 2473;
+  const reply = { ...request, paragraphs, byteLength: graphicalBytes, contentDigest: graphicalDigest };
+  const named = (scope: ParentNode, label: string) => {
+    const control = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(item =>
+      item.textContent?.trim() === label && !item.closest('[hidden], [inert]'));
+    expect(control, label).toBeDefined();
+    return control!;
+  };
+  const press = async (control: HTMLElement) => { control.focus(); control.click(); await flushRestore(); };
+  const labelled = <T extends HTMLElement & { labels: NodeListOf<HTMLLabelElement> | null }>(scope: ParentNode,
+    selector: string, label: string): T => {
+    const found = [...scope.querySelectorAll<T>(selector)].find(item => [...(item.labels ?? [])]
+      .some(text => text.textContent?.trim().startsWith(label)) || item.getAttribute('aria-label') === label ||
+      (item.getAttribute('aria-labelledby') ?? '').split(/\s+/u).some(id => item.ownerDocument.getElementById(id)?.textContent?.trim() === label));
+    expect(found, label).toBeDefined();
+    return found!;
+  };
+  const visibleText = (scope: HTMLElement) => {
+    const walker = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    const text: string[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('[hidden], [inert], [aria-hidden="true"]') ||
+          (parent.closest('details:not([open])') && !parent.closest('summary'))) continue;
+      text.push(node.textContent ?? '');
+    }
+    return text.join(' ');
+  };
+  const orderedWords = (scope: HTMLElement) => {
+    const text = visibleText(scope);
+    let next = 0;
+    for (const word of words) {
+      const found = text.indexOf(word, next);
+      expect(found, word).toBeGreaterThanOrEqual(next);
+      next = found + word.length;
+    }
+    for (const omission of review.draft.sectionMembership!.omitted)
+      for (const word of omission.effectiveParagraphs) expect(text).not.toContain(word);
+  };
+  for (const route of [entry, entry === 'Direct' ? 'Agent' : 'Direct'] as const) {
+    const { host, call, agentCall, dispose } = await f.mount(route);
+    try {
+      const reads = call.mock.calls.length, sessionReads = agentCall.mock.calls.length, prior = f.requests.length;
+      const plain = () => cvControl(host, 'file-saved')?.textContent;
+      expect(plain()).toContain(f.receipt.document.fileVersionId);
+      expect(plain()).toContain(`Revision ${head.head.ordinal}`);
+      expect(cvControl(host, 'present-file')).toBeNull();
+      expect(cvControl(host, 'save-file')).toBeNull();
+      expect(cvControl(host, 'file-check')).toBeNull();
+      const opener = () => named(host, 'Compare CV layouts');
+      const panel = () => {
+        const scope = host.querySelector<HTMLElement>('.campaign-cv-comparison');
+        expect(scope).not.toBeNull();
+        expect(scope!.closest('[hidden], [inert]')).toBeNull();
+        return scope!;
+      };
+      await press(opener());
+      const initial = panel();
+      expect(labelled<HTMLInputElement>(initial, 'input[type="radio"]', 'Plain').checked).toBe(true);
+      orderedWords(initial);
+      expect(f.requests).toHaveLength(prior);
+      await press(labelled<HTMLInputElement>(initial, 'input[type="radio"]', 'Graphical'));
+      const widths = labelled<HTMLSelectElement>(panel(), 'select', 'Column widths');
+      expect([...widths.options].map(option => [option.value, option.textContent?.trim()])).toEqual([
+        ['equal', 'Equal'], ['wider_left', 'Wider left'], ['wider_right', 'Wider right'],
+      ]);
+      widths.value = layout.widths; widths.dispatchEvent(new Event('change', { bubbles: true })); await flushRestore();
+      const placement = labelled<HTMLSelectElement>(panel(), 'select', 'Section placement');
+      expect(placement.options).toHaveLength(head.head.order.length);
+      expect(placement.options[0].textContent).toMatch(/automatic/i);
+      for (const [index, fact] of head.head.order.slice(1).entries()) {
+        const word = paragraphs.find(row => row.provenance.kind === 'fact' && row.provenance.id === fact.id)!.text;
+        expect(placement.options[index + 1].textContent).toContain(word);
+        expect(placement.options[index + 1].textContent).toMatch(new RegExp(`\\b${index + 2}\\b`));
+      }
+      placement.selectedIndex = 1; placement.dispatchEvent(new Event('change', { bubbles: true })); await flushRestore();
+      expect(f.requests).toHaveLength(prior);
+      f.previewLayout.mockResolvedValueOnce(structuredClone(reply));
+      await press(named(panel(), 'Preview layout'));
+      const comparison = panel();
+      expect(f.requests.slice(prior)).toEqual([[compareLayout, request]]);
+      expect(call.mock.calls.slice(reads)).toEqual([[compareLayout, { input: request }]]);
+      expect(comparison.textContent).toMatch(/2[,.\s]?473\s*bytes/iu);
+      const readingOrder = [...comparison.querySelectorAll<HTMLElement>('summary')].find(summary => summary.textContent?.trim() === 'Reading order');
+      expect(readingOrder).toBeDefined();
+      if (!(readingOrder!.parentElement as HTMLDetailsElement).open) await press(readingOrder!);
+      orderedWords(readingOrder!.parentElement!);
+      expect(visibleText(comparison)).not.toContain(graphicalDigest);
+      const fingerprint = [...comparison.querySelectorAll<HTMLDetailsElement>('details')].reverse().find(detail =>
+        detail.textContent?.includes(graphicalDigest));
+      const reveal = fingerprint?.querySelector<HTMLElement>('summary') ?? [...comparison.querySelectorAll<HTMLElement>('button, summary')]
+        .find(control => /SHA-256|fingerprint|file details/i.test(control.textContent ?? ''));
+      expect(reveal).toBeDefined(); await press(reveal!);
+      expect(visibleText(comparison)).toContain(graphicalDigest);
+      await press(named(comparison, 'Back to CV'));
+      expect(document.activeElement).toBe(opener());
+      expect(plain()).toContain(f.receipt.document.fileVersionId);
+      expect(plain()).toContain(`Revision ${head.head.ordinal}`);
+      expect(cvControl(host, 'present-file')).toBeNull();
+      expect(cvControl(host, 'save-file')).toBeNull();
+      expect(cvControl(host, 'file-check')).toBeNull();
+      await press(opener());
+      expect(labelled<HTMLInputElement>(panel(), 'input[type="radio"]', 'Plain').checked).toBe(true);
+      orderedWords(panel());
+      await press(named(panel(), 'Back to CV'));
+      expect(call.mock.calls.slice(reads)).toEqual([[compareLayout, { input: request }]]);
+      expect(agentCall.mock.calls).toHaveLength(sessionReads);
+      expect(agentCall.mock.calls.every(([command]) => command === 'get_goal_agent_session')).toBe(true);
+    } finally { dispose(); }
+  }
+  expect(f.requests).toEqual([[compareLayout, request], [compareLayout, request]]);
+  expect(f.presentFile).not.toHaveBeenCalled(); expect(f.saveFile).not.toHaveBeenCalled(); expect(f.checkFile).not.toHaveBeenCalled();
+  expect(f.previewLayout).toHaveBeenCalledTimes(2);
 });
