@@ -439,4 +439,19 @@ describe('continuing the exact captured Word attachment pair', () => {
     expect(f.back).toHaveBeenCalledTimes(1);
     expect(f.changes).toHaveBeenCalledTimes(1);
   });
+
+  it('does not clear ordinary mail fields when a reply contains the same text on an earlier packet', async () => {
+    const f = setup(snapshot(), {});
+    f.mount(); await flush();
+    f.compose();
+    f.changes.mockResolvedValueOnce({ ...selected(), applications: [historicalReview] });
+    await f.click('Review application');
+    expect(f.canLeave()).toBe(false);
+    expect(f.field('recipient')?.value).toBe(draftAction.recipient);
+    expect(f.field('subject')?.value).toBe(draftAction.subject);
+    expect(f.field('message')?.value).toBe(draftAction.body);
+    await f.click('Back to goal');
+    expect(f.back).not.toHaveBeenCalled();
+    expect(f.changes).toHaveBeenCalledTimes(1);
+  });
 });
