@@ -58,3 +58,7 @@ Add a CV-only Appearance branch to the shared retained editor. Use one versioned
 ## Deliver the comparison before graphical file custody
 
 Build on the shared editor with both sourced wording and order recovery present. First exercise the current Plain controls and freeze the comparison cases independently of the compositor. Keep the new [in-memory read](contracts/compare-retained-cv-layouts.md) separate from the path that records a presented review. Use the current live source and retained material gates. Connect a bounded native writer, typed local service and one temporary editor panel. The estimated screen layout and actual immutable DOCX are different observations. Verify both. Preserve the existing saved-file and inspection adapters. No migration or dependency is required for this step.
+
+## Review, save and find a separate two-column file
+
+Use the [Photo-off contract](contracts/save-two-column-cv.md). Share the current, validated composition within the native source and commit guards. Separate deliberate review and one original file claim from the passive layout command. Reuse the exact Generated destination and file reader. Add a transactional Materials catalogue with cross-family exclusion. Keep typed graphical history distinct from the ordinary material list and saved Plain receipt. Integrate the same controls in the retained editor for both entry paths, then check the saved file in local documents and mixed History. Treat the legacy file, current editor and earlier History view as independent subjects.

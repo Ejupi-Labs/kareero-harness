@@ -38,3 +38,10 @@ Unit fixtures for the compositor and media guards can proceed in parallel after 
 - [ ] Add failing client and mounted editor journeys before changing either entry. Test stale replies, failure recovery, order versus placement, reading and keyboard return.
 - [ ] Wire the native command and both entries, verify the client, packaged capability, existing Plain flows and native tests, then obtain independent code, functional and visual review on the combined revision.
 - [ ] Keep separate the full graphical review, versioned Save, inspection, physical page, photo, History and installed gates. A comparison cannot finish those tasks.
+
+## Retain a separate two-column file
+
+- [ ] Review the [Photo-off contract](contracts/save-two-column-cv.md), original Plain file and current comparison. Confirm accepted source, legacy readers, claim and History boundaries before implementation.
+- [ ] Start with failing review, claim, byte, recovery and editor cases. Add the separate frozen review and explicit Save, then verify the exact native Generated document after cold Check.
+- [ ] Exercise the first authorized upgrade and both directions of operation exclusion. Add bounded mixed History, version-specific origin and return to the correct editor.
+- [ ] Check the actual command, Direct and Agent interactions, unchanged Plain path, receipt recovery and installed keyboard journeys on the combined candidate. Obtain independent functional and visual review. Keep graphical inspection and media acceptance separate.
