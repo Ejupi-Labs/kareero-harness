@@ -366,3 +366,7 @@ impl ReviewedLetterSession {
 #[cfg(test)]
 #[path = "reviewed_letter_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reviewed_letter_attempts.rs"]
+mod attempts;
