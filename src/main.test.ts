@@ -1880,6 +1880,29 @@ describe('Reading saved opportunity results from the keyboard', () => {
     );
   });
 
+  it.each(['Enter', 'NumpadEnter'])('does not turn a held %s on the goal into a search', async code => {
+    const { mutate } = await unavailableSources();
+    const open = byAction('open-saved-search');
+    open.focus();
+    const key = (type: 'keydown' | 'keyup', key = 'Enter') => document.activeElement!.dispatchEvent(
+      new KeyboardEvent(type, { key, code: key === 'Enter' ? code : 'ShiftLeft', bubbles: true, cancelable: true }),
+    );
+    key('keydown');
+    open.click(); await flush(); await flush();
+    expect(document.activeElement?.id).toBe('agent-saved-terms');
+    setField('agent-saved-terms', 'research');
+    key('keydown', 'Shift');
+    // WebKit can deliver a held Return without its repeat flag after a modifier changes.
+    expect(key('keydown')).toBe(false);
+    expect(mutate).not.toHaveBeenCalled();
+    key('keyup');
+    key('keyup', 'Shift');
+    mutate.mockResolvedValueOnce({ ok: false, code: 'unconfirmed' });
+    key('keydown');
+    await flush();
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it('remembers the last departure and exact groups across document review and a retried search return', async () => {
     const { get, mutate } = await unavailableSources();
     const groups = () => [...root.querySelectorAll<HTMLDetailsElement>('.saved-group')];
