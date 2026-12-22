@@ -241,13 +241,25 @@ fn exact_graphical_review_save_and_cold_read_keep_plain_and_equal_byte_siblings_
             // A damaged current pointer cannot turn a previous draft into the
             // live editor for this review. Its saved file remains historical.
             let bound = store(root, true).unwrap().unwrap();
-            assert_eq!(bound.db.execute(
-                "UPDATE cv_drafts SET head=? WHERE id=?",
-                params![original.head.operation.operation_id.to_string(), head.binding.draft_id.to_string()],
-            ).unwrap(), 1);
+            assert_eq!(
+                bound
+                    .db
+                    .execute(
+                        "UPDATE cv_drafts SET head=? WHERE id=?",
+                        params![
+                            original.head.operation.operation_id.to_string(),
+                            head.binding.draft_id.to_string()
+                        ],
+                    )
+                    .unwrap(),
+                1
+            );
             drop(bound);
             assert!(read_draft(root, from_history()).is_err());
-            assert_eq!(readback(root, goal_id, &review.operation).document, verified.document);
+            assert_eq!(
+                readback(root, goal_id, &review.operation).document,
+                verified.document
+            );
         }
     });
 }
