@@ -22,10 +22,11 @@ fn graphical_row(db: &rusqlite::Connection, goal: Uuid, id: Uuid, record: &str) 
 }
 
 fn graphical_store(root: &Path) -> BoundDatabase {
-    let bound = store(root, true).unwrap().unwrap();
-    storage_schema::ensure_cv_drafts(&bound.db, || Ok(())).unwrap();
-    storage_schema::enable_authored_drafts(&bound.db).unwrap();
-    storage_schema::enable_graphical_cvs(&bound.db).unwrap();
+    let mut bound = store(root, true).unwrap().unwrap();
+    let tx = bound.db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    storage_schema::ensure_cv_drafts(&tx, || Ok(())).unwrap();
+    storage_schema::enable_graphical_cvs(&tx).unwrap();
+    tx.commit().unwrap();
     bound
 }
 

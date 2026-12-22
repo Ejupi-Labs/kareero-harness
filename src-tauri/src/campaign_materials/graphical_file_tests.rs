@@ -109,6 +109,28 @@ fn exact_graphical_review_save_and_cold_read_keep_plain_and_equal_byte_siblings_
             let before_check = fs::read(&materials).unwrap();
             let verified = readback(root, goal_id, &review.operation);
             assert_eq!(verified.document, Some(file.clone()));
+            let history = Reviews::default();
+            let page = serde_json::to_value(history.mixed_catalogue(root, goal_id, None).unwrap()).unwrap();
+            let rows = page["reviews"].as_array().unwrap();
+            let graphical = rows.iter().filter(|row| row["state"] == "graphical_cv").collect::<Vec<_>>();
+            assert_eq!(graphical.len(), 2);
+            for (reviewed, document) in [(&review, &file), (&sibling_review, &sibling_file)] {
+                let expected = json!(reviewed.operation);
+                let entry = graphical.iter().find(|row| row["review"]["operation"] == expected).unwrap();
+                let embedded = &entry["review"];
+                assert_eq!(embedded["state"], "saved");
+                assert_eq!(embedded["document"], json!(document));
+                assert_eq!(embedded["composition"], composition);
+                assert_eq!(embedded["photo"], "off");
+                let origin = crate::campaign_materials::document_origin(
+                    root, &document.file_version_id, &document.content_digest,
+                ).unwrap();
+                assert_eq!(serde_json::to_value(origin).unwrap(), json!({"kind":"graphical_cv","review":embedded}));
+            }
+            assert!(rows.iter().any(|row| row["document"] == json!(plain.document)));
+            let strict = serde_json::to_value(history.catalogue(root, goal_id, None).unwrap()).unwrap();
+            assert_eq!(strict["reviews"].as_array().unwrap().len() + 2, rows.len());
+            assert!(crate::campaign_materials::document_origin(root, &file.file_version_id, &plain.document.content_digest).is_err());
             assert_eq!(readback(root, goal_id, &sibling_review.operation).document, Some(sibling_file));
             assert_eq!(apply(&Reviews::default(), root, &save).unwrap().document, Some(file));
             assert_eq!(fs::read(&materials).unwrap(), before_check);
