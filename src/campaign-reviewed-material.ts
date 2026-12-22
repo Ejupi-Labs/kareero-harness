@@ -1,3 +1,4 @@
+import { chooseNarrativePassage, type NarrativePassage } from './narrative-passage';
 import { validMembershipMaterial, validMembershipShape, type SectionMembership } from './campaign-cv-section-membership';
 import type { LetterFileService } from './campaign-letter-file';
 import type { LetterRecovery } from './campaign-letter-recovery';
@@ -371,6 +372,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   let facts: Fact[] = [], narratives: SavedDocument[] = [], reviews: MaterialReview[] = [], cursor: string | null = null, reviewCursor: string | null = null;
   let selected = new Map<string, { revision: string; wording: string }>(), narrative: MaterialRequest['narrative'] = null;
   let narrativePage = '', narrativeOffset = 0, narrativeNext: number | null = null;
+  let selectedPassage: NarrativePassage | null = null, editedExcerpt = false;
   let kind: MaterialRequest['kind'] = 'letter', language = '', review: MaterialReview | null = null, pending: MaterialReview | null = null, message = '';
   let savedDraft: DraftView | null = null;
   // A file saved in the editor is a destination, never a catalogue row.
@@ -767,11 +769,14 @@ export function createCampaignReviewedMaterial(options: Options) {
       // that choice without authorizing Review or Save while the read runs.
       area.disabled = busy && sourceRead?.ticket !== epoch || !!pending;
       const currentField = () => !disposed && host === root && root.contains(area);
+      let composingExcerpt = false;
       area.addEventListener('compositionstart', () => {
+        composingExcerpt = true;
         if (currentField() && sourceRead?.ticket === epoch) sourceRead.composing = area;
       });
       const edited = (event: Event) => {
         if (!currentField() || !narrative) return;
+        if (event.type === 'compositionend') composingExcerpt = false;
         const read = sourceRead?.ticket === epoch ? sourceRead : undefined;
         if (event.type === 'blur' && !read) return;
         if (read) {
@@ -781,6 +786,8 @@ export function createCampaignReviewedMaterial(options: Options) {
         }
         if (area.value !== narrative.excerpt) {
           viewIntent++;
+          selectedPassage = null;
+          editedExcerpt = true;
           narrative.excerpt = area.value;
           review = null;
         }
@@ -793,6 +800,82 @@ export function createCampaignReviewedMaterial(options: Options) {
       area.addEventListener('compositionend', edited);
       area.addEventListener('blur', edited);
       label.append(area); form.append(label);
+      const passage = doc.createElement('div');
+      passage.className = 'narrative-passage';
+      const location = doc.createElement('p');
+      location.id = `${choicesId}-passage`;
+      location.textContent = selectedPassage
+        ? `Characters ${selectedPassage.pageOffset + selectedPassage.start + 1}–${selectedPassage.pageOffset + selectedPassage.end} in the saved narrative.`
+        : editedExcerpt ? 'Restore the full part to select from the original text.'
+          : 'Select a passage to include just those words.';
+      area.setAttribute('aria-describedby', location.id);
+      const feedback = doc.createElement('p');
+      feedback.dataset.passageFeedback = '';
+      feedback.className = 'feedback';
+      feedback.hidden = true;
+      const present = (note: string) => {
+        feedback.hidden = false;
+        feedback.textContent = note;
+        if (doc.hasFocus() && (doc.activeElement === area || passage.contains(doc.activeElement))) {
+          if (options.announce) options.announce(note);
+          else feedback.setAttribute('role', 'status');
+        }
+      };
+      const available = () => renderVersion === preparationVersion && currentField() && !composingExcerpt &&
+        !sourceRead && !busy && !loading && !pending && !checking && !awaitingReview && !area.disabled;
+      const held = holdChoice || checking || !!awaitingReview;
+      const applyPassage = (next: NarrativePassage | null) => {
+        if (!narrative || !available()) return;
+        const previous = selectedPassage;
+        const owned = doc.hasFocus() && (doc.activeElement === area || passage.contains(doc.activeElement));
+        selectedPassage = next;
+        editedExcerpt = false;
+        narrative.excerpt = next?.selectedText ?? narrativePage;
+        if (review) message = '';
+        review = null;
+        sourceFeedback = undefined;
+        const updated = render(owned ? 'excerpt' : undefined, false, owned ? undefined : 'preserve');
+        if (!(updated instanceof HTMLTextAreaElement) || !owned || doc.activeElement !== updated ||
+          !ownsPreparationControl(updated) || !doc.hasFocus()) return;
+        if (!next && previous) {
+          const chars = [...narrativePage];
+          updated.setSelectionRange(chars.slice(0, previous.start).join('').length, chars.slice(0, previous.end).join('').length);
+        } else {
+          updated.setSelectionRange(0, 0);
+          updated.scrollTop = 0;
+        }
+        revealSavedCvControl(updated, updated.labels[0] ?? updated);
+        const note = next ? 'Selected text included.' : 'Full part restored.';
+        if (options.announce) options.announce(note);
+        else {
+          const status = doc.createElement('span');
+          status.className = 'visually-hidden';
+          status.setAttribute('role', 'status');
+          root.append(status);
+          status.textContent = note;
+        }
+      };
+      passage.append(location);
+      if (!editedExcerpt) {
+        const useSelection = materialButton(doc, 'Use selected text', 'use-narrative-selection', () => {
+          if (!narrative) return;
+          const source = { fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest,
+            text: narrativePage, offset: narrativeOffset };
+          const next = chooseNarrativePassage(source, selectedPassage, area.value, area.selectionStart, area.selectionEnd);
+          if (!next) {
+            present('Select complete words or characters in the excerpt above, then choose Use selected text.');
+            return;
+          }
+          applyPassage(next);
+        }, held, available);
+        useSelection.setAttribute('aria-describedby', location.id);
+        passage.append(useSelection);
+      }
+      if (editedExcerpt || selectedPassage) {
+        passage.append(materialButton(doc, 'Restore full part', 'restore-narrative-part', () => applyPassage(null), held, available));
+      }
+      passage.append(feedback);
+      form.append(passage);
       if (!narrativePage.includes(narrative.excerpt)) {
         const p = doc.createElement('p');
         p.textContent = 'Choose an excerpt from the displayed source without adding new wording.';
@@ -805,6 +888,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         () => void readNarrative(item, narrativeNext!, 'next-narrative'), holdChoice));
       form.append(button('Remove narrative', 'remove-narrative', () => {
         narrative = null; narrativePage = ''; narrativeOffset = 0; narrativeNext = null;
+        selectedPassage = null; editedExcerpt = false;
         sourceFeedback = undefined; review = null; render('heading');
       }, busy || !!pending));
     }
@@ -1753,6 +1837,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         return { text: `${item.filename} · This narrative is unavailable. Choose ${retry} to try again.` };
       }
       narrativePage = part.text; narrativeOffset = offset; narrativeNext = part.nextOffset;
+      selectedPassage = null; editedExcerpt = false;
       narrative = { fileVersionId: item.fileVersionId, contentDigest: item.contentDigest, excerpt: part.text };
       if (review && !awaitingReview) message = '';
       review = null;
