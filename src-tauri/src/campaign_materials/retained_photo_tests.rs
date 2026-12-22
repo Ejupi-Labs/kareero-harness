@@ -187,6 +187,95 @@ fn crop_memory_undo_and_identical_recapture_require_their_own_current_review() {
 }
 
 #[test]
+fn an_old_photo_proposal_cannot_follow_another_edit_or_a_replaced_page() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root,goal_id,"42").await;
+        let reviews = Reviews::default();
+        let draft=selected(root,&reviewed_synthetic_cv(root,&adoption,&reviews));
+        let input=composition(&draft,"equal");
+        let first=Editor{reviews:&reviews,root,document:&input,id:Uuid::new_v4()};
+        let empty=first.open();
+        let stage=first.choose(&empty).unwrap();
+        let other=Reviews::default();
+        let second=Editor{reviews:&other,root,document:&input,id:Uuid::new_v4()};
+        assert_eq!(second.open(),empty);
+        let choice=second.choose(&empty).unwrap();
+        let next=second.change(&empty,Uuid::new_v4(),use_stage(&choice,"fit")).unwrap();
+        let before=fs::read(root.join(crate::campaign_materials::FILE)).unwrap();
+        assert!(first.change(&next,Uuid::new_v4(),use_stage(&stage,"crop")).is_err());
+        assert_eq!(fs::read(root.join(crate::campaign_materials::FILE)).unwrap(),before);
+        first.send(json!({"kind":"cancel","token":stage["token"]})).unwrap();
+        assert_eq!(first.open(),next);
+        let crop=first.send(json!({"kind":"stage","source":"edit","generation":next["generation"]})).unwrap();
+        let removed=second.change(&next,Uuid::new_v4(),json!({"kind":"remove"})).unwrap();
+        let restored=second.change(&removed,Uuid::new_v4(),json!({"kind":"undo"})).unwrap();
+        assert_eq!(restored["photo"],next["photo"]);
+        assert!(first.change(&restored,Uuid::new_v4(),use_stage(&crop,"crop")).is_err());
+        reviews.photo_editor.page_replaced();
+        assert!(first.change(&restored,Uuid::new_v4(),use_stage(&crop,"crop")).is_err());
+        let visitor=Editor{reviews:&reviews,root,document:&input,id:Uuid::new_v4()};
+        assert_eq!(visitor.open(),restored);
+        let choose=visitor.request(json!({"kind":"stage","source":"choose","generation":restored["generation"]}));
+        let ticket=retained_photo::begin_choice(&reviews,root,retained_photo::Input::parse(&choose).unwrap()).unwrap();
+        assert!(ticket.current(&reviews,root));
+        reviews.photo_editor.page_replaced();
+        assert!(!ticket.current(&reviews,root));
+        assert!(retained_photo::finish_choice(&reviews,root,ticket,Some(synthetic_asset())).is_err());
+        assert_eq!(second.open(),restored);
+    });
+}
+
+#[test]
+fn only_the_first_claimant_can_finish_a_photo_file_after_the_editable_asset_is_lost() {
+    tauri::async_runtime::block_on(async {
+        let directory=tempfile::tempdir().unwrap();
+        let root=directory.path();
+        let goal_id=goal(root);
+        let adoption=draft_order_fixture::current_campaign(root,goal_id,"42").await;
+        let reviews=Reviews::default();
+        let draft=selected(root,&reviewed_synthetic_cv(root,&adoption,&reviews));
+        let input=composition(&draft,"wider_right");
+        let editor=Editor{reviews:&reviews,root,document:&input,id:Uuid::new_v4()};
+        let empty=editor.open();
+        let stage=editor.choose(&empty).unwrap();
+        let selected=editor.change(&empty,Uuid::new_v4(),use_stage(&stage,"fit")).unwrap();
+        let reviewed=editor.review(&selected).unwrap();
+        let operation=reviewed.operation;
+        let before=file_count(root);
+        let mut reached=false;
+        let result=native::save_with_hook(&reviews,root,goal_id,operation.clone(),|point|{
+            if point==native::SavePoint::AfterClaim{
+                assert!(!reached);
+                reached=true;
+                {
+                    let bound=store(root,true).unwrap().unwrap();
+                    assert_eq!(bound.db.execute("DELETE FROM cv_photo_assets",[]).unwrap(),1);
+                }
+                let competing=apply(&Reviews::default(),root,&save_request(goal_id,&operation)).unwrap();
+                assert_eq!(state(&competing),"save_pending");
+                assert!(competing.document.is_none());
+                assert_eq!(file_count(root),before);
+            }
+            Ok(())
+        }).unwrap();
+        assert!(reached);
+        assert_eq!(state(&result),"saved");
+        let file=result.document.as_ref().unwrap();
+        assert_eq!(file.content_digest,selected["contentDigest"]);
+        let content=stored_bytes(root,file);
+        assert_eq!(content.len(),file.byte_length as usize);
+        assert_eq!(file_count(root),before+1);
+        assert_eq!(editor.open()["outcome"],"missing");
+        let saved=readback(root,goal_id,&operation);
+        assert_eq!(saved.document.as_ref(),Some(file));
+        assert_eq!(file_count(root),before+1);
+    });
+}
+
+#[test]
 fn losing_retained_pixels_holds_new_files_and_preserves_a_completed_version() {
     tauri::async_runtime::block_on(async {
         let directory = tempfile::tempdir().unwrap();

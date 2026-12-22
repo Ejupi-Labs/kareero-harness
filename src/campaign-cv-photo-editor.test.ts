@@ -165,6 +165,48 @@ it('blocks review during an unknown mutation while Check uses the exact original
   expect(f.frame()).toBe('0 0 480 240');
 });
 
+it('checks retained pixels before showing the earlier choice after an absent request', async () => {
+  const f = editor(included()); await settle();
+  const missing: CvPhotoState = { outcome: 'missing', generation, canUndo: false };
+  f.service.change.mockRejectedValueOnce(new Error('Lost asset'));
+  f.service.check.mockResolvedValueOnce(null);
+  f.service.open.mockResolvedValueOnce(missing);
+  f.click('Remove photo'); await settle();
+  f.click('Check photo change'); await settle();
+  expect(f.service.open).toHaveBeenCalledTimes(2);
+  expect(f.onChange).toHaveBeenLastCalledWith(missing);
+  expect(f.button('Remove photo')).toBeUndefined();
+  expect(f.button('Continue without photo')).toBeTruthy();
+  expect(document.activeElement).toBe(f.button('Replace photo'));
+  expect(f.host.textContent).not.toContain('previous choice is active');
+});
+
+it('holds review if the original change is absent and the retained image cannot be checked', async () => {
+  const f = editor(included()); await settle();
+  f.service.change.mockRejectedValueOnce(new Error('Interrupted'));
+  f.service.check.mockResolvedValueOnce(null);
+  f.service.open.mockRejectedValueOnce(new Error('Unavailable'));
+  f.click('Remove photo'); await settle();
+  f.click('Check photo change'); await settle();
+  expect(f.onChange).toHaveBeenLastCalledWith(null);
+  expect(f.button('Check photo')).toBeTruthy();
+  expect(f.button('Check photo change')).toBeUndefined();
+  f.click('Check photo'); await settle();
+  expect(f.onChange).toHaveBeenLastCalledWith(included());
+  expect(f.service.change).toHaveBeenCalledTimes(1);
+});
+
+it('preserves the same presentation when absence and the unchanged original are verified', async () => {
+  const f = editor(included()); await settle();
+  f.service.change.mockRejectedValueOnce(new Error('No write'));
+  f.service.check.mockResolvedValueOnce(null);
+  f.click('Remove photo'); await settle();
+  f.click('Check photo change'); await settle();
+  expect(f.service.open).toHaveBeenCalledTimes(2);
+  expect(f.onChange).toHaveBeenCalledExactlyOnceWith(included());
+  expect(f.button('Remove photo')).toBeTruthy();
+});
+
 it('offers only explicit replacement or continuing without a known missing photo', async () => {
   const missing: CvPhotoState = { outcome: 'missing', generation, canUndo: false };
   const f = editor(missing); await settle();
