@@ -378,3 +378,46 @@ it('refuses the reply from a previous visit even when the same file has been reo
   expect(f.detail().querySelector('[data-saved-contents], img')).toBeNull();
   expect(original.querySelector('[data-saved-contents], img')).toBeNull();
 });
+
+it.each(['ordinary', 'section'] as const)('withdraws an open photo when a delayed %s row contradicts the receipt', async family => {
+  const page = delayedReply();
+  const file = graphical(725, 815, { generation: fixtureId(821), choice: {
+    assetId: fixtureId(822), width: 800, height: 400, format: 'png', orientation: 1,
+    mode: 'crop', crop: { x: 200, y: 0, side: 128 },
+  } });
+  const { operationId: requestId, reviewDigest } = file.operation;
+  const host = document.body.appendChild(document.createElement('main'));
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'list_campaign_materials') return page.promise;
+    if (command === 'campaign_graphical_cv_file') {
+      const input = args?.input as { kind?: string };
+      if (input.kind === 'check') return structuredClone(file);
+      if (input.kind === 'read_saved_file') return contents(file, png(128, 128));
+    }
+    throw Error('Only the original file should be read');
+  });
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call, undefined, {
+    goalId, requestId, reviewDigest, focusOnMount: true,
+  });
+  cleanup.push(mounted.dispose);
+  await flush();
+  const detail = host.querySelector<HTMLElement>('[data-graphical-review]')!;
+  const read = fileButton(detail);
+  read.focus(); read.click(); await flush();
+  const image = detail.querySelector('img')!;
+  image.dispatchEvent(new Event('load')); await flush();
+  expect(detail.textContent).toContain('Inside the saved file');
+  const { review, root } = structuredClone(draftFixture());
+  review.operation.operationId = requestId;
+  review.draft.request.operationId = requestId;
+  page.resolve({ nextBefore: null, reviews: [family === 'ordinary' ? review : {
+    state: 'section_unavailable', goalId, operation: review.operation, root, contentDigest: review.contentDigest,
+  }] });
+  await flush();
+  expect(detail.textContent).toContain('Current confirmation unavailable');
+  expect(detail.querySelector('[data-saved-contents], img')).toBeNull();
+  expect(read.getAttribute('aria-disabled')).toBe('true');
+  read.click(); image.dispatchEvent(new Event('load')); await flush();
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(detail.textContent).not.toContain('Inside the saved file');
+});
