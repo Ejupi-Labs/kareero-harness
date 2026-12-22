@@ -1012,7 +1012,14 @@ pub(crate) fn read_draft(root: &Path, input: ReadInput) -> Result<Option<DraftVi
                     draft.scope.context == input.context
                         && input.draft_id.is_none_or(|id| draft.id == id)
                 })
-                .map(|draft| snapshot_in(db, draft))
+                .map(|draft| {
+                    let original = draft.exact_revision(db, &anchor.review)?;
+                    let current = snapshot_in(db, draft)?;
+                    if current.head.ordinal < original.ordinal {
+                        return Err(Error::StoreUnavailable);
+                    }
+                    Ok(current)
+                })
                 .transpose();
         }
         let draft = match input.draft_id {
