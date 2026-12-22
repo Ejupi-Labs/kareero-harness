@@ -23,7 +23,7 @@ const recordingTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', 
 
 export function createReplyPanel(
   doc: Document, item: AgentApplication, actions: { save(values: ReplyDraft): void; check(): void; retry(): void },
-): { element: HTMLElement; update(state: ReplyPanelState): void } {
+): { element: HTMLElement; update(state: ReplyPanelState): void; hasDraft(): boolean } {
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
     const node = doc.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -133,7 +133,9 @@ export function createReplyPanel(
   fields.append(field('Response type', response), receivedField);
   const formActions = el('div', undefined, 'actions');
   formActions.append(save, cancel);
-  form.append(formHeading, identity, fields, noteField, formActions);
+  const cancelHint = el('p', 'Cancel clears this form. A pending save can still be checked.', 'hint');
+  cancelHint.id = key('cancel-hint');
+  form.append(formHeading, identity, fields, noteField, formActions, cancelHint);
 
   const status = el('p', undefined, 'agent-reply-status');
   status.setAttribute('role', 'status');
@@ -150,6 +152,7 @@ export function createReplyPanel(
   let editVersion = 0;
   let recoveryActivated = false;
   let recoveryShown = false;
+  let dismissedPending = false;
   type Submission = {
     values: ReplyDraft; version: number; priorConfirmation?: string;
     noteSelection: [number, number, string]; focus: Element | null;
@@ -237,15 +240,27 @@ export function createReplyPanel(
     checking: 'Checking saved reply…', saved: 'Reply saved.', refused: 'Reply could not be saved.',
   };
 
+  function awaitingReply() {
+    const current = phase();
+    return submitted !== null || current === 'saving' || current === 'checking' || current === 'unconfirmed';
+  }
+
+  function hasDraft() {
+    return !!(response.value || received.value || note.value || received.validity.badInput)
+      || (awaitingReply() && !dismissedPending);
+  }
+
   function refreshControls() {
     const current = phase();
-    const waiting = current === 'saving' || current === 'checking' || current === 'unconfirmed';
+    const waiting = awaitingReply();
     const available = draft() !== null;
     record.hidden = composing || !confirmedApplication;
     form.hidden = !composing;
     record.setAttribute('aria-expanded', String(composing));
-    block(save, !available || !confirmedApplication || state.reports === null || state.busy || waiting || submitted !== null);
-    block(cancel, waiting || submitted !== null);
+    block(save, !available || !confirmedApplication || state.reports === null || state.busy || waiting);
+    cancelHint.hidden = !waiting;
+    if (waiting) cancel.setAttribute('aria-describedby', cancelHint.id);
+    else cancel.removeAttribute('aria-describedby');
     const showRecovery = current === 'unconfirmed' || current === 'checking' || (current === 'saving' && recoveryShown);
     const recoveryReady = current === 'unconfirmed' && !state.busy && !recoveryActivated;
     if (!showRecovery && recovery.contains(doc.activeElement)) (composing ? save : record).focus();
@@ -278,6 +293,7 @@ export function createReplyPanel(
   });
   cancel.addEventListener('click', () => {
     if (!accepts(cancel)) return;
+    dismissedPending = awaitingReply();
     closeDraft();
   });
 
@@ -293,6 +309,7 @@ export function createReplyPanel(
     if (!accepts(save) || submitted) return;
     const values = draft();
     if (!values) return;
+    dismissedPending = false;
     submitted = {
       values, version: editVersion, priorConfirmation: state.confirmedId,
       noteSelection: [note.selectionStart, note.selectionEnd, note.selectionDirection], focus: doc.activeElement,
@@ -327,14 +344,16 @@ export function createReplyPanel(
         || note.selectionEnd !== submitted.noteSelection[1] || note.selectionDirection !== submitted.noteSelection[2];
       const unedited = editVersion === submitted.version && !movedToField && !changedSelection;
       submitted = null;
+      dismissedPending = false;
       if (unedited) closeDraft();
     } else if (state.phase === 'refused') {
       submitted = null;
+      dismissedPending = false;
     }
     drawHistory();
     refreshControls();
   }
 
   update(state);
-  return { element, update };
+  return { element, update, hasDraft };
 }
