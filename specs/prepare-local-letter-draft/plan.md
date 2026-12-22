@@ -81,6 +81,10 @@ Follow the [controlled sender comparison](contracts/reviewed-letter-connection.m
 | Complete target-language result and independent quality | FR-004, FR-008, FR-012 and SC-004. [Supported local receiver](contracts/local-letter-preparation.md#supported-local-receiver) | T002, T008 and T010–T011. Compare complete stop-finished 512/513-token and unverified controls, earlier unusable responses and deadlines with the [actual model witness](quickstart.md#actual-local-model-witness). |
 | Same-draft omission, separate Save and exact file custody | FR-008–FR-011 and SC-003. [Generated result and local Save](contracts/local-letter-preparation.md#generated-result-and-local-save) | T008–T010 and T012. Verify both later-review and applicant changes, one accepted exact file, cold recovery and protected inventories. |
 
+### Controlled recovery before ordinary activation
+
+[Check one approved letter](contracts/check-one-approved-letter.md) using the existing private database boundary, a separate test-only ledger and the controlled HTTP sender. First compare independent writers and a cold reader. Then order durable admission and the exclusive claim against the actual handoff. End the original process at each acceptance cut and inspect the same attempt without a sender. Keep the immutable response separate from content acceptance. This exercise cannot satisfy the ordinary applicant or worker prerequisites.
+
 ## Complexity Tracking
 
 This scope adds one native purpose to the existing application. It needs no new service, provider integration, enrollment path or general-purpose writing editor.
