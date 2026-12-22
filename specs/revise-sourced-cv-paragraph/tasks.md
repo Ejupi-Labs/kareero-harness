@@ -44,4 +44,4 @@ T001 precedes native writes and T002 precedes T003. T003 precedes UI and file in
 ## See the focused proposal
 
 - [ ] T004o Review FR-021 and the [entry contract](contracts/sourced-cv-wording.md#show-the-proposal-on-entry). Demonstrate the clipped field, add failing mounted checks, then correct the owned proposal reveal. Run the affected editor suites, type and build checks. Compare [immediate arrival](quickstart.md#read-the-focused-wording-immediately) before and after, with independent visual and interaction review. Keep installed, speech and cross-version checks open until verified.
-- [ ] Reproduce the unidentified wording lookup from a reopened CV and verify a deliberate, read-only [check of the latest wording save](quickstart.md#check-the-latest-wording-save-for-this-draft), including an empty history and a delayed earlier change.
+- [ ] Reproduce the unidentified wording lookup from a reopened CV and verify a deliberate, read-only [check of the latest wording save](quickstart.md#check-the-latest-wording-save-for-this-draft), including a check returning no record and a delayed earlier change.
