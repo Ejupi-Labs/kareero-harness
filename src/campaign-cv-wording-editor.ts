@@ -105,6 +105,40 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   proposal.setAttribute('aria-describedby', `${occurrenceLabel.id} ${savedText.id} ${hint.id} ${guidance.id}`);
   const proposalField = make('div'); proposalField.className = 'campaign-cv-wording-field';
   proposalField.append(label, proposal, hint, guidance);
+
+  function focusProposal() {
+    proposal.focus({ preventScroll: true });
+    const window = doc.defaultView;
+    const ownsFocus = () => !disposed && proposal.isConnected && !proposal.closest('[hidden]') &&
+      doc.activeElement === proposal && doc.hasFocus() && !doc.hidden;
+    if (!window || !ownsFocus()) return;
+    const viewport = window.visualViewport;
+    const min = viewport?.offsetTop ?? 0, height = viewport?.height ?? window.innerHeight;
+    const max = min + height;
+    const field = proposal.getBoundingClientRect();
+    if (field.height <= 0 || height <= 0 || !Number.isFinite(field.top + field.bottom + max)) return;
+    // The textarea has a 3 px focus outline with a 3 px offset.
+    const outline = 6;
+    let top = field.top - outline, bottom = field.bottom + outline;
+    const fieldFits = bottom - top <= height;
+    function include(...elements: HTMLElement[]) {
+      const boxes = elements.map(element => element.getBoundingClientRect());
+      if (boxes.some(box => box.height <= 0)) return false;
+      const start = Math.min(top, ...boxes.map(box => box.top));
+      const end = Math.max(bottom, ...boxes.map(box => box.bottom));
+      if (!(end - start <= height)) return false;
+      top = start; bottom = end;
+      return true;
+    }
+    // Choose the largest fitting group without letting long guidance hide
+    // the field. For an oversized field, reveal its start without touching
+    // its native selection or internal scroll position.
+    if (fieldFits && !include(proposalField) && !include(label, hint)) include(label);
+    const distance = !fieldFits || top < min ? Math.floor(top - min) : bottom > max ? Math.ceil(bottom - max) : 0;
+    const scroll = window.scrollY, next = Math.max(0, scroll + distance);
+    if (distance && next !== scroll && ownsFocus()) window.scrollTo({ top: next, behavior: 'instant' });
+  }
+
   const comparison = make('section'); comparison.className = 'campaign-cv-wording-decision';
   const reviewHeading = make('h3', 'Review CV wording'); reviewHeading.id = `${identity}-review`; reviewHeading.tabIndex = -1;
   reviewHeading.className = 'campaign-cv-wording-review-heading';
@@ -154,10 +188,10 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const reviewButton = control('Review wording', () => void reviewProposal());
   const undo = markCvWordingOpener(control('Undo wording change', () => {
     const current = baseline();
-    if (current !== undefined) { change(current); focusWordingControl(proposal); }
+    if (current !== undefined) { change(current); focusProposal(); }
   }));
   const restore = markCvWordingOpener(control('Restore original wording', () => {
-    change(source?.original.text ?? ''); focusWordingControl(proposal);
+    change(source?.original.text ?? ''); focusProposal();
   }));
   const cancel = control('Cancel edit', () => requestLeave(returnToDraft));
   const correct = control('Correct source in Career profile', () => {
@@ -209,7 +243,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const leavePrompt = make('p', 'Your wording has not been saved.');
   leavePrompt.id = `${identity}-leave`;
   const keep = markCvWordingOpener(control('Keep editing', () => {
-    const decision = leave; leave = null; update(); focusWordingControl(proposal); decision?.keep?.();
+    const decision = leave; leave = null; update(); focusProposal(); decision?.keep?.();
   }));
   const discard = control('Discard unsaved wording', () => { const decision = leave; leave = null; update(); decision?.discard(); });
   keep.setAttribute('aria-describedby', leavePrompt.id);
@@ -1211,7 +1245,8 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
 
   if (source) change(source.effective);
   showSource(); update();
-  focusWordingControl(source ? proposal : checkButton);
+  if (source) focusProposal();
+  else focusWordingControl(checkButton);
   return { requestLeave, beforeLeave, dispose() {
     disposed = true; pendingPublication = undefined; comparisonPublication = undefined; clearedPublisher = undefined;
     deferredDisplay = null; deferredDetails = undefined; deferredComparison = undefined;
