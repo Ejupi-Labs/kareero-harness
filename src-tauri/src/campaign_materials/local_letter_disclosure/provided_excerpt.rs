@@ -53,7 +53,10 @@ fn line_containing(source: &str, position: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{campaign_materials::local_letter_disclosure::ByteSpan, career_documents::inspect};
+    use crate::{
+        campaign_materials::local_letter_disclosure::{ByteSpan, NarrativePassage, resolve_provided_passage},
+        career_documents::inspect,
+    };
     use uuid::Uuid;
 
     #[test]

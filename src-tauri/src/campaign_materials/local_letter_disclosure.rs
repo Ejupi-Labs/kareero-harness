@@ -5,10 +5,11 @@ pub(crate) mod native_counter;
 mod provided_excerpt;
 pub(crate) mod review;
 
-use super::valid_language;
+use super::{NarrativePage, valid_language};
 use crate::{
     campaign::{self, Error},
     campaign_document_packet::{Scope, with_disclosure_source},
+    career_documents::DocumentStore,
     profile_facts::ProfileFact,
     vacancy_assessment::{
         EvidenceSource, Selection,
@@ -80,6 +81,18 @@ pub(crate) struct ProvidedLiteral {
     pub version: String,
     pub digest: String,
     pub span: ByteSpan,
+}
+
+/// A display selection within one active native narrative part. Positions are
+/// Unicode scalars in the normalized part, with a half-open interval.
+#[derive(Clone, Copy)]
+pub(crate) struct NarrativePassage<'a> {
+    pub file_version_id: &'a str,
+    pub content_digest: &'a str,
+    pub page_offset: usize,
+    pub start: usize,
+    pub end: usize,
+    pub selected_text: &'a str,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -163,6 +176,90 @@ impl Disclosure {
             provided_source: self.provided_source.as_ref(),
         }
     }
+}
+
+/// Resolve an active selection independently against the original immutable
+/// Provided version. The native caller must hold the active page and its owner.
+/// The result is a source choice only; disclosure still rechecks the literal.
+pub(crate) fn resolve_provided_passage(
+    root: &Path,
+    active: &NarrativePage,
+    selection: &NarrativePassage<'_>,
+) -> Result<ProvidedLiteral, Hold> {
+    // Match the existing narrative reader's normalized scalar page size.
+    const PART_SCALARS: usize = 2400;
+    if selection.file_version_id != active.file_version_id
+        || selection.content_digest != active.content_digest
+        || selection.page_offset != active.offset
+    {
+        return Err(Hold::SourceChanged);
+    }
+    if selection.start >= selection.end
+        || selection.end > PART_SCALARS
+        || active.offset.checked_add(selection.end).is_none()
+        || !super::text(selection.selected_text, PART_SCALARS)
+    {
+        return Err(Hold::InvalidInput);
+    }
+    let (_, source) = DocumentStore::new(root)
+        .read_named_narrative_source(&active.file_version_id, &active.content_digest)
+        .map_err(|_| Hold::SourceChanged)?;
+    let mut scalars = normalized_scalars(&source).skip(active.offset);
+    let mut part = String::new();
+    let mut selected = String::new();
+    let mut byte_start = None;
+    let mut byte_end = None;
+    let mut count = 0;
+    for (position, (byte, end, scalar)) in scalars.by_ref().take(PART_SCALARS).enumerate() {
+        part.push(scalar);
+        if position == selection.start {
+            byte_start = Some(byte);
+        }
+        if (selection.start..selection.end).contains(&position) {
+            selected.push(scalar);
+            byte_end = Some(end);
+        }
+        count += 1;
+    }
+    if selection.end > count {
+        return Err(Hold::InvalidInput);
+    }
+    let part_end = active.offset.checked_add(count).ok_or(Hold::InvalidInput)?;
+    let next_offset = scalars.next().map(|_| part_end);
+    if part != active.text || next_offset != active.next_offset || selected != selection.selected_text {
+        return Err(Hold::SourceChanged);
+    }
+    let span = ByteSpan {
+        start: byte_start.ok_or(Hold::InvalidInput)?,
+        end: byte_end.ok_or(Hold::InvalidInput)?,
+    };
+    // Apply the original-byte validation and the independent literal budget
+    // used by disclosure, including both bytes of any selected CRLF.
+    select_span(&source, &span, LITERAL_BYTES)?;
+    Ok(ProvidedLiteral {
+        version: active.file_version_id.clone(),
+        digest: active.content_digest.clone(),
+        span,
+    })
+}
+
+/// Produce the same displayed scalars as narrative_page while retaining each
+/// scalar's exact original UTF-8 byte interval, including full line endings.
+fn normalized_scalars(source: &str) -> impl Iterator<Item = (usize, usize, char)> + '_ {
+    let mut original = source.char_indices().peekable();
+    std::iter::from_fn(move || {
+        let (start, scalar) = original.next()?;
+        let mut end = start + scalar.len_utf8();
+        if scalar == '\r' {
+            if original.peek().is_some_and(|(_, next)| *next == '\n') {
+                let (line_feed, _) = original.next()?;
+                end = line_feed + 1;
+            }
+            Some((start, end, '\n'))
+        } else {
+            Some((start, end, scalar))
+        }
+    })
 }
 
 fn select_span(text: &str, span: &ByteSpan, limit: usize) -> Result<String, Hold> {
