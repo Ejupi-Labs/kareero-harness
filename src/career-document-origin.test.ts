@@ -87,7 +87,7 @@ describe('exact saved origin in the native document library', () => {
     expect(api.call.mock.calls.map(([name]) => name)).toEqual(['list_career_documents', 'list_history_drafts', readCommand, readCommand]);
   });
 
-  it.each([
+  const unverifiedOrigins: Array<[string, () => unknown]> = [
     ['the same-byte sibling', () => graphical(secondFile)],
     ['a missing duplicate identity', () => { const response = graphical(); delete (response.review.document as Partial<SavedDocument>).duplicateOf; return response; }],
     ['a crossed duplicate identity', () => graphical({ ...firstFile, duplicateOf: providedFile.fileVersionId })],
@@ -97,7 +97,8 @@ describe('exact saved origin in the native document library', () => {
     ['an unattributed answer', () => ({ kind: 'unattributed' })],
     ['no answer', () => null],
     ['a rejected read', () => { throw new Error('origin unavailable'); }],
-  ] as const)('holds %s without guessing from a DOCX name or bytes', async (_label, wrong) => {
+  ];
+  it.each(unverifiedOrigins)('holds %s without guessing from a DOCX name or bytes', async (_label, wrong) => {
     const read = vi.fn<() => Promise<unknown>>(async () => wrong());
     const api = setup(read); await flush();
     open(firstFile).focus(); open(firstFile).click(); await flush();
