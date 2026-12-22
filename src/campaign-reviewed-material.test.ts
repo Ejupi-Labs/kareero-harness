@@ -910,6 +910,126 @@ describe('reviewed campaign material', () => {
   });
 });
 
+describe('choosing a passage for the current preparation', () => {
+  const story = { fileVersionId: id(37), filename: 'experience.md', format: 'text' as const,
+    interpretation: 'narrative' as const, contentDigest: '4'.repeat(64), byteLength: 3000, parentVersionId: null };
+  const page = '🧭 Café\nMaintained stock.\nCafé\nMaintained stock.\nLast detail.';
+  async function loadStory() {
+    const app = setup();
+    vi.mocked(app.service.documents).mockResolvedValue({ outcome: 'available', value: { documents: [story], nextBefore: null } });
+    vi.mocked(app.service.narrative).mockImplementation(async (fileVersionId, contentDigest, offset) =>
+      ({ outcome: 'available', value: { fileVersionId, contentDigest, offset, text: offset ? page : 'a'.repeat(2400),
+        nextOffset: offset ? null : 2400 } }));
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    setLanguage(app);
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    app.control<HTMLButtonElement>(`narrative-${story.fileVersionId}`).click(); await flush();
+    app.control<HTMLButtonElement>('next-narrative').click(); await flush();
+    const area = () => app.control<HTMLTextAreaElement>('excerpt');
+    const press = (key: string) => {
+      const button = app.control<HTMLButtonElement>(key);
+      expect(button).toBeTruthy();
+      button.focus(); button.click();
+    };
+    return { ...app, area, press };
+  }
+
+  it.each(['letter', 'cv'] as const)('uses the second occurrence in the %s without changing historical request fields', async kind => {
+    const app = await loadStory();
+    try {
+      const type = app.control<HTMLSelectElement>('kind');
+      type.value = kind; type.dispatchEvent(new Event('change'));
+      const original = app.area();
+      expect(original.value).toBe(page);
+      const start = page.lastIndexOf('Café'), words = 'Café\nMaintained stock.';
+      original.focus(); original.setSelectionRange(start, start + words.length, 'backward');
+      original.dispatchEvent(new Event('select'));
+      expect(app.area()).toBe(original);
+      app.press('use-narrative-selection');
+      expect(app.area().value).toBe(words);
+      expect(document.activeElement).toBe(app.area());
+      const first = 2401 + [...page.slice(0, start)].length;
+      expect(app.root.textContent).toContain(`Characters ${first}–${first + [...words].length - 1}`);
+      expect(app.service.review).not.toHaveBeenCalled();
+      expect(app.service.save).not.toHaveBeenCalled();
+      app.area().setSelectionRange(5, 15);
+      app.press('use-narrative-selection');
+      expect(app.area().value).toBe('Maintained');
+      expect(app.root.textContent).toContain(`Characters ${first + 5}–${first + 14}`);
+      expect(app.service.narrative).toHaveBeenCalledTimes(2);
+      app.press('review'); await flush();
+      const request = vi.mocked(app.service.review).mock.calls[0][0];
+      expect(request).toMatchObject({ kind, language: 'en', facts: [{ id: fact.id, revision: fact.revision }] });
+      expect(request.narrative).toStrictEqual({ fileVersionId: story.fileVersionId, contentDigest: story.contentDigest, excerpt: 'Maintained' });
+      expect(app.service.save).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  it('keeps invalid boundaries out and lets the person explicitly restore the complete original part', async () => {
+    const app = await loadStory();
+    try {
+      for (const [start, end] of [[0, 0], [1, 5], [2, 3]]) {
+        const original = app.area();
+        original.focus(); original.setSelectionRange(start, end);
+        app.press('use-narrative-selection');
+        expect(app.area()).toBe(original);
+        expect(original.value).toBe(page);
+        expect(app.root.textContent).toContain('Select');
+      }
+      const stale = app.control<HTMLButtonElement>('use-narrative-selection');
+      app.area().setSelectionRange(0, 7); app.press('use-narrative-selection');
+      expect(app.area().value).toBe('🧭 Café');
+      app.press('restore-narrative-part');
+      expect(app.area().value).toBe(page);
+      expect(document.activeElement).toBe(app.area());
+      expect(app.service.narrative).toHaveBeenCalledTimes(2);
+      stale.click();
+      expect(app.area().value).toBe(page);
+      expect(app.service.review).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  it('does not recover an occurrence from retyped text or a superseded editor', async () => {
+    const app = await loadStory();
+    try {
+      app.area().setSelectionRange(3, 7); app.press('use-narrative-selection');
+      for (const words of ['Caf', 'Café']) {
+        const area = app.area(); area.focus(); area.value = words; area.dispatchEvent(new Event('input'));
+        expect(app.root.textContent).not.toMatch(/Characters \d+–/);
+      }
+      const restore = app.control<HTMLButtonElement>('restore-narrative-part');
+      expect(restore).toBeTruthy();
+      expect(app.control<HTMLButtonElement>('use-narrative-selection')?.getAttribute('aria-disabled') ?? 'true').toBe('true');
+      app.press('restore-narrative-part');
+      const area = app.area(); area.focus(); area.setSelectionRange(3, 7);
+      area.dispatchEvent(new Event('compositionstart'));
+      app.press('use-narrative-selection');
+      expect(app.area().value).toBe(page);
+      area.dispatchEvent(new Event('compositionend'));
+      const retired = app.control<HTMLButtonElement>('use-narrative-selection');
+      app.view.unmount(); retired.click(); restore.click();
+      expect(app.service.review).not.toHaveBeenCalled();
+      expect(app.service.save).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  it('keeps the previous selection when a source read fails and blocks changes while it is outstanding', async () => {
+    const app = await loadStory();
+    try {
+      app.area().setSelectionRange(3, 7); app.press('use-narrative-selection');
+      const later = Promise.withResolvers<Awaited<ReturnType<MaterialService['narrative']>>>();
+      vi.mocked(app.service.narrative).mockReturnValueOnce(later.promise);
+      app.press('previous-narrative');
+      app.control<HTMLButtonElement>('restore-narrative-part').click();
+      expect(app.area().value).toBe('Café');
+      later.resolve({ outcome: 'unavailable' }); await flush();
+      expect(app.area().value).toBe('Café');
+      expect(app.root.textContent).toContain('Characters 2403–2406');
+      expect(app.service.review).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+});
+
 describe('document review history from the goal detail', () => {
   it('reopens recorded facts without current sources or adoption and returns focus to the goal', async () => {
     const { mountApp } = await import('./main');
