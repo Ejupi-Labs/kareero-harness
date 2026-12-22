@@ -26,7 +26,10 @@ fn review_request(root: &Path, composition: &Value, request_id: Uuid) -> (Value,
 }
 
 fn apply(reviews: &Reviews, root: &Path, value: &Value) -> Result<native::GraphicalReview, Error> {
-    native::handle(reviews, root, native::Input::parse(value)?)?.ok_or(Error::ReviewUnavailable)
+    match native::handle(reviews, root, native::Input::parse(value)?)? {
+        Some(native::Response::Review(review)) => Ok(*review),
+        _ => Err(Error::ReviewUnavailable),
+    }
 }
 
 fn save_request(goal: Uuid, operation: &Operation) -> Value {

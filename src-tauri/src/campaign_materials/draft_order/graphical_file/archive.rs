@@ -68,7 +68,37 @@ fn drawing(xml: &mut &str, width: u32, height: u32) -> Result<(), Error> {
     )
 }
 
-fn document(frozen: &Frozen, mut xml: &str) -> Result<(), Error> {
+// This package has one canonical text run per reviewed paragraph. Decode just
+// the entities the writer supports and reject literal markup or other entities.
+fn decoded_text(mut remaining: &str) -> Result<String, Error> {
+    let mut decoded = String::new();
+    loop {
+        let (text, rest) = match remaining.split_once('&') {
+            Some((text, rest)) => (text, Some(rest)),
+            None => (remaining, None),
+        };
+        if text.contains(['<', '>']) {
+            return Err(Error::StoreUnavailable);
+        }
+        decoded.push_str(text);
+        let Some(rest) = rest else {
+            return Ok(decoded);
+        };
+        let (character, after) = if let Some(after) = rest.strip_prefix("amp;") {
+            ('&', after)
+        } else if let Some(after) = rest.strip_prefix("lt;") {
+            ('<', after)
+        } else if let Some(after) = rest.strip_prefix("gt;") {
+            ('>', after)
+        } else {
+            return Err(Error::StoreUnavailable);
+        };
+        decoded.push(character);
+        remaining = after;
+    }
+}
+
+fn document(frozen: &Frozen, mut xml: &str) -> Result<Vec<String>, Error> {
     let paragraphs = &frozen.draft.paragraphs;
     let body_start = paragraphs
         .iter()
@@ -83,6 +113,7 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<(), Error> {
         &mut xml,
         &format!(r#"<w:document xmlns:w="{WORD}"><w:body>"#),
     )?;
+    let mut decoded = Vec::with_capacity(paragraphs.len());
     for (index, line) in paragraphs.iter().enumerate() {
         expect(&mut xml, r#"<w:p><w:pPr><w:pStyle w:val="Normal"/>"#)?;
         if index + 1 == body_start {
@@ -99,15 +130,11 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<(), Error> {
         let (encoded, rest) = xml
             .split_once("</w:t></w:r>")
             .ok_or(Error::StoreUnavailable)?;
-        if encoded
-            != line
-                .text
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-        {
+        let actual = decoded_text(encoded)?;
+        if actual != line.text {
             return Err(Error::StoreUnavailable);
         }
+        decoded.push(actual);
         xml = rest;
         if let Some(picture) = frozen.picture.as_ref().filter(|p| p.anchor == index) {
             if index + 1 != body_start {
@@ -131,10 +158,27 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<(), Error> {
     if !xml.is_empty() {
         return Err(Error::StoreUnavailable);
     }
-    Ok(())
+    Ok(decoded)
+}
+
+pub(super) struct SavedContents {
+    pub paragraphs: Vec<String>,
+    pub preview_png: Option<Vec<u8>>,
 }
 
 pub(super) fn verify_archive(frozen: &Frozen, bytes: &[u8]) -> Result<(), Error> {
+    inspect_archive(frozen, bytes, false).map(|_| ())
+}
+
+pub(super) fn read_saved_archive(frozen: &Frozen, bytes: &[u8]) -> Result<SavedContents, Error> {
+    inspect_archive(frozen, bytes, true)
+}
+
+fn inspect_archive(
+    frozen: &Frozen,
+    bytes: &[u8],
+    include_preview: bool,
+) -> Result<SavedContents, Error> {
     if bytes.is_empty() || bytes.len() > layout_preview::ARCHIVE_LIMIT {
         return Err(Error::StoreUnavailable);
     }
@@ -144,6 +188,7 @@ pub(super) fn verify_archive(frozen: &Frozen, bytes: &[u8]) -> Result<(), Error>
     }
     let mut total = 0u64;
     let mut seen_picture = false;
+    let mut preview_png = None;
     let mut parts = BTreeMap::new();
     for index in 0..archive.len() {
         let mut file = archive
@@ -187,7 +232,11 @@ pub(super) fn verify_archive(frozen: &Frozen, bytes: &[u8]) -> Result<(), Error>
             if png.len() as u64 != length {
                 return Err(Error::StoreUnavailable);
             }
-            proof.verify(frozen.photo.choice(), &frozen.draft, &png)?;
+            if include_preview {
+                preview_png = Some(proof.saved_preview(frozen.photo.choice(), &frozen.draft, &png)?);
+            } else {
+                proof.verify(frozen.photo.choice(), &frozen.draft, &png)?;
+            }
             seen_picture = true;
             continue;
         }
@@ -231,10 +280,14 @@ pub(super) fn verify_archive(frozen: &Frozen, bytes: &[u8]) -> Result<(), Error>
             return Err(Error::StoreUnavailable);
         }
     }
-    document(
+    let paragraphs = document(
         frozen,
         parts
             .get("word/document.xml")
             .ok_or(Error::StoreUnavailable)?,
-    )
+    )?;
+    Ok(SavedContents {
+        paragraphs,
+        preview_png,
+    })
 }

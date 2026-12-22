@@ -15,6 +15,7 @@ use crate::{
     },
     store_file::Witness,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -27,7 +28,7 @@ use std::{
 use uuid::Uuid;
 
 mod archive;
-use archive::verify_archive;
+use archive::{read_saved_archive, verify_archive};
 
 const RECORD_LIMIT: usize = 256 * 1024;
 const CLAIM_LIMIT: usize = 4096;
@@ -57,6 +58,13 @@ enum Request {
         request_id: Uuid,
         #[serde(deserialize_with = "required_option")]
         review_digest: Option<String>,
+    },
+    ReadSavedFile {
+        goal_id: Uuid,
+        operation: Operation,
+        file_version_id: Uuid,
+        content_digest: String,
+        byte_length: u32,
     },
 }
 
@@ -97,6 +105,23 @@ impl Input {
                 request_id,
                 review_digest,
             } => validate_check(*goal_id, *request_id, review_digest.as_deref())?,
+            Request::ReadSavedFile {
+                goal_id,
+                operation,
+                file_version_id,
+                content_digest,
+                byte_length,
+            } => {
+                if !valid_id(*goal_id)
+                    || !valid_id(*file_version_id)
+                    || !valid_digest(content_digest)
+                    || *byte_length == 0
+                    || *byte_length as usize > layout_preview::ARCHIVE_LIMIT
+                {
+                    return Err(Error::InvalidRequest);
+                }
+                validate_operation(operation)?;
+            }
         }
         Ok(Self(request))
     }
@@ -221,6 +246,31 @@ pub(crate) struct GraphicalReview {
     state: State,
     pub(crate) document: Option<StoredDocument>,
     origin: Option<Origin>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedFileRead {
+    goal_id: Uuid,
+    operation: Operation,
+    file_version_id: String,
+    content_digest: String,
+    byte_length: u32,
+    paragraphs: Vec<String>,
+    preview_png: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Response {
+    Review(Box<GraphicalReview>),
+    ReadSavedFile(SavedFileRead),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SavedFile {
+    document: StoredDocument,
+    bytes: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -379,7 +429,7 @@ impl Record {
             bytes: &self.bytes,
         })
     }
-    fn answer(&self, root: &Path) -> Result<GraphicalReview, Error> {
+    fn observe(&self, root: &Path) -> Result<(State, Option<SavedFile>), Error> {
         let docs = DocumentStore::new(root);
         let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
         if before.is_some_and(|identity| identity.0 != self.frozen.materials.0) {
@@ -432,7 +482,10 @@ impl Record {
                             {
                                 return Err(Error::StoreUnavailable);
                             }
-                            saved = Some(proven);
+                            saved = Some(SavedFile {
+                                document: proven,
+                                bytes,
+                            });
                             State::Saved
                         }
                         _ => return Err(Error::StoreUnavailable),
@@ -454,6 +507,12 @@ impl Record {
         if docs.identity().map_err(|_| Error::StoreUnavailable)? != before {
             return Err(Error::StoreUnavailable);
         }
+        Ok((state, saved))
+    }
+
+    fn answer(&self, root: &Path) -> Result<GraphicalReview, Error> {
+        let (state, saved) = self.observe(root)?;
+        let saved = saved.map(|file| file.document);
         Ok(GraphicalReview {
             operation: self.operation.clone(),
             composition: self.frozen.composition.clone(),
@@ -493,6 +552,47 @@ pub(crate) fn check(
         record.require_scope(goal_id, review_digest)?;
         record.answer(root)
     })
+}
+
+fn read_saved_file(
+    root: &Path,
+    goal_id: Uuid,
+    operation: Operation,
+    file_version_id: Uuid,
+    content_digest: String,
+    byte_length: u32,
+) -> Result<SavedFileRead, Error> {
+    load(root, operation.operation_id, |record| {
+        record.require_scope(goal_id, Some(&operation.review_digest))?;
+        if record.frozen.content_digest != content_digest || record.frozen.byte_length != byte_length {
+            return Err(Error::RequestConflict);
+        }
+        let (_, observed) = record.observe(root)?;
+        let saved = observed.ok_or(Error::ReviewUnavailable)?;
+        if saved.document.file_version_id != file_version_id.to_string()
+            || saved.document.content_digest != content_digest
+            || saved.document.byte_length != byte_length
+        {
+            return Err(Error::RequestConflict);
+        }
+        let contents = read_saved_archive(&record.frozen, &saved.bytes)?;
+        // Materials remains in the same held read transaction. Re-resolve the
+        // Documents identity, original claim and exact bytes after decoding.
+        let (_, current) = record.observe(root)?;
+        if current.as_ref() != Some(&saved) {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(SavedFileRead {
+            goal_id,
+            operation: record.operation,
+            file_version_id: saved.document.file_version_id,
+            content_digest: saved.document.content_digest,
+            byte_length: saved.document.byte_length,
+            paragraphs: contents.paragraphs,
+            preview_png: contents.preview_png.map(|png| STANDARD.encode(png)),
+        })
+    })?
+    .ok_or(Error::ReviewUnavailable)
 }
 
 pub(super) fn write<T>(
@@ -824,7 +924,7 @@ pub(crate) fn handle(
     reviews: &Reviews,
     root: &Path,
     input: Input,
-) -> Result<Option<GraphicalReview>, Error> {
+) -> Result<Option<Response>, Error> {
     match input.0 {
         Request::Review {
             request_id,
@@ -841,14 +941,22 @@ pub(crate) fn handle(
             content_digest,
             byte_length,
         )
-        .map(Some),
-        Request::Save { goal_id, operation } => {
-            save_with_hook(reviews, root, goal_id, operation, |_| Ok(())).map(Some)
-        }
+        .map(|review| Some(Response::Review(Box::new(review)))),
+        Request::Save { goal_id, operation } => save_with_hook(reviews, root, goal_id, operation, |_| Ok(()))
+            .map(|review| Some(Response::Review(Box::new(review)))),
         Request::Check {
             goal_id,
             request_id,
             review_digest,
-        } => check(root, goal_id, request_id, review_digest.as_deref()),
+        } => check(root, goal_id, request_id, review_digest.as_deref())
+            .map(|review| review.map(|record| Response::Review(Box::new(record)))),
+        Request::ReadSavedFile {
+            goal_id,
+            operation,
+            file_version_id,
+            content_digest,
+            byte_length,
+        } => read_saved_file(root, goal_id, operation, file_version_id, content_digest, byte_length)
+            .map(|read| Some(Response::ReadSavedFile(read))),
     }
 }
