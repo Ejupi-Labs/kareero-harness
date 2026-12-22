@@ -30,6 +30,7 @@ function files(entry: typeof entries[number], restored = false) {
   const checkFile = vi.fn<() => Promise<unknown>>(async () => structuredClone(receipt));
   const previewLayout = vi.fn<() => Promise<unknown>>(async () => { throw Error('Unexpected layout preview'); });
   const requests: [string, unknown][] = [];
+  let lastPreview: { byteLength: number; contentDigest: string } | undefined;
   const block = before.review.draft.sectionMembership!.omitted[0];
   const fact = root.draft.facts.find(item => item.id === target.id)!;
   const earlier: WordingReceipt = {
@@ -46,7 +47,18 @@ function files(entry: typeof entries[number], restored = false) {
     if (name === present) return presentFile();
     if (name === save) return saveFile();
     if (name === check) return checkFile();
-    if (name === compareLayout) return previewLayout();
+    if (name === compareLayout) {
+      lastPreview = await previewLayout() as typeof lastPreview;
+      return lastPreview;
+    }
+    if (name === 'campaign_cv_photo' && lastPreview) {
+      const input = args?.input as { action: { kind: string } };
+      if (input.action.kind === 'retire') return { ...input, result: null };
+      if (input.action.kind === 'open') return { ...input, result: {
+        outcome: 'ready', generation: null, photo: null, canUndo: false, previewPng: null,
+        byteLength: lastPreview.byteLength, contentDigest: lastPreview.contentDigest,
+      } };
+    }
     if (name === 'campaign_cv_wording' && (args?.input as { action: string }).action === 'latest') return earlier;
     throw Error(name);
   });
@@ -521,8 +533,12 @@ it.each(entries)('compares the same saved CV through both real entries starting 
       f.previewLayout.mockResolvedValueOnce(structuredClone(reply));
       await press(named(panel(), 'Preview layout'));
       const comparison = panel();
-      expect(f.requests.slice(prior)).toEqual([[compareLayout, request]]);
-      expect(call.mock.calls.slice(reads)).toEqual([[compareLayout, { input: request }]]);
+      const editorId = (f.requests[prior + 1]?.[1] as { editorId?: string })?.editorId;
+      expect(editorId).toEqual(expect.any(String));
+      const open = { editorId, composition: request, action: { kind: 'open' } };
+      const retire = { ...open, action: { kind: 'retire' } };
+      expect(f.requests.slice(prior)).toEqual([[compareLayout, request], ['campaign_cv_photo', open]]);
+      expect(call.mock.calls.slice(reads)).toEqual([[compareLayout, { input: request }], ['campaign_cv_photo', { input: open }]]);
       expect(comparison.textContent).toMatch(/2[,.\s]?473\s*bytes/iu);
       const readingOrder = [...comparison.querySelectorAll<HTMLElement>('summary')].find(summary => summary.textContent?.trim() === 'Reading order');
       expect(readingOrder).toBeDefined();
@@ -546,12 +562,16 @@ it.each(entries)('compares the same saved CV through both real entries starting 
       expect(labelled<HTMLInputElement>(panel(), 'input[type="radio"]', 'Plain').checked).toBe(true);
       orderedWords(panel());
       await press(named(panel(), 'Back to CV'));
-      expect(call.mock.calls.slice(reads)).toEqual([[compareLayout, { input: request }]]);
+      expect(call.mock.calls.slice(reads)).toEqual([
+        [compareLayout, { input: request }], ['campaign_cv_photo', { input: open }], ['campaign_cv_photo', { input: retire }],
+      ]);
       expect(agentCall.mock.calls).toHaveLength(sessionReads);
       expect(agentCall.mock.calls.every(([command]) => command === 'get_goal_agent_session')).toBe(true);
     } finally { dispose(); }
   }
-  expect(f.requests).toEqual([[compareLayout, request], [compareLayout, request]]);
+  expect(f.requests.map(([name]) => name)).toEqual([
+    compareLayout, 'campaign_cv_photo', 'campaign_cv_photo', compareLayout, 'campaign_cv_photo', 'campaign_cv_photo',
+  ]);
   expect(f.presentFile).not.toHaveBeenCalled(); expect(f.saveFile).not.toHaveBeenCalled(); expect(f.checkFile).not.toHaveBeenCalled();
   expect(f.previewLayout).toHaveBeenCalledTimes(2);
 });
