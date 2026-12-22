@@ -1,0 +1,125 @@
+use super::*;
+use serde_json::json;
+
+fn position(ordinal: u32) -> Uuid {
+    Uuid::parse_str(&format!("00000000-0000-4000-8000-{ordinal:012x}")).unwrap()
+}
+
+fn legacy_row(db: &rusqlite::Connection, goal: Uuid, id: Uuid) {
+    db.execute(
+        "INSERT INTO material_reviews VALUES (?1,?2,?3,'','','',X'','',0)",
+        params![id.to_string(), goal.to_string(), "a".repeat(64)],
+    )
+    .unwrap();
+}
+
+fn graphical_row(db: &rusqlite::Connection, goal: Uuid, id: Uuid, record: &str) {
+    db.execute(
+        "INSERT INTO graphical_cv_reviews VALUES (?1,?2,?3,?4,X'',NULL,NULL)",
+        params![id.to_string(), goal.to_string(), "a".repeat(64), record],
+    )
+    .unwrap();
+}
+
+fn graphical_store(root: &Path) -> BoundDatabase {
+    let bound = store(root, true).unwrap().unwrap();
+    storage_schema::ensure_cv_drafts(&bound.db, || Ok(())).unwrap();
+    storage_schema::enable_authored_drafts(&bound.db).unwrap();
+    storage_schema::enable_graphical_cvs(&bound.db).unwrap();
+    bound
+}
+
+fn page(root: &Path, goal: Uuid, before: Option<Uuid>) -> Value {
+    let result = Reviews::default().mixed_catalogue(root, goal, before).unwrap();
+    serde_json::to_value(result).unwrap()
+}
+
+fn unavailable(goal: Uuid, id: Uuid, reason: &str) -> Value {
+    json!({"state":"graphical_unavailable","goalId":goal,"operationId":id,"reason":reason})
+}
+
+#[test]
+fn mixed_history_holds_one_collision_at_the_page_boundary_without_exposing_other_goals() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    let foreign = Uuid::new_v4();
+    {
+        let bound = graphical_store(root);
+        for ordinal in 1..=22 {
+            graphical_row(&bound.db, goal, position(ordinal), "{");
+        }
+        // The same-goal collision is just past the twentieth position. The foreign
+        // collision appears in the second page even though its graphical row belongs elsewhere.
+        legacy_row(&bound.db, goal, position(3));
+        legacy_row(&bound.db, foreign, position(2));
+        graphical_row(&bound.db, foreign, position(23), "{");
+        graphical_row(&bound.db, foreign, position(24), "{");
+        legacy_row(&bound.db, goal, position(24));
+    }
+    let baseline = std::fs::read(root.join(FILE)).unwrap();
+    let first = page(root, goal, None);
+    let expected_first = std::iter::once(unavailable(goal, position(24), "collision"))
+        .chain((4..=22).rev().map(|n| unavailable(goal, position(n), "unavailable")))
+        .collect::<Vec<_>>();
+    assert_eq!(first, json!({"reviews":expected_first,"nextBefore":position(4)}));
+    assert_eq!(
+        page(root, goal, Some(position(4))),
+        json!({"reviews":[unavailable(goal, position(3), "collision"), unavailable(goal, position(2), "collision"), unavailable(goal, position(1), "unavailable")], "nextBefore":null})
+    );
+    assert_eq!(
+        page(root, goal, Some(position(3))),
+        json!({"reviews":[unavailable(goal, position(2), "collision"), unavailable(goal, position(1), "unavailable")], "nextBefore":null})
+    );
+    let reviews = Reviews::default();
+    assert!(matches!(reviews.mixed_catalogue(root, goal, Some(position(23))), Err(Error::ReviewUnavailable)));
+    assert!(matches!(reviews.catalogue(root, goal, None), Err(_)));
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
+}
+
+#[test]
+fn mixed_history_does_not_migrate_legacy_or_create_an_absent_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    let empty = json!({"reviews":[],"nextBefore":null});
+    assert_eq!(page(root, goal, None), empty);
+    assert!(!root.join(FILE).exists());
+    drop(store(root, true).unwrap().unwrap());
+    let baseline = std::fs::read(root.join(FILE)).unwrap();
+    assert_eq!(page(root, goal, None), empty);
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
+    assert!(matches!(
+        Reviews::default().mixed_catalogue(root, goal, Some(position(1))),
+        Err(Error::ReviewUnavailable)
+    ));
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
+}
+
+#[test]
+fn mixed_history_refuses_an_invalid_identity_instead_of_inventing_a_cursor() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    {
+        let bound = graphical_store(root);
+        bound.db.execute("INSERT INTO graphical_cv_reviews VALUES ('not-an-operation',?1,'','',X'',NULL,NULL)", [goal.to_string()]).unwrap();
+    }
+    assert!(matches!(
+        Reviews::default().mixed_catalogue(root, goal, None),
+        Err(Error::StoreUnavailable)
+    ));
+}
+
+#[test]
+fn a_graphical_hold_never_becomes_a_complete_strict_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    {
+        let bound = graphical_store(root);
+        graphical_row(&bound.db, goal, position(1), "{");
+    }
+    let result = Reviews::default().mixed_catalogue(root, goal, None).unwrap();
+    assert!(matches!(result.complete(), Err(Error::ReviewUnavailable)));
+}

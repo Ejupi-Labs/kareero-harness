@@ -195,3 +195,6 @@ fn catalogue_refuses_replacement_even_with_the_same_bytes_before_publication() {
         Err(Error::StoreUnavailable)
     ));
 }
+
+#[cfg(test)]
+mod mixed_tests;
