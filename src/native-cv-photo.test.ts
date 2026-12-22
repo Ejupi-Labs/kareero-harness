@@ -127,7 +127,7 @@ it('accepts only current retained edits and a separately captured replacement', 
   const replacement = { ...staged, photo: { ...photo, assetId: otherAsset } };
   answer(replacement); expect(await service.stage(generation, 'choose')).toEqual(replacement);
   await expect(service.change(generation, requestId, { kind: 'use', token, mode: 'crop', crop: { x: 1, y: 1, side: 63 } })).rejects.toBeDefined();
-  expect(call.mock.calls).toHaveLength(6);
+  expect(call.mock.calls).toHaveLength(7);
 });
 
 it('holds a lost or mismatched mutation and accepts only Check for the same generation, request and intent', async () => {
@@ -162,6 +162,18 @@ it('allows a new decision only after a negative original Check or a verified suc
   answer(staged); await service.stage(null, 'choose');
   answer(included(photo)); expect(await service.change(null, nextGeneration, proposal)).toEqual(included(photo));
   expect(call.mock.calls).toHaveLength(7);
+});
+
+it('recovers a committed lost reply when its included asset became unavailable', async () => {
+  const { service, call, answer } = adapter(); answer(off); await service.open();
+  answer(staged); await service.stage(null, 'choose');
+  call.mockRejectedValueOnce('outcome_unknown');
+  await expect(service.change(null, requestId, { kind: 'use', token, mode: 'fit', crop: photo.crop })).rejects.toBeDefined();
+  const missing: CvPhotoState = { outcome: 'missing', generation, canUndo: false };
+  answer(missing); expect(await service.check(null, requestId)).toEqual(missing);
+  await expect(service.stage(generation, 'edit')).rejects.toBeDefined();
+  answer({ ...off, generation: nextGeneration });
+  expect(await service.change(generation, otherAsset, { kind: 'clear' })).toEqual({ ...off, generation: nextGeneration });
 });
 
 it('retires synchronously during a pending native chooser, rejecting stale results and all new calls', async () => {
