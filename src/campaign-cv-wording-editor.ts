@@ -196,7 +196,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     const { authority, tenant, postingId } = view.binding.scope.publication.identity;
     const publication = make('span', `Publication: ${authority} / ${tenant} / ${postingId}`);
     publication.className = 'campaign-cv-wording-revision';
-    lookupScope.append(title, '\n', publication, `\nOpen CV revision ${view.head.ordinal}.\n`, lookupGuidance);
+    lookupScope.append(title, '\n', publication, `\nOpened at CV revision ${view.head.ordinal}.\n`, lookupGuidance);
     actions.append(lookupScope);
   }
   const latestLookup = () => !target && !pending && !settled;
