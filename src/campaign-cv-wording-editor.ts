@@ -100,7 +100,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const proposal = make('textarea'); proposal.rows = 4; proposal.id = `${identity}-proposal`;
   const label = make('label', 'Your CV wording'); label.htmlFor = proposal.id;
   const hint = make('p', 'Use one paragraph and up to 2,000 characters.'); hint.id = `${identity}-help`;
-  const guidance = make('p', 'Review wording requires a valid change to the saved paragraph. Undo wording change restores the saved wording for this edit when the current wording can be verified.');
+  const guidance = make('p', 'Change the paragraph to review it. Undo wording change restores the saved wording you started with. If Save CV wording finds a newer version, Undo restores that version once verified.');
   guidance.id = `${identity}-guidance`;
   proposal.setAttribute('aria-describedby', `${occurrenceLabel.id} ${savedText.id} ${hint.id} ${guidance.id}`);
   const proposalField = make('div'); proposalField.className = 'campaign-cv-wording-field';
@@ -654,8 +654,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     const cancelLabel = target ? 'Cancel edit' : 'Back to CV draft';
     if (cancel.textContent !== cancelLabel && !selected(cancel)) cancel.textContent = cancelLabel;
     setDisabled(cancel, busy && !comparingRefusal);
-    setHidden(correct, !source || !options.correctSource);
-    setHidden(sourceAction, correct.hidden);
+    const hideCorrection = !source || !options.correctSource;
+    setHidden(correct, hideCorrection);
+    setHidden(sourceAction, hideCorrection);
     setDisabled(correct, busy || !!pending || !!settled);
     accuracy.disabled = busy || !!deferredDetails || !!pending || !!settled || !reviewed;
     setDisabled(saveButton, busy || !!deferredDetails || !reviewed || !accuracy.checked || !!pending || !!settled);
@@ -1090,9 +1091,11 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
           currentText = make('p'); currentText.className = 'profile-text';
         }
         earlier.append(make('small', `Wording save · ${revision.operationId}`));
-        if (target) earlier.append(currentHeading, currentText);
-        else earlier.append(savedGroup);
-        earlier.append(previousCheck);
+        if (target) earlier.append(currentHeading, currentText, previousCheck);
+        else {
+          savedGroup.append(previousCheck);
+          earlier.append(savedGroup);
+        }
         if (!target) {
           const { fact, originalText, originalSourceLine, effectiveText } = comparisonSource;
           full.textContent = fact.contribution;
