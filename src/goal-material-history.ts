@@ -716,12 +716,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       await drafts.graphicalFile?.check(goalId, id, reviewDigest);
     if (!current()) return;
     const next = answer?.ok ? answer.value : null;
-    const listed = graphRows.get(id);
+    const agreesWithHistory = (file: GraphicalReview) => {
+      const listed = graphRows.get(id);
+      return (!listed || ('graphical' in listed && sameGraphicalVersion(listed.graphical, file))) &&
+        !rows.has(id) && !unavailable.has(id) && !sectionIdentities.has(id) && !knownLetterFiles.has(id);
+    };
     if (!next || next.operation.operationId !== id ||
         (reviewDigest !== null && next.operation.reviewDigest !== reviewDigest) ||
         (known && !sameGraphicalVersion(known, next)) || (prior && !sameGraphicalVersion(prior, next)) ||
-        (listed && (!('graphical' in listed) || !sameGraphicalVersion(listed.graphical, next))) ||
-        rows.has(id) || unavailable.has(id) || sectionIdentities.has(id) || knownLetterFiles.has(id)) {
+        !agreesWithHistory(next)) {
       graphicalRefusal(id);
       return;
     }
@@ -730,6 +733,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       retainedStatusSelection = release.controller;
       await release.released;
       if (!current()) return;
+      if (!agreesWithHistory(next)) { graphicalRefusal(id); return; }
     }
     const callerStillOwns = position.unchanged() && owner === trigger && activeElement() === trigger;
     const selection = doc.getSelection();
