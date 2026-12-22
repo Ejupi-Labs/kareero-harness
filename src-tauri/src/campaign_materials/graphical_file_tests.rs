@@ -5,6 +5,9 @@ use crate::{
 };
 use serde_json::Value;
 
+#[path = "retained_photo_tests.rs"]
+mod retained_photo_journey;
+
 fn composition(view: &DraftView, widths: &str) -> Value {
     json!({"binding": view.binding, "root": view.root, "revision": view.head.operation,
         "layout": {"profile":"two_columns_v1", "widths": widths, "startNext": view.head.order.get(1)}})
