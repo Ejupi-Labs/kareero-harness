@@ -856,6 +856,255 @@ describe('shared CV wording review and exact recovery', () => {
     return guide;
   }
 
+  type ProposalGeometry = {
+    fieldTop: number; fieldHeight?: number; labelHeight?: number; hintHeight?: number; guidanceHeight?: number;
+    viewportTop?: number; viewportHeight?: number;
+  };
+  type ProposalPart = 'group' | 'limit' | 'label' | 'field' | 'start';
+
+  // jsdom has no layout or native document scrolling. Give the real mounted
+  // label, proposal and instructions document coordinates, including the
+  // observed -210.64…28.14 field, and move all boxes with the same scroll offset.
+  // Model ordinary nearest-edge scrolling as well as an explicit document
+  // scroll so the assertions concern the resulting view, regardless of API.
+  function proposalViewport(geometry: ProposalGeometry) {
+    const start = 1_000, scroller = document.documentElement;
+    const top = geometry.viewportTop ?? 0, bottom = top + (geometry.viewportHeight ?? 480);
+    const fieldTop = start + geometry.fieldTop, fieldHeight = geometry.fieldHeight ?? 238.78;
+    const labelHeight = geometry.labelHeight ?? 32, hintHeight = geometry.hintHeight ?? 70;
+    const labelTop = fieldTop - labelHeight - 8, hintTop = fieldTop + fieldHeight + 8;
+    const guidanceTop = hintTop + hintHeight + 8, guidanceHeight = geometry.guidanceHeight ?? 450;
+    const groupTop = labelTop - 12, groupBottom = guidanceTop + guidanceHeight + 12;
+    const proposalId = 'campaign-cv-wording-proposal';
+    const originalRect = Element.prototype.getBoundingClientRect;
+    const offset = () => scroller.scrollTop;
+    const box = (y: number, height: number) => new DOMRect(30, y - offset(), 520, height);
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.id === proposalId) return box(fieldTop, fieldHeight);
+      if (this.matches(`label[for="${proposalId}"]`)) return box(labelTop, labelHeight);
+      if (this.id === 'campaign-cv-wording-help') return box(hintTop, hintHeight);
+      if (this.id === 'campaign-cv-wording-guidance') return box(guidanceTop, guidanceHeight);
+      if (this.matches('.campaign-cv-wording-field')) return box(groupTop, groupBottom - groupTop);
+      if (this.closest('.campaign-cv-wording-field')) {
+        const parts = [...this.querySelectorAll(`label[for="${proposalId}"], #${proposalId}, #campaign-cv-wording-help, #campaign-cv-wording-guidance`)]
+          .map(node => node.getBoundingClientRect());
+        if (parts.length) return new DOMRect(30, Math.min(...parts.map(part => part.top)), 520,
+          Math.max(...parts.map(part => part.bottom)) - Math.min(...parts.map(part => part.top)));
+      }
+      return originalRect.call(this);
+    });
+    const oldViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    const oldHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')!;
+    const oldScroller = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+    const oldReveal = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    scroller.scrollTop = start;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 480 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: geometry.viewportTop === undefined && geometry.viewportHeight === undefined
+      ? undefined : { offsetTop: top, offsetLeft: 0, height: bottom - top, width: 600 } });
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, value: scroller });
+    const scrollY = vi.spyOn(window, 'scrollY', 'get').mockImplementation(offset);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number, y?: number) => {
+      const requested = typeof options === 'object' ? options.top : y;
+      if (requested !== undefined) scroller.scrollTop = Math.max(0, requested);
+    });
+    const relative = vi.spyOn(window, 'scrollBy').mockImplementation((options?: ScrollToOptions | number, y?: number) => {
+      const distance = typeof options === 'object' ? options.top : y;
+      if (distance !== undefined) scroller.scrollTop = Math.max(0, offset() + distance);
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value(this: HTMLElement, options?: ScrollIntoViewOptions) {
+      if (!this.closest('.campaign-cv-wording-field')) return;
+      const r = this.getBoundingClientRect();
+      if (!r.height) return;
+      const above = r.top < top, below = r.bottom > bottom, larger = r.height > bottom - top;
+      if (options?.block === 'nearest' && (above === below)) return;
+      const delta = options?.block === 'center' ? (r.top + r.bottom - top - bottom) / 2
+        : options?.block === 'end' || options?.block === 'nearest' && (above && larger || below && !larger) ? r.bottom - bottom : r.top - top;
+      scroller.scrollTop = Math.max(0, offset() + delta);
+    } });
+    return {
+      offset, start,
+      expectArrival(field: HTMLTextAreaElement, part: ProposalPart) {
+        expect(document.activeElement === field).toBe(true);
+        const r = field.getBoundingClientRect(), label = field.labels![0].getBoundingClientRect();
+        const hint = document.getElementById('campaign-cv-wording-help')!.getBoundingClientRect();
+        const group = field.closest<HTMLElement>('.campaign-cv-wording-field')!.getBoundingClientRect();
+        let first = r.top - 6, last = r.bottom + 6;
+        if (part === 'group') { first = Math.min(first, group.top); last = Math.max(last, group.bottom); }
+        if (part === 'limit' || part === 'label') first = Math.min(first, label.top);
+        if (part === 'limit') last = Math.max(last, hint.bottom);
+        const moved = offset() - start;
+        const beforeFirst = first + moved, beforeLast = last + moved;
+        const minimum = part === 'start' || beforeFirst < top ? beforeFirst - top : beforeLast > bottom ? beforeLast - bottom : 0;
+        expect(first).toBeGreaterThanOrEqual(top - 1);
+        if (part === 'start') expect(first).toBeLessThanOrEqual(top + 5);
+        else expect(last).toBeLessThanOrEqual(bottom + 1);
+        // Allow subpixel rounding and the existing four-pixel extra clearance,
+        // but never recenter an already visible preferred group.
+        expect(Math.abs(moved - minimum)).toBeLessThanOrEqual(minimum === 0 ? 1 : 5);
+      },
+      move(amount: number) {
+        window.dispatchEvent(new WheelEvent('wheel', { deltaY: amount }));
+        scroller.scrollTop += amount; window.dispatchEvent(new Event('scroll'));
+      },
+      restore() {
+        rect.mockRestore(); scrollY.mockRestore(); scroll.mockRestore(); relative.mockRestore(); scroller.scrollTop = 0;
+        Object.defineProperty(window, 'innerHeight', oldHeight);
+        if (oldViewport) Object.defineProperty(window, 'visualViewport', oldViewport); else Reflect.deleteProperty(window, 'visualViewport');
+        if (oldScroller) Object.defineProperty(document, 'scrollingElement', oldScroller); else Reflect.deleteProperty(document, 'scrollingElement');
+        if (oldReveal) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', oldReveal); else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+      },
+    };
+  }
+
+  const savedA2 = 'I recorded the deliveries on 8 March 2024.';
+  async function saveArrivalParagraph(root: HTMLElement) {
+    press(openerFor(root, 0, 2));
+    change(root.querySelector<HTMLTextAreaElement>('textarea')!, savedA2);
+    dispatch(root, 'Review wording'); await wait();
+    root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+    dispatch(root, 'Save CV wording'); await wait();
+    expect(document.activeElement === openerFor(root, 0, 2)).toBe(true);
+    expect(wordsFor(root, 0, 2).textContent).toBe(savedA2);
+    expect(wordsFor(root, 0, 1).textContent).toBe(repeatedSentence);
+    expect(wordsFor(root, 1, 2).textContent).toBe(repeatedSentence);
+  }
+
+  function readNativeProposal(field: HTMLTextAreaElement) {
+    return [field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop, field.scrollLeft];
+  }
+
+  it.each([
+    ['Direct', false, { fieldTop: -210.64 }, 'limit'],
+    ['Agent', false, { fieldTop: 400.25 }, 'limit'],
+    ['Direct', true, { fieldTop: 400.25 }, 'limit'],
+    ['Agent', true, { fieldTop: -210.64 }, 'limit'],
+    ['Direct', false, { fieldTop: 260.75, fieldHeight: 190.5, hintHeight: 60, guidanceHeight: 100, viewportTop: 20.25, viewportHeight: 430.5 }, 'group'],
+    ['Agent', false, { fieldTop: 260.25, fieldHeight: 300.25, labelHeight: 42, hintHeight: 94, viewportTop: 18.25, viewportHeight: 450.5 }, 'label'],
+    ['Direct', false, { fieldTop: -130, fieldHeight: 450.25, labelHeight: 45 }, 'field'],
+    ['Agent', false, { fieldTop: -210.64, fieldHeight: 540.5, viewportTop: 18.25, viewportHeight: 420.5 }, 'start'],
+    ['Direct', false, { fieldTop: 90 }, 'limit'],
+  ] as const)('shows the largest fitting %s proposal on entry (saved=%s, geometry=%j, group=%s)', async (entry, saved, geometry, part) => {
+    const root = el(), fixture = setup(true, comparisonContext(entry), false, paragraphDraft(warehouseSources, [1, 0]));
+    const editor = fixture.mount(root);
+    let viewport: ReturnType<typeof proposalViewport> | undefined;
+    try {
+      if (saved) await saveArrivalParagraph(root);
+      viewport = proposalViewport(geometry);
+      let native: ReturnType<typeof readNativeProposal> | undefined;
+      root.addEventListener('focusin', event => {
+        if (event.target instanceof HTMLTextAreaElement) native = readNativeProposal(event.target);
+      });
+      press(openerFor(root, 0, 2));
+      const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+      const panel = field.closest<HTMLElement>('.campaign-cv-wording')!;
+      expect(field.value).toBe(saved ? savedA2 : repeatedSentence);
+      expect(panel.querySelector('#campaign-cv-wording-origin')?.textContent).toContain('Warehouse shift note A');
+      expect(panel.querySelector('#campaign-cv-wording-origin')?.textContent).toContain('Source line 3');
+      expect(field.labels![0].textContent).toBe('Your CV wording');
+      expect(document.getElementById('campaign-cv-wording-help')?.textContent).toContain('2,000 characters');
+      expect(describedBy(field).map(node => node?.id)).toEqual([
+        'campaign-cv-wording-occurrence', 'campaign-cv-wording-current', 'campaign-cv-wording-help', 'campaign-cv-wording-guidance',
+      ]);
+      viewport.expectArrival(field, part);
+      expect(native).toBeDefined(); expect(readNativeProposal(field)).toEqual(native);
+      const settled = viewport.offset();
+      await wait();
+      expect(viewport.offset()).toBe(settled);
+      expect(document.activeElement === field).toBe(true);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(saved ? 1 : 0);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(saved ? 1 : 0);
+    } finally { viewport?.restore(); editor.dispose(); }
+  });
+
+  it.each([
+    ['Direct', 'Undo wording change', { fieldTop: -210.64 }, 'limit'],
+    ['Agent', 'Restore original wording', { fieldTop: 385.25 }, 'limit'],
+    ['Direct', 'Keep editing', { fieldTop: -210.64 }, 'limit'],
+    ['Agent', 'Keep editing', { fieldTop: -210.64, fieldHeight: 540.5, viewportTop: 18.25, viewportHeight: 420.5 }, 'start'],
+  ] as const)('reveals the %s proposal again on %s (geometry=%j, group=%s) and keeps the native field state', async (entry, action, geometry, part) => {
+    const root = el(), fixture = setup(true, comparisonContext(entry), false, paragraphDraft(warehouseSources));
+    const editor = fixture.mount(root);
+    let viewport: ReturnType<typeof proposalViewport> | undefined;
+    try {
+      await saveArrivalParagraph(root);
+      press(openerFor(root, 0, 2));
+      const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+      const unsaved = 'Recorded further details of the deliveries. '.repeat(19).trim();
+      if (action !== 'Restore original wording') change(field, unsaved);
+      let selected: ReturnType<typeof readNativeProposal> | undefined;
+      if (action === 'Keep editing') {
+        field.setSelectionRange(2, 8, 'backward'); field.scrollTop = 41;
+        selected = readNativeProposal(field);
+        dispatch(root, 'Cancel edit');
+        expect(document.activeElement === button(root, action)).toBe(true);
+      }
+      viewport = proposalViewport(geometry);
+      let native: ReturnType<typeof readNativeProposal> | undefined;
+      root.addEventListener('focusin', event => { if (event.target === field) native = readNativeProposal(field); });
+      dispatch(root, action);
+      expect(field.value).toBe(action === 'Undo wording change' ? savedA2 : action === 'Restore original wording' ? repeatedSentence : unsaved);
+      viewport.expectArrival(field, part);
+      expect(native).toBeDefined(); expect(readNativeProposal(field)).toEqual(native);
+      if (selected) expect(readNativeProposal(field)).toEqual(selected);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    } finally { viewport?.restore(); editor.dispose(); }
+  });
+
+  it('does not adjust the proposal viewport after focus leaves during its owned handoff', () => {
+    const root = el(), fixture = setup(), editor = fixture.mount(root);
+    const next = document.body.appendChild(document.createElement('button'));
+    next.textContent = 'Another control';
+    const viewport = proposalViewport({ fieldTop: -210.64 });
+    try {
+      root.addEventListener('focusin', event => { if (event.target instanceof HTMLTextAreaElement) next.focus(); });
+      dispatch(root, action);
+      expect(document.activeElement === next).toBe(true);
+      expect(viewport.offset()).toBe(viewport.start);
+      expect(root.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Recorded the count.');
+      expect(fixture.service.wording.review).not.toHaveBeenCalled();
+    } finally { viewport.restore(); editor.dispose(); }
+  });
+
+  it('keeps later scrolling, native selection and a new keyboard destination after the proposal arrives', async () => {
+    const root = el(), fixture = setup(), editor = fixture.mount(root);
+    const viewport = proposalViewport({ fieldTop: 80, fieldHeight: 150, hintHeight: 40, guidanceHeight: 50 });
+    try {
+      dispatch(root, action);
+      const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
+      viewport.expectArrival(field, 'group');
+      viewport.move(210);
+      field.setSelectionRange(2, 8, 'backward');
+      const range = readNativeProposal(field), reading = viewport.offset();
+      document.dispatchEvent(new Event('selectionchange'));
+      window.dispatchEvent(new Event('resize')); await wait();
+      expect(viewport.offset()).toBe(reading); expect(readNativeProposal(field)).toEqual(range);
+      change(field, 'Recorded the spring count.');
+      const afterTyping = readNativeProposal(field);
+      await wait();
+      expect(viewport.offset()).toBe(reading); expect(readNativeProposal(field)).toEqual(afterTyping);
+      const next = button(root, 'Review wording');
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+      next.focus(); next.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+      window.dispatchEvent(new Event('resize')); await wait();
+      expect(document.activeElement === next).toBe(true); expect(viewport.offset()).toBe(reading);
+      const mockedReview = vi.mocked(fixture.service.wording.review);
+      const review = mockedReview.getMockImplementation()!;
+      let finish!: () => void;
+      mockedReview.mockImplementationOnce(request => new Promise(resolve => {
+        finish = () => { void review(request).then(resolve); };
+      }));
+      next.click(); await wait();
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(1);
+      field.focus(); field.setSelectionRange(2, 8, 'backward'); viewport.move(73);
+      const laterReading = viewport.offset(), laterRange = readNativeProposal(field);
+      finish(); await wait();
+      expect(document.activeElement === field).toBe(true); expect(viewport.offset()).toBe(laterReading);
+      expect(readNativeProposal(field)).toEqual(laterRange);
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+    } finally { viewport.restore(); editor.dispose(); }
+  });
+
   it.each(['Direct', 'Agent'])('reads the exact repeated source and compares independently labelled wording before the %s decision', async entry => {
     const root = el(), fixture = setup(true, comparisonContext(entry), false,
       paragraphDraft(warehouseSources, [1, 0]));
