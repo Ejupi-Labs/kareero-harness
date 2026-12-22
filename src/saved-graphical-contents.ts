@@ -158,6 +158,14 @@ export function attachSavedFileReader(
   trigger.addEventListener('click', () => { void open(); });
   return {
     dismiss() { if (busy || reader) clear(); },
-    hold() { clear(); trigger.setAttribute('aria-disabled', 'true'); },
+    hold() {
+      const ownedFocus = reader?.contains(doc.activeElement);
+      clear();
+      trigger.setAttribute('aria-disabled', 'true');
+      if (ownedFocus) {
+        view.check.focus({ preventScroll: true });
+        revealWorkspaceControl(view.check);
+      }
+    },
   };
 }

@@ -3,7 +3,7 @@ import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import { invoke } from '@tauri-apps/api/core';
 import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, type LetterHistoryAnchor, type MaterialReview, type UnavailableSectionReview } from './campaign-reviewed-material';
 import { isGoalId, type Invoke } from './local-goals';
-import { createNativeCvDraftService, readDocumentHistoryPage, readMaterialHistoryPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
+import { createNativeCvDraftService, type DocumentHistoryItem, readDocumentHistoryPage, readMaterialHistoryPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
 import type { GraphicalReview } from './campaign-cv-graphical-file';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
@@ -482,6 +482,13 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const matchesSection = (review: MaterialReview, identity: UnavailableSectionReview | undefined) => !identity ||
     (reviewBinding(review) === reviewBinding(identity) && sameValue(review.draft.sectionMembership?.root, identity.root));
 
+  function checkGraphicalIdentity(observed: DocumentHistoryItem) {
+    if (!openedGraphical || openedGraphical.held || historyPosition(observed) !== openedGraphical.review.operation.operationId) return;
+    if (!('graphical' in observed) || !sameGraphicalVersion(openedGraphical.review, observed.graphical)) {
+      graphicalRefusal(openedGraphical.review.operation.operationId);
+    }
+  }
+
   async function loadPage(before: string | null) {
     cvDetail?.receipt?.close();
     openedGraphical?.fileReader?.dismiss();
@@ -498,6 +505,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (result.outcome === 'available') {
       for (const item of result.value.items) {
         const id = historyPosition(item);
+        checkGraphicalIdentity(item);
         if (!checkOriginal(id, 'review' in item ? item.review : null)) refused.push(id);
       }
     } else if (!before) {
@@ -529,14 +537,11 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         let retained: HTMLLIElement | undefined;
         if (before === null) { rows.clear(); unavailable.clear(); heldFiles.clear(); graphRows.clear(); }
         for (const observed of items) {
+          // A receipt can finish opening while the page waits for a text selection.
+          checkGraphicalIdentity(observed);
           if (isGraphicalItem(observed)) {
             const id = historyPosition(observed);
             graphRows.set(id, observed);
-            if (openedGraphical?.review.operation.operationId === id && (!('graphical' in observed) ||
-                !sameGraphicalVersion(openedGraphical.review, observed.graphical))) {
-              openedGraphical.held = true;
-              graphicalRefusal(id);
-            }
             if (reader && focusedReview === graphicalRowKey(observed) && reader.parentElement instanceof HTMLLIElement) {
               retained = reader.parentElement;
               paintGraphicalChoice(reader, observed);
