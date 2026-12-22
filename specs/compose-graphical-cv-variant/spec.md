@@ -78,3 +78,9 @@ The person explicitly saves the reviewed DOCX, then checks the exact retained fi
 ## Assumptions and Dependencies
 
 The approved acceptance of [CV order and Save](https://github.com/Ejupi-Labs/kareero-harness/issues/38) supplies source and editor lineage, including both actual routes. [Retained rendering](https://github.com/Ejupi-Labs/kareero-harness/issues/37) supplies a qualification method. [Saved-file inspection](https://github.com/Ejupi-Labs/kareero-harness/issues/44) supplies page, decision and cold recovery interfaces. The graphical branch and each platform require their own measured acceptance. The [plan](plan.md), [native contract](contracts/graphical-cv-export.md), and [verification guide](quickstart.md) define the proposed bounds and review dependencies.
+
+## Compare the saved CV before choosing a graphical file
+
+A person with a retained Campaign or Panta CV can open **Compare CV layouts** beside the ordinary file controls. Show the vacancy and exact saved revision. Let the person read **Plain** and try **Graphical**, choose a width and optionally start one later section in the next column. Show all the words in reading order, including any revised paragraph, and identify the estimated column starts. Keep the original file, any earlier reviews, confirmed facts and the current application choice unchanged.
+
+Use a real in-memory DOCX for the graphical comparison. Make clear which information is estimated, what the actual generated file contains, and that no file was saved or inspected. Comparison requires no photo and infers no identity roles. A separate affirmative review and Save remain required to create any new version. See [the comparison contract](contracts/compare-retained-cv-layouts.md). This is one step toward US1. Mixed History, graphical Save, photo handling and inspection still require the [full export contract](contracts/graphical-cv-export.md).
