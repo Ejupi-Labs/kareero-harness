@@ -10,6 +10,7 @@ import type { PacketContext } from './campaign-document-packet';
 import type { PacketPublication } from './campaign-packet-row';
 import type { SavedDocument } from './career-documents';
 import { exactOperation, sameValue, validOperation, type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReference, type Result } from './campaign-cv-draft';
+import { layoutInput, validLayoutInput, validLayoutPreview, type CvLayoutPreview } from './campaign-cv-layout';
 import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -40,6 +41,21 @@ export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvD
   };
   return {
     wording,
+    async previewLayout(view, layout) {
+      if (!validLayoutInput(view, layout)) return { ok: false, reason: 'invalid_request' };
+      // The request and its expected reply belong to the same saved review even
+      // if the caller changes the selected view while the command is pending.
+      try {
+        const expectedView = structuredClone(view), expectedLayout = structuredClone(layout);
+        const input = structuredClone(layoutInput(expectedView, expectedLayout));
+        const result = await draftCall<CvLayoutPreview>('preview_campaign_cv_layout', input);
+        if (!result.ok) return result;
+        if (validLayoutPreview(result.value, expectedView, expectedLayout) && validLayoutPreview(result.value, view, layout)) {
+          return { ok: true, value: structuredClone(result.value) };
+        }
+      } catch { /* The malformed or no longer current comparison is unavailable. */ }
+      return { ok: false, reason: 'unavailable' };
+    },
     async read(context, draftId, review) {
       const result = await draftCall<DraftView | null>('read_campaign_cv_draft', { context, draftId, ...(review ? { review } : {}) }, true);
       if (!result.ok || !result.value?.review?.draft?.sectionMembership) return result;

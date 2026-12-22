@@ -4,6 +4,7 @@ import { validPacketScope } from './campaign-document-packet';
 import type { MaterialOperation, MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
 import type { WordingReceipt, WordingService } from './campaign-cv-wording';
+import type { CvLayout, CvLayoutPreview } from './campaign-cv-layout';
 
 export type FactReference = { id: string; revision: string };
 type Publication = MaterialReview['draft']['eligibility']['observationRevision'];
@@ -50,6 +51,7 @@ export type ExportReceipt = ExportReference & { document: SavedDocument; origin:
 export type Result<T> = { ok: true; value: T } | { ok: false; reason: string };
 export type CvDraftService = {
   wording?: WordingService;
+  previewLayout?(view: DraftView, layout: CvLayout): Promise<Result<CvLayoutPreview>>;
   read(context: PacketContext, draftId?: string, review?: MaterialOperation): Promise<Result<DraftView | null>>;
   takeover(context: PacketContext, review: MaterialOperation): Promise<Result<DraftView>>;
   stage(input: OrderRequest): Promise<Result<OrderSave>>;
