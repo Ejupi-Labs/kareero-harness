@@ -46,7 +46,7 @@ function cropEquals(first: CvPhotoCrop, second: CvPhotoCrop) {
 }
 // All products are bounded integers. Quantize the drawing and raster independently,
 // keeping the selected source ratio for the drawing and the raster for PPI.
-function photoMetrics(photo: CvPhoto) {
+export function photoMetrics(photo: CvPhoto) {
   const { width, height } = selectedRectangle(photo);
   const long = Math.max(width, height), short = Math.min(width, height);
   const rasterLong = Math.min(long, 1200);
