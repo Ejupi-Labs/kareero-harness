@@ -259,7 +259,13 @@ describe('continuing from a saved Browser application to the ordinary email form
     for (const file of files) expect(view.root.textContent).toContain(file.name);
     expect(view.root.textContent).toContain(listing.commitReceiptId);
   }
-  it.each(['goal', 'agent'] as const)('returns to the same saved pair without selecting it from %s', async origin => {
+  async function declineSwitch(view: ReturnType<typeof mount>) {
+    const offer = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(button(offer, 'Use these reviewed documents').getAttribute('aria-disabled')).not.toBe('true');
+    expect(offer.querySelector('#agent-recipient')).toBeNull();
+    await press(button(offer, 'Cancel'));
+  }
+  it.each(['goal', 'agent'] as const)('cancels the switch and returns to the saved pair without selecting it from %s', async origin => {
     const { access, external, read } = withAttachments();
     const initial = access.session();
     const view = mount(access, true);
@@ -270,7 +276,7 @@ describe('continuing from a saved Browser application to the ordinary email form
     expect(view.root.textContent).toContain('Continue with reviewed Word attachments');
     expect(view.root.textContent).toContain(listing.commitReceiptId);
     expect(access.session()).toEqual(initial);
-    await press(button(view.root, 'Return to saved documents'));
+    await declineSwitch(view);
     assertSaved(view, version2);
     expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1], getRequest(version2)[1]]);
     expect(access.requestsBy('update_goal_agent_session')).toEqual([]);
@@ -292,7 +298,7 @@ describe('continuing from a saved Browser application to the ordinary email form
       let finish!: (rows: BrowserListing[]) => void;
       const waiting = new Promise<BrowserListing[]>(resolve => { finish = resolve; });
       onReturn(() => waiting);
-      await press(button(view.root, 'Return to saved documents'));
+      await declineSwitch(view);
       const other = button(view.root, 'Open agent session');
       if (reason === 'later focus') other.focus();
       const changed = structuredClone(listing);
@@ -330,6 +336,12 @@ describe('continuing from a saved Browser application to the ordinary email form
       expect(field!.value).toBe('');
     }
     for (const file of files) expect(view.root.textContent).toContain(file.sha256);
+    const chosen = access.session();
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    expect(access.session()).toEqual(chosen);
+    expect(access.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1], getRequest(version2)[1]]);
     expect(access.otherSession()).toEqual(other);
     expect(access.saved()).toEqual([version1, version2]);
     expect(access.unexpected).toEqual([]);
