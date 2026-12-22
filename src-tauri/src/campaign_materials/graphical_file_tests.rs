@@ -593,7 +593,8 @@ fn saved_file_read_returns_exact_decoded_occurrences_and_rejects_crossed_equal_v
             assert_eq!(profile_contents(root), before);
             // Damaging the sibling's actual Word XML cannot change the first version's proof.
             let mut damaged = bytes.clone();
-            let position = damaged.windows(b"Contr".len()).position(|window| window == b"Contr").unwrap();
+            let word = "Contrôle".as_bytes();
+            let position = damaged.windows(word.len()).position(|window| window == word).unwrap();
             damaged[position] = b'X';
             assert_eq!(Connection::open(root.join(crate::career_documents::FILE)).unwrap().execute(
                 "UPDATE document_versions SET bytes=? WHERE version_id=?", params![damaged, sibling.file_version_id]).unwrap(), 1);
