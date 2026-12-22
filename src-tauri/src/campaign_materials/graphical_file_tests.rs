@@ -309,12 +309,16 @@ fn original_claim_is_never_restarted_and_committed_import_reconciles_without_rec
             };
             assert_eq!(state(&observed), expected);
             if after_import {
-                assert_eq!(
-                    stored_bytes(root, observed.document.as_ref().unwrap()),
-                    bytes
-                );
+                let file = observed.document.as_ref().unwrap();
+                assert_eq!(stored_bytes(root, file), bytes);
+                let result = read_saved(root, &saved_read_request(goal_id, &review.operation, file)).unwrap();
+                assert_eq!(result["paragraphs"], json!(decoded_word_paragraphs(&bytes)));
+                assert!(result["previewPng"].is_null());
             } else {
                 assert!(observed.document.is_none());
+                let pending = json!({"kind":"read_saved_file", "goalId":goal_id, "operation":review.operation,
+                    "fileVersionId":Uuid::new_v4(), "contentDigest":review.content_digest, "byteLength":bytes.len()});
+                assert!(read_saved(root, &pending).is_err());
             }
             let again = apply(&reviews, root, &save_request(goal_id, &review.operation)).unwrap();
             assert_eq!(state(&again), expected);
@@ -439,5 +443,161 @@ fn a_full_width_narrative_without_a_retained_body_cannot_be_reviewed_as_graphica
         ));
         assert_eq!(fs::read(&materials).unwrap(), before);
         assert_eq!(file_count(root), 1);
+    });
+}
+
+fn saved_read_request(
+    goal: Uuid,
+    operation: &Operation,
+    file: &crate::career_documents::StoredDocument,
+) -> Value {
+    json!({
+        "kind":"read_saved_file", "goalId":goal, "operation":operation,
+        "fileVersionId":file.file_version_id, "contentDigest":file.content_digest,
+        "byteLength":file.byte_length
+    })
+}
+
+fn read_saved(root: &Path, request: &Value) -> Result<Value, Error> {
+    serde_json::to_value(native::handle(
+        &Reviews::default(),
+        root,
+        native::Input::parse(request)?,
+    )?)
+    .map_err(|_| Error::StoreUnavailable)
+}
+
+fn decoded_word_paragraphs(bytes: &[u8]) -> Vec<String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml.split("<w:t xml:space=\"preserve\">")
+        .skip(1)
+        .map(|part| {
+            part.split_once("</w:t>")
+                .unwrap()
+                .0
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+        })
+        .collect()
+}
+
+fn profile_contents(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    fn collect(
+        root: &Path,
+        dir: &Path,
+        files: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+    ) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            if entry.file_type().unwrap().is_dir() {
+                files.insert(relative, None);
+                collect(root, &path, files);
+            } else {
+                files.insert(relative, Some(fs::read(path).unwrap()));
+            }
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    collect(root, root, &mut files);
+    files
+}
+
+#[test]
+fn saved_file_read_returns_exact_decoded_occurrences_and_rejects_crossed_equal_versions() {
+    tauri::async_runtime::block_on(async {
+        let empty = tempfile::tempdir().unwrap();
+        for panta in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = if panta {
+                draft_order_fixture::retained_panta(root, goal_id).await
+            } else {
+                draft_order_fixture::current_campaign(root, goal_id, "42").await
+            };
+            let reviews = Reviews::default();
+            let repeated = "Contrôle & <six> &lt; 𐀀e\u{301}";
+            let source = reviews
+                .review(
+                    root,
+                    material(
+                        &adoption,
+                        Kind::Cv,
+                        vec![fact(root, &format!("{repeated}\n{repeated}")), fact(root, "Final contribution.")],
+                    ),
+                )
+                .unwrap();
+            let draft = selected(root, &source);
+            let composition = composition(&draft, "wider_left");
+            let (request, _) = review_request(root, &composition, Uuid::new_v4());
+            let review = apply(&reviews, root, &request).unwrap();
+            let saved = apply(&reviews, root, &save_request(goal_id, &review.operation)).unwrap();
+            let file = saved.document.unwrap();
+            let bytes = stored_bytes(root, &file);
+            let text = decoded_word_paragraphs(&bytes);
+            assert_eq!(text.iter().filter(|word| word.as_str() == repeated).count(), 2);
+            assert_eq!(text, draft.review.draft.paragraphs.iter().map(|p| p.text.clone()).collect::<Vec<_>>());
+            let original = saved_read_request(goal_id, &review.operation, &file);
+            assert!(read_saved(empty.path(), &original).is_err());
+            assert!(profile_contents(empty.path()).is_empty());
+            let sibling_request = review_request(root, &composition, Uuid::new_v4()).0;
+            let sibling_review = apply(&reviews, root, &sibling_request).unwrap();
+            let sibling = apply(&reviews, root, &save_request(goal_id, &sibling_review.operation))
+                .unwrap().document.unwrap();
+            assert_eq!(bytes, stored_bytes(root, &sibling));
+            assert_ne!(file.file_version_id, sibling.file_version_id);
+            let sibling_read = saved_read_request(goal_id, &sibling_review.operation, &sibling);
+            let pending = apply(&reviews, root, &review_request(root, &composition, Uuid::new_v4()).0).unwrap();
+            let pending_read = saved_read_request(goal_id, &pending.operation, &file);
+            let advanced = stage(root, super::request(&draft, draft.head.order.iter().rev().cloned().collect())).unwrap();
+            settle(root, &advanced).unwrap();
+            let before = profile_contents(root);
+            let expected = json!({"goalId":goal_id,"operation":review.operation,"fileVersionId":file.file_version_id,
+                "contentDigest":file.content_digest,"byteLength":file.byte_length,"paragraphs":text,"previewPng":null});
+            assert_eq!(read_saved(root, &original).unwrap(), expected);
+            assert_eq!(read_saved(root, &original).unwrap(), expected);
+            assert_eq!(read_saved(root, &sibling_read).unwrap()["fileVersionId"], sibling.file_version_id);
+            for field in ["goalId", "operation", "fileVersionId", "contentDigest", "byteLength"] {
+                let mut missing = original.clone();
+                missing.as_object_mut().unwrap().remove(field);
+                assert!(read_saved(root, &missing).is_err());
+            }
+            for (field, value) in [
+                ("goalId", json!(Uuid::new_v4())),
+                ("fileVersionId", json!(sibling.file_version_id)),
+                ("contentDigest", json!("0".repeat(64))),
+                ("byteLength", json!(file.byte_length + 1)),
+                ("operation", json!(sibling_review.operation)),
+                ("path", json!("arbitrary.docx")),
+            ] {
+                let mut crossed = original.clone();
+                crossed[field] = value;
+                assert!(read_saved(root, &crossed).is_err());
+            }
+            let mut crossed = original.clone();
+            crossed["operation"]["reviewDigest"] = json!(sibling_review.operation.review_digest);
+            assert!(read_saved(root, &crossed).is_err());
+            assert!(read_saved(root, &pending_read).is_err());
+            assert_eq!(profile_contents(root), before);
+            // Damaging the sibling's actual Word XML cannot change the first version's proof.
+            let mut damaged = bytes.clone();
+            let position = damaged.windows(b"Contr".len()).position(|window| window == b"Contr").unwrap();
+            damaged[position] = b'X';
+            assert_eq!(Connection::open(root.join(crate::career_documents::FILE)).unwrap().execute(
+                "UPDATE document_versions SET bytes=? WHERE version_id=?", params![damaged, sibling.file_version_id]).unwrap(), 1);
+            let after_damage = profile_contents(root);
+            assert!(read_saved(root, &sibling_read).is_err());
+            assert_eq!(read_saved(root, &original).unwrap(), expected);
+            assert_eq!(profile_contents(root), after_damage);
+        }
     });
 }
