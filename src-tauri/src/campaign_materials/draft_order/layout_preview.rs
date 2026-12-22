@@ -1,9 +1,9 @@
 //! Passive, in-memory composition from the exact current retained CV head.
 use super::{
     DraftBinding, Error, ExportInput, FactReference, METADATA_LIMIT, Operation, RetainedDraft,
-    Revision, SaveOutcome, confirmed_file_claim, current_export, decode_record, encode, permutation,
-    read, require_current_authority, storage_schema, validate_operation, verified_material,
-    with_export_source, wording,
+    Revision, SaveOutcome, confirmed_file_claim, current_export, decode_record, encode,
+    permutation, read, require_current_authority, storage_schema, validate_operation,
+    verified_material, with_export_source, wording,
 };
 use crate::{
     campaign_materials::{DraftParagraph, required_option, saved_document},
@@ -88,7 +88,11 @@ pub(crate) struct Preview {
     content_digest: String,
 }
 
-fn current_lineage(db: &Connection, draft: &RetainedDraft, input: &Input) -> Result<Revision, Error> {
+fn current_lineage(
+    db: &Connection,
+    draft: &RetainedDraft,
+    input: &Input,
+) -> Result<Revision, Error> {
     let root = draft.exact_revision(db, &input.root)?;
     if root.ordinal != 1 || draft.root != input.root.operation_id {
         return Err(Error::ReviewUnavailable);
@@ -180,7 +184,9 @@ pub(super) fn preview_bytes(root: &Path, input: Input) -> Result<(Preview, Vec<u
                 let head = current_lineage(db, &draft, &input)?;
                 require_settled(db, &draft)?;
                 confirmed_file_claim(db, &export, &stored)?;
-                if stored.save_attempted && saved_document(root, &input.revision, &stored)?.is_none() {
+                if stored.save_attempted
+                    && saved_document(root, &input.revision, &stored)?.is_none()
+                {
                     return Err(Error::ReviewUnavailable);
                 }
                 let start = input
@@ -194,7 +200,12 @@ pub(super) fn preview_bytes(root: &Path, input: Input) -> Result<(Preview, Vec<u
                             .position(|fact| fact == source)
                             .filter(|&index| index > 0)
                             .ok_or(Error::InvalidRequest)?;
-                        stored.draft.request.facts.get(index).ok_or(Error::StoreUnavailable)
+                        stored
+                            .draft
+                            .request
+                            .facts
+                            .get(index)
+                            .ok_or(Error::StoreUnavailable)
                     })
                     .transpose()?;
                 let bytes = compose_retained(&stored.draft, input.layout.widths, start)
@@ -202,7 +213,8 @@ pub(super) fn preview_bytes(root: &Path, input: Input) -> Result<(Preview, Vec<u
                 if bytes.is_empty() || bytes.len() > 6 * 1024 * 1024 {
                     return Err(Error::ReviewUnavailable);
                 }
-                let byte_length = u32::try_from(bytes.len()).map_err(|_| Error::ReviewUnavailable)?;
+                let byte_length =
+                    u32::try_from(bytes.len()).map_err(|_| Error::ReviewUnavailable)?;
                 let content_digest = format!("{:x}", Sha256::digest(&bytes));
                 Ok((stored.draft.paragraphs, byte_length, content_digest, bytes))
             })?

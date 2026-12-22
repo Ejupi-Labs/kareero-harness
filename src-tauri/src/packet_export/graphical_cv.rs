@@ -1,9 +1,9 @@
 //! Editable, photo-free comparison output. All text comes from the materialized
 //! CV. The caller supplies explicit presentation choices for that same ledger.
 use super::{DOC_RELS, ROOT_RELS, TYPES};
-use crate::campaign_materials::{Draft, DraftParagraph, FactChoice, Kind, Provenance};
 #[cfg(test)]
 use crate::campaign_materials::NarrativeChoice;
+use crate::campaign_materials::{Draft, DraftParagraph, FactChoice, Kind, Provenance};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
