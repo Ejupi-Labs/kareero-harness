@@ -3571,6 +3571,52 @@ it.each(['different goal', 'unknown goal', 'failed read', 'interrupted read'])(
   },
 );
 
+it.each(['available', 'missing once'] as const)(
+  'reopens the saved goal after document history before using local search and Panta when the goal is %s', async mode => {
+    let opens = 0;
+    const retained = vi.fn<Call>(async name => {
+      if (name === 'open_saved_goal_entry') {
+        opens++;
+        if (opens === 2 && mode === 'missing once') throw { code: 'goal_not_found' };
+        return { goal: latest, entry: opens === 1 ? goalId : requestId };
+      }
+      if (name === 'leave_saved_goal_entry') return null;
+      if (name === 'enter_person_agent') return { entry: applicationId, session: empty(laterId) };
+      if (name === 'enter_agent_panta_search') return operationId;
+      if (name === 'list_retained_panta_collections') return [];
+      throw new Error('Unexpected retained command ' + name);
+    });
+    const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? empty(laterId) : undefined);
+    const view = setup(native, undefined, { retainedInvoke: retained });
+    await flush();
+    view.action('open-recent').click(); await flush();
+    const groups = () => [...view.root.querySelectorAll<HTMLDetailsElement>('.saved-group')];
+    groups()[1].open = true;
+    view.action('open-material-history').click(); await flush();
+    expect(retained).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: goalId } });
+    view.button('Back to goal').click(); await flush();
+    if (mode === 'missing once') {
+      expect(document.activeElement).toBe(view.action('retry-detail'));
+      expect(view.action('open-saved-search')).toBeNull();
+      view.action('retry-detail').click(); await flush();
+    }
+    expect(document.activeElement).toBe(view.action('open-material-history'));
+    expect(groups().map(group => group.open)).toEqual([false, true, false]);
+    expect(opens).toBe(mode === 'missing once' ? 3 : 2);
+    expect(await view.listRetained()).toEqual([]);
+    expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: requestId } });
+    view.action('open-saved-search').click(); await flush();
+    expect(document.activeElement?.id).toBe('agent-saved-terms');
+    expect(retained).toHaveBeenCalledWith('enter_person_agent', { input: { entry: requestId } });
+    view.button('Choose a source').click();
+    view.button('Open Panta search').click(); await flush();
+    expect(retained).toHaveBeenCalledWith('enter_agent_panta_search', { input: { entry: applicationId } });
+    expect(await view.listRetained()).toEqual([]);
+    expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: operationId } });
+    expect(native.mock.calls.every(([command]) => command === 'get_goal_agent_session')).toBe(true);
+  },
+);
+
 it('uses only the accepted Direct or person-operated Agent child generation for a passive shelf read', async () => {
   const handles = [goalId, laterId, requestId, operationId];
   const pending = deferred();
