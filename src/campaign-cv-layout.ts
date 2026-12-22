@@ -21,12 +21,12 @@ function dataRecord(value: unknown): value is Record<string, unknown> {
     });
 }
 
-function fields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
+export function fields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
   return dataRecord(value) && required.every(key => Object.hasOwn(value, key)) &&
     Object.keys(value).every(key => required.includes(key) || optional.includes(key));
 }
 
-function denseArray(value: unknown): value is unknown[] {
+export function denseArray(value: unknown): value is unknown[] {
   if (!Array.isArray(value) || Reflect.ownKeys(value).length !== value.length + 1) return false;
   const prototype = Object.getPrototypeOf(value);
   const constructor = prototype && Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
@@ -40,7 +40,7 @@ function denseArray(value: unknown): value is unknown[] {
 }
 
 // Match the complete named data, including each occurrence and its provenance.
-function matches(value: unknown, expected: unknown): boolean {
+export function matches(value: unknown, expected: unknown): boolean {
   if (Array.isArray(expected)) return denseArray(value) && value.length === expected.length &&
     expected.every((item, index) => matches(value[index], item));
   if (dataRecord(expected)) return fields(value, Object.keys(expected)) &&
@@ -48,7 +48,7 @@ function matches(value: unknown, expected: unknown): boolean {
   return value === expected;
 }
 
-function validBinding(binding: DraftBinding): boolean {
+export function validBinding(binding: unknown): binding is DraftBinding {
   if (!fields(binding, ['scope', 'draftId']) || !fields(binding.scope, ['context', 'publication'])) return false;
   const { context, publication } = binding.scope;
   return fields(context, ['assessmentId', 'selection'], ['campaignId', 'pantaContextId']) &&
@@ -58,13 +58,15 @@ function validBinding(binding: DraftBinding): boolean {
     fields(publication.identity, ['authority', 'tenant', 'postingId']);
 }
 
-function validParagraph(paragraph: Paragraph): boolean {
+export function validParagraph(paragraph: unknown): paragraph is Paragraph {
   if (!fields(paragraph, ['text', 'provenance']) || typeof paragraph.text !== 'string') return false;
   const provenance = paragraph.provenance;
-  switch (provenance?.kind) {
+  if (!dataRecord(provenance)) return false;
+  switch (provenance.kind) {
     case 'opportunity': return fields(provenance, ['kind']);
-    case 'fact': return fields(provenance, ['kind', 'id', 'revision']);
-    case 'narrative': return fields(provenance, ['kind', 'fileVersionId', 'contentDigest']);
+    case 'fact': return fields(provenance, ['kind', 'id', 'revision']) && typeof provenance.id === 'string' && typeof provenance.revision === 'string';
+    case 'narrative': return fields(provenance, ['kind', 'fileVersionId', 'contentDigest']) &&
+      typeof provenance.fileVersionId === 'string' && typeof provenance.contentDigest === 'string';
     default: return false;
   }
 }

@@ -11,6 +11,7 @@ import type { PacketPublication } from './campaign-packet-row';
 import type { SavedDocument } from './career-documents';
 import { exactOperation, sameValue, validOperation, type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReference, type Result } from './campaign-cv-draft';
 import { layoutInput, validLayoutInput, validLayoutPreview, type CvLayoutPreview } from './campaign-cv-layout';
+import { createGraphicalFileService } from './campaign-cv-graphical-file';
 import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -41,6 +42,7 @@ export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvD
   };
   return {
     wording,
+    graphicalFile: createGraphicalFileService((input, nullable) => draftCall('campaign_graphical_cv_file', input, nullable)),
     async previewLayout(view, layout) {
       if (!validLayoutInput(view, layout)) return { ok: false, reason: 'invalid_request' };
       // The request and its expected reply belong to the same saved review even
