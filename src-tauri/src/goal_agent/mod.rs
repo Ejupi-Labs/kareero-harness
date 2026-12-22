@@ -3,6 +3,7 @@ pub(crate) mod campaign_history;
 pub(crate) mod companion_application;
 pub mod companion_delivery;
 mod delivery;
+mod employer_replies;
 pub(crate) mod gmail_mandate;
 pub(crate) mod history;
 mod history_storage;
@@ -252,7 +253,7 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
 
 fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> {
     use UpdateAction::*;
-    let change = Store::new(root).apply(input.request(), "update", &input, |_, session| {
+    let action = |tx: &rusqlite::Transaction<'_>, session: &mut Session| {
         let (kind, detail) = match &input.action {
             SaveContext { note } => {
                 session.context.note = text(note, 2000, true, true)?;
@@ -362,9 +363,25 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                 delivery::followup(session, application_id, note, reminder_on.clone())?;
                 ("followup_saved", "Kareero saved the local follow-up.")
             }
+            RecordEmployerReply { .. } => {
+                employer_replies::record(tx, session, &input)?;
+                ("employer_reply_recorded", "The person saved a local employer response.")
+            }
         };
         session.event(kind, detail)
-    })?;
+    };
+    let store = Store::new(root);
+    let report = matches!(&input.action, RecordEmployerReply { .. });
+    let change = if report {
+        // An accepted attempt necessarily lives in an existing store. Refusal
+        // on a never-created goal doesn't initialize a new database.
+        store.apply_existing(input.request(), "update", &input, action)
+    } else {
+        store.apply(input.request(), "update", &input, action)
+    }?;
+    if report {
+        employer_replies::confirms_request(&change.session, &input)?;
+    }
     Ok(change.session)
 }
 

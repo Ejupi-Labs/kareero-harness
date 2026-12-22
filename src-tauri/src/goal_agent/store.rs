@@ -1,5 +1,6 @@
 use super::{
     delivery::ExpiringAccountVerification,
+    employer_replies,
     gmail_mandate::SCHEMA as MANDATE_SCHEMA,
     history_storage::{LEGACY_DATABASE, LegacyHistoryAdmission},
     material_claim::MaterialClaim,
@@ -159,7 +160,7 @@ impl<'a> Store<'a> {
             }
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !matches!(header, (APPLICATION_ID, 1..=3)) {
+        } else if !matches!(header, (APPLICATION_ID, 1..=4)) {
             return Err(unavailable());
         }
         verify_schema(&tx, header.1)?;
@@ -253,7 +254,7 @@ impl<'a> Store<'a> {
                         "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
                         [], |row| Ok((row.get(0)?, row.get(1)?)),
                     )?;
-                        if application_id != APPLICATION_ID || !(1..=3).contains(&version) {
+                        if application_id != APPLICATION_ID || !(1..=4).contains(&version) {
                             return Err(unavailable());
                         }
                         verify_schema(conn, version)?;
@@ -406,7 +407,8 @@ impl<'a> Store<'a> {
         self.read_compatible(|conn| {
             let hash = digest(&(command, input))?;
             if replay(conn, request, &hash)? {
-                return load(conn, request.goal).map(Some);
+                let session = load(conn, request.goal)?;
+                return if session.reported_replies.is_some() { Ok(Some(session)) } else { Err(unavailable()) };
             }
             Ok(None)
         })
@@ -425,6 +427,16 @@ impl<'a> Store<'a> {
         })
     }
 
+    pub(super) fn apply_existing<T>(
+        &self,
+        request: Request<'_>,
+        command: &str,
+        input: &impl Serialize,
+        action: impl FnOnce(&Transaction<'_>, &mut Session) -> Result<T>,
+    ) -> Result<Mutation<T>> {
+        self.apply_session(request, command, input, false, |tx, session, _| action(tx, session))
+    }
+
     pub(super) fn apply_with_materials<T>(
         &self,
         request: Request<'_>,
@@ -432,14 +444,29 @@ impl<'a> Store<'a> {
         input: &impl Serialize,
         action: impl FnOnce(&Transaction<'_>, &mut Session, &mut MaterialClaim) -> Result<T>,
     ) -> Result<Mutation<T>> {
+        self.apply_session(request, command, input, true, action)
+    }
+
+    fn apply_session<T>(
+        &self,
+        request: Request<'_>,
+        command: &str,
+        input: &impl Serialize,
+        create: bool,
+        action: impl FnOnce(&Transaction<'_>, &mut Session, &mut MaterialClaim) -> Result<T>,
+    ) -> Result<Mutation<T>> {
         uuid(request.goal)?;
         uuid(request.id)?;
         let hash = digest(&(command, input))?;
-        let mut opened = self.open(true)?.ok_or_else(unavailable)?;
+        let mut opened = self.open(create)?.ok_or_else(unavailable)?;
         let tx = opened
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        verified_application_history_version(&tx)?;
         let mut session = load(&tx, request.goal)?;
+        if session.reported_replies.is_none() {
+            return Err(unavailable());
+        }
         if replay(&tx, request, &hash)? {
             opened.admission.check()?;
             opened.file.recheck().map_err(|_| unavailable())?;
@@ -455,11 +482,13 @@ impl<'a> Store<'a> {
         persist(&tx, &mut session)?;
         let mut materials = MaterialClaim::default();
         let effect = action(&tx, &mut session, &mut materials)?;
-        write_state(&tx, &session)?;
         tx.execute(
             "INSERT INTO requests VALUES (?1,?2,?3)",
             params![request.id, request.goal, hash.as_slice()],
         )?;
+        // The report decoder verifies the exact original request binding. Both
+        // rows are present in this transaction before final state is published.
+        write_state(&tx, &mut session)?;
         opened.admission.check()?;
         opened.file.recheck().map_err(|_| unavailable())?;
         materials.commit(self.root, || {
@@ -492,8 +521,9 @@ impl<'a> Store<'a> {
     ) -> Result<(Session, T)> {
         self.with_history_writer(false, verification, |conn, current| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            verified_application_history_version(&tx)?;
             let mut session = load(&tx, goal)?;
-            if session.revision == 0 {
+            if session.revision == 0 || session.reported_replies.is_none() {
                 return Err(unavailable());
             }
             let mut result = action(&tx, &mut session)?;
@@ -512,12 +542,14 @@ fn verify_schema(conn: &Connection, version: i64) -> Result<()> {
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let extensions: &[(&str, &str)] = if version >= 2 { &HISTORY_SCHEMA } else { &[] };
-    let mandates: &[(&str, &str)] = if version == 3 { &MANDATE_SCHEMA } else { &[] };
-    if schema.len() != SCHEMA.len() + extensions.len() + mandates.len()
+    let mandates: &[(&str, &str)] = if version >= 3 { &MANDATE_SCHEMA } else { &[] };
+    let reports: &[(&str, &str)] = if version >= 4 { &employer_replies::SCHEMA } else { &[] };
+    if schema.len() != SCHEMA.len() + extensions.len() + mandates.len() + reports.len()
         || !SCHEMA
             .iter()
             .chain(extensions)
             .chain(mandates)
+            .chain(reports)
             .all(|(name, sql)| {
                 schema
                     .iter()
@@ -531,7 +563,7 @@ fn verify_schema(conn: &Connection, version: i64) -> Result<()> {
 
 pub(super) fn verify_mail_history(conn: &Connection, delegated: bool) -> Result<()> {
     let version = verified_application_history_version(conn)?;
-    if version < 2 || (delegated && version != 3) {
+    if version < 2 || (delegated && version < 3) {
         return Err(unavailable());
     }
     Ok(())
@@ -540,7 +572,7 @@ pub(super) fn verify_mail_history(conn: &Connection, delegated: bool) -> Result<
 pub(super) fn verified_application_history_version(conn: &Connection) -> Result<i64> {
     let app: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if app != APPLICATION_ID || !matches!(version, 1..=3) {
+    if app != APPLICATION_ID || !matches!(version, 1..=4) {
         return Err(unavailable());
     }
     verify_schema(conn, version)?;
@@ -568,6 +600,17 @@ pub(super) fn ensure_mandates(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn ensure_employer_replies(tx: &Transaction<'_>) -> Result<()> {
+    ensure_mandates(tx)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 3 {
+        for (_, schema) in employer_replies::SCHEMA {
+            tx.execute(schema, [])?;
+        }
+        tx.pragma_update(None, "user_version", 4)?;
+    }
+    Ok(())
+}
+
 pub(super) fn prior_delivery_from_sessions(conn: &Connection, source: &str) -> Result<bool> {
     let mut statement = conn.prepare(
         "SELECT state FROM sessions WHERE json_array_length(json_extract(state,'$.applications')) > 0"
@@ -590,21 +633,24 @@ pub(super) fn prior_delivery_from_sessions(conn: &Connection, source: &str) -> R
 }
 
 pub(super) fn load(conn: &Connection, goal: &str) -> Result<Session> {
-    let Some((revision, state)): Option<(i64, String)> = conn
+    let original: Option<(i64, String)> = conn
         .query_row(
             "SELECT revision,state FROM sessions WHERE goal_id=?1",
             [goal],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?
-    else {
-        return Ok(Session::empty(goal));
+        .optional()?;
+    let mut session = if let Some((revision, state)) = original {
+        let revision = u64::try_from(revision).map_err(|_| unavailable())?;
+        let session: Session = serde_json::from_str(&state).map_err(|_| unavailable())?;
+        if session.goal_id != goal || session.revision != revision || revision == 0 {
+            return Err(unavailable());
+        }
+        session
+    } else {
+        Session::empty(goal)
     };
-    let revision = u64::try_from(revision).map_err(|_| unavailable())?;
-    let session: Session = serde_json::from_str(&state).map_err(|_| unavailable())?;
-    if session.goal_id != goal || session.revision != revision || revision == 0 {
-        return Err(unavailable());
-    }
+    session.reported_replies = employer_replies::read(conn, &session).ok();
     Ok(session)
 }
 
@@ -645,9 +691,21 @@ fn complete_mail_population(
     Ok(population.applications)
 }
 
-fn write_state(tx: &Transaction<'_>, session: &Session) -> Result<()> {
+fn write_state(tx: &Transaction<'_>, session: &mut Session) -> Result<()> {
     let revision = i64::try_from(session.revision).map_err(|_| unavailable())?;
-    let state = serde_json::to_string(session).map_err(|_| unavailable())?;
+    // Re-establish every retained report against the same transaction before
+    // writing state. Persist the count, never the derived text or projection.
+    let reports = employer_replies::read(tx, session)?;
+    session.reported_replies = None;
+    let state = serde_json::to_value(&*session).map_err(|_| unavailable());
+    session.reported_replies = Some(reports);
+    let mut state = state?;
+    let fields = state.as_object_mut().ok_or_else(unavailable)?;
+    fields.remove("reportedReplies");
+    if session.employer_reply_count != 0 {
+        fields.insert("employerReplyCount".into(), serde_json::json!(session.employer_reply_count));
+    }
+    let state = serde_json::to_string(&state).map_err(|_| unavailable())?;
     tx.execute("INSERT INTO sessions VALUES (?1,?2,?3) ON CONFLICT(goal_id) DO UPDATE SET revision=excluded.revision,state=excluded.state",
         params![session.goal_id,revision,state])?;
     Ok(())
