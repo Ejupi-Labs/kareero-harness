@@ -272,6 +272,7 @@ pub fn photo_metrics(dimensions: Dimensions, mode: PhotoMode, crop: Crop) -> Res
 }
 
 pub fn verify_embedded_png(png: &[u8], dimensions: Dimensions, rgb_sha256: [u8; 32]) -> Result<(), PhotoError> {
+    let _capture = CAPTURE.lock().map_err(|_| PhotoError::Budget)?;
     png_image::verify(png, dimensions, rgb_sha256)
 }
 

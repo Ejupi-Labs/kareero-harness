@@ -2,7 +2,7 @@ mod entropy;
 
 use crate::{
     buffer, checked_budget, half_up, orientation_from_tiff, oriented_index, Dimensions,
-    PhotoError, MAX_METADATA, MIB,
+    PhotoError, MAX_INPUT_BYTES, MAX_METADATA, MIB,
 };
 use entropy::{Huffman, Scan};
 use jpeg_decoder::{Decoder, PixelFormat};
@@ -82,7 +82,7 @@ impl Frame {
         // the decoder holds progressive i16 coefficients and u8 component planes.
         // Output conversion follows worker drainage but overlaps retained progressive
         // coefficients and all planes. Normalization follows decoder destruction.
-        let source = source_bytes as u64 * 2;
+        let source = MAX_INPUT_BYTES as u64 + source_bytes as u64;
         let coeff = if progressive { planes * 2 } else { 0 };
         let decoder_scratch = 12 * MIB as u64; // worker stacks, messages, tables, row conversion
         let raw = dimensions.area() * count as u64;
@@ -246,7 +246,7 @@ fn parse(source: &[u8]) -> Result<(Dimensions, u8, usize, Vec<u8>), PhotoError> 
                 jfif = true;
                 // The reader needs only the color interpretation marker. It does
                 // not consume the actual embedded thumbnail or source metadata.
-                clean.extend_from_slice(b"\xff\xe0\x00\x07JFIF\0");
+                clean.extend_from_slice(b"\xff\xe0\x00\x10JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00");
                 false
             }
             0xe1 if data.starts_with(b"Exif") => {
