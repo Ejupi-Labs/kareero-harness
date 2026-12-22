@@ -328,7 +328,7 @@ pub(super) fn record(
         params![
             stored.reply.goal_id,
             stored.reply.request_id,
-            stored.reply.revision,
+            i64::try_from(stored.reply.revision).map_err(|_| unavailable())?,
             payload,
             digest.as_slice(),
         ],
