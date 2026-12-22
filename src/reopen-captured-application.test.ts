@@ -1,0 +1,428 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { mountApp } from './main';
+import { browserAssessmentId, createBrowserInbox, type BrowserListing } from './browser-listings';
+import { createAgentAdapter } from './local-agent-session';
+import { savedTime } from './saved-opportunities';
+import type { Goal } from './local-goals';
+import type { PacketDraft, Saved } from './local-packets';
+import {
+  capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
+  requestId, scope, secondGoalVersion, version1, version2,
+} from './captured-application.test-fixture';
+
+const resume = 'Prepare or reopen CV and letter';
+const useVersion = 'Use this version in agent session';
+const review = 'Review CV and cover letter';
+const save = 'Save reviewed version';
+const panelSelector = '.packet-editor';
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const lives = new Set<() => void>();
+
+afterEach(() => {
+  for (const close of lives) close();
+  lives.clear();
+  clearMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  document.body.replaceChildren();
+});
+
+function visible(node: HTMLElement) {
+  return !node.closest('[hidden], [inert], [aria-hidden="true"]');
+}
+function buttons(container: ParentNode, label: string) {
+  return [...container.querySelectorAll<HTMLButtonElement>('button')].filter(button => button.textContent === label && visible(button));
+}
+function button(container: ParentNode, label: string) {
+  const found = buttons(container, label);
+  expect(found, `Visible button ${label}`).toHaveLength(1);
+  return found[0];
+}
+async function press(control: HTMLButtonElement) {
+  expect(control.disabled).toBe(false);
+  expect(control.getAttribute('aria-disabled')).not.toBe('true');
+  control.focus();
+  control.click();
+  await settle();
+}
+function action(container: ParentNode, selector: string) {
+  const target = container.querySelector<HTMLButtonElement>(selector);
+  expect(target, `Visible action ${selector}`).not.toBeNull();
+  expect(visible(target!)).toBe(true);
+  return target!;
+}
+function field(panel: ParentNode, name: string) {
+  const labels = [...panel.querySelectorAll<HTMLLabelElement>('label')].filter(label => label.textContent?.trim() === name);
+  expect(labels, `Field ${name}`).toHaveLength(1);
+  const control = labels[0].querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+  expect(control).not.toBeNull();
+  return control!;
+}
+function setText(panel: ParentNode, name: string, value: string) {
+  const control = field(panel, name);
+  control.focus();
+  control.value = value;
+  control.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function checkbox(panel: ParentNode, name: string) {
+  const control = field(panel, name);
+  expect(control).toBeInstanceOf(HTMLInputElement);
+  expect((control as HTMLInputElement).type).toBe('checkbox');
+  return control as HTMLInputElement;
+}
+function tick(panel: ParentNode, name: string) {
+  const control = checkbox(panel, name);
+  expect(control.checked).toBe(false);
+  expect(control.disabled).toBe(false);
+  control.focus();
+  control.click();
+}
+function factFields(panel: ParentNode, contribution: string) {
+  const group = [...panel.querySelectorAll<HTMLFieldSetElement>('fieldset')].find(item => item.querySelector('legend')?.textContent?.includes(contribution));
+  expect(group, `Selected fact ${contribution}`).toBeDefined();
+  return group!;
+}
+
+function installPeer(peer: ReturnType<typeof capturedApplicationPeer>) {
+  mockIPC((command, args) => peer.native(command, args as Record<string, unknown> | undefined), { shouldMockEvents: true });
+  const openedWindow = vi.spyOn(window, 'open').mockImplementation(() => null);
+  const fetch = vi.fn(async () => { throw new Error('No external fetch in the local application journey'); });
+  vi.stubGlobal('fetch', fetch);
+  return { openedWindow, fetch };
+}
+function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
+  const root = document.body.appendChild(document.createElement('main'));
+  const app = mountApp(root, {
+    entrance: false, makeId: () => requestId, adapter: peer.goals,
+    inboxAdapter: createBrowserInbox(peer.native), agentAdapter: createAgentAdapter(peer.native),
+    readAgentChoices: async () => ({ models: [], accounts: [] }),
+    readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke,
+  });
+  function close() { app.dispose(); root.remove(); lives.delete(close); }
+  lives.add(close);
+  function panel() {
+    const result = root.querySelector<HTMLElement>(panelSelector);
+    expect(result, 'The local CV and letter').not.toBeNull();
+    return result!;
+  }
+  async function openGoal(chosen = goal) {
+    await settle();
+    if (chosen.id === otherGoal.id) {
+      await press(action(root, '[data-action="toggle-earlier-goals"]'));
+      await press(action(root, `[data-action="open-earlier-goal"][data-goal-id="${chosen.id}"]`));
+    } else await press(action(root, '[data-action="open-recent"]'));
+  }
+  function directRow(capture: BrowserListing) {
+    const group = root.querySelector<HTMLDetailsElement>('.browser-shelf details');
+    expect(group).not.toBeNull();
+    group!.open = true;
+    const rows = [...group!.querySelectorAll<HTMLElement>('.browser-observation')];
+    const row = rows.find(item => item.textContent?.includes(capture.payload.excerpt!));
+    expect(row, `Linked Browser row ${capture.commitReceiptId}`).toBeDefined();
+    return row!;
+  }
+  function agentRow(capture: BrowserListing) {
+    const rows = [...root.querySelectorAll<HTMLElement>('.agent-vacancy')];
+    const row = rows.find(item => item.textContent?.includes(capture.commitReceiptId));
+    expect(row, `Saved Agent row ${capture.commitReceiptId}`).toBeDefined();
+    return row!;
+  }
+  function materials() {
+    const heading = root.querySelector<HTMLElement>('#agent-materials');
+    expect(heading).not.toBeNull();
+    return heading!.parentElement!;
+  }
+  return { root, close, panel, openGoal, directRow, agentRow, materials };
+}
+
+function capturedEvidence(panel: HTMLElement, forGoal: Goal, item: BrowserListing) {
+  for (const value of [forGoal.title, item.payload.title, item.payload.employer!, item.commitReceiptId,
+    item.payload.source.originalUrl, item.payload.excerpt!]) expect(panel.textContent).toContain(value);
+  expect(panel.textContent!.includes(item.payload.observedAt) || panel.textContent!.includes(savedTime(item.payload.observedAt)) ||
+    [...panel.querySelectorAll('time')].some(time => time.dateTime === item.payload.observedAt)).toBe(true);
+  expect(panel.querySelector(`a[href="${item.payload.source.originalUrl}"], iframe`)).toBeNull();
+}
+function historyRow(panel: HTMLElement, saved: Saved) {
+  const label = 'Open saved version ' + saved.version;
+  const found = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(control => visible(control) &&
+    (control.textContent === label || control.textContent?.startsWith(label + ' ')));
+  expect(found, label).toHaveLength(1);
+  const dateShown = panel.textContent!.includes(saved.savedAt) || panel.textContent!.includes(savedTime(saved.savedAt)) ||
+    [...panel.querySelectorAll('time')].some(time => time.dateTime === saved.savedAt);
+  expect(dateShown, `Saved date for version ${saved.version}`).toBe(true);
+  return found[0];
+}
+function assertHistoryFirst(panel: HTMLElement, ...saved: Saved[]) {
+  const rows = saved.map(item => historyRow(panel, item));
+  for (const [index, control] of rows.entries()) {
+    if (index) expect(rows[index - 1].compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  const editorLabels = [...panel.querySelectorAll('label')].map(label => label.textContent?.trim());
+  expect(editorLabels).not.toContain('Why are you applying?');
+  expect(editorLabels).not.toContain('Name (optional)');
+  expect(editorLabels).not.toContain('Contact details (optional)');
+  expect(button(panel, 'Start a new version')).toBeTruthy();
+  expect(buttons(panel, save)).toHaveLength(0);
+}
+function assertDocuments(panel: HTMLElement, saved: Saved) {
+  for (const [heading, expected] of [['CV', saved.reviewed.documents.cv], ['Cover letter', saved.reviewed.documents.letter]] as const) {
+    const title = [...panel.querySelectorAll('h3')].find(node => node.textContent === heading);
+    expect(title, heading).toBeDefined();
+    const contents = [...title!.parentElement!.querySelectorAll('h4,p')].map(node => node.textContent);
+    expect(contents).toEqual(expected.map(part => part.text));
+  }
+  const factsInFile = saved.reviewed.facts;
+  expect(panel.textContent).toContain(factsInFile[0].source);
+  expect(panel.textContent).toContain(factsInFile[1].source);
+  expect(panel.textContent).not.toContain(facts[2].source);
+}
+function assertEditing(panel: HTMLElement, draft: PacketDraft) {
+  expect(field(panel, 'Name (optional)').value).toBe(draft.name);
+  expect(field(panel, 'Contact details (optional)').value).toBe(draft.contact);
+  expect(field(panel, 'Why are you applying?').value).toBe(draft.narrative);
+  expect(checkbox(panel, 'I approve this motivation for the letter').checked).toBe(draft.narrativeApproved);
+  for (const [index, words] of draft.facts.entries()) {
+    const confirmed = facts.find(item => item.id === words.id)!;
+    expect(checkbox(panel, 'Include ' + confirmed.contribution).checked).toBe(true);
+    const fields = factFields(panel, confirmed.contribution);
+    expect(field(fields, 'CV wording').value).toBe(words.cv);
+    expect(field(fields, 'Cover letter wording').value).toBe(words.letter);
+    expect(checkbox(fields, 'I confirm my revised wording matches this fact').checked).toBe(words.wordingApproved);
+    expect([...panel.querySelectorAll('fieldset')][index]).toBe(fields);
+  }
+  expect(checkbox(panel, 'Include ' + facts[2].contribution).checked).toBe(false);
+}
+function enterFirstDraft(view: ReturnType<typeof mount>) {
+  setText(view.panel(), 'Name (optional)', draft1.name);
+  setText(view.panel(), 'Contact details (optional)', draft1.contact);
+  setText(view.panel(), 'Why are you applying?', draft1.narrative);
+  tick(view.panel(), 'I approve this motivation for the letter');
+  for (const words of draft1.facts) {
+    const contribution = facts.find(item => item.id === words.id)!.contribution;
+    tick(view.panel(), 'Include ' + contribution);
+    const fields = factFields(view.panel(), contribution);
+    setText(fields, 'CV wording', words.cv);
+    setText(fields, 'Cover letter wording', words.letter);
+    tick(fields, 'I confirm my revised wording matches this fact');
+  }
+  assertEditing(view.panel(), draft1);
+}
+function assertSaved(view: ReturnType<typeof mount>, saved: Saved, forGoal = goal, item = listing) {
+  const panel = view.panel();
+  expect(panel.textContent).toMatch(new RegExp('\\bversion ' + saved.version + '\\b', 'i'));
+  capturedEvidence(panel, forGoal, item);
+  assertDocuments(panel, saved);
+  expect(buttons(panel, save)).toHaveLength(0);
+}
+const packetCommands = ['get_packet_context', 'get_application_packet', 'preview_application_packet', 'save_application_packet',
+  'check_application_packet_save', 'export_application_packet'];
+const contextRequest = ['get_packet_context', { input: scope }];
+const getRequest = (saved: Saved) => ['get_application_packet', { input: {
+  goalId: saved.operation.goalId, vacancyId: saved.operation.vacancyId, operationId: saved.operation.operationId,
+} }];
+const previewRequest = (draft: PacketDraft) => ['preview_application_packet', { input: draft }];
+const saveRequest = (saved: Saved) => ['save_application_packet', { input: saved.operation }];
+
+describe('returning to the same captured application from either view', () => {
+  it('saves in Direct, inspects and deliberately selects in Agent, revises only motivation and reopens both frozen versions in fresh Direct', async () => {
+    const peer = capturedApplicationPeer();
+    const external = installPeer(peer);
+    const packetCalls = () => peer.calls.filter(([name]) => packetCommands.includes(name));
+    const originalSession = peer.session();
+    const originalOtherSession = peer.otherSession();
+    const direct = mount(peer);
+    await direct.openGoal();
+    expect(direct.root.querySelector('.goal-shortlist')?.textContent).toContain(listing.payload.title);
+    expect(direct.root.querySelector('.manual-shelf')?.textContent).toContain('Synthetic Manual Workshop');
+    expect(direct.root.querySelector('.panta-shelf')?.textContent).toContain('Synthetic Panta Workshop');
+    const browserRow = direct.directRow(listing);
+    const sameTitleRow = direct.directRow(namesake);
+    expect(browserRow).not.toBe(sameTitleRow);
+    expect(browserRow.textContent).toContain(listing.commitReceiptId);
+    expect(sameTitleRow.textContent).toContain(namesake.commitReceiptId);
+    const prepare = button(browserRow, resume);
+    expect(prepare.getAttribute('aria-label')).toContain(listing.commitReceiptId);
+    expect(button(sameTitleRow, resume).getAttribute('aria-label')).toContain(namesake.commitReceiptId);
+    expect(packetCalls()).toEqual([]);
+    await press(prepare);
+    capturedEvidence(direct.panel(), goal, listing);
+    expect(direct.panel().textContent).not.toContain(namesake.payload.excerpt!);
+    expect(field(direct.panel(), 'Why are you applying?').value).toBe('');
+    expect(packetCalls()).toEqual([contextRequest]);
+    enterFirstDraft(direct);
+    await press(button(direct.panel(), review));
+    assertDocuments(direct.panel(), version1);
+    expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1)]);
+    expect(peer.saved()).toEqual([]);
+    await press(button(direct.panel(), save));
+    assertSaved(direct, version1);
+    expect(peer.saved()).toEqual([version1]);
+    expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1), saveRequest(version1)]);
+    expect(peer.session()).toEqual(originalSession);
+    await press(button(direct.panel(), 'Back to listing'));
+    expect(document.activeElement).toBe(button(direct.directRow(listing), resume));
+    direct.close();
+
+    const agent = mount(peer);
+    await agent.openGoal();
+    await press(button(agent.root, 'Open agent session'));
+    expect(agent.materials().textContent).toContain('Selected reviewed version 3');
+    expect(agent.root.textContent).toContain('Synthetic Manual Workshop');
+    expect(agent.root.textContent).toContain('Synthetic Panta Workshop');
+    const chosen = agent.agentRow(listing);
+    expect(agent.agentRow(namesake)).not.toBe(chosen);
+    const inspect = button(chosen, 'View browser listing');
+    expect(inspect.getAttribute('aria-label')).toContain(listing.commitReceiptId);
+    await press(inspect);
+    const inspection = agent.root.querySelector('.agent-listing-detail')!;
+    expect(inspection.textContent).toContain(listing.payload.source.originalUrl);
+    expect(inspection.textContent).toContain(listing.payload.excerpt!);
+    expect(inspection.textContent).not.toContain(namesake.payload.excerpt!);
+    expect(inspection.querySelector('a, iframe')).toBeNull();
+    expect(peer.session()).toEqual(originalSession);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    expect(packetCalls()).toHaveLength(3);
+    await press(button(inspection, 'Back to saved results'));
+    expect(document.activeElement).toBe(inspect);
+    expect(peer.session()).toEqual(originalSession);
+    await press(button(agent.agentRow(listing), 'Use ' + listing.payload.title));
+    const selection = { input: { goalId: goal.id, requestId, expectedRevision: originalSession.revision,
+      action: { kind: 'record_vacancy_search', vacancyId: scope.vacancyId } } };
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
+    expect(peer.requestsBy('get_goal_agent_session')).toEqual([{ input: { goalId: goal.id } }]);
+    expect(peer.session().context.selectedVacancyId).toBe(scope.vacancyId);
+    expect(peer.session().packet).toBeNull();
+    expect([...agent.materials().querySelectorAll('button')].map(control => control.textContent)).toEqual([resume, 'Review campaign documents']);
+    await press(button(agent.materials(), resume));
+    capturedEvidence(agent.panel(), goal, listing);
+    assertHistoryFirst(agent.panel(), version1);
+    expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1), saveRequest(version1), contextRequest]);
+    await press(historyRow(agent.panel(), version1));
+    assertSaved(agent, version1);
+    expect(button(agent.panel(), useVersion)).toBeTruthy();
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
+    await press(button(agent.panel(), 'Revise this version'));
+    assertEditing(agent.panel(), draft1);
+    setText(agent.panel(), 'Why are you applying?', motivation2);
+    assertEditing(agent.panel(), { ...draft2, narrativeApproved: false });
+    tick(agent.panel(), 'I approve this motivation for the letter');
+    assertEditing(agent.panel(), draft2);
+    await press(button(agent.panel(), review));
+    assertDocuments(agent.panel(), version2);
+    expect(peer.saved()).toEqual([version1]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
+    await press(button(agent.panel(), save));
+    assertSaved(agent, version2);
+    expect(button(agent.panel(), useVersion)).toBeTruthy();
+    expect(peer.saved()).toEqual([version1, version2]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
+    const afterAgentSave = [contextRequest, previewRequest(draft1), saveRequest(version1), contextRequest,
+      getRequest(version1), contextRequest, previewRequest(draft2), saveRequest(version2)];
+    expect(packetCalls()).toEqual(afterAgentSave);
+    await press(button(agent.panel(), 'Back to listing'));
+    expect(document.activeElement).toBe(button(agent.materials(), resume));
+    expect(peer.session().packet).toBeNull();
+    expect(agent.materials().textContent).not.toContain('Selected reviewed version');
+    agent.close();
+
+    const reopened = mount(peer);
+    await reopened.openGoal();
+    await press(button(reopened.directRow(listing), resume));
+    assertHistoryFirst(reopened.panel(), version2, version1);
+    capturedEvidence(reopened.panel(), goal, listing);
+    expect(packetCalls()).toEqual([...afterAgentSave, contextRequest]);
+    await press(historyRow(reopened.panel(), version2));
+    assertSaved(reopened, version2);
+    expect(reopened.panel().textContent).not.toContain(motivation1);
+    await press(historyRow(reopened.panel(), version1));
+    assertSaved(reopened, version1);
+    expect(reopened.panel().textContent).not.toContain(motivation2);
+    expect(version2.reviewed.documents.cv).toEqual(version1.reviewed.documents.cv);
+    const withoutMotivation = (saved: Saved, words: string) => saved.reviewed.documents.letter.filter(part => part.text !== words);
+    expect(withoutMotivation(version1, motivation1)).toEqual(withoutMotivation(version2, motivation2));
+    await press(button(reopened.panel(), 'Back to listing'));
+    expect(document.activeElement).toBe(button(reopened.directRow(listing), resume));
+    reopened.close();
+
+    const otherScope = { goalId: otherGoal.id, vacancyId: browserAssessmentId(otherListing) };
+    const other = mount(peer);
+    await other.openGoal(otherGoal);
+    await press(button(other.directRow(otherListing), resume));
+    capturedEvidence(other.panel(), otherGoal, otherListing);
+    assertHistoryFirst(other.panel(), secondGoalVersion);
+    await press(historyRow(other.panel(), secondGoalVersion));
+    assertSaved(other, secondGoalVersion, otherGoal, otherListing);
+    expect(other.panel().textContent).not.toContain(motivation1);
+    expect(other.panel().textContent).not.toContain(motivation2);
+
+    expect(packetCalls()).toEqual([...afterAgentSave, contextRequest, getRequest(version2), getRequest(version1),
+      ['get_packet_context', { input: otherScope }], getRequest(secondGoalVersion)]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
+    expect(peer.session().packet).toBeNull();
+    expect(peer.requestsBy('get_goal_agent_session')).toEqual([{ input: { goalId: goal.id } }, { input: { goalId: goal.id } }]);
+    expect(peer.saved()).toEqual([version1, version2]);
+    expect(peer.saved(browserAssessmentId(namesake))).toEqual([peer.namesakeVersion]);
+    expect(peer.saved(otherScope.vacancyId)).toEqual([secondGoalVersion]);
+    expect(peer.otherSession()).toEqual(originalOtherSession);
+    expect(peer.careerDocumentsInvoke).not.toHaveBeenCalled();
+    expect(peer.unexpected).toEqual([]);
+    expect(external.openedWindow).not.toHaveBeenCalled();
+    expect(external.fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the session’s earlier choice distinct from latest history until an explicit Use of the current saved version', async () => {
+    const peer = capturedApplicationPeer(true);
+    const external = installPeer(peer);
+    const oldSession = peer.session();
+    const view = mount(peer);
+    await view.openGoal();
+    await press(button(view.root, 'Open agent session'));
+    expect(view.materials().textContent).toContain('Selected reviewed version 1');
+    expect(view.materials().textContent).toContain('2 confirmed facts');
+    expect(peer.session().packet).toEqual(peer.expectedEarlierChoice);
+    await press(button(view.materials(), resume));
+    capturedEvidence(view.panel(), goal, listing);
+    assertHistoryFirst(view.panel(), version2, version1);
+    const priorButton = historyRow(view.panel(), version1);
+    const earlierChoice = [priorButton.closest('li')?.textContent, priorButton.parentElement?.textContent,
+      priorButton.getAttribute('aria-label'), view.panel().textContent].join(' ');
+    expect(earlierChoice).toMatch(/(?:selected|session (?:choice|selection|(?:currently )?uses)|earlier (?:choice|selection)|previously used)[^.\n]{0,80}version\s+1|version\s+1[^.\n]{0,80}(?:selected|session (?:choice|selection)|earlier (?:choice|selection)|previously used)/i);
+    expect(peer.session()).toEqual(oldSession);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    await press(priorButton);
+    assertSaved(view, version1);
+    const obsoleteUse = buttons(view.panel(), useVersion);
+    expect(obsoleteUse.every(control => control.disabled || control.getAttribute('aria-disabled') === 'true')).toBe(true);
+    expect(peer.session()).toEqual(oldSession);
+    await press(historyRow(view.panel(), version2));
+    assertSaved(view, version2);
+    expect(peer.session()).toEqual(oldSession);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    await press(button(view.root, 'Back to agent session'));
+    expect(document.activeElement).toBe(button(view.materials(), resume));
+    expect(view.materials().textContent).toContain('Selected reviewed version 1');
+    expect(peer.session()).toEqual(oldSession);
+    await press(button(view.materials(), resume));
+    assertHistoryFirst(view.panel(), version2, version1);
+    await press(historyRow(view.panel(), version2));
+    assertSaved(view, version2);
+    expect(peer.session()).toEqual(oldSession);
+    await press(button(view.panel(), useVersion));
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([{ input: { goalId: goal.id, requestId, expectedRevision: oldSession.revision,
+      action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: version2.operation.operationId } } }]);
+    expect(peer.session().packet).toEqual({ vacancyId: scope.vacancyId, version: 2, operationId: version2.operation.operationId,
+      facts: draft2.facts.map(({ id, revision }) => ({ id, revision })) });
+    expect(peer.requestsBy('get_goal_agent_session')).toEqual(Array.from({ length: 3 }, () => ({ input: { goalId: goal.id } })));
+    expect(view.materials().textContent).toContain('Selected reviewed version 2');
+    expect(peer.calls.filter(([name]) => packetCommands.includes(name))).toEqual([contextRequest, getRequest(version1),
+      getRequest(version2), contextRequest, getRequest(version2)]);
+    expect(peer.saved()).toEqual([version1, version2]);
+    expect(peer.careerDocumentsInvoke).not.toHaveBeenCalled();
+    expect(peer.unexpected).toEqual([]);
+    expect(external.openedWindow).not.toHaveBeenCalled();
+    expect(external.fetch).not.toHaveBeenCalled();
+  });
+});

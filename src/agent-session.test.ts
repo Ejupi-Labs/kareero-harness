@@ -1445,6 +1445,32 @@ describe('inspecting local saved vacancies from the current session', () => {
     },
   };
   const browser = { ...manualVacancy, id: 'browser:' + requestId + ':' + operationId + ':' + listing.payloadSha256, provider: 'Browser' };
+  it.each([true, false])('puts the captured documents first only for the selected Browser result · selected %s',
+    async selectedBrowser => {
+      const selectedVacancy = selectedBrowser ? browser : { ...vacancy, title: browser.title };
+      const state: AgentSnapshot = {
+        ...empty(), revision: 3, context: { note: 'Keep my field work.', selectedVacancyId: selectedVacancy.id, selectedVacancy },
+        vacancies: [browser, manualVacancy, { ...vacancy, title: browser.title }],
+        packet: { vacancyId: selectedVacancy.id, version: 1, operationId: secondManualId, facts: [] },
+      };
+      const native = vi.fn<Call>(async name => {
+        if (name === 'get_goal_agent_session') return state;
+        throw new Error('Viewing the document choices should not update a selection');
+      });
+      const campaign = vi.fn(async () => { throw new Error('No Campaign packet requested'); });
+      const view = setup(native, offline, { careerDocumentsInvoke: campaign });
+      await view.open();
+      const documents = view.root.querySelector('#agent-materials')!.parentElement!;
+      const choices = [...documents.querySelectorAll('button')].map(button => button.textContent);
+      const resume = 'Prepare or reopen CV and letter';
+      expect(choices).toEqual(selectedBrowser
+        ? [resume, 'Review campaign documents']
+        : ['Review campaign documents', 'Open application packet']);
+      expect(documents.textContent).toContain('Selected reviewed version 1 for ' + browser.title);
+      expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session']);
+      expect(campaign).not.toHaveBeenCalled();
+    });
+
   async function opened(rows: AgentSnapshot['vacancies'] = [browser, manualVacancy]) {
     const forGoal = vi.fn(async (_id: string) => [listing]);
     const pending = vi.fn(async () => null);
