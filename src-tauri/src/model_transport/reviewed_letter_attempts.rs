@@ -9,7 +9,7 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{future::Future, path::PathBuf};
+use std::{future::Future, path::PathBuf, process::Child};
 
 const LEAF: &str = "controlled-letter-attempts.sqlite3";
 const APPLICATION: i64 = 0x4b4c4154;
@@ -40,6 +40,10 @@ fn hash(bytes: &[u8]) -> [u8; 32] {
 
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| AttemptError::Unavailable)
+}
+
+fn sql_limit(bytes: usize) -> Result<i64> {
+    i64::try_from(bytes).map_err(|_| AttemptError::Unavailable)
 }
 
 fn valid_id(id: Uuid) -> bool {
@@ -180,7 +184,7 @@ impl Ledger {
         recognize(db)?;
         let recorded: Vec<u8> = db.query_row(
             "SELECT binding FROM letter_owner WHERE id=1 AND length(binding)<=?",
-            [INTENT_BYTES],
+            [sql_limit(INTENT_BYTES)?],
             |row| row.get(0),
         )?;
         if !valid_id(self.identity.store) || recorded != encode(&self.identity)? {
@@ -251,7 +255,7 @@ impl Ledger {
             return Err(AttemptError::Conflict);
         }
         let raw = db.query_row("SELECT confirmation,executor,CASE WHEN length(intent)<=?2 THEN intent END,intent_digest,claim,state,CASE WHEN length(response)<=?3 THEN response END,response_digest FROM letter_attempts WHERE operation=?1",
-            params![operation.to_string(),INTENT_BYTES,RESPONSE_BYTES], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,String>(5)?,row.get::<_,Option<Vec<u8>>>(6)?,row.get::<_,Option<Vec<u8>>>(7)?))).optional()?;
+            params![operation.to_string(),sql_limit(INTENT_BYTES)?,sql_limit(RESPONSE_BYTES)?], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,String>(5)?,row.get::<_,Option<Vec<u8>>>(6)?,row.get::<_,Option<Vec<u8>>>(7)?))).optional()?;
         let Some((
             confirmation,
             executor,
@@ -353,8 +357,42 @@ impl Ledger {
             if let Some(status) = self.existing(db, operation, approval)? { return Ok(Admission::Existing(status)); }
             db.execute("INSERT INTO letter_attempts(operation,confirmation,executor,intent,intent_digest,state) VALUES(?1,?2,?3,?4,?5,'admitted')",
                 params![operation.to_string(),confirmation.to_string(),executor.to_string(),&approval.intent,digest.as_slice()])?;
-            Ok(Admission::First(Executor { ledger:self.clone(), operation, confirmation, executor, digest, approval:approval.clone(), life:Mutex::new(ExecutorLife::Live) }))
+            Ok(Admission::First(Box::new(Executor { ledger:self.clone(), operation, confirmation, executor, digest, approval:approval.clone(), life:Mutex::new(ExecutorLife::Live) })))
         }, || approval.check(&guard))
+    }
+
+    /// The supervisor must establish positive writer retirement separately from
+    /// history and supply independently verified original applicant authority.
+    fn close_retired(
+        &self,
+        applicant: &ApplicantBinding,
+        retired: RetiredExecutor,
+    ) -> Result<AttemptStatus> {
+        self.check_owner(applicant)?;
+        self.close_unclaimed(&retired.target)
+    }
+
+    fn close_unclaimed(&self, target: &RetirementTarget) -> Result<AttemptStatus> {
+        if target.store != self.identity.store || target.witness != self.identity.witness {
+            return Err(AttemptError::Conflict);
+        }
+        self.write(|db| {
+            let row = self.row(db, target.operation)?.ok_or(AttemptError::Conflict)?;
+            if row.confirmation != target.confirmation || row.executor != target.executor
+                || row.digest != target.digest || row.claim.is_some()
+                || row.status != AttemptStatus::Unclaimed
+            {
+                return Err(AttemptError::Conflict);
+            }
+            let changed = db.execute(
+                "UPDATE letter_attempts SET state='unused' WHERE operation=?1 AND confirmation=?2 AND executor=?3 AND intent_digest=?4 AND state='admitted' AND claim IS NULL",
+                params![target.operation.to_string(), target.confirmation.to_string(), target.executor.to_string(), target.digest.as_slice()],
+            )?;
+            if changed != 1 {
+                return Err(AttemptError::Conflict);
+            }
+            Ok(AttemptStatus::Unused)
+        }, || Ok(()))
     }
 
     fn record_result(
@@ -510,7 +548,7 @@ impl ReviewedLetterSession {
 }
 
 enum Admission {
-    First(Executor),
+    First(Box<Executor>),
     Existing(AttemptStatus),
 }
 enum ExecutorLife {
@@ -549,17 +587,25 @@ impl Executor {
         Ok(())
     }
 
+    fn retirement_target(&self) -> RetirementTarget {
+        RetirementTarget {
+            operation: self.operation,
+            confirmation: self.confirmation,
+            executor: self.executor,
+            digest: self.digest,
+            store: self.ledger.identity.store,
+            witness: self.ledger.identity.witness,
+            writer_pid: std::process::id(),
+        }
+    }
+
     fn retire(&self) -> Result<AttemptStatus> {
         let mut life = self.life.lock().map_err(|_| AttemptError::Authority)?;
         if !matches!(*life, ExecutorLife::Live) {
             return Err(AttemptError::Conflict);
         }
         *life = ExecutorLife::Retired;
-        self.ledger.write(|db| {
-            self.check_unclaimed(self.ledger.row(db,self.operation)?)?;
-            if db.execute("UPDATE letter_attempts SET state='unused' WHERE operation=? AND executor=? AND intent_digest=? AND state='admitted' AND claim IS NULL", params![self.operation.to_string(),self.executor.to_string(),self.digest.as_slice()])? != 1 { return Err(AttemptError::Conflict); }
-            Ok(AttemptStatus::Unused)
-        }, || Ok(()))
+        self.ledger.close_unclaimed(&self.retirement_target())
     }
 
     fn claim(&self, session: ReviewedLetterSession) -> Result<Dispatch> {
@@ -602,11 +648,16 @@ impl Executor {
         if !committed() {
             return Err(AttemptError::Disputed);
         }
-        let witness = StoreFile::bind(&self.ledger.identity.root, LEAF, true)
-            .map_err(|_| AttemptError::Disputed)?;
-        self.ledger
-            .check_witness(&witness)
-            .map_err(|_| AttemptError::Disputed)?;
+        let witness = {
+            let _guard = career_document_db::letter_attempt_read_guard()
+                .map_err(|_| AttemptError::Disputed)?;
+            let witness = StoreFile::bind(&self.ledger.identity.root, LEAF, true)
+                .map_err(|_| AttemptError::Disputed)?;
+            self.ledger
+                .check_witness(&witness)
+                .map_err(|_| AttemptError::Disputed)?;
+            DispatchWitness(Some(witness))
+        };
         let binding = ClaimBinding {
             operation: self.operation,
             confirmation: self.confirmation,
@@ -625,6 +676,37 @@ impl Executor {
             witness,
             session,
         })
+    }
+}
+
+/// Correlation sent by the still-live original executor to its private
+/// supervisor. This data alone conveys no retirement or dispatch authority.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetirementTarget {
+    operation: Uuid,
+    confirmation: Uuid,
+    executor: Uuid,
+    digest: [u8; 32],
+    store: Uuid,
+    witness: Witness,
+    writer_pid: u32,
+}
+
+/// The controlled supervisor has joined the original process it started. No
+/// history read or unresolved receiver observation can construct this proof.
+struct RetiredExecutor {
+    target: RetirementTarget,
+}
+
+impl RetiredExecutor {
+    fn after_child_exit(writer: &mut Child, target: RetirementTarget) -> Result<Self> {
+        if writer.id() != target.writer_pid
+            || writer.try_wait().map_err(|_| AttemptError::Authority)?.is_none()
+        {
+            return Err(AttemptError::Authority);
+        }
+        Ok(Self { target })
     }
 }
 
@@ -655,11 +737,23 @@ impl ClaimBinding {
     }
 }
 
+/// Close the retained file descriptor on the same local serialization boundary
+/// as SQLite. On process-scoped VFS locks an unrelated descriptor close during
+/// a write could otherwise disturb the writer's reservation.
+struct DispatchWitness(Option<StoreFile>);
+
+impl Drop for DispatchWitness {
+    fn drop(&mut self) {
+        let _guard = career_document_db::letter_attempt_read_guard();
+        drop(self.0.take());
+    }
+}
+
 /// Non-clonable permit reachable only from the successful original executor.
 struct Dispatch {
     ledger: Ledger,
     binding: ClaimBinding,
-    witness: StoreFile,
+    witness: DispatchWitness,
     session: ReviewedLetterSession,
 }
 
@@ -688,8 +782,9 @@ impl Dispatch {
                     before_guard,
                     || {
                         let guard = career_document_db::try_letter_attempt_read_guard().ok()?;
-                        career_document_db::check_read_snapshot(&witness, root, LEAF).ok()?;
-                        ledger.check_witness(&witness).ok()?;
+                        let held = witness.0.as_ref()?;
+                        career_document_db::check_read_snapshot(held, root, LEAF).ok()?;
+                        ledger.check_witness(held).ok()?;
                         Some(guard)
                     },
                     after_enqueue,

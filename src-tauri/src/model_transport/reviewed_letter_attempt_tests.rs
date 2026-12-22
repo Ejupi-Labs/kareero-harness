@@ -8,7 +8,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{Barrier, mpsc},
     thread,
 };
@@ -185,12 +185,12 @@ fn current(identity: &LedgerIdentity) -> ApplicantBinding {
 
 fn admitted(result: Result<Admission>) -> Executor {
     match result.unwrap() {
-        Admission::First(executor) => executor,
+        Admission::First(executor) => *executor,
         Admission::Existing(_) => panic!("expected one new executor"),
     }
 }
 
-fn counts(ledger: &Ledger) -> (u64, u64) {
+fn counts(ledger: &Ledger) -> (i64, i64) {
     let db = rusqlite::Connection::open_with_flags(
         ledger.identity.root.join(LEAF),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -242,18 +242,15 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
                 .map(|job| job.join().unwrap())
                 .collect::<Vec<_>>()
         });
-        let mut executors = Vec::new();
+        let mut executor = None;
         for result in results {
             match result {
-                Ok(Admission::First(executor)) => executors.push(executor),
-                Ok(Admission::Existing(AttemptStatus::Unclaimed)) | Err(AttemptError::Conflict) => {
-                    ()
-                }
+                Ok(Admission::First(candidate)) => assert!(executor.replace(candidate).is_none()),
+                Ok(Admission::Existing(AttemptStatus::Unclaimed)) | Err(AttemptError::Conflict) => {}
                 _ => panic!("unexpected competing admission"),
             }
         }
-        assert_eq!(executors.len(), 1);
-        let executor = executors.pop().unwrap();
+        let executor = executor.expect("one original executor");
         let winner = executor.operation();
         assert_eq!(counts(&ledger), (1, 0));
         assert!(matches!(
@@ -519,26 +516,72 @@ fn child(ledger: &Ledger, operation: Uuid, mode: &str) -> Command {
     child
 }
 
-fn wait_marker(writer: &mut Child, marker: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(12);
-    while !marker.exists() {
-        assert!(
-            writer.try_wait().unwrap().is_none(),
-            "writer exited before the intended cut"
-        );
-        assert!(
-            Instant::now() < deadline,
-            "writer did not reach the intended cut"
-        );
-        thread::sleep(Duration::from_millis(5));
+/// An interrupted writer is always terminated and reaped, including when a
+/// parent assertion or marker timeout unwinds the test.
+struct WriterChild {
+    child: Child,
+    reaped: bool,
+}
+
+impl WriterChild {
+    fn spawn(command: &mut Command) -> Self {
+        Self {
+            child: command.spawn().unwrap(),
+            reaped: false,
+        }
+    }
+
+    fn wait_marker(&mut self, marker: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !marker.exists() {
+            assert!(
+                self.child.try_wait().unwrap().is_none(),
+                "writer exited before the intended cut"
+            );
+            assert!(Instant::now() < deadline, "writer did not reach the intended cut");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn terminate(&mut self) -> ExitStatus {
+        self.child.kill().unwrap();
+        let status = self.child.wait().unwrap();
+        self.reaped = true;
+        status
+    }
+}
+
+impl Drop for WriterChild {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
 fn stop_at(marker: &Path) -> ! {
     fs::write(marker, b"reached").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        thread::park();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "writer was not retired by its supervisor");
+        thread::park_timeout(remaining);
     }
+}
+
+fn assert_cold_status(ledger: &Ledger, operation: Uuid, expected: &AttemptStatus) {
+    let report = child(ledger, operation, "read")
+        .env(EXPECTED, serde_json::to_string(expected).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        report.status.success(),
+        "cold reader failed: {}{}",
+        String::from_utf8_lossy(&report.stdout),
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(String::from_utf8_lossy(&report.stdout).contains("fresh letter history read"));
 }
 
 #[test]
@@ -554,14 +597,14 @@ fn crashed_writer_is_read_in_a_fresh_process_at_each_real_cut_without_replay() {
         let operation = Uuid::new_v4();
         let marker = artifacts.path().join("cut");
         let handoff = marker.with_extension("handoff");
-        let mut writer = child(&ledger, operation, cut)
-            .env(PORT, receiver.port().to_string())
-            .env(MARKER, &marker)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut writer = WriterChild::spawn(
+            child(&ledger, operation, cut)
+                .env(PORT, receiver.port().to_string())
+                .env(MARKER, &marker)
+                .stdout(Stdio::null()),
+        );
         let partial_receipt = if cut == "partial" {
-            wait_marker(&mut writer, &handoff);
+            writer.wait_marker(&handoff);
             let receipt = receiver
                 .receipts
                 .recv_timeout(Duration::from_secs(12))
@@ -570,16 +613,23 @@ fn crashed_writer_is_read_in_a_fresh_process_at_each_real_cut_without_replay() {
             assert_eq!(receipt.bytes, super::super::tests::request().body()[..17]);
             Some(receipt)
         } else {
-            wait_marker(&mut writer, &marker);
+            writer.wait_marker(&marker);
             None
         };
-        assert_eq!(counts(&ledger), (1, u64::from(cut != "admission")));
+        assert_eq!(counts(&ledger), (1, i64::from(cut != "admission")));
         assert_eq!(
             handoff.exists(),
             matches!(cut, "partial" | "response" | "committed")
         );
-        writer.kill().unwrap();
-        assert!(!writer.wait().unwrap().success());
+        let retirement_bytes = fs::read(marker.with_extension("retirement")).unwrap();
+        let premature = serde_json::from_slice(&retirement_bytes).unwrap();
+        assert!(matches!(
+            RetiredExecutor::after_child_exit(&mut writer.child, premature),
+            Err(AttemptError::Authority)
+        ));
+        assert!(!writer.terminate().success());
+        let target = serde_json::from_slice(&retirement_bytes).unwrap();
+        let retired = RetiredExecutor::after_child_exit(&mut writer.child, target).unwrap();
         let mut arrivals = receiver.finish();
         if let Some(receipt) = partial_receipt {
             arrivals.push(receipt);
@@ -603,21 +653,38 @@ fn crashed_writer_is_read_in_a_fresh_process_at_each_real_cut_without_replay() {
         let bytes = fs::read(root.join(LEAF)).unwrap();
         for _ in 0..2 {
             assert_eq!(status(&ledger, operation), expected);
-            let report = child(&ledger, operation, "read")
-                .env(EXPECTED, serde_json::to_string(&expected).unwrap())
-                .output()
-                .unwrap();
-            assert!(
-                report.status.success(),
-                "cold reader failed: {}{}",
-                String::from_utf8_lossy(&report.stdout),
-                String::from_utf8_lossy(&report.stderr)
-            );
-            assert!(String::from_utf8_lossy(&report.stdout).contains("fresh letter history read"));
+            assert_cold_status(&ledger, operation, &expected);
         }
         assert_eq!(fs::read(root.join(LEAF)).unwrap(), bytes);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        assert_eq!(counts(&ledger), (1, u64::from(cut != "admission")));
+        assert_eq!(counts(&ledger), (1, i64::from(cut != "admission")));
+        // Joining the original writer, plus independent applicant custody, is
+        // a distinct explicit transition. A committed claim is never closed by it.
+        if cut == "admission" {
+            let foreign_target = serde_json::from_slice(&retirement_bytes).unwrap();
+            let foreign_proof = RetiredExecutor::after_child_exit(&mut writer.child, foreign_target).unwrap();
+            let mut foreign = current(&ledger.identity);
+            foreign.principal = "Another synthetic applicant".into();
+            assert!(matches!(ledger.close_retired(&foreign, foreign_proof), Err(AttemptError::Authority)));
+            assert_eq!(fs::read(root.join(LEAF)).unwrap(), bytes);
+            assert_eq!(
+                ledger.close_retired(&current(&ledger.identity), retired).unwrap(),
+                AttemptStatus::Unused
+            );
+            assert_eq!(status(&ledger, operation), AttemptStatus::Unused);
+            let closed = fs::read(root.join(LEAF)).unwrap();
+            assert_ne!(closed, bytes);
+            assert_cold_status(&ledger, operation, &AttemptStatus::Unused);
+            assert_eq!(fs::read(root.join(LEAF)).unwrap(), closed);
+            assert_eq!(counts(&ledger), (1, 0));
+        } else {
+            assert!(matches!(
+                ledger.close_retired(&current(&ledger.identity), retired),
+                Err(AttemptError::Conflict)
+            ));
+            assert_eq!(status(&ledger, operation), expected);
+            assert_eq!(fs::read(root.join(LEAF)).unwrap(), bytes);
+        }
     }
 }
 
@@ -643,6 +710,11 @@ fn letter_attempt_child() {
         let (session, _, _) = session(port, applicant, false).await;
         let approval = session.approval().unwrap();
         let executor = admitted(ledger.admit(operation, &approval));
+        fs::write(
+            marker.with_extension("retirement"),
+            encode(&executor.retirement_target()).unwrap(),
+        )
+        .unwrap();
         if mode == "admission" {
             stop_at(&marker);
         }
