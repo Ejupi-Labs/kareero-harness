@@ -98,3 +98,7 @@ Verify the [draft entry contract](contracts/sourced-cv-wording.md#identify-an-ed
 - **SC-006** On first opening A2 and reopening the saved occurrence at 600 × 480 with doubled text, read its opening words and identify the focused field before any further key, wheel or pointer action. Repeat [the arrival check](quickstart.md#read-the-focused-wording-immediately) at both sizes in both entries and themes.
 
 This separate field correction supplements FR-016 and FR-020. The [arrival contract](contracts/sourced-cv-wording.md#show-the-proposal-on-entry) leaves the draft list, receipt, confirmation, refusal and storage rules unchanged.
+
+### Know which CV a wording check will read
+
+When I return to a draft through a goal or the agent session, I can identify the CV and what **Check this save** will do before activating it. I can distinguish the latest recorded wording save from my current CV revision and the paragraph I happened to open last. Checking cannot change my CV. Once the original save is verified, I can tell which paragraph and wording it actually concerned.
