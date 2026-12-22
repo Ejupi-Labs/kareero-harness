@@ -33,7 +33,7 @@ fn expected_styles() -> String {
     )
 }
 
-fn expect<'a>(remaining: &mut &'a str, prefix: &str) -> Result<(), Error> {
+fn expect(remaining: &mut &str, prefix: &str) -> Result<(), Error> {
     *remaining = remaining
         .strip_prefix(prefix)
         .ok_or(Error::StoreUnavailable)?;
