@@ -4604,6 +4604,85 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
     } finally { mounted.dispose(); }
   });
 
+  it.each([false, true].flatMap(backward => [false, true].map(across => ({ backward, across }))))(
+    'keeps only the exact omitted paragraph text when the already-focused Undo restores it backward=$backward across=$across',
+    ({ backward, across }) => {
+      const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
+      const fixture = setup(true, context, false, paragraphDraft(cues)), mounted = fixture.mount(root);
+      try {
+        activateCv(root, `omit-${referenceFor(0).id}`);
+        expectOpeners(root, [1, 2], cues); expectPositions(root, [1, 2]);
+        expect(openerFor(root, 0, 1)).toBeNull();
+        const undo = cvControl(root, 'undo-omission');
+        undo.focus();
+        const selection = document.getSelection()!;
+        const first = wordsFor(root, 0, 1), last = wordsFor(root, 0, across ? 2 : 1);
+        expect(undo.closest('[data-cv-text="omitted-list"]')?.contains(first)).toBe(true);
+        expect(undo.closest('[data-cv-text="omitted-list"]')?.contains(last)).toBe(true);
+        expect(first.textContent).toBe(repeatedSentence);
+        expect(last.textContent).toBe(repeatedSentence);
+        selection.setBaseAndExtent(backward ? last.firstChild! : first.firstChild!, backward ? 9 : 2,
+          backward ? first.firstChild! : last.firstChild!, backward ? 2 : 9);
+        const copied = selection.toString();
+        expect(copied).toBe(across ? repeatedSentence.slice(2) + repeatedSentence.slice(0, 9) : repeatedSentence.slice(2, 9));
+        expect(copied).not.toContain('Edit paragraph');
+        clickWithRetainedSelection(undo, selection, true);
+        expectOpeners(root, [0, 1, 2], cues); expectPositions(root, [0, 1, 2]);
+        expect(document.activeElement === cvControl(root, `section-${referenceFor(0).id}`)).toBe(true);
+        const restored = wordsFor(root, 0, 1);
+        expect(restored.textContent).toBe(repeatedSentence);
+        if (across) {
+          expect(openerFor(root, 0, 1).textContent).toBe('Edit paragraph 1 · ' + cues[0]);
+          expect(selection.toString()).toBe('');
+          expect(selection.isCollapsed).toBe(true);
+        } else {
+          expect(selection.anchorNode === restored.firstChild).toBe(true);
+          expect(selection.focusNode === restored.firstChild).toBe(true);
+          expect([selection.anchorOffset, selection.focusOffset]).toEqual(backward ? [9, 2] : [2, 9]);
+          expect(selection.toString()).toBe(copied);
+          expect(selection.isCollapsed).toBe(false);
+        }
+        expect(fixture.service.stage).not.toHaveBeenCalled();
+        expect(fixture.service.wording.review).not.toHaveBeenCalled();
+        expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+      } finally { mounted.dispose(); }
+    },
+  );
+
+  it.each([false, true])('invalidates a selection between separate omitted blocks when Undo restores one backward=%s', async backward => {
+    const { before, root } = sectionRestoreFixture(context);
+    const native = vi.fn(async (command: string) => {
+      if (command === 'list_profile_facts') return { facts: root.draft.facts };
+      throw Error('Unexpected native request ' + command);
+    });
+    const { host, dispose } = await openSectionRestoreRoute(entry, root, () => structuredClone(before), native);
+    try {
+      expectPositions(host, [0, 2]);
+      const callsBefore = native.mock.calls.length;
+      activateCv(host, `omit-${referenceFor(0).id}`);
+      expectPositions(host, [2]);
+      const undo = cvControl(host, 'undo-omission');
+      undo.focus();
+      const saved = wordsFor(host, 1, 1), local = wordsFor(host, 0, 1);
+      const omitted = undo.closest('[data-cv-text="omitted-list"]')!;
+      expect(omitted.contains(saved)).toBe(true);
+      expect(omitted.contains(local)).toBe(true);
+      expect(saved.compareDocumentPosition(local) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const selection = document.getSelection()!;
+      selection.setBaseAndExtent(backward ? local.firstChild! : saved.firstChild!, backward ? 8 : 2,
+        backward ? saved.firstChild! : local.firstChild!, backward ? 2 : 8);
+      expect(selection.toString()).toContain(saved.textContent!.slice(2));
+      expect(selection.toString()).toContain(local.textContent!.slice(0, 8));
+      clickWithRetainedSelection(undo, selection, true);
+      expectPositions(host, [0, 2]);
+      expect(rowFor(host, 0).contains(wordsFor(host, 0, 1))).toBe(true);
+      expect(wordsFor(host, 1, 1).closest('[data-cv-text="omitted-list"]')).toBeTruthy();
+      expect(selection.toString()).toBe('');
+      expect(selection.isCollapsed).toBe(true);
+      expect(native.mock.calls).toHaveLength(callsBefore);
+    } finally { dispose(); }
+  });
+
   it.each([false, true])('keeps a complete row selected when the already-focused Undo moves it back backward=%s', backward => {
     const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
     const fixture = setup(true, context, false, paragraphDraft(cues)), mounted = fixture.mount(root);
