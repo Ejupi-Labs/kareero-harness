@@ -1,5 +1,5 @@
 use super::{Choice, SelectionOwner, photo_source::{self, SourcePoint}};
-use crate::{cv_photo, vacancies::VacancyError};
+use crate::vacancies::VacancyError;
 use std::{
     cell::Cell,
     fs,

@@ -1,6 +1,7 @@
 //! A selected pathname is only a way to acquire the original regular object.
 //! Keep its independently checked name and descriptor through capture.
-use crate::{cv_photo::MAX_INPUT_BYTES, vacancies::VacancyError};
+use crate::vacancies::VacancyError;
+use cv_photo::MAX_INPUT_BYTES;
 use std::{io::Read, path::Path};
 
 #[cfg(unix)]

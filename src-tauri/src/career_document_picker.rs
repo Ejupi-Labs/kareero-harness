@@ -1,7 +1,6 @@
 //! Native ownership of one explicitly selected document snapshot.
 use crate::{
     career_documents::{self, DocumentStore, InspectedDocument, StoredDocument},
-    cv_photo,
     vacancies::VacancyError,
 };
 use serde::{Deserialize, Serialize};
@@ -352,7 +351,7 @@ async fn native_choice(
                     filter.set_name(Some("JPEG or PNG"));
                     filter.add_mime_type("image/jpeg");
                     filter.add_mime_type("image/png");
-                    dialog.add_filter(&filter);
+                    dialog.add_filter(filter);
                 }
                 let attached = dialog
                     .transient_for()
