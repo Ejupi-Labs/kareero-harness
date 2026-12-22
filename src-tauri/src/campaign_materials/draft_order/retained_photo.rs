@@ -411,11 +411,9 @@ fn change(
                         .as_ref()
                         .filter(|p| p.token == token && p.generation == generation)
                         .ok_or(Error::StaleRevision)?;
-                    let image = Photo {
-                        mode,
-                        crop,
-                        ..pending.photo
-                    };
+                    let mut image = pending.photo;
+                    image.mode = mode;
+                    image.crop = crop;
                     image.validate()?;
                     let choice = if let Some(source) = pending.capture.as_ref() {
                         StoredPhoto::new(image, source)
