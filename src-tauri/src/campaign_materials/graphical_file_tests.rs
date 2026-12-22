@@ -104,7 +104,7 @@ fn exact_graphical_review_save_and_cold_read_keep_plain_and_equal_byte_siblings_
             assert_eq!(sibling_file.duplicate_of.as_ref(), Some(&file.file_version_id));
             assert_eq!(file_count(root), count + 2);
             assert_eq!(stored_bytes(root, &plain.document), plain_bytes);
-            let advanced = stage(root, request(&head, head.head.order.iter().rev().cloned().collect())).unwrap();
+            let advanced = stage(root, super::request(&head, head.head.order.iter().rev().cloned().collect())).unwrap();
             settle(root, &advanced).unwrap();
             let before_check = fs::read(&materials).unwrap();
             let verified = readback(root, goal_id, &review.operation);
@@ -186,5 +186,34 @@ fn stale_preview_and_foreign_review_or_wire_cannot_reserve_or_import() {
         assert_eq!(state(&readback(root, goal_id, &reviewed.operation)), "reviewed");
         assert_eq!(fs::read(&materials).unwrap(), before);
         assert_eq!(file_count(root), 0);
+    });
+}
+
+#[test]
+fn a_full_width_narrative_without_a_retained_body_cannot_be_reviewed_as_graphical_file() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let narrative = crate::career_documents::inspect("Narrative.txt", b"Synthetic opening paragraph".to_vec()).unwrap();
+        let stored = DocumentStore::new(root).import(&narrative, &narrative.metadata().token, &narrative.metadata().content_digest,
+            "narrative", None, &Uuid::new_v4().to_string()).unwrap();
+        let mut initial = material(&adoption, Kind::Cv, vec![fact(root, "Synthetic contribution")]);
+        initial.narrative = Some(crate::campaign_materials::NarrativeChoice {file_version_id: stored.file_version_id, content_digest: stored.content_digest, excerpt: "Synthetic opening paragraph".into()});
+        let original = selected(root, &reviews.review(root, initial).unwrap());
+        let mut remove = request(&original, Vec::new());
+        remove.intent = OrderIntent::OmitSection { target: original.head.order[0].clone() };
+        let removing = stage(root, remove).unwrap();
+        settle(root, &removing).unwrap();
+        let head = reopen(root, &original);
+        assert!(head.head.order.is_empty());
+        let (request, _) = review_request(root, &composition(&head,"equal"), Uuid::new_v4());
+        let materials = root.join(crate::campaign_materials::FILE);
+        let before = fs::read(&materials).unwrap();
+        assert!(matches!(apply(&reviews, root, &request), Err(Error::ReviewUnavailable)));
+        assert_eq!(fs::read(&materials).unwrap(), before);
+        assert_eq!(file_count(root), 1);
     });
 }

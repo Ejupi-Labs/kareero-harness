@@ -1,7 +1,7 @@
 //! Passive, in-memory composition from the exact current retained CV head.
 use super::{
-    DraftBinding, Error, ExportInput, FactReference, METADATA_LIMIT, Operation, RetainedDraft,
-    Revision, SaveOutcome, confirmed_file_claim, current_export, decode_record, encode,
+    Draft, DraftBinding, Error, ExportInput, FactReference, METADATA_LIMIT, Operation, RetainedDraft,
+    Revision, SaveOutcome, confirmed_file_claim, current_export, decode_record, encode, export_material,
     permutation, read, require_current_authority, storage_schema, validate_operation,
     verified_material, with_export_source, wording,
 };
@@ -52,7 +52,7 @@ impl Input {
         Ok(input)
     }
 
-    fn validate(&self) -> Result<(), Error> {
+    pub(super) fn validate(&self) -> Result<(), Error> {
         self.binding.validate_request(self.revision.operation_id)?;
         validate_operation(&self.root)?;
         validate_operation(&self.revision)?;
@@ -65,6 +65,19 @@ impl Input {
             return Err(Error::InvalidRequest);
         }
         Ok(())
+    }
+
+    pub(super) fn goal_id(&self) -> Result<uuid::Uuid, Error> {
+        uuid::Uuid::parse_str(&self.binding.scope.context.selection.goal_id)
+            .map_err(|_| Error::InvalidRequest)
+    }
+
+    pub(super) fn widths(&self) -> ColumnWidths {
+        self.layout.widths
+    }
+
+    pub(super) fn start_next(&self) -> Option<&FactReference> {
+        self.layout.start_next.as_ref()
     }
 
     fn export(&self) -> ExportInput {
@@ -88,7 +101,7 @@ pub(crate) struct Preview {
     content_digest: String,
 }
 
-fn current_lineage(
+fn exact_lineage(
     db: &Connection,
     draft: &RetainedDraft,
     input: &Input,
@@ -97,10 +110,7 @@ fn current_lineage(
     if root.ordinal != 1 || draft.root != input.root.operation_id {
         return Err(Error::ReviewUnavailable);
     }
-    let head = draft.head(db)?;
-    if head.operation != input.revision {
-        return Err(Error::StaleParent);
-    }
+    let head = draft.exact_revision(db, &input.revision)?;
     let mut revision = head.clone();
     while let Some(parent) = &revision.parent {
         let previous = draft.exact_revision(db, parent)?;
@@ -163,75 +173,85 @@ fn require_settled(db: &Connection, draft: &RetainedDraft) -> Result<(), Error> 
     Ok(())
 }
 
+pub(super) const ARCHIVE_LIMIT: usize = 6 * 1024 * 1024;
+
+pub(super) struct Composition {
+    pub draft: Draft,
+    pub parent: Option<Operation>,
+    pub bytes: Vec<u8>,
+    pub byte_length: u32,
+    pub content_digest: String,
+}
+
+fn start_index(input: &Input, head: &Revision) -> Result<Option<usize>, Error> {
+    input.start_next().map(|source| {
+        head.order.iter().position(|fact| fact == source)
+            .filter(|&index| index > 0).ok_or(Error::InvalidRequest)
+    }).transpose()
+}
+
+/// The historical source has its own immutable exact scope and ancestry. It
+/// does not depend on the current head or current publication authority.
+pub(super) fn historical_source(db: &Connection, input: &Input) -> Result<(Draft, Option<Operation>), Error> {
+    input.validate()?;
+    let (draft, stored) = export_material(db, &input.export())?;
+    let revision = exact_lineage(db, &draft, input)?;
+    start_index(input, &revision)?;
+    Ok((stored.draft, revision.parent))
+}
+
+pub(super) fn with_current<T>(root: &Path, input: &Input, action: impl FnOnce(&Draft, i64) -> Result<T, Error>) -> Result<T, Error> {
+    input.validate()?;
+    with_export_source(root, &input.export(), action)
+}
+
+/// Call only inside the held live source authority and the caller's Materials
+/// transaction. Preview reads that transaction, while Review and Save also own
+/// their immediate transaction through their distinct durable boundary.
+pub(super) fn compose_current(root: &Path, db: &Connection, input: &Input, selected: &Draft) -> Result<Composition, Error> {
+    let export = input.export();
+    let draft = RetainedDraft::exact(db, &export.scope, export.draft_id)?;
+    let stored = current_export(db, &export)?;
+    if &stored.draft != selected {
+        return Err(Error::StoreUnavailable);
+    }
+    let head = exact_lineage(db, &draft, input)?;
+    require_settled(db, &draft)?;
+    confirmed_file_claim(db, &export, &stored)?;
+    if stored.save_attempted && saved_document(root, &input.revision, &stored)?.is_none() {
+        return Err(Error::ReviewUnavailable);
+    }
+    let start = start_index(input, &head)?.map(|index| {
+        stored.draft.request.facts.get(index).ok_or(Error::StoreUnavailable)
+    }).transpose()?;
+    let bytes = compose_retained(&stored.draft, input.widths(), start)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    if bytes.is_empty() || bytes.len() > ARCHIVE_LIMIT {
+        return Err(Error::ReviewUnavailable);
+    }
+    let byte_length = u32::try_from(bytes.len()).map_err(|_| Error::ReviewUnavailable)?;
+    let content_digest = format!("{:x}", Sha256::digest(&bytes));
+    Ok(Composition { draft: stored.draft, parent: head.parent, bytes, byte_length, content_digest })
+}
+
 pub(crate) fn preview(root: &Path, input: Input) -> Result<Preview, Error> {
     preview_bytes(root, input).map(|(preview, _)| preview)
 }
 
 pub(super) fn preview_bytes(root: &Path, input: Input) -> Result<(Preview, Vec<u8>), Error> {
-    input.validate()?;
-    let export = input.export();
-    // The existing draft-source guard holds the live typed source, publication,
-    // selection and profile revisions. The nested Materials snapshot holds the
-    // exact current ledger until composition and receipt construction finish.
-    let (paragraphs, byte_length, content_digest, bytes) =
-        with_export_source(root, &export, |selected, expires_at| {
-            let result = read(root, |db| {
-                let draft = RetainedDraft::exact(db, &export.scope, export.draft_id)?;
-                let stored = current_export(db, &export)?;
-                if &stored.draft != selected {
-                    return Err(Error::StoreUnavailable);
-                }
-                let head = current_lineage(db, &draft, &input)?;
-                require_settled(db, &draft)?;
-                confirmed_file_claim(db, &export, &stored)?;
-                if stored.save_attempted
-                    && saved_document(root, &input.revision, &stored)?.is_none()
-                {
-                    return Err(Error::ReviewUnavailable);
-                }
-                let start = input
-                    .layout
-                    .start_next
-                    .as_ref()
-                    .map(|source| {
-                        let index = head
-                            .order
-                            .iter()
-                            .position(|fact| fact == source)
-                            .filter(|&index| index > 0)
-                            .ok_or(Error::InvalidRequest)?;
-                        stored
-                            .draft
-                            .request
-                            .facts
-                            .get(index)
-                            .ok_or(Error::StoreUnavailable)
-                    })
-                    .transpose()?;
-                let bytes = compose_retained(&stored.draft, input.layout.widths, start)
-                    .map_err(|_| Error::ReviewUnavailable)?;
-                if bytes.is_empty() || bytes.len() > 6 * 1024 * 1024 {
-                    return Err(Error::ReviewUnavailable);
-                }
-                let byte_length =
-                    u32::try_from(bytes.len()).map_err(|_| Error::ReviewUnavailable)?;
-                let content_digest = format!("{:x}", Sha256::digest(&bytes));
-                Ok((stored.draft.paragraphs, byte_length, content_digest, bytes))
-            })?
+    let result = with_current(root, &input, |selected, expires_at| {
+        let result = read(root, |db| compose_current(root, db, &input, selected))?
             .ok_or(Error::ReviewUnavailable)?;
-            require_current_authority(expires_at, crate::campaign::now())?;
-            Ok(result)
-        })?;
-    Ok((
-        Preview {
-            binding: input.binding,
-            root: input.root,
-            revision: input.revision,
-            layout: input.layout,
-            paragraphs,
-            byte_length,
-            content_digest,
-        },
-        bytes,
-    ))
+        require_current_authority(expires_at, crate::campaign::now())?;
+        Ok(result)
+    })?;
+    Ok((Preview {
+        binding: input.binding,
+        root: input.root,
+        revision: input.revision,
+        layout: input.layout,
+        paragraphs: result.draft.paragraphs,
+        byte_length: result.byte_length,
+        content_digest: result.content_digest,
+    }, result.bytes))
 }
