@@ -421,7 +421,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const included = (rows: HTMLElement[], span: Range) => rows.filter(row => span.intersectsNode(row)).map(keyFor);
     const rows = rowsIn(mountedSection), selected = included(rows, range);
     const listEdge = selection.anchorNode === list || selection.focusNode === list;
-    const before = moving || listEdge || selected.length ? { rows: selected, order: rows.map(keyFor), text: selection.toString() } : undefined;
+    const words = selection.toString();
+    const before = moving || listEdge || selected.length ? { rows: selected, order: rows.map(keyFor), text: words } : undefined;
     const endpoint = (node: Node | null, offset: number) => {
       if (!node || !mountedSection?.contains(node)) return;
       const element = node instanceof HTMLElement ? node : node.parentElement;
@@ -440,13 +441,26 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const anchor = endpoint(selection.anchorNode, selection.anchorOffset);
     const end = endpoint(selection.focusNode, selection.focusOffset);
     if (!anchor || !end) return;
+    // A single paragraph keeps its identity and complete wording even when
+    // Omit or Undo moves it between the ordered list and omitted sections.
+    const paragraphKey = selection.anchorNode === selection.focusNode && anchor.inText
+      ? selection.anchorNode?.parentElement?.dataset.cvParagraph : undefined;
+    const uniqueParagraph = paragraphKey && [...mountedSection.querySelectorAll<HTMLElement>('[data-cv-paragraph]')]
+      .filter(item => item.dataset.cvParagraph === paragraphKey).length === 1;
     return (section: HTMLElement) => {
       const candidates = [...section.querySelectorAll<HTMLElement>('[data-cv-text], [data-cv-paragraph], [data-cv-focus]')];
       const nextList = section.querySelector<HTMLOListElement>('.campaign-cv-sections'), nextRows = rowsIn(section);
       // If the list changes, interior rows are part of the proof even when
       // both endpoints were inside text. Keep ordinary non-list redraws as before.
       const guarded = before && (moving || listEdge || !sameValue(before.order, nextRows.map(keyFor))) ? before : undefined;
+      const paragraphs = paragraphKey ? candidates.filter(item => item.dataset.cvParagraph === paragraphKey) : [];
+      const paragraph = uniqueParagraph && paragraphs.length === 1 ? paragraphs[0] : undefined;
       const resolve = (point: typeof anchor) => {
+        if (paragraphKey) {
+          const node = paragraph?.firstChild;
+          return paragraph?.childNodes.length === 1 && node?.nodeType === Node.TEXT_NODE && node.textContent === point.text
+            ? { node, offset: point.offset } : undefined;
+        }
         const element = candidates.find(item => keyFor(item) === point.key && item.textContent === point.text
           && (point.edge !== undefined ? item.tagName === 'LI' && item.parentElement === nextList
             : point.inText || point.offset <= item.childNodes.length));
@@ -459,12 +473,13 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       };
       const first = resolve(anchor), last = resolve(end);
       if (!first || !last) {
-        if (guarded && (listEdge || guarded.rows.length) && !selection.isCollapsed && selection.rangeCount &&
+        if ((paragraphKey || guarded && (listEdge || guarded.rows.length)) && !selection.isCollapsed && selection.rangeCount &&
             selection.getRangeAt(0).intersectsNode(section)) selection.removeAllRanges();
         return;
       }
       selection.setBaseAndExtent(first.node, first.offset, last.node, last.offset);
-      if (guarded && (selection.toString() !== guarded.text || !sameValue(included(nextRows, selection.getRangeAt(0)), guarded.rows))) {
+      if (paragraphKey ? selection.toString() !== words : guarded &&
+          (selection.toString() !== guarded.text || !sameValue(included(nextRows, selection.getRangeAt(0)), guarded.rows))) {
         selection.collapse(last.node, last.offset);
       }
     };
