@@ -314,15 +314,10 @@ fn png_indexed_transparency_and_full_precision_alpha_are_checked_before_mapping(
     packed[1] = 0x80; // The first sample is palette index two, which is absent.
     assert!(Asset::capture(&png_with_stream(size, 3, 2, 0, &[(b"PLTE", &palette)], &compress(&packed))).is_err());
 
-    let mut rows = Vec::new();
-    for _ in 0..size.height {
-        rows.push(0);
-        for _ in 0..size.width {
-            for sample in [0u16, 65535, 32768, 32768] {
-                rows.extend_from_slice(&sample.to_be_bytes());
-            }
-        }
-    }
+    let pixel = [0u16, 65535, 32768, 32768].map(u16::to_be_bytes);
+    let mut row = vec![0];
+    row.extend_from_slice(&pixel.as_flattened().repeat(size.width as usize));
+    let rows = row.repeat(size.height as usize);
     let png = png_with_stream(size, 6, 16, 0, &[], &compress(&rows));
     let asset = Asset::capture(&png).unwrap();
     assert!(asset.rgb().chunks_exact(3).all(|pixel| pixel == [127, 255, 191]));
@@ -531,15 +526,11 @@ fn long_boundary_source_quantizes_the_short_edge_without_padding() {
 #[test]
 fn embedded_verification_accepts_a_distinct_valid_zlib_encoding_of_the_same_pixels() {
     let size = dim(64, 64);
-    let mut rows = Vec::new();
-    let mut rgb = Vec::new();
-    for _ in 0..size.height {
-        rows.push(0);
-        for _ in 0..size.width {
-            rows.extend_from_slice(&[42, 17, 91]);
-            rgb.extend_from_slice(&[42, 17, 91]);
-        }
-    }
+    let scan = [42u8, 17, 91].repeat(size.width as usize);
+    let rgb = scan.repeat(size.height as usize);
+    let mut row = vec![0];
+    row.extend_from_slice(&scan);
+    let rows = row.repeat(size.height as usize);
     let source = png_with_stream(size, 2, 8, 0, &[], &compress(&rows));
     let asset = Asset::capture(&source).unwrap();
     let rendered = asset.render(PhotoMode::Fit, asset.centered_crop()).unwrap();
