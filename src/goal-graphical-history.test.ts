@@ -421,3 +421,34 @@ it.each(['ordinary', 'section'] as const)('withdraws an open photo when a delaye
   expect(call).toHaveBeenCalledTimes(3);
   expect(detail.textContent).not.toContain('Inside the saved file');
 });
+
+it('checks the current catalog again after a selection pauses the page and receipt together', async () => {
+  const page = delayedReply(), check = delayedReply();
+  const file = graphical(727, 824);
+  const { operationId: requestId, reviewDigest } = file.operation;
+  const host = document.body.appendChild(document.createElement('main'));
+  const call = vi.fn<Invoke>(command => command === 'list_campaign_materials' ? page.promise : check.promise);
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call, undefined, {
+    goalId, requestId, reviewDigest, focusOnMount: true,
+  });
+  cleanup.push(mounted.dispose);
+  const selected = document.getSelection()!;
+  selected.selectAllChildren(host.querySelector('h1')!);
+  try {
+    page.resolve({ nextBefore: null, reviews: [{
+      state: 'graphical_unavailable', goalId, operationId: requestId, reason: 'collision',
+    }] });
+    await flush();
+    check.resolve(file);
+    await flush();
+    expect(selected.toString()).toBe('Document review history');
+    expect(host.querySelector('[data-graphical-review]')).toBeNull();
+  } finally {
+    selected.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+  await flush();
+  expect(host.querySelector('[data-graphical-review]')).toBeNull();
+  expect(host.textContent).toContain('Could not verify this graphical CV');
+  expect(call).toHaveBeenCalledTimes(2);
+});
