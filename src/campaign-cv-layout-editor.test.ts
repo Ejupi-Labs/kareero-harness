@@ -143,11 +143,13 @@ it('recovers the exact version when the graphical Save acknowledgement was lost'
   await flushRestore(); original.click();
   expect(f.call).toHaveBeenCalledTimes(2);
   expect(f.panel().textContent).toContain('Document review history');
+  expect(f.panel().textContent).toContain('Review ID ' + f.operation.operationId);
   f.call.mockResolvedValueOnce({ ...f.saved, origin: { kind: 'generated', review: f.initial.head.operation } });
   f.click('Check saved file'); await flushRestore();
   expect(f.panel().textContent).not.toContain(f.saved.document.fileVersionId);
   f.call.mockResolvedValueOnce({ ...f.review, state: 'save_pending' });
   f.click('Check saved file'); await flushRestore();
+  expect(f.panel().textContent).toContain('Review ID ' + f.operation.operationId);
   f.call.mockResolvedValueOnce(f.saved);
   f.click('Check saved file'); await flushRestore();
   expect(f.panel().textContent).toContain(f.saved.document.fileVersionId);
