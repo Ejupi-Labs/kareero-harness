@@ -137,3 +137,7 @@ Use [mounted tests](../../src/agent-session.test.ts) for timing, repeated failur
 ## Give the visible outcome its own structure
 
 Use the existing result builder and styles in [the session view](../../src/agent-session.ts) for the [complete outcome](contracts/desktop-interaction.md#read-the-complete-search-answer). Retain the list heading, item structure, original strings and direct and retry ownership rules. Keep previous selected message nodes identifiable and out of the active heading sequence. Verify one answer, the next control, position, busy transitions and the computed CSS in the actual desktop.
+
+## Keep continuation and local search near the goal
+
+Use one action group in the existing ready goal view. Reuse the current session and the native search request. Carry a one-time field destination separately from the remembered Back control. Preserve the existing departure guard and take the current source expansion snapshot on departure. No new store, command, secondary search form or permission is needed. This refines the ordering of [goal workspace](contracts/desktop-interaction.md#goal-workspace) without changing source membership or evidence.

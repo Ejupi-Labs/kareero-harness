@@ -124,3 +124,7 @@ When a goal read fails, I can see which action its explanation belongs to. After
 ## Hear a complete wrapped search answer
 
 For a deliberate search or **Try again**, the [whole result](contracts/desktop-interaction.md#read-the-complete-search-answer) should be available on arrival even when my text settings make it wrap. Keep the existing action sequence and the original words. Check actual sound at the compact doubled size separately from visible and programmatic text.
+
+## Reach the next task from a saved goal
+
+I can go directly from a confirmed goal to the agent session, its local saved-vacancy search or my document history. I can return to the same button and still find the source groups I left open. The [goal entry contract](contracts/desktop-interaction.md#continue-from-the-goal-heading) covers a long goal and independently loading sources.

@@ -231,3 +231,10 @@ Select part of **Checking saved goals…**, then extend the range into the headi
 ## Hear a wrapped failure and an empty answer
 
 At 600 × 480 with doubled text the earlier plain paragraph spoke only the first line of “Could not read saved vacancies for this goal.” and “No saved vacancies match this search.” A matched independent WebKit comparison heard the entire error on a level-four heading. Compare both visible lines with uninterrupted audio in the installed app on initial failure, a deliberate repeat and successful empty recovery. Verify the following Try again or Edit search terms action, real nonempty recovery, loading on a controlled delay, original manual and browser titles, a held press, selection in previous output, later reading and cold return. Compare 960 × 700 at regular text. Check the original answer text, full focus border and adjacent action without reducing font size or adding a second status.
+
+## Continue without scrolling past every listing
+
+1. Open a goal with a long multiline aim, linked browser listings, a manually entered opening and a retained search. Leave two groups open. Compare session, saved search and document history positions with all groups closed and while a source is delayed or unavailable.
+2. Start at the heading. Tab through Back and the three actions, then the saved groups. Use each action in turn. On the local search route confirm the labelled input receives focus once. Hold Return during entry and through the first read. Type before the result arrives. Release and deliberately search. Compare the command trace and the original goal before and after the search.
+3. Leave and return via the exact control. Verify both previously expanded groups and the remaining collapsed group, then reverse the choices. Exercise a stale return, a cancelled departure, the empty goal and a second goal.
+4. Compare the [heading and field](contracts/desktop-interaction.md#continue-from-the-goal-heading) before and after in compact and regular windows. Check both themes, doubled text, long words, keyboard focus, audible labels, selection, and no contact with a provider.
