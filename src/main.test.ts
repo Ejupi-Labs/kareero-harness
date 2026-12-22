@@ -1796,7 +1796,7 @@ it('starts all three saved sources independently and keeps a later selection thr
 });
 
 describe('Reading saved opportunity results from the keyboard', () => {
-  async function unavailableSources() {
+  async function unavailableSources(readGate?: Promise<void>) {
     const { adapter, today, get } = mocks();
     today.mockResolvedValue({ ok: true, value: goal });
     const unavailable = async () => { throw new Error('Unavailable on this device'); };
@@ -1811,10 +1811,13 @@ describe('Reading saved opportunity results from the keyboard', () => {
       readCampaignShortlist: shortlist,
       readAgentChoices: async () => ({ models: [], accounts: [] }),
       agentAdapter: {
-        read: async () => ({ ok: true, value: {
-          goalId: id, revision: 1, plan: [], events: [], turns: [], applications: [], vacancies: [],
-          context: { note: '', selectedVacancyId: null, selectedVacancy: null }, packet: null, assessment: null,
-        } }),
+        read: async () => {
+          if (readGate) await readGate;
+          return { ok: true, value: {
+            goalId: id, revision: 1, plan: [], events: [], turns: [], applications: [], vacancies: [],
+            context: { note: '', selectedVacancyId: null, selectedVacancy: null }, packet: null, assessment: null,
+          } };
+        },
         mutate, readManualListing: vi.fn(),
       },
     }).dispose;
@@ -1822,6 +1825,90 @@ describe('Reading saved opportunity results from the keyboard', () => {
     for (const group of root.querySelectorAll<HTMLDetailsElement>('.saved-group')) group.open = true;
     return { browser, manual, panta, shortlist, get, mutate };
   }
+
+  it('keeps continuation ahead of the aim and saved groups even if every source fails', async () => {
+    await unavailableSources();
+    const header = root.querySelector('.goal-heading')!;
+    const actions = header.nextElementSibling!;
+    expect(actions.getAttribute('role')).toBe('group');
+    expect(actions.getAttribute('aria-label')).toBe('Continue this goal');
+    const buttons = [...actions.querySelectorAll('button')];
+    expect(buttons.map(b => b.textContent)).toEqual([
+      'Open agent session', 'Search saved vacancies', 'Document review history',
+    ]);
+    expect(buttons[0].classList.contains('button-primary')).toBe(true);
+    for (const button of buttons) {
+      expect(root.querySelectorAll('button[data-action="' + button.dataset.action + '"]')).toHaveLength(1);
+      expect(button.disabled).toBe(false);
+    }
+    const aim = actions.nextElementSibling!;
+    expect(aim.textContent).toBe(goal.aim);
+    expect(aim.nextElementSibling?.classList.contains('saved-opportunities')).toBe(true);
+    expect(root.querySelectorAll('.saved-group')).toHaveLength(3);
+    expect(root.querySelector('.listing-entry button')).not.toBeNull();
+  });
+
+  it('starts on the saved query and only submits a deliberate local search for this goal', async () => {
+    const gate = deferred<void>();
+    const { mutate } = await unavailableSources(gate.promise);
+    const targets: EventTarget[] = [];
+    root.addEventListener('focusin', event => targets.push(event.target!));
+    byAction('open-saved-search').click();
+    await flush();
+    const terms = root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    expect(targets).toEqual([terms]);
+    expect(document.activeElement).toBe(terms);
+    expect(terms.value).toBe('');
+    setField(terms.id, 'water quality');
+    const press = (options: KeyboardEventInit) =>
+      terms.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', ...options }));
+    press({ code: 'Enter' });
+    gate.resolve();
+    await flush(); await flush();
+    expect(document.activeElement).toBe(terms);
+    expect(terms.value).toBe('water quality');
+    press({ code: 'Enter', repeat: true });
+    press({ code: 'NumpadEnter', repeat: true });
+    press({ code: 'Enter', isComposing: true });
+    expect(mutate).not.toHaveBeenCalled();
+    mutate.mockResolvedValueOnce({ ok: false, code: 'unconfirmed' });
+    press({ code: 'NumpadEnter' });
+    await flush();
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ goalId: id, expectedRevision: 1 }),
+      { command: 'update_goal_agent_session', action: { kind: 'search_saved_vacancies', terms: 'water quality' } },
+    );
+  });
+
+  it('remembers the last departure and exact groups across document review and a retried search return', async () => {
+    const { get, mutate } = await unavailableSources();
+    const groups = () => [...root.querySelectorAll<HTMLDetailsElement>('.saved-group')];
+    const back = async () => {
+      [...root.querySelectorAll('button')].find(button => button.textContent === 'Back to goal')!.click();
+      await flush(); await flush();
+    };
+    groups()[1].open = false;
+    byAction('open-material-history').click(); await flush();
+    await back();
+    expect(document.activeElement).toBe(byAction('open-material-history'));
+    expect(groups().map(group => group.open)).toEqual([true, false, true]);
+    groups()[0].open = false;
+    groups()[1].open = true;
+    byAction('open-saved-search').click(); await flush(); await flush();
+    get.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
+    await back();
+    expect(document.activeElement).toBe(byAction('retry-detail'));
+    expect(root.querySelector('[data-action="open-saved-search"]')).toBeNull();
+    byAction('retry-detail').click(); await flush(); await flush();
+    expect(document.activeElement).toBe(byAction('open-saved-search'));
+    expect(groups().map(group => group.open)).toEqual([false, true, true]);
+    byAction('open-agent').click(); await flush(); await flush();
+    expect(document.activeElement).toBe(root.querySelector('.agent-heading h1'));
+    await back();
+    expect(document.activeElement).toBe(byAction('open-agent'));
+    expect(groups().map(group => group.open)).toEqual([false, true, true]);
+    expect(mutate).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])('keeps expansion choices on a return from Agent with a failed goal read of %s', async retry => {
     const { get, browser, manual, panta, shortlist, mutate } = await unavailableSources();
