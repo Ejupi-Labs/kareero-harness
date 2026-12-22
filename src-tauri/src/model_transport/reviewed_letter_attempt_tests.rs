@@ -21,6 +21,7 @@ const OPERATION: &str = "KAREERO_TEST_LETTER_ATTEMPT_OPERATION";
 const PORT: &str = "KAREERO_TEST_LETTER_ATTEMPT_PORT";
 const MARKER: &str = "KAREERO_TEST_LETTER_ATTEMPT_MARKER";
 const EXPECTED: &str = "KAREERO_TEST_LETTER_ATTEMPT_EXPECTED";
+static SCENARIOS: Mutex<()> = Mutex::new(());
 
 struct Receipt {
     bytes: Vec<u8>,
@@ -79,7 +80,7 @@ impl Receiver {
             };
             socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
-            let mut socket = BufReader::new(socket);
+            let mut socket = BufReader::with_capacity(if partial { 1 } else { 8192 }, socket);
             for (path, body) in metadata("fixture-model") {
                 assert_eq!(receive_header(&mut socket), Some((format!("GET {path} HTTP/1.1"), 0)));
                 respond(&mut socket, body.to_string().as_bytes());
@@ -111,11 +112,12 @@ impl Receiver {
     }
 }
 
-async fn session(port: u16, applicant: ApplicantBinding) -> (ReviewedLetterSession, Arc<LetterHandoffOwner>, LetterOwnerSnapshot) {
+async fn session(port: u16, applicant: ApplicantBinding, expires_soon: bool) -> (ReviewedLetterSession, Arc<LetterHandoffOwner>, LetterOwnerSnapshot) {
     let connection = LetterConnection::inspect(port).await.unwrap();
     let request = super::super::tests::request();
     let mut snapshot = super::super::tests::snapshot(&connection, &request);
     snapshot.revisions.expected_applicant = applicant;
+    if expires_soon { snapshot.expires_at = Instant::now() + Duration::from_secs(2); }
     let owner = Arc::new(LetterHandoffOwner::new(snapshot.clone()));
     let session = super::super::tests::review(connection, owner.clone(), &snapshot, request, 42).unwrap();
     (session, owner, snapshot)
@@ -128,7 +130,7 @@ fn current(identity: &LedgerIdentity) -> ApplicantBinding {
     current
 }
 
-fn admitted(result: Result<Admission, AttemptError>) -> Executor {
+fn admitted(result: Result<Admission>) -> Executor {
     match result.unwrap() {
         Admission::First(executor) => executor,
         Admission::Existing(_) => panic!("expected one new executor"),
@@ -149,12 +151,13 @@ fn status(ledger: &Ledger, operation: Uuid) -> AttemptStatus {
 
 #[test]
 fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
+    let _scenario = SCENARIOS.lock().unwrap();
     tauri::async_runtime::block_on(async {
         let root = tempfile::tempdir().unwrap();
         let applicant = input(root.path()).expected_applicant;
         let ledger = Ledger::provision(&applicant).unwrap();
         let receiver = Receiver::new(false);
-        let (session, owner, _) = session(receiver.port(), applicant).await;
+        let (session, owner, _) = session(receiver.port(), applicant, false).await;
         let approval = session.approval().unwrap();
         let operation = Uuid::new_v4();
         let competing = Uuid::new_v4();
@@ -184,6 +187,12 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
         assert!(matches!(ledger.admit(winner, &approval), Ok(Admission::Existing(AttemptStatus::Unclaimed))));
         let loser = if winner == operation { competing } else { operation };
         assert!(matches!(ledger.admit(loser, &approval), Err(AttemptError::Conflict)));
+        let mut altered = approval.clone();
+        let mut altered_intent: Value = serde_json::from_slice(&altered.intent).unwrap();
+        altered_intent["facts"][0]["revision"] = json!("same wording from a different version");
+        altered_intent.sort_all_objects();
+        altered.intent = encode(&altered_intent).unwrap();
+        assert!(matches!(ledger.admit(winner, &altered), Err(AttemptError::Conflict)));
         let dispatch = executor.claim(session).unwrap();
         assert_eq!(counts(&ledger), (1, 1));
         assert_eq!(status(&ledger, winner), AttemptStatus::Unconfirmed);
@@ -192,7 +201,20 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
             assert_eq!(counts(&ledger), (1, 1));
         }).await;
         let claim = result.binding.clone();
-        assert_eq!(result.settle().unwrap(), AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) });
+        let barrier = Barrier::new(3);
+        let (original, competing) = thread::scope(|scope| {
+            let original = scope.spawn(|| { barrier.wait(); result.settle() });
+            // Competing delivery of the same captured bytes is a controlled
+            // duplicate observation, never a second sender or live permit.
+            let competing = scope.spawn(|| {
+                barrier.wait();
+                ledger.record_result(&claim, &LetterHandoffOutcome::Received(RESPONSE.to_vec()))
+            });
+            barrier.wait();
+            (original.join().unwrap(), competing.join().unwrap())
+        });
+        let expected = AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) };
+        assert!(matches!((&original,&competing), (Ok(status),Err(AttemptError::Conflict)) | (Err(AttemptError::Conflict),Ok(status)) if status == &expected));
         assert!(ledger.record_result(&claim, &LetterHandoffOutcome::Received(b"substitute".to_vec())).is_err());
         assert_eq!(status(&ledger, winner), AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) });
         assert_eq!(owner.first_handoffs(), 1);
@@ -204,13 +226,14 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
 
 #[test]
 fn retirement_claim_and_native_mutation_orders_cannot_replay() {
+    let _scenario = SCENARIOS.lock().unwrap();
     tauri::async_runtime::block_on(async {
-        for mode in ["retire", "race", "disputed", "restored", "handoff", "expiry"] {
+        for mode in ["retire", "race", "disputed", "restored", "handoff", "expiry", "store-swap"] {
             let root = tempfile::tempdir().unwrap();
             let applicant = input(root.path()).expected_applicant;
             let ledger = Ledger::provision(&applicant).unwrap();
             let receiver = Receiver::new(false);
-            let (session, owner, snapshot) = session(receiver.port(), applicant).await;
+            let (session, owner, snapshot) = session(receiver.port(), applicant, mode == "expiry").await;
             let approval = session.approval().unwrap();
             let operation = Uuid::new_v4();
             let executor = admitted(ledger.admit(operation, &approval));
@@ -241,6 +264,10 @@ fn retirement_claim_and_native_mutation_orders_cannot_replay() {
                 let after_owner = owner.clone();
                 let before = snapshot.clone();
                 let after = snapshot.clone();
+                let live_path = root.path().join(LEAF);
+                let retained_path = root.path().join("retained-original.sqlite3");
+                let before_live = live_path.clone();
+                let before_retained = retained_path.clone();
                 let result = dispatch.run(async move {
                     if mode == "restored" {
                         let mut changed = before.clone();
@@ -250,6 +277,9 @@ fn retirement_claim_and_native_mutation_orders_cannot_replay() {
                     } else if mode == "expiry" {
                         // Hold before the final synchronous guard, not after enqueue.
                         tokio::time::sleep_until(before.expires_at.into()).await;
+                    } else if mode == "store-swap" {
+                        fs::rename(&before_live,&before_retained).unwrap();
+                        fs::copy(&before_retained,&before_live).unwrap();
                     }
                 }, move || {
                     if mode == "handoff" {
@@ -259,7 +289,15 @@ fn retirement_claim_and_native_mutation_orders_cannot_replay() {
                     }
                 }).await;
                 let expected = if mode == "handoff" { AttemptStatus::Received { bytes: RESPONSE.to_vec(), digest: hash(RESPONSE) } } else { AttemptStatus::Unused };
-                assert_eq!(result.settle().unwrap(), expected);
+                if mode == "store-swap" {
+                    assert!(result.settle().is_err());
+                    assert!(ledger.check(&current(&ledger.identity), operation).is_err());
+                    fs::remove_file(&live_path).unwrap();
+                    fs::rename(retained_path,live_path).unwrap();
+                    assert_eq!(status(&ledger,operation), AttemptStatus::Unconfirmed);
+                } else {
+                    assert_eq!(result.settle().unwrap(), expected);
+                }
             }
             let observed = receiver.finish();
             assert_eq!(observed.len(), usize::from(mode == "handoff"));
@@ -274,19 +312,20 @@ fn retirement_claim_and_native_mutation_orders_cannot_replay() {
 
 #[test]
 fn history_rejects_changed_intent_foreign_owner_and_substituted_store_without_repair() {
+    let _scenario = SCENARIOS.lock().unwrap();
     tauri::async_runtime::block_on(async {
         let root = tempfile::tempdir().unwrap();
         let applicant = input(root.path()).expected_applicant;
         let ledger = Ledger::provision(&applicant).unwrap();
         let receiver = Receiver::new(false);
-        let (first, _, _) = session(receiver.port(), applicant.clone()).await;
+        let (first, _, _) = session(receiver.port(), applicant.clone(), false).await;
         let operation = Uuid::new_v4();
         let executor = admitted(ledger.admit(operation, &first.approval().unwrap()));
         assert_eq!(executor.retire().unwrap(), AttemptStatus::Unused);
         drop(first);
         receiver.finish();
         let receiver = Receiver::new(false);
-        let (second, _, _) = session(receiver.port(), applicant.clone()).await;
+        let (second, _, _) = session(receiver.port(), applicant.clone(), false).await;
         assert!(matches!(ledger.admit(operation, &second.approval().unwrap()), Err(AttemptError::Conflict)));
         drop(second);
         receiver.finish();
@@ -346,6 +385,7 @@ fn stop_at(marker: &Path) -> ! {
 
 #[test]
 fn crashed_writer_is_read_in_a_fresh_process_at_each_real_cut_without_replay() {
+    let _scenario = SCENARIOS.lock().unwrap();
     for cut in ["admission", "claim", "partial", "response", "committed"] {
         let artifacts = tempfile::tempdir().unwrap();
         let root = artifacts.path().join("profile");
@@ -412,7 +452,7 @@ fn letter_attempt_child() {
     let marker = PathBuf::from(std::env::var_os(MARKER).unwrap());
     let port = std::env::var(PORT).unwrap().parse().unwrap();
     tauri::async_runtime::block_on(async {
-        let (session, _, _) = session(port, applicant).await;
+        let (session, _, _) = session(port, applicant, false).await;
         let approval = session.approval().unwrap();
         let executor = admitted(ledger.admit(operation, &approval));
         if mode == "admission" { stop_at(&marker); }

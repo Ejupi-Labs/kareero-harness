@@ -44,6 +44,11 @@ impl FrozenMeasuredLetter {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn measurement(&self) -> (Instant, Instant, u64) {
+        (self.count_started_at, self.count_finished_at, self.input_tokens.get())
+    }
+
     pub(crate) fn body(&self) -> &[u8] {
         self.request.body()
     }

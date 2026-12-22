@@ -278,7 +278,17 @@ impl ReviewedLetterSession {
         self.complete_by(Instant::now() + COMPLETION_TIMEOUT).await
     }
 
-    async fn complete_by(mut self, deadline: Instant) -> LetterHandoffOutcome {
+    async fn complete_by(self, deadline: Instant) -> LetterHandoffOutcome {
+        self.complete_bound(deadline, std::future::ready(()), || Some(()), || {}).await
+    }
+
+    async fn complete_bound<C>(
+        mut self,
+        deadline: Instant,
+        before_guard: impl std::future::Future<Output = ()>,
+        custody_current: impl FnOnce() -> Option<C>,
+        after_enqueue: impl FnOnce(),
+    ) -> LetterHandoffOutcome {
         use LetterHandoffOutcome::{Received, Refused, Uncertain};
         let request = Request::builder()
             .method(Method::POST)
@@ -296,6 +306,9 @@ impl ReviewedLetterSession {
             timeout_at(deadline.into(), sender.ready()).await,
             Ok(Ok(()))
         ) {
+            return Refused(LetterRefusal::Unavailable);
+        }
+        if timeout_at(deadline.into(), before_guard).await.is_err() {
             return Refused(LetterRefusal::Unavailable);
         }
         let response = {
@@ -323,6 +336,9 @@ impl ReviewedLetterSession {
             ) {
                 return Refused(hold.into());
             }
+            let Some(custody) = custody_current() else {
+                return Refused(LetterRefusal::Unavailable);
+            };
             if sender.is_closed() || !sender.is_ready() {
                 return Refused(LetterRefusal::Unavailable);
             }
@@ -335,9 +351,11 @@ impl ReviewedLetterSession {
             // after it, even a transport error cannot prove that no bytes left.
             guard.first_handoffs += 1;
             let response = sender.send_request(request);
+            drop(custody);
             drop(guard);
             response
         };
+        after_enqueue();
         let exchange = async {
             let response = response.await.ok()?;
             if !response.status().is_success() {

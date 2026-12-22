@@ -17,12 +17,24 @@ static PACKET_LOCK: Mutex<()> = Mutex::new(());
 static MATERIALS_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 static INSPECTION_CUSTODY_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+static LETTER_ATTEMPT_LOCK: Mutex<()> = Mutex::new(());
 
 // History already holds an original read. Never queue behind a packet user
 // that might itself need History, or change ordinary packet acquisition.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn try_packet_read() -> Result<MutexGuard<'static, ()>, VacancyError> {
     PACKET_LOCK.try_lock().map_err(|_| VacancyError::store())
+}
+
+#[cfg(test)]
+pub(crate) fn letter_attempt_read_guard() -> Result<MutexGuard<'static, ()>, VacancyError> {
+    LETTER_ATTEMPT_LOCK.lock().map_err(|_| VacancyError::store())
+}
+
+#[cfg(test)]
+pub(crate) fn try_letter_attempt_read_guard() -> Result<MutexGuard<'static, ()>, VacancyError> {
+    LETTER_ATTEMPT_LOCK.try_lock().map_err(|_| VacancyError::store())
 }
 
 pub(crate) enum StoreKind {
@@ -32,6 +44,8 @@ pub(crate) enum StoreKind {
     Materials,
     #[cfg(test)]
     InspectionCustody,
+    #[cfg(test)]
+    LetterAttempt,
 }
 pub(crate) struct BoundDatabase {
     pub db: Connection,
@@ -152,6 +166,8 @@ fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
         StoreKind::Materials => &MATERIALS_LOCK,
         #[cfg(test)]
         StoreKind::InspectionCustody => &INSPECTION_CUSTODY_LOCK,
+        #[cfg(test)]
+        StoreKind::LetterAttempt => &LETTER_ATTEMPT_LOCK,
     }
 }
 
