@@ -247,6 +247,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   font-weight: 400;
   line-height: 1.5;
 }
+.campaign-cv-order-flow { display: flow-root; }
 .campaign-cv-sections { list-style: none; padding-inline-start: 1.5rem; }
 .campaign-cv-position, .campaign-cv-opener-cue {
   display: inline-block; margin-block-start: .25rem; max-width: 100%; color: var(--muted);
@@ -319,6 +320,38 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-cv-draft > .campaign-cv-actions[hidden], .campaign-cv-file[hidden] { display: none; }
 .campaign-cv-actions .button { max-width: 100%; }
 .campaign-cv-actions > p { flex-basis: 100%; margin: 0; }
+.campaign-cv-order-flow > .campaign-cv-order-cue {
+  min-block-size: 1.5em;
+  margin-block: .35rem 0;
+  padding-inline-start: .55rem;
+  border-inline-start: 3px solid var(--border);
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.campaign-cv-order-flow > .campaign-cv-order-cue[data-state="saved"] {
+  border-inline-start-color: var(--success);
+  color: var(--success);
+}
+.campaign-cv-order-cue + .campaign-cv-order-actions { margin-block-start: .35rem; }
+.campaign-cv-order-flow > .campaign-cv-order-actions > .button[aria-disabled="true"] {
+  background: var(--soft);
+  color: var(--muted);
+  border-color: var(--border);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+@media (forced-colors: active) {
+  .campaign-cv-order-flow > .campaign-cv-order-actions > .button[aria-disabled="true"] {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .campaign-cv-order-flow > .campaign-cv-order-actions > .button:focus-visible { outline-color: Highlight; }
+  .campaign-cv-order-flow > .campaign-cv-order-cue { color: CanvasText; border-inline-start-color: CanvasText; }
+}
+.campaign-cv-actions > .campaign-cv-wording-action { margin-inline-start: auto; position: relative; left: var(--cv-wording-frame-x, 0px); top: var(--cv-wording-frame-y, 0px); }
+.campaign-cv-wording-action > .campaign-cv-wording-label { position: relative; left: var(--cv-wording-label-x, 0px); top: var(--cv-wording-label-y, 0px); }
 .campaign-cv-file { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; margin-top: 1rem; scroll-margin-block: 12px; }
 .campaign-cv-file > .button { justify-self: start; }
 .campaign-cv-file > .feedback { margin: 0; }
