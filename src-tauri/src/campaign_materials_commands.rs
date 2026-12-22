@@ -8,7 +8,7 @@ use crate::{
             self, CheckInput as OrderCheckInput, DraftBinding, DraftView, ExportCheck, ExportInput,
             ExportReceipt, ExportReview, HistoryInput, OrderCheck, OrderSave, OrderSavePage,
             ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, graphical_file,
-            layout_preview, saved_binding, wording,
+            layout_preview, retained_photo, saved_binding, wording,
         },
         letter_draft,
         standalone_letter::{self, ActiveAnchor, HistoryAnchor, OriginalLetter},
@@ -547,6 +547,41 @@ pub(crate) async fn preview_campaign_cv_layout<R: Runtime>(
     let input = layout_preview::Input::parse(value)?;
     let path = root(&app)?;
     local(move || layout_preview::preview(&path, input)).await
+}
+
+/// Only an explicit Choose request can open a native window. A late dialog
+/// result is usable solely by its original live editor and saved parent.
+#[tauri::command]
+pub(crate) async fn campaign_cv_photo(
+    window:tauri::WebviewWindow,
+    state:State<'_,Arc<Reviews>>,
+    picker:State<'_,Arc<crate::career_document_picker::SelectionOwner>>,
+    request:tauri::ipc::Request<'_>,
+)->Result<serde_json::Value,Error>{
+    if window.label()!="main"{return Err(Error::InvalidRequest)}
+    let input=retained_photo::Input::parse(saved_cv_reference_input(request.body()).ok_or(Error::InvalidRequest)?)?;
+    let path=root(window.app_handle())?;
+    let reviews=state.inner().clone();
+    let task=input.clone();
+    let result=if input.chooses_file(){
+        let parent=reviews.clone();
+        let initial=path.clone();
+        let ticket=local(move||retained_photo::begin_choice(&parent,&initial,task)).await?;
+        let current=reviews.clone();
+        let selected=path.clone();
+        let attempt=ticket.clone();
+        let outcome=crate::career_document_picker::choose_cv_photo(window,picker.inner().clone(),
+            move||attempt.current(&current,&selected)).await;
+        local(move||{
+            let failed=outcome.is_err();
+            let reply=retained_photo::finish_choice(&reviews,&path,ticket,outcome.ok().flatten())?;
+            if failed{return Err(Error::ReviewUnavailable)}
+            Ok(reply)
+        }).await?
+    }else{
+        local(move||retained_photo::handle(&reviews,&path,task)).await?
+    };
+    Ok(input.reply(result))
 }
 
 #[tauri::command]

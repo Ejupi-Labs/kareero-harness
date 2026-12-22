@@ -322,6 +322,7 @@ pub(crate) fn narrative_page(
 pub(crate) struct Reviews {
     pub(crate) letter_files: letter_draft::file::presentation::Presentations,
     pub(crate) graphical_presented: draft_order::graphical_file::Presentations,
+    pub(crate) photo_editor: draft_order::retained_photo::PhotoEditor,
     presented: Mutex<VecDeque<(PathBuf, Operation)>>,
     draft_presented: Mutex<VecDeque<(PathBuf, draft_order::ExportInput)>>,
 }

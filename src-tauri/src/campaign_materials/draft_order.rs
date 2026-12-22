@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub(crate) mod graphical_file;
 mod historical_file;
 pub(crate) mod layout_preview;
+pub(crate) mod retained_photo;
 #[cfg(all(test, unix))]
 pub(super) use historical_file::row_reads as historical_row_reads;
 pub(crate) mod saved_binding;
