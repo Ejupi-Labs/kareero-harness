@@ -189,6 +189,7 @@ it('holds review if the original change is absent and the retained image cannot 
   f.click('Remove photo'); await settle();
   f.click('Check photo change'); await settle();
   expect(f.onChange).toHaveBeenLastCalledWith(null);
+  expect(f.host.querySelector('.cv-photo-summary')?.textContent).toBe('Photo choice unavailable');
   expect(f.button('Check photo')).toBeTruthy();
   expect(f.button('Check photo change')).toBeUndefined();
   f.click('Check photo'); await settle();

@@ -561,6 +561,7 @@ pub(crate) async fn campaign_cv_photo(
     if window.label() != "main" {
         return Err(Error::InvalidRequest);
     }
+    let page = state.photo_editor.page();
     let input = retained_photo::Input::parse(
         saved_cv_reference_input(request.body()).ok_or(Error::InvalidRequest)?,
     )?;
@@ -570,7 +571,7 @@ pub(crate) async fn campaign_cv_photo(
     let result = if input.chooses_file() {
         let parent = reviews.clone();
         let initial = path.clone();
-        let ticket = local(move || retained_photo::begin_choice(&parent, &initial, task)).await?;
+        let ticket = local(move || retained_photo::begin_choice(&parent, &initial, task, page)).await?;
         let current = reviews.clone();
         let selected = path.clone();
         let attempt = ticket.clone();
@@ -591,8 +592,9 @@ pub(crate) async fn campaign_cv_photo(
         })
         .await?
     } else {
-        local(move || retained_photo::handle(&reviews, &path, task)).await?
+        local(move || retained_photo::handle(&reviews, &path, task, page)).await?
     };
+    state.photo_editor.require_page(page)?;
     Ok(input.reply(result))
 }
 

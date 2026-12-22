@@ -480,8 +480,8 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
       const unchanged = !!observed && matches(observed, state);
       clearStage();
       unresolved = null;
-      if (!unchanged) publish(observed);
       pending = false;
+      if (!unchanged) publish(observed);
       status.textContent = !observed ? 'Could not verify the saved photo. Check it before reviewing this CV.' :
         observed.outcome === 'missing' ? 'Replace the missing photo or continue without one before reviewing.' :
         unchanged ? 'No photo change was recorded. Your previous choice is active.' :

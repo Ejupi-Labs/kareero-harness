@@ -18,7 +18,7 @@ impl Editor<'_> {
 
     fn send(&self, action: Value) -> Result<Value, Error> {
         let input = retained_photo::Input::parse(&self.request(action))?;
-        retained_photo::handle(self.reviews, self.root, input)
+        retained_photo::handle(self.reviews, self.root, input, self.reviews.photo_editor.page())
     }
 
     fn open(&self) -> Value {
@@ -29,7 +29,7 @@ impl Editor<'_> {
         let input = retained_photo::Input::parse(&self.request(json!({
             "kind":"stage","source":"choose","generation":current["generation"]
         })))?;
-        let ticket = retained_photo::begin_choice(self.reviews, self.root, input)?;
+        let ticket = retained_photo::begin_choice(self.reviews, self.root, input, self.reviews.photo_editor.page())?;
         retained_photo::finish_choice(self.reviews, self.root, ticket, Some(synthetic_asset()))
     }
 
@@ -245,6 +245,14 @@ fn an_old_photo_proposal_cannot_follow_another_edit_or_a_replaced_page() {
                 .change(&restored, Uuid::new_v4(), use_stage(&crop, "crop"))
                 .is_err()
         );
+        let old_page = reviews.photo_editor.page();
+        let queued = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let open = retained_photo::Input::parse(&queued.request(json!({"kind":"open"}))).unwrap();
         reviews.photo_editor.page_replaced();
         assert!(
             first
@@ -258,12 +266,18 @@ fn an_old_photo_proposal_cannot_follow_another_edit_or_a_replaced_page() {
             id: Uuid::new_v4(),
         };
         assert_eq!(visitor.open(), restored);
+        assert!(matches!(
+            retained_photo::handle(&reviews, root, open, old_page),
+            Err(Error::StaleParent)
+        ));
+        assert!(reviews.photo_editor.require_page(old_page).is_err());
         let choose = visitor
             .request(json!({"kind":"stage","source":"choose","generation":restored["generation"]}));
         let ticket = retained_photo::begin_choice(
             &reviews,
             root,
             retained_photo::Input::parse(&choose).unwrap(),
+            reviews.photo_editor.page(),
         )
         .unwrap();
         assert!(ticket.current(&reviews, root));

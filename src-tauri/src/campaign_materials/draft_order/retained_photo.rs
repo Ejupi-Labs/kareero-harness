@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard, atomic::{AtomicU64, Ordering}},
 };
 use uuid::Uuid;
 
@@ -183,13 +183,40 @@ impl Desk {
     }
 }
 #[derive(Default)]
-pub(crate) struct PhotoEditor(Mutex<Desk>);
+pub(crate) struct PhotoEditor {
+    desk: Mutex<Desk>,
+    page: AtomicU64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Page(u64);
+
 impl PhotoEditor {
+    /// Capture before dispatch. An old Open can still be queued when a new
+    /// document replaces the page and creates its own editor.
+    pub(crate) fn page(&self) -> Page {
+        Page(self.page.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn require_page(&self, page: Page) -> Result<(), Error> {
+        if self.page() != page {
+            return Err(Error::StaleParent);
+        }
+        Ok(())
+    }
+
+    fn current_desk(&self, page: Page) -> Result<MutexGuard<'_, Desk>, Error> {
+        let desk = self.desk.lock().map_err(|_| Error::StoreUnavailable)?;
+        self.require_page(page)?;
+        Ok(desk)
+    }
+
     pub(crate) fn page_replaced(&self) {
         let mut desk = self
-            .0
+            .desk
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.page.fetch_add(1, Ordering::Release);
         if let Some(editor) = desk.editor.take() {
             desk.retire(editor.id);
         }
@@ -269,21 +296,22 @@ pub(super) fn include_confirmed(
 
 #[derive(Clone)]
 pub(crate) struct Ticket {
+    page: Page,
     request: Input,
     attempt: Uuid,
     generation: Option<Uuid>,
 }
 impl Ticket {
     pub(crate) fn current(&self, reviews: &Reviews, path: &Path) -> bool {
-        reviews.photo_editor.0.try_lock().is_ok_and(|desk| {
-            desk.editor
+        reviews.photo_editor.desk.try_lock().is_ok_and(|desk| {
+            reviews.photo_editor.page() == self.page && desk.editor
                 .as_ref()
                 .is_some_and(|e| e.matches(path, &self.request) && e.choosing == Some(self.attempt))
         })
     }
 }
 
-pub(crate) fn begin_choice(reviews: &Reviews, root: &Path, input: Input) -> Result<Ticket, Error> {
+pub(crate) fn begin_choice(reviews: &Reviews, root: &Path, input: Input, page: Page) -> Result<Ticket, Error> {
     let Action::Stage {
         source: Source::Choose,
         generation,
@@ -291,11 +319,7 @@ pub(crate) fn begin_choice(reviews: &Reviews, root: &Path, input: Input) -> Resu
     else {
         return Err(Error::InvalidRequest);
     };
-    let mut desk = reviews
-        .photo_editor
-        .0
-        .lock()
-        .map_err(|_| Error::StoreUnavailable)?;
+    let mut desk = reviews.photo_editor.current_desk(page)?;
     let editor = desk.exact(root, &input)?;
     if editor.pending.is_some() || editor.choosing.is_some() {
         return Err(Error::RequestConflict);
@@ -309,6 +333,7 @@ pub(crate) fn begin_choice(reviews: &Reviews, root: &Path, input: Input) -> Resu
     let attempt = Uuid::new_v4();
     editor.choosing = Some(attempt);
     Ok(Ticket {
+        page,
         request: input,
         attempt,
         generation,
@@ -321,11 +346,7 @@ pub(crate) fn finish_choice(
     ticket: Ticket,
     asset: Option<Asset>,
 ) -> Result<Value, Error> {
-    let mut desk = reviews
-        .photo_editor
-        .0
-        .lock()
-        .map_err(|_| Error::StoreUnavailable)?;
+    let mut desk = reviews.photo_editor.current_desk(ticket.page)?;
     let editor = desk.exact(root, &ticket.request)?;
     if editor.choosing != Some(ticket.attempt) {
         return Err(Error::StaleParent);
@@ -431,12 +452,8 @@ fn change(
     Ok(result)
 }
 
-pub(crate) fn handle(reviews: &Reviews, root: &Path, input: Input) -> Result<Value, Error> {
-    let mut desk = reviews
-        .photo_editor
-        .0
-        .lock()
-        .map_err(|_| Error::StoreUnavailable)?;
+pub(crate) fn handle(reviews: &Reviews, root: &Path, input: Input, page: Page) -> Result<Value, Error> {
+    let mut desk = reviews.photo_editor.current_desk(page)?;
     let composition = &input.composition;
     match input.action {
         Action::Open => {
