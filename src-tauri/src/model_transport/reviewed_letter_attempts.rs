@@ -702,7 +702,10 @@ struct RetiredExecutor {
 impl RetiredExecutor {
     fn after_child_exit(writer: &mut Child, target: RetirementTarget) -> Result<Self> {
         if writer.id() != target.writer_pid
-            || writer.try_wait().map_err(|_| AttemptError::Authority)?.is_none()
+            || writer
+                .try_wait()
+                .map_err(|_| AttemptError::Authority)?
+                .is_none()
         {
             return Err(AttemptError::Authority);
         }

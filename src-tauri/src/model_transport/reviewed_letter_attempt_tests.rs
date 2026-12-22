@@ -246,7 +246,8 @@ fn one_confirmation_races_across_operations_and_exact_repeat_only_reads() {
         for result in results {
             match result {
                 Ok(Admission::First(candidate)) => assert!(executor.replace(candidate).is_none()),
-                Ok(Admission::Existing(AttemptStatus::Unclaimed)) | Err(AttemptError::Conflict) => {}
+                Ok(Admission::Existing(AttemptStatus::Unclaimed)) | Err(AttemptError::Conflict) => {
+                }
                 _ => panic!("unexpected competing admission"),
             }
         }
@@ -538,7 +539,10 @@ impl WriterChild {
                 self.child.try_wait().unwrap().is_none(),
                 "writer exited before the intended cut"
             );
-            assert!(Instant::now() < deadline, "writer did not reach the intended cut");
+            assert!(
+                Instant::now() < deadline,
+                "writer did not reach the intended cut"
+            );
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -565,7 +569,10 @@ fn stop_at(marker: &Path) -> ! {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "writer was not retired by its supervisor");
+        assert!(
+            !remaining.is_zero(),
+            "writer was not retired by its supervisor"
+        );
         thread::park_timeout(remaining);
     }
 }
@@ -662,13 +669,19 @@ fn crashed_writer_is_read_in_a_fresh_process_at_each_real_cut_without_replay() {
         // a distinct explicit transition. A committed claim is never closed by it.
         if cut == "admission" {
             let foreign_target = serde_json::from_slice(&retirement_bytes).unwrap();
-            let foreign_proof = RetiredExecutor::after_child_exit(&mut writer.child, foreign_target).unwrap();
+            let foreign_proof =
+                RetiredExecutor::after_child_exit(&mut writer.child, foreign_target).unwrap();
             let mut foreign = current(&ledger.identity);
             foreign.principal = "Another synthetic applicant".into();
-            assert!(matches!(ledger.close_retired(&foreign, foreign_proof), Err(AttemptError::Authority)));
+            assert!(matches!(
+                ledger.close_retired(&foreign, foreign_proof),
+                Err(AttemptError::Authority)
+            ));
             assert_eq!(fs::read(root.join(LEAF)).unwrap(), bytes);
             assert_eq!(
-                ledger.close_retired(&current(&ledger.identity), retired).unwrap(),
+                ledger
+                    .close_retired(&current(&ledger.identity), retired)
+                    .unwrap(),
                 AttemptStatus::Unused
             );
             assert_eq!(status(&ledger, operation), AttemptStatus::Unused);
