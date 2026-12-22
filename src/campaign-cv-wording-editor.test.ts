@@ -4628,6 +4628,245 @@ describe('shared CV wording review and exact recovery', () => {
     for (const unsafe of ['a\nb', 'a\u0085b', '\uFDD0', '\u{10FFFF}', '\ud800']) expect(validProposedParagraph(unsafe)).toBe(false);
     expect(validProposedParagraph('  e\u0301  ')).toBe(true);
   });
+  function visibleWordingText(element: HTMLElement) {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const parts: string[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.parentElement?.closest('[hidden], [aria-hidden="true"], .visually-hidden')) parts.push(node.textContent ?? '');
+    }
+    return parts.join('');
+  }
+
+  function expectLookupScope(panel: HTMLElement, check: HTMLButtonElement, draft: DraftView) {
+    const description = describedBy(check).filter((node): node is HTMLElement => !!node && panel.contains(node)
+      && !node.closest('[hidden], [aria-hidden="true"], .visually-hidden'));
+    const associated = description.map(visibleWordingText).join(' ');
+    const visible = visibleWordingText(panel);
+    const { listingTitle } = draft.review.draft.source;
+    const { authority, tenant, postingId } = draft.binding.scope.publication.identity;
+    for (const exact of [listingTitle, authority, tenant, postingId]) {
+      expect.soft(visible).toContain(exact);
+      expect.soft(associated).toContain(exact);
+    }
+    expect.soft(associated).toMatch(new RegExp(`\\brevision\\s+${draft.head.ordinal}\\b`, 'i'));
+    expect.soft(associated).toMatch(/\b(open|current|this)\b/i);
+    expect.soft(associated).toMatch(/\b(latest|most recent)\b/i);
+    expect.soft(associated).toMatch(/\b(recorded|stored)\b/i);
+    expect.soft(associated).toMatch(/\b(earlier|previous|older|different|another)\s+(?:draft\s+)?revision\b/i);
+    expect.soft(associated).toMatch(/read[- ]only|only reads?|without (?:changing|saving|writing|modifying)|(?:does not|will not|cannot|never) (?:change|save|write|modify)|no changes?|nothing will change/i);
+    return description;
+  }
+
+  function expectReadOnlyLookup(panel: HTMLElement) {
+    const visibleControls = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(control =>
+      !control.closest('[hidden], [aria-hidden="true"]'));
+    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Review wording');
+    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Undo wording change');
+    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Restore original wording');
+    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Save CV wording');
+    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Continue this save');
+    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Reapply to current revision');
+    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Open saved wording');
+    expect.soft([...panel.querySelectorAll('textarea, input[type="checkbox"]')]
+      .every(field => !!field.closest('[hidden], [aria-hidden="true"]'))).toBe(true);
+  }
+
+  function wordingLookupWrites(fixture: ReturnType<typeof setup>) {
+    return [fixture.service.wording.review, fixture.service.wording.stage, fixture.service.wording.commit,
+      fixture.service.stage, fixture.service.save, fixture.service.saveFile].map(call => vi.mocked(call).mock.calls.length);
+  }
+
+  function enterLookup(control: HTMLButtonElement, keyboard: boolean) {
+    control.focus();
+    if (!keyboard) { control.click(); return; }
+    const key = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+    if (control.dispatchEvent(new KeyboardEvent('keydown', key)) && document.activeElement === control) control.click();
+    control.dispatchEvent(new KeyboardEvent('keyup', key));
+  }
+
+  it.each([
+    { entry: 'Direct', keyboard: false, earlier: false },
+    { entry: 'Agent', keyboard: true, earlier: true },
+  ] as const)('checks the scoped reopened $entry CV before identifying the saved repeated paragraph (earlier=$earlier)', async ({ entry, keyboard, earlier }) => {
+    const root = el(), fixture = setup(true, comparisonContext(entry), false, paragraphDraft(warehouseSources));
+    const warm = fixture.mount(root);
+    await saveArrivalParagraph(root);
+    const exact = fixture.exact()!;
+    expect(exact.wording.request.target).toMatchObject({ factId: referenceFor(0).id,
+      factRevision: referenceFor(0).revision, emittedOrdinal: 2 });
+    expect(exact.outcome.state).toBe('committed');
+    warm.dispose();
+    if (earlier) fixture.advanceOrder();
+    const current = fixture.view(), binding = current.binding, editor = fixture.mount(root);
+    const writes = wordingLookupWrites(fixture);
+    try {
+      // Visiting a different occurrence does not establish the latest save.
+      press(openerFor(root, 1, 1));
+      expect(root.querySelector<HTMLInputElement>('textarea')?.value).toBe(repeatedSentence);
+      dispatch(root, 'Cancel edit');
+      expect(document.activeElement).toBe(openerFor(root, 1, 1));
+      const open = () => {
+        enterLookup(button(root, 'Check saved CV wording'), keyboard);
+        const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+        const check = button(panel, 'Check this save');
+        expect(document.activeElement).toBe(check);
+        expect(check.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+        expect(button(panel, 'Back to CV draft')).toBeTruthy();
+        const scope = expectLookupScope(panel, check, current);
+        expectReadOnlyLookup(panel);
+        expect(visibleWordingText(panel)).not.toContain(warehouseSources[0]);
+        expect(visibleWordingText(panel)).not.toContain(warehouseSources[1]);
+        expect(visibleWordingText(panel)).not.toContain(savedA2);
+        expect(panel.querySelector('#campaign-cv-wording-occurrence')?.closest('[hidden]')).not.toBeNull();
+        expect(fixture.service.wording.latest).not.toHaveBeenCalled();
+        expect(fixture.service.wording.check).not.toHaveBeenCalled();
+        expect(wordingLookupWrites(fixture)).toEqual(writes);
+        return { panel, check, scope };
+      };
+      open();
+      dispatch(root, 'Back to CV draft');
+      expect(document.activeElement).toBe(button(root, 'Check saved CV wording'));
+      const { panel, check, scope } = open();
+
+      let answer!: (result: Result<WordingReceipt | null>) => void;
+      vi.mocked(fixture.service.wording.latest).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+      fixture.announce.mockClear();
+      enterLookup(check, keyboard);
+      check.click(); // A second activation while waiting cannot make another lookup.
+      await wait();
+      expect(fixture.service.wording.latest).toHaveBeenCalledExactlyOnceWith(binding);
+      expect(fixture.service.wording.check).not.toHaveBeenCalled();
+      expect(wordingLookupWrites(fixture)).toEqual(writes);
+      expectLookupScope(panel, check, current);
+      expect(panel.querySelector('#campaign-cv-wording-occurrence')?.closest('[hidden]')).not.toBeNull();
+      expect(visibleWordingText(panel)).not.toContain(savedA2);
+
+      const selection = document.getSelection()!;
+      const reference = scope.find(node => visibleWordingText(node).includes(binding.scope.publication.identity.postingId));
+      let laterFocus: HTMLElement | undefined, copied: ReturnType<typeof selectionSnapshot> | undefined;
+      if (earlier) {
+        laterFocus = button(root, 'Back to document preparation'); laterFocus.focus();
+        // Select the associated scope itself, independently of the older result. It may
+        // include several wrapped text nodes, so use its actual DOM boundary.
+        expect.soft(reference).toBeDefined();
+        if (reference) {
+          selectElement(selection, reference, 'backward');
+          expect(selection.toString()).toContain(binding.scope.publication.identity.postingId);
+          document.dispatchEvent(new Event('copy', { bubbles: true }));
+          copied = selectionSnapshot(selection);
+        }
+        document.documentElement.scrollTop = 129;
+      }
+      answer(ready(exact)); await wait();
+      expect(fixture.service.wording.latest).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.check).not.toHaveBeenCalled();
+      expect(wordingLookupWrites(fixture)).toEqual(writes);
+      let resultText: string | null | undefined;
+      if (earlier) {
+        expect(document.activeElement).toBe(laterFocus);
+        expect(document.documentElement.scrollTop).toBe(129);
+        if (copied) {
+          expect(selectionSnapshot(selection)).toEqual(copied);
+          await releaseSelection(selection);
+        }
+        const occurrence = panel.querySelector<HTMLElement>('#campaign-cv-wording-occurrence')!;
+        expect(occurrence.closest('[hidden]')).toBeNull();
+        expect(occurrence.textContent).toContain('Paragraph 2');
+        expect(occurrence.textContent).toContain(warehouseSources[0]);
+        expect(occurrence.textContent).not.toContain(warehouseSources[1]);
+        expect(visibleWordingText(panel)).toContain(savedA2);
+        expect(visibleWordingText(panel)).toMatch(/(?:current\s+(?:CV|saved wording).*?revision\s+3|revision\s+3.*?current)/i);
+        // The adopted head's immediately previous operation is the matching
+        // saved receipt, so the earlier saved revision can be numbered here.
+        expect(current.previous?.operation).toEqual(exact.wording.candidate);
+        expect.soft(visibleWordingText(panel)).toMatch(/(?:\b(?:save|saved|earlier)\b[^.]{0,80}\brevision\s+2\b|\brevision\s+2\b[^.]{0,80}\b(?:save|saved)\b)/i);
+        resultText = feedback(root).textContent;
+      } else {
+        const returned = openerFor(root, 0, 2);
+        expect(document.activeElement).toBe(returned);
+        expect(visibleWordingText(wordsFor(root, 0, 2))).toBe(savedA2);
+        expect(wordsFor(root, 1, 1).textContent).toBe(repeatedSentence);
+        const owner = document.getElementById(returned.getAttribute('aria-details')!);
+        expect(owner?.textContent).toMatch(/\brevision\s+2\b/i);
+        resultText = owner?.textContent;
+        expect([...root.querySelectorAll('[data-cv-focus^="edit-wording-"][aria-details]')]).toEqual([returned]);
+      }
+      expect(resultText).toBeTruthy();
+      expect(fixture.announce.mock.calls.filter(([message]) => message === resultText)).toHaveLength(1);
+    } finally { editor.dispose(); }
+  });
+
+  it.each(['no record returned', 'unavailable'] as const)('keeps the identified latest scope after a %s response', async outcome => {
+    const root = el(), fixture = setup(), warm = fixture.mount(root);
+    warm.dispose();
+    const editor = fixture.mount(root), current = fixture.view(), writes = wordingLookupWrites(fixture);
+    try {
+      dispatch(root, 'Check saved CV wording');
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, check = button(panel, 'Check this save');
+      expect(document.activeElement).toBe(check);
+      expectLookupScope(panel, check, current);
+      expectReadOnlyLookup(panel);
+      expect(fixture.service.wording.latest).not.toHaveBeenCalled();
+      vi.mocked(fixture.service.wording.latest).mockResolvedValueOnce(outcome === 'no record returned' ? ready(null) : unknown());
+      fixture.announce.mockClear();
+      press(check); await wait();
+      const result = feedback(root);
+      expect(result.closest('[hidden]')).toBeNull();
+      if (outcome === 'no record returned') {
+        expect.soft(result.textContent).toMatch(/\bno\b.*\b(?:save|record)\b.*\breturn(?:ed)?\b|\breturn(?:ed|s)?\b.*\bno\b.*\b(?:save|record)\b/i);
+        expect.soft(result.textContent).not.toMatch(/could not (?:be )?verif|unavailable|never saved|nothing was saved|did not happen|no save exists|(?:you can|you may|please|try)\s+(?:save again|saving again)/i);
+      } else {
+        expect(result.textContent).toMatch(/could not (?:be )?verif|unavailable|unable to (?:read|verify)/i);
+        expect(result.textContent).not.toMatch(/\bno\b.*\b(?:save|record)\b.*\breturn(?:ed)?\b|\breturn(?:ed|s)?\b.*\bno\b.*\b(?:save|record)\b/i);
+      }
+      const description = expectLookupScope(panel, check, current);
+      expect.soft(description.some(node => node === result || node.contains(result))).toBe(true);
+      expectReadOnlyLookup(panel);
+      expect(document.activeElement).toBe(check);
+      expect(panel.querySelector('#campaign-cv-wording-occurrence')?.closest('[hidden]')).not.toBeNull();
+      expect(fixture.announce.mock.calls.filter(([message]) => message === result.textContent)).toHaveLength(1);
+      expect(fixture.service.wording.latest).toHaveBeenCalledExactlyOnceWith(current.binding);
+      expect(fixture.service.wording.check).not.toHaveBeenCalled();
+      expect(wordingLookupWrites(fixture)).toEqual(writes);
+    } finally { editor.dispose(); }
+  });
+
+
+  it('does not attach a delayed latest result to a subsequently opened different CV', async () => {
+    const root = el(), old = setup(), original = old.mount(root);
+    dispatch(root, 'Check saved CV wording');
+    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, check = button(panel, 'Check this save');
+    expectLookupScope(panel, check, old.view());
+    let answer!: (result: Result<WordingReceipt | null>) => void;
+    vi.mocked(old.service.wording.latest).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    old.announce.mockClear();
+    press(check); await wait();
+    expect(old.service.wording.latest).toHaveBeenCalledExactlyOnceWith(old.view().binding);
+    original.dispose();
+
+    const agent = comparisonContext('Agent');
+    const otherContext = { ...agent, selection: { ...agent.selection, vacancyId: '8'.repeat(64), postingIndex: 1 } };
+    const other = setup(true, otherContext), reopened = other.mount(root);
+    try {
+      dispatch(root, 'Check saved CV wording');
+      const successor = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+      const next = button(successor, 'Check this save');
+      expectLookupScope(successor, next, other.view());
+      const before = visibleWordingText(successor);
+      other.announce.mockClear();
+      answer(ready(null)); await wait();
+      expect(root.querySelector('.campaign-cv-wording')).toBe(successor);
+      expect(document.activeElement).toBe(next);
+      expect(visibleWordingText(successor)).toBe(before);
+      expect(old.announce).not.toHaveBeenCalled();
+      expect(other.announce).not.toHaveBeenCalled();
+      expect(other.service.wording.latest).not.toHaveBeenCalled();
+      expect(old.service.wording.check).not.toHaveBeenCalled();
+      expect(wordingLookupWrites(old)).toEqual([0, 0, 0, 0, 0, 0]);
+      expect(wordingLookupWrites(other)).toEqual([0, 0, 0, 0, 0, 0]);
+    } finally { reopened.dispose(); }
+  });
+
 });
 
 describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', entry => {
@@ -5096,245 +5335,6 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
         expect(native.mock.calls.slice(callsBefore).map(([command]) => command)).toEqual(['list_profile_facts']);
       } finally { dispose(); }
     }
-  });
-
-  function visibleWordingText(element: HTMLElement) {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    const parts: string[] = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!node.parentElement?.closest('[hidden], [aria-hidden="true"], .visually-hidden')) parts.push(node.textContent ?? '');
-    }
-    return parts.join('');
-  }
-
-  function expectLookupScope(panel: HTMLElement, check: HTMLButtonElement, draft: DraftView) {
-    const description = describedBy(check).filter((node): node is HTMLElement => !!node && panel.contains(node)
-      && !node.closest('[hidden], [aria-hidden="true"], .visually-hidden'));
-    const associated = description.map(visibleWordingText).join(' ');
-    const visible = visibleWordingText(panel);
-    const { listingTitle } = draft.review.draft.source;
-    const { authority, tenant, postingId } = draft.binding.scope.publication.identity;
-    for (const exact of [listingTitle, authority, tenant, postingId]) {
-      expect.soft(visible).toContain(exact);
-      expect.soft(associated).toContain(exact);
-    }
-    expect.soft(associated).toMatch(new RegExp(`\\brevision\\s+${draft.head.ordinal}\\b`, 'i'));
-    expect.soft(associated).toMatch(/\b(open|current|this)\b/i);
-    expect.soft(associated).toMatch(/\b(latest|most recent)\b/i);
-    expect.soft(associated).toMatch(/\b(recorded|stored)\b/i);
-    expect.soft(associated).toMatch(/\b(earlier|previous|older|different|another)\s+(?:draft\s+)?revision\b/i);
-    expect.soft(associated).toMatch(/read[- ]only|only reads?|without (?:changing|saving|writing|modifying)|(?:does not|will not|cannot|never) (?:change|save|write|modify)|no changes?|nothing will change/i);
-    return description;
-  }
-
-  function expectReadOnlyLookup(panel: HTMLElement) {
-    const visibleControls = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(control =>
-      !control.closest('[hidden], [aria-hidden="true"]'));
-    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Review wording');
-    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Undo wording change');
-    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Restore original wording');
-    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Save CV wording');
-    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Continue this save');
-    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Reapply to current revision');
-    expect.soft(visibleControls.map(control => control.textContent)).not.toContain('Open saved wording');
-    expect.soft([...panel.querySelectorAll('textarea, input[type="checkbox"]')]
-      .every(field => !!field.closest('[hidden], [aria-hidden="true"]'))).toBe(true);
-  }
-
-  function wordingLookupWrites(fixture: ReturnType<typeof setup>) {
-    return [fixture.service.wording.review, fixture.service.wording.stage, fixture.service.wording.commit,
-      fixture.service.stage, fixture.service.save, fixture.service.saveFile].map(call => vi.mocked(call).mock.calls.length);
-  }
-
-  function enterLookup(control: HTMLButtonElement, keyboard: boolean) {
-    control.focus();
-    if (!keyboard) { control.click(); return; }
-    const key = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
-    if (control.dispatchEvent(new KeyboardEvent('keydown', key)) && document.activeElement === control) control.click();
-    control.dispatchEvent(new KeyboardEvent('keyup', key));
-  }
-
-  it.each([
-    { entry: 'Direct', keyboard: false, earlier: false },
-    { entry: 'Agent', keyboard: true, earlier: true },
-  ] as const)('checks the scoped reopened $entry CV before identifying the saved repeated paragraph (earlier=$earlier)', async ({ entry, keyboard, earlier }) => {
-    const root = el(), fixture = setup(true, comparisonContext(entry), false, paragraphDraft(warehouseSources));
-    const warm = fixture.mount(root);
-    await saveArrivalParagraph(root);
-    const exact = fixture.exact()!;
-    expect(exact.wording.request.target).toMatchObject({ factId: referenceFor(0).id,
-      factRevision: referenceFor(0).revision, emittedOrdinal: 2 });
-    expect(exact.outcome.state).toBe('committed');
-    warm.dispose();
-    if (earlier) fixture.advanceOrder();
-    const current = fixture.view(), binding = current.binding, editor = fixture.mount(root);
-    const writes = wordingLookupWrites(fixture);
-    try {
-      // Visiting a different occurrence does not establish the latest save.
-      press(openerFor(root, 1, 1));
-      expect(root.querySelector<HTMLInputElement>('textarea')?.value).toBe(repeatedSentence);
-      dispatch(root, 'Cancel edit');
-      expect(document.activeElement).toBe(openerFor(root, 1, 1));
-      const open = () => {
-        enterLookup(button(root, 'Check saved CV wording'), keyboard);
-        const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
-        const check = button(panel, 'Check this save');
-        expect(document.activeElement).toBe(check);
-        expect(check.closest('[hidden], [aria-hidden="true"]')).toBeNull();
-        expect(button(panel, 'Back to CV draft')).toBeTruthy();
-        const scope = expectLookupScope(panel, check, current);
-        expectReadOnlyLookup(panel);
-        expect(visibleWordingText(panel)).not.toContain(warehouseSources[0]);
-        expect(visibleWordingText(panel)).not.toContain(warehouseSources[1]);
-        expect(visibleWordingText(panel)).not.toContain(savedA2);
-        expect(panel.querySelector('#campaign-cv-wording-occurrence')?.closest('[hidden]')).not.toBeNull();
-        expect(fixture.service.wording.latest).not.toHaveBeenCalled();
-        expect(fixture.service.wording.check).not.toHaveBeenCalled();
-        expect(wordingLookupWrites(fixture)).toEqual(writes);
-        return { panel, check, scope };
-      };
-      open();
-      dispatch(root, 'Back to CV draft');
-      expect(document.activeElement).toBe(button(root, 'Check saved CV wording'));
-      const { panel, check, scope } = open();
-
-      let answer!: (result: Result<WordingReceipt | null>) => void;
-      vi.mocked(fixture.service.wording.latest).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
-      fixture.announce.mockClear();
-      enterLookup(check, keyboard);
-      check.click(); // A second activation while waiting cannot make another lookup.
-      await wait();
-      expect(fixture.service.wording.latest).toHaveBeenCalledExactlyOnceWith(binding);
-      expect(fixture.service.wording.check).not.toHaveBeenCalled();
-      expect(wordingLookupWrites(fixture)).toEqual(writes);
-      expectLookupScope(panel, check, current);
-      expect(panel.querySelector('#campaign-cv-wording-occurrence')?.closest('[hidden]')).not.toBeNull();
-      expect(visibleWordingText(panel)).not.toContain(savedA2);
-
-      const selection = document.getSelection()!;
-      const reference = scope.find(node => visibleWordingText(node).includes(binding.scope.publication.identity.postingId));
-      let laterFocus: HTMLElement | undefined, copied: ReturnType<typeof selectionSnapshot> | undefined;
-      if (earlier) {
-        laterFocus = button(root, 'Back to document preparation'); laterFocus.focus();
-        // Select the associated scope itself, independently of the older result. It may
-        // include several wrapped text nodes, so use its actual DOM boundary.
-        expect.soft(reference).toBeDefined();
-        if (reference) {
-          selectElement(selection, reference, 'backward');
-          expect(selection.toString()).toContain(binding.scope.publication.identity.postingId);
-          document.dispatchEvent(new Event('copy', { bubbles: true }));
-          copied = selectionSnapshot(selection);
-        }
-        document.documentElement.scrollTop = 129;
-      }
-      answer(ready(exact)); await wait();
-      expect(fixture.service.wording.latest).toHaveBeenCalledTimes(1);
-      expect(fixture.service.wording.check).not.toHaveBeenCalled();
-      expect(wordingLookupWrites(fixture)).toEqual(writes);
-      let resultText: string | null | undefined;
-      if (earlier) {
-        expect(document.activeElement).toBe(laterFocus);
-        expect(document.documentElement.scrollTop).toBe(129);
-        if (copied) {
-          expect(selectionSnapshot(selection)).toEqual(copied);
-          await releaseSelection(selection);
-        }
-        const occurrence = panel.querySelector<HTMLElement>('#campaign-cv-wording-occurrence')!;
-        expect(occurrence.closest('[hidden]')).toBeNull();
-        expect(occurrence.textContent).toContain('Paragraph 2');
-        expect(occurrence.textContent).toContain(warehouseSources[0]);
-        expect(occurrence.textContent).not.toContain(warehouseSources[1]);
-        expect(visibleWordingText(panel)).toContain(savedA2);
-        expect(visibleWordingText(panel)).toMatch(/(?:current\s+(?:CV|saved wording).*?revision\s+3|revision\s+3.*?current)/i);
-        // The adopted head's immediately previous operation is the matching
-        // saved receipt, so the earlier saved revision can be numbered here.
-        expect(current.previous?.operation).toEqual(exact.wording.candidate);
-        expect.soft(visibleWordingText(panel)).toMatch(/(?:\b(?:save|saved|earlier)\b[^.]{0,80}\brevision\s+2\b|\brevision\s+2\b[^.]{0,80}\b(?:save|saved)\b)/i);
-        resultText = feedback(root).textContent;
-      } else {
-        const returned = openerFor(root, 0, 2);
-        expect(document.activeElement).toBe(returned);
-        expect(visibleWordingText(wordsFor(root, 0, 2))).toBe(savedA2);
-        expect(wordsFor(root, 1, 1).textContent).toBe(repeatedSentence);
-        const owner = document.getElementById(returned.getAttribute('aria-details')!);
-        expect(owner?.textContent).toMatch(/\brevision\s+2\b/i);
-        resultText = owner?.textContent;
-        expect([...root.querySelectorAll('[data-cv-focus^="edit-wording-"][aria-details]')]).toEqual([returned]);
-      }
-      expect(resultText).toBeTruthy();
-      expect(fixture.announce.mock.calls.filter(([message]) => message === resultText)).toHaveLength(1);
-    } finally { editor.dispose(); }
-  });
-
-  it.each(['no record returned', 'unavailable'] as const)('keeps the identified latest scope after a %s response', async outcome => {
-    const root = el(), fixture = setup(), warm = fixture.mount(root);
-    warm.dispose();
-    const editor = fixture.mount(root), current = fixture.view(), writes = wordingLookupWrites(fixture);
-    try {
-      dispatch(root, 'Check saved CV wording');
-      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, check = button(panel, 'Check this save');
-      expect(document.activeElement).toBe(check);
-      expectLookupScope(panel, check, current);
-      expectReadOnlyLookup(panel);
-      expect(fixture.service.wording.latest).not.toHaveBeenCalled();
-      vi.mocked(fixture.service.wording.latest).mockResolvedValueOnce(outcome === 'no record returned' ? ready(null) : unknown());
-      fixture.announce.mockClear();
-      press(check); await wait();
-      const result = feedback(root);
-      expect(result.closest('[hidden]')).toBeNull();
-      if (outcome === 'no record returned') {
-        expect.soft(result.textContent).toMatch(/\bno\b.*\b(?:save|record)\b.*\breturn(?:ed)?\b|\breturn(?:ed|s)?\b.*\bno\b.*\b(?:save|record)\b/i);
-        expect.soft(result.textContent).not.toMatch(/could not (?:be )?verif|unavailable|never saved|nothing was saved|did not happen|no save exists|(?:you can|you may|please|try)\s+(?:save again|saving again)/i);
-      } else {
-        expect(result.textContent).toMatch(/could not (?:be )?verif|unavailable|unable to (?:read|verify)/i);
-        expect(result.textContent).not.toMatch(/\bno\b.*\b(?:save|record)\b.*\breturn(?:ed)?\b|\breturn(?:ed|s)?\b.*\bno\b.*\b(?:save|record)\b/i);
-      }
-      const description = expectLookupScope(panel, check, current);
-      expect.soft(description.some(node => node === result || node.contains(result))).toBe(true);
-      expectReadOnlyLookup(panel);
-      expect(document.activeElement).toBe(check);
-      expect(panel.querySelector('#campaign-cv-wording-occurrence')?.closest('[hidden]')).not.toBeNull();
-      expect(fixture.announce.mock.calls.filter(([message]) => message === result.textContent)).toHaveLength(1);
-      expect(fixture.service.wording.latest).toHaveBeenCalledExactlyOnceWith(current.binding);
-      expect(fixture.service.wording.check).not.toHaveBeenCalled();
-      expect(wordingLookupWrites(fixture)).toEqual(writes);
-    } finally { editor.dispose(); }
-  });
-
-
-  it('does not attach a delayed latest result to a subsequently opened different CV', async () => {
-    const root = el(), old = setup(), original = old.mount(root);
-    dispatch(root, 'Check saved CV wording');
-    const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!, check = button(panel, 'Check this save');
-    expectLookupScope(panel, check, old.view());
-    let answer!: (result: Result<WordingReceipt | null>) => void;
-    vi.mocked(old.service.wording.latest).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
-    old.announce.mockClear();
-    press(check); await wait();
-    expect(old.service.wording.latest).toHaveBeenCalledExactlyOnceWith(old.view().binding);
-    original.dispose();
-
-    const agent = comparisonContext('Agent');
-    const otherContext = { ...agent, selection: { ...agent.selection, vacancyId: '8'.repeat(64), postingIndex: 1 } };
-    const other = setup(true, otherContext), reopened = other.mount(root);
-    try {
-      dispatch(root, 'Check saved CV wording');
-      const successor = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
-      const next = button(successor, 'Check this save');
-      expectLookupScope(successor, next, other.view());
-      const before = visibleWordingText(successor);
-      other.announce.mockClear();
-      answer(ready(null)); await wait();
-      expect(root.querySelector('.campaign-cv-wording')).toBe(successor);
-      expect(document.activeElement).toBe(next);
-      expect(visibleWordingText(successor)).toBe(before);
-      expect(old.announce).not.toHaveBeenCalled();
-      expect(other.announce).not.toHaveBeenCalled();
-      expect(other.service.wording.latest).not.toHaveBeenCalled();
-      expect(old.service.wording.check).not.toHaveBeenCalled();
-      expect(wordingLookupWrites(old)).toEqual([0, 0, 0, 0, 0, 0]);
-      expect(wordingLookupWrites(other)).toEqual([0, 0, 0, 0, 0, 0]);
-    } finally { reopened.dispose(); }
   });
 
 });
