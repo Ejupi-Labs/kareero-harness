@@ -204,6 +204,7 @@ describe('employer reply panel on a confirmed application', () => {
     edit(panel.response, 'reply');
     edit(panel.note, 'Second note');
     panel.save.click();
+    expect(panel.element.querySelector('[role="status"]')?.textContent).toBe('Saving reply…');
     stateOf(panel, { phase: 'saving', busy: true, reports: [first], confirmedId: firstRequest });
     edit(panel.response, 'offer');
     edit(panel.note, 'Later edit');
