@@ -551,3 +551,40 @@ fn embedded_verification_accepts_a_distinct_valid_zlib_encoding_of_the_same_pixe
     verify_embedded_png(&rendered.png, size, expected).unwrap();
     verify_embedded_png(&different, size, expected).unwrap();
 }
+
+#[test]
+fn jpeg_rejects_out_of_range_dc_predictors_and_shifted_progressive_coefficients() {
+    use cv_photo::PhotoError;
+    let mut baseline = jpeg_frame(dim(64, 64), &[[1, 0x11, 0]], false);
+    jpeg_huffman(&mut baseline, 0, &[0, 10]);
+    jpeg_huffman(&mut baseline, 0x10, &[0]);
+    let mut entropy = JpegBits::new();
+    for index in 0..64 {
+        if index < 2 {
+            entropy.write(0b10, 2);
+            entropy.write(0xff, 8);
+            entropy.write(0b11, 2); // +1023; the second block would have DC 2046.
+        } else {
+            entropy.write(0, 1);
+        }
+        entropy.write(0, 1);
+    }
+    jpeg_scan(&mut baseline, &[1], 0, 63, 0, entropy.finish());
+    baseline.extend_from_slice(&[0xff, 0xd9]);
+    assert_eq!(Asset::capture(&baseline).unwrap_err(), PhotoError::Malformed);
+
+    let mut progressive = jpeg_frame(dim(64, 64), &[[1, 0x11, 0]], true);
+    jpeg_huffman(&mut progressive, 0, &[0]);
+    jpeg_huffman(&mut progressive, 0x10, &[0, 10]);
+    jpeg_scan(&mut progressive, &[1], 0, 0, 0, zero_bits(64));
+    let mut entropy = JpegBits::new();
+    for _ in 0..64 {
+        entropy.write(0b10, 2);
+        entropy.write(0xff, 8);
+        entropy.write(0b11, 2); // AC = 1023 * 2, outside 8-bit JPEG coefficient bounds.
+        entropy.write(0, 1);
+    }
+    jpeg_scan(&mut progressive, &[1], 1, 63, 1, entropy.finish());
+    progressive.extend_from_slice(&[0xff, 0xd9]);
+    assert_eq!(Asset::capture(&progressive).unwrap_err(), PhotoError::Malformed);
+}
