@@ -90,3 +90,7 @@ Use a real in-memory DOCX for the graphical comparison. Make clear which informa
 When I have compared layouts, I can deliberately **Review graphical CV** and then **Save this document** with Photo off. I can find that exact version beside earlier documents after a restart. My previous Plain file, current draft, selected application material and approved text remain intact. Later draft edits do not change what the earlier file shows. An uncertain save tells me what I can check without creating a second file.
 
 Follow the [file and History contract](contracts/save-two-column-cv.md) and [repeatable verification](quickstart.md#recover-a-separate-two-column-file). This adds a deliberate step after passive comparison. Use in an application, inspection of physical pages, identity roles and photo inclusion still require their own verification.
+
+## Add a photo only to the selected document
+
+From the saved CV comparison choose a local image, inspect the framing, switch between the full photo and a remembered crop and explicitly apply the choice. Review the current result before saving it separately. The [local photo contract](contracts/retained-cv-photo.md) defines recovery after cancellation, replacement, a stale review, asset loss and a restart. Existing Plain and Photo-off versions stay available.
