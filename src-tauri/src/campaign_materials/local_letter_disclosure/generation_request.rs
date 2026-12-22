@@ -1,4 +1,5 @@
 //! Freeze one inert request and its review while the native source snapshot is held.
+use super::{ByteSpan, DisclosureInput};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -174,6 +175,23 @@ impl FrozenLetterRequest {
 
     pub(crate) fn review(&self) -> &RequestReview {
         &self.review
+    }
+
+    pub(super) fn matches_selection(&self, model: &str, revisions: &DisclosureInput) -> bool {
+        let span_matches = |label: &str, span: Option<&ByteSpan>| {
+            let unit = self.review.units.iter().find(|unit| unit.label == label);
+            match (unit, span) {
+                (Some(unit), Some(span)) => span.end.checked_sub(span.start) == Some(unit.text.len()),
+                (None, None) => true,
+                _ => false,
+            }
+        };
+        self.review.model == model
+            && self.review.language == revisions.language
+            && self.review.units.iter().filter(|unit| unit.label.starts_with("fact-")).count()
+                == revisions.facts.len()
+            && span_matches("provided-1", revisions.literal.as_ref().map(|literal| &literal.span))
+            && span_matches("posting-text", revisions.posting_span.as_ref())
     }
 
     pub(crate) fn body(&self) -> &[u8] {

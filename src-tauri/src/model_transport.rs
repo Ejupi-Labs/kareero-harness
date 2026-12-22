@@ -5,8 +5,10 @@ use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{net::{SocketAddr, SocketAddrV4}, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
+
+pub(crate) mod reviewed_letter;
 
 pub(crate) const AGENT_FINAL_QUESTION: &str = "What did the work find for the user?";
 
@@ -29,6 +31,7 @@ pub async fn generate(
 pub struct ModelServer {
     port: u16,
     connection: Option<SendRequest<Full<Bytes>>>,
+    client_address: Option<SocketAddrV4>,
 }
 impl ModelServer {
     pub fn new(port: u16) -> Result<Self> {
@@ -38,6 +41,7 @@ impl ModelServer {
         Ok(Self {
             port,
             connection: None,
+            client_address: None,
         })
     }
     async fn connect(&mut self) -> Result<()> {
@@ -45,12 +49,16 @@ impl ModelServer {
             let stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, self.port))
                 .await
                 .map_err(|_| "unavailable")?;
+            let SocketAddr::V4(client_address) = stream.local_addr().map_err(|_| "unavailable")? else {
+                return Err("unavailable");
+            };
             let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
                 .await
                 .map_err(|_| "unavailable")?;
             tokio::spawn(async move {
                 let _ = connection.await;
             });
+            self.client_address = Some(client_address);
             self.connection = Some(sender);
             Ok(())
         };
@@ -705,7 +713,3 @@ mod connection_tests {
         assert_eq!(observed, READS);
     }
 }
-
-#[cfg(test)]
-#[path = "model_transport/reviewed_letter_tests.rs"]
-mod reviewed_letter_tests;

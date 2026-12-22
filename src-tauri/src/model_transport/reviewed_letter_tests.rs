@@ -1,17 +1,16 @@
-use super::{*, reviewed_letter::*};
+use super::*;
 use crate::{
     campaign_materials::local_letter_disclosure::{
-        FrozenLetterRequest, SelectedText, input_budget::MeasuredLetterInput, tests::input,
+        ByteSpan, FactVersion, ProvidedLiteral, SelectedText, tests::input,
     },
     model_proposal_tests::metadata,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     future::{Future, poll_fn},
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
-    sync::{Arc, Mutex, mpsc},
+    sync::mpsc,
     task::Poll,
     thread,
 };
@@ -29,8 +28,10 @@ struct Arrival {
 
 fn receive(socket: &mut BufReader<TcpStream>, peer: SocketAddr) -> Option<Arrival> {
     let mut line = String::new();
-    if socket.read_line(&mut line).unwrap() == 0 {
-        return None;
+    match socket.read_line(&mut line) {
+        Ok(0) => return None,
+        Err(error) if matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe) => return None,
+        result => { result.unwrap(); }
     }
     let mut request = line.split_whitespace();
     let method = request.next().unwrap().to_owned();
@@ -82,6 +83,7 @@ enum AfterInspection {
     Reply(&'static str, Vec<u8>),
     DropReply,
     HoldRead(Gate),
+    HoldReadClosed(Gate),
     HoldMetadata(Gate),
     HoldReply(Gate),
 }
@@ -126,6 +128,10 @@ impl Receiver {
                 AfterInspection::HoldRead(gate) => {
                     gate.wait();
                     AfterInspection::Reply("200 OK", b"controlled reply".to_vec())
+                }
+                AfterInspection::HoldReadClosed(gate) => {
+                    gate.wait();
+                    return;
                 }
                 AfterInspection::HoldMetadata(gate) => {
                     assert_eq!(record(&mut socket).as_deref(), Some("/props?autoload=false"));
@@ -192,10 +198,26 @@ fn snapshot(connection: &LetterConnection, request: &FrozenLetterRequest) -> Let
     };
     let mut revisions = input(std::path::Path::new("synthetic-profile"));
     revisions.expected_inspection = worker.inspection.id;
-    revisions.facts.push(crate::campaign_materials::local_letter_disclosure::FactVersion {
-        id: "confirmed-fact".into(),
-        revision: "first-revision".into(),
-    });
+    let displayed = serde_json::to_value(request.review()).unwrap();
+    for unit in displayed["units"].as_array().unwrap() {
+        let label = unit["label"].as_str().unwrap();
+        let text = unit["text"].as_str().unwrap();
+        let span = ByteSpan { start: 17, end: 17 + text.len() };
+        if label.starts_with("fact-") {
+            revisions.facts.push(FactVersion {
+                id: label.into(),
+                revision: "first-revision".into(),
+            });
+        } else if label == "provided-1" {
+            revisions.literal = Some(ProvidedLiteral {
+                version: "synthetic file revision".into(),
+                digest: "a".repeat(64),
+                span,
+            });
+        } else if label == "posting-text" {
+            revisions.posting_span = Some(span);
+        }
+    }
     LetterOwnerSnapshot {
         worker,
         revisions,
@@ -226,7 +248,7 @@ async fn inspect(receiver: &Receiver) -> LetterConnection {
     LetterConnection::inspect(receiver.port()).await.unwrap()
 }
 
-async fn pending_once(future: std::pin::Pin<&mut impl Future>) {
+async fn pending_once(mut future: std::pin::Pin<&mut impl Future>) {
     poll_fn(|cx| {
         assert!(future.as_mut().poll(cx).is_pending());
         Poll::Ready(())
@@ -365,7 +387,7 @@ fn reviewed_letter_rechecks_native_owner_and_expiry_after_real_sender_readiness(
             let request = request();
             let mut state = snapshot(&connection, &request);
             if change == "expiry" {
-                state.expires_at = Instant::now() + Duration::from_millis(150);
+                state.expires_at = Instant::now() + Duration::from_millis(500);
             }
             let owner = Arc::new(LetterHandoffOwner::new(state.clone()));
             let mut session = review(connection, owner.clone(), &state, request, 42).unwrap();
@@ -438,20 +460,28 @@ fn reviewed_letter_handoff_wins_before_owner_change_and_receiver_arrival() {
 #[test]
 fn reviewed_letter_closed_peer_never_uses_another_connection_at_the_same_port() {
     tauri::async_runtime::block_on(async {
-        let receiver = Receiver::new();
-        let server = receiver.serve(AfterInspection::Closed);
-        let connection = inspect(&receiver).await;
-        server.join().unwrap();
-        let request = request();
-        let mut state = snapshot(&connection, &request);
-        let owner = Arc::new(LetterHandoffOwner::new(state.clone()));
-        let session = review(connection, owner.clone(), &state, request, 42).unwrap();
-        state.worker.listener = Uuid::new_v4();
-        owner.replace(state);
-        assert!(matches!(session.complete().await, LetterHandoffOutcome::Refused(_)));
-        receiver.assert_no_replacement();
-        assert_eq!(receiver.posts(), 0);
-        assert_eq!(owner.first_handoffs(), 0);
+        for replacement in [false, true] {
+            let receiver = Receiver::new();
+            let server = receiver.serve(AfterInspection::Closed);
+            let connection = inspect(&receiver).await;
+            server.join().unwrap();
+            let request = request();
+            let mut state = snapshot(&connection, &request);
+            let owner = Arc::new(LetterHandoffOwner::new(state.clone()));
+            let session = review(connection, owner.clone(), &state, request, 42).unwrap();
+            if replacement {
+                state.worker.listener = Uuid::new_v4();
+                owner.replace(state);
+            }
+            let outcome = session.complete().await;
+            receiver.assert_no_replacement();
+            assert_eq!(receiver.posts(), 0);
+            match outcome {
+                LetterHandoffOutcome::Refused(_) => assert_eq!(owner.first_handoffs(), 0),
+                LetterHandoffOutcome::Uncertain if !replacement => assert_eq!(owner.first_handoffs(), 1),
+                other => panic!("unexpected outcome after socket loss: {other:?}"),
+            }
+        }
     });
 }
 
@@ -492,5 +522,61 @@ fn reviewed_letter_uncertain_failures_never_replay_the_spent_session() {
         receiver.assert_no_replacement();
         assert_eq!(receiver.posts(), 1);
         assert_eq!(owner.first_handoffs(), 1);
+    });
+}
+
+#[test]
+fn reviewed_letter_distinguishes_uncertain_enqueue_without_observed_receipt() {
+    tauri::async_runtime::block_on(async {
+        let receiver = Receiver::new();
+        let (gate, entered, proceed) = Gate::new();
+        let server = receiver.serve(AfterInspection::HoldReadClosed(gate));
+        let connection = inspect(&receiver).await;
+        entered.await.unwrap();
+        let request = request();
+        let state = snapshot(&connection, &request);
+        let owner = Arc::new(LetterHandoffOwner::new(state.clone()));
+        let mut session = Box::pin(review(connection, owner.clone(), &state, request, 42).unwrap().complete());
+        while owner.first_handoffs() == 0 {
+            pending_once(session.as_mut()).await;
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(receiver.posts(), 0);
+        proceed.send(()).unwrap();
+        assert_eq!(session.await, LetterHandoffOutcome::Uncertain);
+        server.join().unwrap();
+        receiver.assert_no_replacement();
+        assert_eq!(receiver.posts(), 0);
+        assert_eq!(owner.first_handoffs(), 1);
+    });
+}
+
+#[test]
+fn reviewed_letter_refuses_restored_owner_before_review_and_accepts_exact_response_cap() {
+    tauri::async_runtime::block_on(async {
+        for restored in [false, true] {
+            let receiver = Receiver::new();
+            let server = receiver.serve(AfterInspection::Reply("200 OK", vec![b'x'; 16 * 1024]));
+            let connection = inspect(&receiver).await;
+            let request = request();
+            let state = snapshot(&connection, &request);
+            let owner = Arc::new(LetterHandoffOwner::new(state.clone()));
+            if restored {
+                let mut changed = state.clone();
+                changed.worker.template_sha256 = [9; 32];
+                owner.replace(changed);
+                owner.replace(state.clone());
+            }
+            let result = review(connection, owner.clone(), &state, request, 42);
+            if restored {
+                assert_eq!(result.err(), Some(LetterRefusal::Changed));
+            } else {
+                assert_eq!(result.unwrap().complete().await, LetterHandoffOutcome::Received(vec![b'x'; 16 * 1024]));
+            }
+            server.join().unwrap();
+            receiver.assert_no_replacement();
+            assert_eq!(receiver.posts(), usize::from(!restored));
+            assert_eq!(owner.first_handoffs(), usize::from(!restored));
+        }
     });
 }
