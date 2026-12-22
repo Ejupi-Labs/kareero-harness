@@ -1,6 +1,7 @@
 //! Native ownership of one explicitly selected document snapshot.
 use crate::{
     career_documents::{self, DocumentStore, InspectedDocument, StoredDocument},
+    cv_photo,
     vacancies::VacancyError,
 };
 use serde::{Deserialize, Serialize};
@@ -8,9 +9,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Read,
     path::Path,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
+mod photo_source;
 #[cfg(test)]
 mod photo_tests;
 
@@ -25,14 +27,25 @@ fn conflict() -> VacancyError {
 #[derive(Default)]
 struct State {
     generation: u64,
-    choosing: bool,
+    choosing: Option<u64>,
+    photo_choosing: bool,
     selected: Option<InspectedDocument>,
 }
 #[derive(Default)]
 pub(crate) struct SelectionOwner(Mutex<State>);
 struct ChoiceGuard {
-    owner: std::sync::Arc<SelectionOwner>,
+    owner: Arc<SelectionOwner>,
     generation: u64,
+}
+struct PhotoChoiceGuard {
+    owner: Arc<SelectionOwner>,
+}
+impl Drop for PhotoChoiceGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.owner.0.lock() {
+            state.photo_choosing = false;
+        }
+    }
 }
 impl Drop for ChoiceGuard {
     fn drop(&mut self) {
@@ -86,16 +99,16 @@ impl SelectionOwner {
     fn is_current(&self, generation: u64) -> bool {
         self.0
             .lock()
-            .is_ok_and(|state| state.choosing && state.generation == generation)
+            .is_ok_and(|state| state.choosing == Some(generation) && state.generation == generation)
     }
     fn begin(&self) -> Result<u64, VacancyError> {
         let mut state = self.0.lock().map_err(|_| VacancyError::store())?;
-        if state.choosing {
+        if state.choosing.is_some() || state.photo_choosing {
             return Err(conflict());
         }
         state.generation = state.generation.checked_add(1).ok_or_else(conflict)?;
         state.selected = None;
-        state.choosing = true;
+        state.choosing = Some(state.generation);
         Ok(state.generation)
     }
     fn finish(
@@ -104,10 +117,10 @@ impl SelectionOwner {
         item: Option<InspectedDocument>,
     ) -> Result<bool, VacancyError> {
         let mut state = self.0.lock().map_err(|_| VacancyError::store())?;
-        if !state.choosing {
+        if state.choosing != Some(generation) {
             return Err(conflict());
         }
-        state.choosing = false;
+        state.choosing = None;
         if state.generation != generation {
             return Ok(false);
         }
@@ -119,6 +132,14 @@ impl SelectionOwner {
         state.generation = state.generation.checked_add(1).ok_or_else(conflict)?;
         state.selected = None;
         Ok(())
+    }
+    fn begin_photo(self: &Arc<Self>) -> Result<PhotoChoiceGuard, VacancyError> {
+        let mut state = self.0.lock().map_err(|_| VacancyError::store())?;
+        if state.choosing.is_some() || state.photo_choosing {
+            return Err(conflict());
+        }
+        state.photo_choosing = true;
+        Ok(PhotoChoiceGuard { owner: Arc::clone(self) })
     }
     fn accept_path(&self, root: &Path, generation: u64, path: Option<&Path>) -> Choice {
         if !self.is_current(generation) {
@@ -175,7 +196,7 @@ impl SelectionOwner {
     }
     fn import(&self, root: &Path, input: ImportInput) -> Result<StoredDocument, VacancyError> {
         let state = self.0.lock().map_err(|_| VacancyError::store())?;
-        if state.choosing {
+        if state.choosing.is_some() {
             return Err(conflict());
         }
         let selected = state.selected.as_ref().ok_or_else(conflict)?;
@@ -285,27 +306,58 @@ fn read_selected(path: &Path) -> Result<(String, Vec<u8>), VacancyError> {
     Ok((name, bytes))
 }
 
+#[derive(Clone, Copy)]
+enum PickerKind {
+    Document,
+    Photo,
+}
+
+impl PickerKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Document => "Choose a career document",
+            Self::Photo => "Choose a CV photo",
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
-async fn native_choice(window: tauri::WebviewWindow) -> Option<std::path::PathBuf> {
+async fn native_choice(
+    window: tauri::WebviewWindow,
+    kind: PickerKind,
+    is_current: impl Fn() -> bool + Send + Sync + 'static,
+) -> Option<std::path::PathBuf> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let main_window = window.clone();
     if window
         .run_on_main_thread(move || {
             use gtk::prelude::*;
             let path = (|| {
+                if !is_current() {
+                    return None;
+                }
                 let parent = main_window.gtk_window().ok()?;
                 let dialog = gtk::FileChooserNative::new(
-                    Some("Choose a career document"),
+                    Some(kind.title()),
                     Some(&parent),
                     gtk::FileChooserAction::Open,
                     Some("Open"),
                     Some("Cancel"),
                 );
                 dialog.set_modal(true);
+                if matches!(kind, PickerKind::Photo) {
+                    dialog.set_select_multiple(false);
+                    dialog.set_local_only(true);
+                    let filter = gtk::FileFilter::new();
+                    filter.set_name(Some("JPEG or PNG"));
+                    filter.add_mime_type("image/jpeg");
+                    filter.add_mime_type("image/png");
+                    dialog.add_filter(&filter);
+                }
                 let attached = dialog
                     .transient_for()
                     .is_some_and(|value| value == *parent.upcast_ref::<gtk::Window>());
-                let result = if attached && dialog.run() == gtk::ResponseType::Accept {
+                let result = if attached && is_current() && dialog.run() == gtk::ResponseType::Accept {
                     dialog.filename()
                 } else {
                     None
@@ -323,18 +375,34 @@ async fn native_choice(window: tauri::WebviewWindow) -> Option<std::path::PathBu
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-async fn native_choice(window: tauri::WebviewWindow) -> Option<std::path::PathBuf> {
-    rfd::AsyncFileDialog::new()
-        .set_title("Choose a career document")
-        .set_parent(&window)
-        .add_filter("Documents", &["pdf", "docx", "txt", "md"])
+async fn native_choice(
+    window: tauri::WebviewWindow,
+    kind: PickerKind,
+    is_current: impl Fn() -> bool + Send + Sync + 'static,
+) -> Option<std::path::PathBuf> {
+    if !is_current() {
+        return None;
+    }
+    let dialog = rfd::AsyncFileDialog::new().set_title(kind.title()).set_parent(&window);
+    let dialog = match kind {
+        PickerKind::Document => dialog.add_filter("Documents", &["pdf", "docx", "txt", "md"]),
+        PickerKind::Photo => dialog.add_filter("JPEG or PNG", &["jpg", "jpeg", "png"]),
+    };
+    if !is_current() {
+        return None;
+    }
+    dialog
         .pick_file()
         .await
         .map(|file| file.path().to_owned())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-async fn native_choice(_window: tauri::WebviewWindow) -> Option<std::path::PathBuf> {
+async fn native_choice(
+    _window: tauri::WebviewWindow,
+    _kind: PickerKind,
+    _is_current: impl Fn() -> bool + Send + Sync + 'static,
+) -> Option<std::path::PathBuf> {
     None
 }
 
@@ -361,7 +429,7 @@ pub(crate) async fn choose_career_document(
     let guard = ChoiceGuard { owner, generation };
     // Keep ownership until the native dialog actually closes, even if the caller disappears.
     tauri::async_runtime::spawn(async move {
-        let path = native_choice(window).await;
+        let path = native_choice(window, PickerKind::Document, || true).await;
         crate::vacancy_commands::local(move || {
             Ok(guard
                 .owner
@@ -371,6 +439,62 @@ pub(crate) async fn choose_career_document(
     })
     .await
     .map_err(|_| VacancyError::store())?
+}
+
+fn live_main_window(window: &tauri::WebviewWindow) -> bool {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+    use tauri::Manager;
+    if window.label() != "main" {
+        return false;
+    }
+    let Some(main) = window.app_handle().get_webview_window("main") else {
+        return false;
+    };
+    matches!((window.window_handle(), main.window_handle()), (Ok(old), Ok(current)) if old.as_raw() == current.as_raw())
+        && matches!((window.display_handle(), main.display_handle()), (Ok(old), Ok(current)) if old.as_raw() == current.as_raw())
+}
+
+/// One provisional image. The calling composition owns all staging and
+/// persistence. A cancelled invocation cannot release its reservation while
+/// the actual native dialog or bounded worker is still running.
+pub(crate) async fn choose_cv_photo(
+    window: tauri::WebviewWindow,
+    owner: Arc<SelectionOwner>,
+    is_current: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<Option<cv_photo::Asset>, VacancyError> {
+    if !live_main_window(&window) || !is_current() {
+        return Ok(None);
+    }
+    let guard = owner.begin_photo()?;
+    let checked_window = window.clone();
+    let current = Arc::new(move || live_main_window(&checked_window) && is_current());
+    let delivery_current = Arc::clone(&current);
+    let result = tauri::async_runtime::spawn(async move {
+        let dialog_current = Arc::clone(&current);
+        let path = native_choice(window, PickerKind::Photo, move || dialog_current()).await;
+        let Some(path) = path.filter(|_| current()) else {
+            return Ok(None);
+        };
+        let worker_current = Arc::clone(&current);
+        let captured = crate::vacancy_commands::local(move || {
+            let _reservation = guard;
+            if !worker_current() {
+                return Ok(None);
+            }
+            let captured = photo_source::with_photo_bytes(
+                &path,
+                || worker_current(),
+                |_| Ok(()),
+                |bytes| cv_photo::Asset::capture(bytes).map_err(|_| photo_source::unavailable()),
+            );
+            if !worker_current() {
+                return Ok(None);
+            }
+            captured.map(Some)
+        }).await;
+        if current() { captured } else { Ok(None) }
+    }).await.map_err(|_| VacancyError::store())?;
+    if delivery_current() { result } else { Ok(None) }
 }
 #[tauri::command]
 pub(crate) async fn import_career_document(
