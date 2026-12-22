@@ -317,7 +317,7 @@ pub(crate) fn disclose(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         career_documents::{self, DocumentStore},
@@ -351,7 +351,7 @@ mod tests {
         }
     }
 
-    pub(super) fn input(root: &Path) -> DisclosureInput {
+    pub(crate) fn input(root: &Path) -> DisclosureInput {
         let goal = Uuid::new_v4();
         DisclosureInput {
             expected_applicant: ApplicantBinding {

@@ -705,3 +705,7 @@ mod connection_tests {
         assert_eq!(observed, READS);
     }
 }
+
+#[cfg(test)]
+#[path = "model_transport/reviewed_letter_tests.rs"]
+mod reviewed_letter_tests;
