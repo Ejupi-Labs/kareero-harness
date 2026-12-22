@@ -1,3 +1,4 @@
+import { matches } from './campaign-cv-layout';
 import { watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 import './campaign-cv-photo-editor.css';
@@ -471,13 +472,22 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
       const returnTo = openedBy ?? request.initiator;
       if (staged) await discardToken(staged.token);
       if (!current()) return;
+      // A negative receipt only establishes that this request is absent.
+      // Re-read the current asset before returning any Save presentation.
+      const observed = await service.open().catch(() => null);
+      if (!current()) return;
       const focused = hasFocus(initiator);
+      const unchanged = !!observed && matches(observed, state);
       clearStage();
-      pending = false;
       unresolved = null;
-      status.textContent = 'No photo change was recorded. Your previous choice is active.';
+      if (!unchanged) publish(observed);
+      pending = false;
+      status.textContent = !observed ? 'Could not verify the saved photo. Check it before reviewing this CV.' :
+        observed.outcome === 'missing' ? 'Replace the missing photo or continue without one before reviewing.' :
+        unchanged ? 'No photo change was recorded. Your previous choice is active.' :
+          'The saved photo choice changed. Review the current CV before saving.';
       render();
-      const next = returnTo.closest('[hidden], [inert]') ? logicalControl() : returnTo;
+      const next = !unchanged || returnTo.closest('[hidden], [inert]') ? logicalControl() : returnTo;
       focusAfter(initiator, focused, next);
       return;
     } catch { /* Keep the same request available for a later explicit Check. */ }

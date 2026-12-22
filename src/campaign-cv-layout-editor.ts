@@ -359,7 +359,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     control.addEventListener('change', () => { if (current()) changed(); });
     control.addEventListener('click', event => { if (photoBusy) event.preventDefault(); });
     control.addEventListener('keydown', event => {
-      if (photoBusy && event.key !== 'Tab' && event.key !== 'Escape') event.preventDefault();
+      if (photoBusy && 'key' in event && event.key !== 'Tab' && event.key !== 'Escape') event.preventDefault();
     });
   }
   changed();

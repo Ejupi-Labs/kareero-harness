@@ -137,6 +137,7 @@ impl Input {
 }
 
 struct Pending {
+    generation: Option<Uuid>,
     token: Uuid,
     photo: Photo,
     capture: Option<Asset>,
@@ -183,6 +184,14 @@ impl Desk {
 }
 #[derive(Default)]
 pub(crate) struct PhotoEditor(Mutex<Desk>);
+impl PhotoEditor {
+    pub(crate) fn page_replaced(&self) {
+        let mut desk = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(editor) = desk.editor.take() {
+            desk.retire(editor.id);
+        }
+    }
+}
 
 /// A public preview may contain only the metadata-free bounded derivative.
 /// A missing buffer blocks both Review and Save, not the retained source text.
@@ -323,6 +332,7 @@ pub(crate) fn finish_choice(
         return Ok(Value::Null);
     };
     let stage = Pending {
+        generation: ticket.generation,
         token: Uuid::new_v4(),
         photo: Photo::captured(&asset),
         capture: Some(asset),
@@ -366,7 +376,7 @@ fn change(
                     let pending = editor
                         .pending
                         .as_ref()
-                        .filter(|p| p.token == token)
+                        .filter(|p| p.token == token && p.generation == generation)
                         .ok_or(Error::StaleRevision)?;
                     let image = Photo {
                         mode,
@@ -480,6 +490,7 @@ pub(crate) fn handle(reviews: &Reviews, root: &Path, input: Input) -> Result<Val
                             let asset = journal::asset(db, composition, photo)?
                                 .ok_or(Error::ReviewUnavailable)?;
                             let stage = Pending {
+                                generation,
                                 token: Uuid::new_v4(),
                                 photo: photo.photo,
                                 capture: None,

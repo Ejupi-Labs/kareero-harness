@@ -1,4 +1,4 @@
-//! Read the closed Photo-off package without regenerating the reviewed file.
+//! Inspect the frozen text, drawing and normalized pixels without regenerating a file.
 use super::{Error, Frozen, layout_preview};
 use crate::{campaign_materials::Provenance, packet_export::graphical_cv::ColumnWidths};
 use std::{
