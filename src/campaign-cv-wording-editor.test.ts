@@ -711,6 +711,175 @@ describe('shared CV wording review and exact recovery', () => {
     ]);
   }
 
+  function comparisonContext(entry: string) {
+    const { assessmentId, selection } = draftContext;
+    return entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
+  }
+
+  function proposalGuidance(field: HTMLTextAreaElement) {
+    const group = field.closest<HTMLElement>('.campaign-cv-wording-field')!;
+    const guide = [...group.children].filter(node => node !== field && !node.closest('[hidden], [aria-hidden="true"]'))
+      .map(node => node.textContent).join(' ');
+    expect.soft(guide).toMatch(/one paragraph/i);
+    expect.soft(guide).toMatch(/2,000 characters/i);
+    expect.soft(guide).toMatch(/review/i);
+    expect.soft(guide).toMatch(/chang|differ/i);
+    expect.soft(guide).toMatch(/undo/i);
+    expect.soft(guide).toMatch(/saved wording/i);
+    expect(group.querySelector('[aria-live], [role="status"]')).toBeNull();
+    return guide;
+  }
+
+  it.each(['Direct', 'Agent'])('reads the exact repeated source and compares independently labelled wording before the %s decision', async entry => {
+    const root = el(), fixture = setup(true, comparisonContext(entry));
+    const draft = fixture.view().review.draft;
+    const sentence = 'Checked stock.', contribution = `${sentence}\n\n${sentence}`;
+    const repeated = [fixtureId(220), fixtureId(221)];
+    draft.facts = draft.facts.map(fact => repeated.includes(fact.id) ? { ...fact, contribution } : fact);
+    draft.request.facts = draft.request.facts.map(fact => repeated.includes(fact.id) ? { ...fact, wording: contribution } : fact);
+    draft.paragraphs = [draft.paragraphs[0], ...draft.facts.flatMap(fact => fact.contribution.split('\n').filter(Boolean).map(text => ({
+      text, provenance: { kind: 'fact' as const, id: fact.id, revision: fact.revision },
+    })))];
+    const editor = fixture.mount(root, () => { throw Error('No source correction was chosen'); });
+    try {
+      const opener = root.querySelector<HTMLButtonElement>(`[data-cv-focus="edit-wording-${fixtureId(220)}-${fixtureId(230)}-2"]`)!;
+      expect(opener.textContent).toBe(action);
+      press(opener);
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+      const field = panel.querySelector<HTMLTextAreaElement>('textarea')!;
+      const source = panel.querySelector<HTMLElement>('#campaign-cv-wording-source')!;
+      const provenance = panel.querySelector<HTMLElement>('#campaign-cv-wording-origin')!;
+      const original = panel.querySelector<HTMLElement>('#campaign-cv-wording-original')!;
+      const saved = panel.querySelector<HTMLElement>('#campaign-cv-wording-current')!;
+      expect(document.activeElement).toBe(field);
+      expect(field.labels?.[0]?.textContent).toBe('Your CV wording');
+      expect(panel.querySelector('#campaign-cv-wording-occurrence')?.textContent).toBe(`Paragraph 2 · Synthetic work log · Revision ${fixtureId(230)}`);
+      expect(source.previousElementSibling?.textContent).toBe('Confirmed source');
+      expect(source.textContent).toBe(contribution);
+      expect.soft(provenance.tagName).toBe('P');
+      expect(provenance.textContent).toBe(`Confirmed fact · Synthetic work log · Revision ${fixtureId(230)} · Source line 3`);
+      expect(source.compareDocumentPosition(provenance) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(original.previousElementSibling?.textContent).toBe('Original paragraph');
+      expect(saved.previousElementSibling?.textContent).toBe('Current saved wording');
+      expect([original.textContent, saved.textContent, field.value]).toEqual([sentence, sentence, sentence]);
+      expect(original.firstChild).not.toBe(saved.firstChild);
+      expect.soft(original.parentElement).not.toBe(saved.parentElement);
+      expect(original.compareDocumentPosition(saved) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect([source, provenance, original, saved].every(node => !node.closest('[hidden], [aria-hidden="true"]'))).toBe(true);
+      proposalGuidance(field);
+      expect(field.closest('.campaign-cv-wording-field')!.contains(button(panel, 'Correct source in Career profile'))).toBe(false);
+      const reviewControl = button(panel, 'Review wording'), undo = button(panel, 'Undo wording change');
+      expect(reviewControl.getAttribute('aria-disabled')).toBe('true');
+      expect(undo.getAttribute('aria-disabled')).toBe('true');
+      change(field, 'Recorded the spring count.');
+      expect(reviewControl.getAttribute('aria-disabled')).toBe('false');
+      expect(undo.getAttribute('aria-disabled')).toBe('false');
+      press(undo);
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe(sentence);
+      expect(reviewControl.getAttribute('aria-disabled')).toBe('true');
+      change(field, 'Recorded the spring count.');
+      press(reviewControl); await wait();
+      const heading = panel.querySelector<HTMLElement>('#campaign-cv-wording-review')!;
+      const decision = panel.querySelector<HTMLElement>(`[aria-labelledby="${heading.id}"]`)!;
+      const frozen = panel.querySelector<HTMLElement>('#campaign-cv-wording-frozen')!;
+      const accuracy = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      const save = button(panel, 'Save CV wording');
+      expect(document.activeElement).toBe(heading);
+      expect(frozen.previousElementSibling?.textContent).toBe('Proposed wording');
+      expect(frozen.textContent).toBe(field.value);
+      expect(decision.contains(frozen) && decision.contains(accuracy.labels![0]) && decision.contains(accuracy) && decision.contains(save)).toBe(true);
+      expect(decision.contains(original) || decision.contains(saved) || decision.contains(field)).toBe(false);
+      expect(decision.contains(feedback(root))).toBe(true);
+      expect(feedback(root).textContent).toBe(accuracyInstruction);
+      expect(accuracy.checked).toBe(false);
+      expect(save.getAttribute('aria-disabled')).toBe('true');
+      expect(fixture.service.wording.review).toHaveBeenLastCalledWith(expect.objectContaining({
+        target: { factId: fixtureId(220), factRevision: fixtureId(230), emittedOrdinal: 2 },
+      }));
+      accuracy.focus();
+      const selection = document.getSelection()!;
+      for (const backward of [false, true]) {
+        const start = original.firstChild!, end = saved.firstChild!;
+        selection.setBaseAndExtent(backward ? end : start, backward ? 7 : 2, backward ? start : end, backward ? 2 : 7);
+        const old = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset, selection.toString()];
+        accuracy.click(); await wait();
+        expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset, selection.toString()]).toEqual(old);
+        expect(document.activeElement).toBe(accuracy);
+        expect(save.getAttribute('aria-disabled')).toBe(String(!accuracy.checked));
+        expect(currentAnswer(decision, accuracy.checked ? readyToSave : accuracyInstruction)).toHaveLength(1);
+        selection.removeAllRanges();
+      }
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    } finally { editor.dispose(); }
+  });
+
+  it.each(['Direct', 'Agent'])('keeps %s proposal guidance accurate while a newer saved wording is being verified', async entry => {
+    const root = el(), fixture = setup(true, comparisonContext(entry)), editor = fixture.mount(root);
+    try {
+      await review(root, 'Recorded the earlier delivery.');
+      dispatch(root, 'Save CV wording'); await wait();
+      const field = await review(root, 'Recorded proposal C.');
+      const original = root.querySelector<HTMLElement>('#campaign-cv-wording-original')!;
+      const saved = root.querySelector<HTMLElement>('#campaign-cv-wording-current')!;
+      expect([original.textContent, saved.textContent]).toEqual(['Recorded the count.', 'Recorded the earlier delivery.']);
+      proposalGuidance(field);
+      fixture.refuseBeforeAdmission(); fixture.advanceWording();
+      const winner = fixture.view();
+      let finish!: () => void;
+      vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(ready(winner)); }));
+      dispatch(root, 'Save CV wording'); await wait();
+      expect(field.value).toBe('Recorded proposal C.');
+      expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
+      expect.soft(proposalGuidance(field)).toMatch(/verif|known|available/i);
+      finish(); await wait();
+      expect(root.querySelector('#campaign-cv-wording-original')).toBe(original);
+      expect(root.querySelector('#campaign-cv-wording-current')).toBe(saved);
+      expect([original.textContent, saved.textContent]).toEqual(['Recorded the count.', 'Recorded the final delivery.']);
+      expect(field.value).toBe('Recorded proposal C.');
+      proposalGuidance(field);
+      dispatch(root, 'Undo wording change');
+      expect(field.value).toBe('Recorded the final delivery.');
+      expect(document.activeElement).toBe(field);
+      expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('true');
+      expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    } finally { editor.dispose(); }
+  });
+
+  it.each(['Direct', 'Agent'])('retains the independent source and saved comparison on passive %s receipt recovery', async entry => {
+    const root = el(), fixture = setup(true, comparisonContext(entry)), warm = fixture.mount(root);
+    await review(root, 'Recorded the earlier delivery.');
+    dispatch(root, 'Save CV wording'); await wait();
+    warm.dispose(); fixture.advanceWording();
+    const editor = fixture.mount(root);
+    try {
+      dispatch(root, 'Check saved CV wording'); dispatch(root, 'Check this save'); await wait();
+      const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
+      const provenance = panel.querySelector<HTMLElement>('#campaign-cv-wording-origin')!;
+      const source = panel.querySelector<HTMLElement>('#campaign-cv-wording-source')!;
+      const original = panel.querySelector<HTMLElement>('#campaign-cv-wording-original')!;
+      const saved = panel.querySelector<HTMLElement>('#campaign-cv-wording-current')!;
+      const frozen = panel.querySelector<HTMLElement>('#campaign-cv-wording-frozen')!;
+      expect(panel.querySelector('textarea')).toBeNull();
+      expect(panel.querySelector('.campaign-cv-wording-field')).toBeNull();
+      expect.soft(provenance.tagName).toBe('P');
+      expect(provenance.textContent).toBe(`Confirmed fact · Synthetic work log · Revision ${fixtureId(230)} · Source line 2`);
+      expect(source.textContent).toBe('Checked stock.\nRecorded the count.');
+      expect(original.previousElementSibling?.textContent).toBe('Original paragraph');
+      expect(original.textContent).toBe('Recorded the count.');
+      expect(saved.previousElementSibling?.textContent).toBe('Current saved wording · Revision 3');
+      expect(saved.textContent).toBe('Recorded the final delivery.');
+      expect(frozen.previousElementSibling?.textContent).toBe('Wording from this save');
+      expect(frozen.textContent).toBe('Recorded the earlier delivery.');
+      expect([source, provenance, original, saved, frozen].every(node => !node.closest('[hidden], [aria-hidden="true"]'))).toBe(true);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    } finally { editor.dispose(); }
+  });
+
   it.each(['Direct', 'Agent'])('presents the concise owned review arrival and independently named wording in %s', async entry => {
     const { assessmentId, selection } = draftContext;
     const context = entry === 'Agent' ? { assessmentId, selection, pantaContextId: fixtureId(210) } : draftContext;
