@@ -152,8 +152,7 @@ pub(crate) fn create_claimed_documents(
     profile: (u64, u64),
 ) -> Result<BoundDatabase, VacancyError> {
     let guard = DOCUMENT_LOCK.lock().map_err(|_| VacancyError::store())?;
-    open_guarded(root, leaf, true, true, Some(profile), guard)?
-        .ok_or_else(VacancyError::store)
+    open_guarded(root, leaf, true, true, Some(profile), guard)?.ok_or_else(VacancyError::store)
 }
 
 fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
@@ -219,7 +218,8 @@ fn open_guarded(
     }
     let path = root.join(leaf);
     if let Some(expected) = new_in_profile
-        && crate::store_file::directory_identity(root).map_err(|_| VacancyError::store())? != expected
+        && crate::store_file::directory_identity(root).map_err(|_| VacancyError::store())?
+            != expected
     {
         return Err(VacancyError::store());
     }
@@ -238,7 +238,11 @@ fn open_guarded(
             match options.open(&path) {
                 Ok(file) if new_in_profile.is_some() => created = Some(file),
                 Ok(_) => (),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists && new_in_profile.is_none() => (),
+                Err(error)
+                    if error.kind() == ErrorKind::AlreadyExists && new_in_profile.is_none() =>
+                {
+                    ()
+                }
                 Err(_) => return Err(VacancyError::store()),
             }
         }
@@ -248,7 +252,9 @@ fn open_guarded(
     if let Some(expected) = new_in_profile {
         let file = created.ok_or_else(VacancyError::store)?;
         if witness.witness().map_err(|_| VacancyError::store())?.0 != expected
-            || !witness.matches_handle(&file).map_err(|_| VacancyError::store())?
+            || !witness
+                .matches_handle(&file)
+                .map_err(|_| VacancyError::store())?
         {
             return Err(VacancyError::store());
         }

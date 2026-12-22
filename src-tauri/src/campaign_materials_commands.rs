@@ -7,8 +7,8 @@ use crate::{
         draft_order::{
             self, CheckInput as OrderCheckInput, DraftBinding, DraftView, ExportCheck, ExportInput,
             ExportReceipt, ExportReview, HistoryInput, OrderCheck, OrderSave, OrderSavePage,
-            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, graphical_file, layout_preview,
-            saved_binding, wording,
+            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, graphical_file,
+            layout_preview, saved_binding, wording,
         },
         letter_draft,
         standalone_letter::{self, ActiveAnchor, HistoryAnchor, OriginalLetter},
@@ -76,7 +76,11 @@ impl ListInput {
     fn is_history_page(&self) -> Result<bool, Error> {
         match self.view {
             None => Ok(false),
-            Some(ListView::DocumentHistory) if self.original_letter.is_none() && self.operation_id.is_none() => Ok(true),
+            Some(ListView::DocumentHistory)
+                if self.original_letter.is_none() && self.operation_id.is_none() =>
+            {
+                Ok(true)
+            }
             Some(ListView::DocumentHistory) => Err(Error::ReviewUnavailable),
         }
     }

@@ -1,5 +1,5 @@
-use super::*;
 use super::GraphicalUnavailableReason::{Collision, Unavailable, Unsupported};
+use super::*;
 
 // The graphical reader additionally bounds DOCX, claim, receipt and all retained proof.
 // This query returns only a bounded header record to recognize an explicit future version.
@@ -22,7 +22,7 @@ pub(super) fn positions(
     if let Some(cursor) = before {
         let present: bool = db
             .query_row(
-            "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE goal=?1 AND operation=?2)
+                "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE goal=?1 AND operation=?2)
                  OR EXISTS(SELECT 1 FROM graphical_cv_reviews WHERE goal=?1 AND operation=?2)",
                 params![goal.to_string(), cursor.to_string()],
                 |row| row.get(0),
@@ -90,7 +90,9 @@ pub(super) fn positions(
                     review_digest: row.plain_digest.ok_or(Error::StoreUnavailable)?,
                 },
             )?,
-            (false, true) => graphical_position(db, id, row.graphical_digest, row.graphical_record)?,
+            (false, true) => {
+                graphical_position(db, id, row.graphical_digest, row.graphical_record)?
+            }
             (false, false) => return Err(Error::StoreUnavailable),
         };
         selected.push(position);

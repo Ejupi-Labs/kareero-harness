@@ -204,8 +204,12 @@ pub(crate) struct NarrativePage {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Origin {
-    Generated { review: Box<Review> },
-    GraphicalCv { review: Box<draft_order::graphical_file::GraphicalReview> },
+    Generated {
+        review: Box<Review>,
+    },
+    GraphicalCv {
+        review: Box<draft_order::graphical_file::GraphicalReview>,
+    },
     Unattributed,
 }
 
@@ -235,29 +239,45 @@ pub(crate) fn document_origin(
         if !storage_schema::recognize(db)?.has_graphical_cvs() {
             return Ok(None);
         }
-        let goal: Option<String> = db.query_row(
-            "SELECT CASE WHEN length(CAST(goal AS BLOB))=36 THEN goal END
+        let goal: Option<String> = db
+            .query_row(
+                "SELECT CASE WHEN length(CAST(goal AS BLOB))=36 THEN goal END
              FROM graphical_cv_reviews WHERE operation=?",
-            [&operation],
-            |row| row.get(0),
-        ).optional().map_err(|_| Error::StoreUnavailable)?;
+                [&operation],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::StoreUnavailable)?;
         goal.map(|value| {
             Uuid::parse_str(&value)
                 .ok()
                 .filter(|id| valid_id(*id) && id.to_string() == value)
                 .ok_or(Error::StoreUnavailable)
-        }).transpose()
-    })?.flatten();
+        })
+        .transpose()
+    })?
+    .flatten();
     if let Some(goal) = graphical_goal {
         let review = draft_order::graphical_file::check(
-            root, goal, key.operation_id, Some(&key.review_digest),
-        )?.ok_or(Error::StoreUnavailable)?;
-        if review.operation != key || review.content_digest != content_digest
-            || review.document.as_ref().map(|file| file.file_version_id.as_str()) != Some(file_version_id)
+            root,
+            goal,
+            key.operation_id,
+            Some(&key.review_digest),
+        )?
+        .ok_or(Error::StoreUnavailable)?;
+        if review.operation != key
+            || review.content_digest != content_digest
+            || review
+                .document
+                .as_ref()
+                .map(|file| file.file_version_id.as_str())
+                != Some(file_version_id)
         {
             return Err(Error::StoreUnavailable);
         }
-        return Ok(Origin::GraphicalCv { review: Box::new(review) });
+        return Ok(Origin::GraphicalCv {
+            review: Box::new(review),
+        });
     }
     let stored = lookup(root, &key)?.ok_or(Error::StoreUnavailable)?;
     if stored.digest != content_digest {

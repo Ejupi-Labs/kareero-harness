@@ -256,7 +256,8 @@ pub(super) fn enable_graphical_cvs(db: &Connection) -> Result<(), Error> {
 }
 
 fn require_unused(db: &Connection, query: &str, id: Uuid) -> Result<(), Error> {
-    let used: bool = db.query_row(query, [id.to_string()], |row| row.get(0))
+    let used: bool = db
+        .query_row(query, [id.to_string()], |row| row.get(0))
         .map_err(|_| Error::StoreUnavailable)?;
     if used {
         return Err(Error::RequestConflict);
@@ -267,11 +268,16 @@ fn require_unused(db: &Connection, query: &str, id: Uuid) -> Result<(), Error> {
 /// All ordinary readers enter through the checked catalogue. A read of an
 /// earlier revision can occur many times while its ancestry is being proved.
 pub(super) fn require_no_graphical_review(db: &Connection, id: Uuid) -> Result<(), Error> {
-    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| Error::StoreUnavailable)?;
     match version {
         1..=5 => Ok(()),
-        6 => require_unused(db, "SELECT EXISTS(SELECT 1 FROM graphical_cv_reviews WHERE operation=?1)", id),
+        6 => require_unused(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM graphical_cv_reviews WHERE operation=?1)",
+            id,
+        ),
         _ => Err(Error::StoreUnavailable),
     }
 }
@@ -280,21 +286,41 @@ pub(super) fn require_no_graphical_review(db: &Connection, id: Uuid) -> Result<(
 /// Run inside the same snapshot as the graphical admission or historical read.
 pub(super) fn require_no_other_graphical_owner(db: &Connection, id: Uuid) -> Result<(), Error> {
     let catalogue = recognize(db)?;
-    require_unused(db, "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=?1)", id)?;
+    require_unused(
+        db,
+        "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=?1)",
+        id,
+    )?;
     if catalogue.has_cv_drafts() {
-        require_unused(db, "SELECT EXISTS(SELECT 1 FROM cv_draft_revisions WHERE operation=?1)
+        require_unused(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM cv_draft_revisions WHERE operation=?1)
             OR EXISTS(SELECT 1 FROM cv_draft_file_claims WHERE operation=?1)
-            OR EXISTS(SELECT 1 FROM cv_order_saves WHERE request=?1)", id)?;
+            OR EXISTS(SELECT 1 FROM cv_order_saves WHERE request=?1)",
+            id,
+        )?;
     }
     if catalogue.has_cv_wording() {
-        require_unused(db, "SELECT EXISTS(SELECT 1 FROM cv_wording_saves WHERE request=?1)", id)?;
+        require_unused(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM cv_wording_saves WHERE request=?1)",
+            id,
+        )?;
     }
     if catalogue.has_letter_drafts() {
-        require_unused(db, "SELECT EXISTS(SELECT 1 FROM letter_draft_revisions WHERE revision=?1)
-            OR EXISTS(SELECT 1 FROM letter_draft_saves WHERE request=?1)", id)?;
+        require_unused(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM letter_draft_revisions WHERE revision=?1)
+            OR EXISTS(SELECT 1 FROM letter_draft_saves WHERE request=?1)",
+            id,
+        )?;
     }
     if catalogue.has_letter_files() {
-        require_unused(db, "SELECT EXISTS(SELECT 1 FROM letter_file_claims WHERE request=?1)", id)?;
+        require_unused(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM letter_file_claims WHERE request=?1)",
+            id,
+        )?;
     }
     Ok(())
 }
@@ -400,13 +426,18 @@ mod tests {
             enable_graphical_cvs(&tx).unwrap();
             tx.commit().unwrap();
             assert_eq!(recognize(&db), Ok(Catalogue::GraphicalCvs));
-            let before: (String, Vec<u8>, i64) = db.query_row(
-                "SELECT record,docx,save_attempted FROM material_reviews WHERE operation=?",
-                [id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).unwrap();
+            let before: (String, Vec<u8>, i64) = db
+                .query_row(
+                    "SELECT record,docx,save_attempted FROM material_reviews WHERE operation=?",
+                    [id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
             assert_eq!(before, ("record".to_owned(), vec![1, 2, 3], 1));
-            assert_eq!(require_no_other_graphical_owner(&db, id), Err(Error::RequestConflict));
+            assert_eq!(
+                require_no_other_graphical_owner(&db, id),
+                Err(Error::RequestConflict)
+            );
             db.pragma_update(None, "user_version", 7).unwrap();
             assert_eq!(recognize(&db), Err(Error::StoreUnavailable));
         }
@@ -427,16 +458,24 @@ mod tests {
             let id = uuid::Uuid::new_v4();
             require_no_other_graphical_owner(&db, id).unwrap();
             db.execute(statement, [id.to_string()]).unwrap();
-            assert_eq!(require_no_other_graphical_owner(&db, id), Err(Error::RequestConflict));
+            assert_eq!(
+                require_no_other_graphical_owner(&db, id),
+                Err(Error::RequestConflict)
+            );
         }
         let id = uuid::Uuid::new_v4();
         db.execute(
             "INSERT INTO graphical_cv_reviews VALUES(?1,'g','d','r',X'0102',NULL,NULL)",
             [id.to_string()],
-        ).unwrap();
-        assert_eq!(require_no_graphical_review(&db, id), Err(Error::RequestConflict));
+        )
+        .unwrap();
+        assert_eq!(
+            require_no_graphical_review(&db, id),
+            Err(Error::RequestConflict)
+        );
         require_no_graphical_review(&db, uuid::Uuid::new_v4()).unwrap();
-        db.execute("DROP INDEX graphical_cv_reviews_by_goal", []).unwrap();
+        db.execute("DROP INDEX graphical_cv_reviews_by_goal", [])
+            .unwrap();
         assert_eq!(recognize(&db), Err(Error::StoreUnavailable));
     }
 }

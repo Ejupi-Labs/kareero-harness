@@ -1,9 +1,9 @@
 //! Passive, in-memory composition from the exact current retained CV head.
 use super::{
-    Draft, DraftBinding, Error, ExportInput, FactReference, METADATA_LIMIT, Operation, RetainedDraft,
-    Revision, SaveOutcome, confirmed_file_claim, current_export, decode_record, encode, export_material,
-    permutation, read, require_current_authority, storage_schema, validate_operation,
-    verified_material, with_export_source, wording,
+    Draft, DraftBinding, Error, ExportInput, FactReference, METADATA_LIMIT, Operation,
+    RetainedDraft, Revision, SaveOutcome, confirmed_file_claim, current_export, decode_record,
+    encode, export_material, permutation, read, require_current_authority, storage_schema,
+    validate_operation, verified_material, with_export_source, wording,
 };
 use crate::{
     campaign_materials::{DraftParagraph, required_option, saved_document},
@@ -101,11 +101,7 @@ pub(crate) struct Preview {
     content_digest: String,
 }
 
-fn exact_lineage(
-    db: &Connection,
-    draft: &RetainedDraft,
-    input: &Input,
-) -> Result<Revision, Error> {
+fn exact_lineage(db: &Connection, draft: &RetainedDraft, input: &Input) -> Result<Revision, Error> {
     let root = draft.exact_revision(db, &input.root)?;
     if root.ordinal != 1 || draft.root != input.root.operation_id {
         return Err(Error::ReviewUnavailable);
@@ -184,15 +180,24 @@ pub(super) struct Composition {
 }
 
 fn start_index(input: &Input, head: &Revision) -> Result<Option<usize>, Error> {
-    input.start_next().map(|source| {
-        head.order.iter().position(|fact| fact == source)
-            .filter(|&index| index > 0).ok_or(Error::InvalidRequest)
-    }).transpose()
+    input
+        .start_next()
+        .map(|source| {
+            head.order
+                .iter()
+                .position(|fact| fact == source)
+                .filter(|&index| index > 0)
+                .ok_or(Error::InvalidRequest)
+        })
+        .transpose()
 }
 
 /// The historical source has its own immutable exact scope and ancestry. It
 /// does not depend on the current head or current publication authority.
-pub(super) fn historical_source(db: &Connection, input: &Input) -> Result<(Draft, Option<Operation>), Error> {
+pub(super) fn historical_source(
+    db: &Connection,
+    input: &Input,
+) -> Result<(Draft, Option<Operation>), Error> {
     input.validate()?;
     let (draft, stored) = export_material(db, &input.export())?;
     let revision = exact_lineage(db, &draft, input)?;
@@ -200,7 +205,11 @@ pub(super) fn historical_source(db: &Connection, input: &Input) -> Result<(Draft
     Ok((stored.draft, revision.parent))
 }
 
-pub(super) fn with_current<T>(root: &Path, input: &Input, action: impl FnOnce(&Draft, i64) -> Result<T, Error>) -> Result<T, Error> {
+pub(super) fn with_current<T>(
+    root: &Path,
+    input: &Input,
+    action: impl FnOnce(&Draft, i64) -> Result<T, Error>,
+) -> Result<T, Error> {
     input.validate()?;
     with_export_source(root, &input.export(), action)
 }
@@ -208,7 +217,12 @@ pub(super) fn with_current<T>(root: &Path, input: &Input, action: impl FnOnce(&D
 /// Call only inside the held live source authority and the caller's Materials
 /// transaction. Preview reads that transaction, while Review and Save also own
 /// their immediate transaction through their distinct durable boundary.
-pub(super) fn compose_current(root: &Path, db: &Connection, input: &Input, selected: &Draft) -> Result<Composition, Error> {
+pub(super) fn compose_current(
+    root: &Path,
+    db: &Connection,
+    input: &Input,
+    selected: &Draft,
+) -> Result<Composition, Error> {
     let export = input.export();
     let draft = RetainedDraft::exact(db, &export.scope, export.draft_id)?;
     let stored = current_export(db, &export)?;
@@ -221,9 +235,16 @@ pub(super) fn compose_current(root: &Path, db: &Connection, input: &Input, selec
     if stored.save_attempted && saved_document(root, &input.revision, &stored)?.is_none() {
         return Err(Error::ReviewUnavailable);
     }
-    let start = start_index(input, &head)?.map(|index| {
-        stored.draft.request.facts.get(index).ok_or(Error::StoreUnavailable)
-    }).transpose()?;
+    let start = start_index(input, &head)?
+        .map(|index| {
+            stored
+                .draft
+                .request
+                .facts
+                .get(index)
+                .ok_or(Error::StoreUnavailable)
+        })
+        .transpose()?;
     let bytes = compose_retained(&stored.draft, input.widths(), start)
         .map_err(|_| Error::ReviewUnavailable)?;
     if bytes.is_empty() || bytes.len() > ARCHIVE_LIMIT {
@@ -231,7 +252,13 @@ pub(super) fn compose_current(root: &Path, db: &Connection, input: &Input, selec
     }
     let byte_length = u32::try_from(bytes.len()).map_err(|_| Error::ReviewUnavailable)?;
     let content_digest = format!("{:x}", Sha256::digest(&bytes));
-    Ok(Composition { draft: stored.draft, parent: head.parent, bytes, byte_length, content_digest })
+    Ok(Composition {
+        draft: stored.draft,
+        parent: head.parent,
+        bytes,
+        byte_length,
+        content_digest,
+    })
 }
 
 pub(crate) fn preview(root: &Path, input: Input) -> Result<Preview, Error> {
@@ -245,13 +272,16 @@ pub(super) fn preview_bytes(root: &Path, input: Input) -> Result<(Preview, Vec<u
         require_current_authority(expires_at, crate::campaign::now())?;
         Ok(result)
     })?;
-    Ok((Preview {
-        binding: input.binding,
-        root: input.root,
-        revision: input.revision,
-        layout: input.layout,
-        paragraphs: result.draft.paragraphs,
-        byte_length: result.byte_length,
-        content_digest: result.content_digest,
-    }, result.bytes))
+    Ok((
+        Preview {
+            binding: input.binding,
+            root: input.root,
+            revision: input.revision,
+            layout: input.layout,
+            paragraphs: result.draft.paragraphs,
+            byte_length: result.byte_length,
+            content_digest: result.content_digest,
+        },
+        result.bytes,
+    ))
 }

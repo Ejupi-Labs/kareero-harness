@@ -1317,7 +1317,10 @@ mod tests {
         let (dir, store) = setup();
         let (other_dir, other) = setup();
         let profile = crate::store_file::directory_identity(dir.path()).unwrap();
-        let absent = ClaimDestination { profile, existing: None };
+        let absent = ClaimDestination {
+            profile,
+            existing: None,
+        };
         assert!(other.claim_graphical_destination(absent).is_err());
         assert!(!other_dir.path().join(FILE).exists());
         assert_eq!(store.read_file_destination().unwrap(), None);
@@ -1326,7 +1329,10 @@ mod tests {
         assert_eq!(store.read_file_destination().unwrap(), Some(first));
         let before = std::fs::read(dir.path().join(FILE)).unwrap();
         assert!(store.claim_graphical_destination(absent).is_err());
-        let exact = ClaimDestination { profile, existing: Some(first) };
+        let exact = ClaimDestination {
+            profile,
+            existing: Some(first),
+        };
         assert_eq!(store.claim_graphical_destination(exact).unwrap(), first);
         assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), before);
     }
