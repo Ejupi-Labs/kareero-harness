@@ -564,7 +564,9 @@ fn read_saved_file(
 ) -> Result<SavedFileRead, Error> {
     load(root, operation.operation_id, |record| {
         record.require_scope(goal_id, Some(&operation.review_digest))?;
-        if record.frozen.content_digest != content_digest || record.frozen.byte_length != byte_length {
+        if record.frozen.content_digest != content_digest
+            || record.frozen.byte_length != byte_length
+        {
             return Err(Error::RequestConflict);
         }
         let (_, observed) = record.observe(root)?;
@@ -942,8 +944,10 @@ pub(crate) fn handle(
             byte_length,
         )
         .map(|review| Some(Response::Review(Box::new(review)))),
-        Request::Save { goal_id, operation } => save_with_hook(reviews, root, goal_id, operation, |_| Ok(()))
-            .map(|review| Some(Response::Review(Box::new(review)))),
+        Request::Save { goal_id, operation } => {
+            save_with_hook(reviews, root, goal_id, operation, |_| Ok(()))
+                .map(|review| Some(Response::Review(Box::new(review))))
+        }
         Request::Check {
             goal_id,
             request_id,
@@ -956,7 +960,14 @@ pub(crate) fn handle(
             file_version_id,
             content_digest,
             byte_length,
-        } => read_saved_file(root, goal_id, operation, file_version_id, content_digest, byte_length)
-            .map(|read| Some(Response::ReadSavedFile(read))),
+        } => read_saved_file(
+            root,
+            goal_id,
+            operation,
+            file_version_id,
+            content_digest,
+            byte_length,
+        )
+        .map(|read| Some(Response::ReadSavedFile(read))),
     }
 }

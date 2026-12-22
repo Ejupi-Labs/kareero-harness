@@ -233,7 +233,8 @@ fn inspect_archive(
                 return Err(Error::StoreUnavailable);
             }
             if include_preview {
-                preview_png = Some(proof.saved_preview(frozen.photo.choice(), &frozen.draft, &png)?);
+                preview_png =
+                    Some(proof.saved_preview(frozen.photo.choice(), &frozen.draft, &png)?);
             } else {
                 proof.verify(frozen.photo.choice(), &frozen.draft, &png)?;
             }
