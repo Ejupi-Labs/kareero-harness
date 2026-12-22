@@ -149,6 +149,7 @@ export function createReplyPanel(
   let state: ReplyPanelState = { reports: null, phase: 'idle', message: '', busy: false, canRetry: false };
   let composing = false;
   let editVersion = 0;
+  let dispatchingSave = false;
   let recoveryActivated = false;
   let recoveryShown = false;
   let dismissedPending = false;
@@ -231,6 +232,7 @@ export function createReplyPanel(
   }
 
   function phase() {
+    if (dispatchingSave) return 'saving';
     return state.phase === 'saved' && !confirmation() ? 'unconfirmed' : state.phase;
   }
 
@@ -270,8 +272,8 @@ export function createReplyPanel(
     block(check, !recoveryReady);
     block(retry, !recoveryReady || !state.canRetry);
     element.dataset.phase = current;
-    const message = state.phase === 'saved' && current === 'unconfirmed' ? phaseMessages.unconfirmed
-      : state.message || phaseMessages[current];
+    const message = dispatchingSave || (state.phase === 'saved' && current === 'unconfirmed')
+      ? phaseMessages[current] : state.message || phaseMessages[current];
     if (status.textContent !== message) status.textContent = message;
   }
 
@@ -311,6 +313,7 @@ export function createReplyPanel(
     const values = draft();
     if (!values) return;
     dismissedPending = false;
+    dispatchingSave = true;
     submitted = {
       values, version: editVersion, priorConfirmation: state.confirmedId,
       noteSelection: [note.selectionStart, note.selectionEnd, note.selectionDirection], focus: doc.activeElement,
@@ -337,6 +340,7 @@ export function createReplyPanel(
 
   function update(next: ReplyPanelState) {
     state = next;
+    dispatchingSave = false;
     recoveryActivated = false;
     if (submitted && state.phase === 'saved' && confirmation()) {
       const current = doc.activeElement;
