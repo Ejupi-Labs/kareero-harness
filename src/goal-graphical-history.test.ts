@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { png } from './cv-preview-png.test-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
@@ -217,4 +218,163 @@ it('finds an exact version from its review ID without another file action', asyn
   await flush();
   expect(f.detail().textContent).toContain(f.a.document.fileVersionId);
   expect(f.call).toHaveBeenCalledTimes(2);
+});
+
+function delayedReply() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>(settle => { resolve = settle; });
+  return { promise, resolve };
+}
+
+function fileButton(panel: HTMLElement, label = 'Read saved file') {
+  const button = [...panel.querySelectorAll('button')].find(item => item.textContent === label);
+  expect(button, label).toBeDefined();
+  return button!;
+}
+
+function contents(file: ReturnType<typeof graphical>, previewPng: string | null = null) {
+  return {
+    goalId, operation: structuredClone(file.operation), fileVersionId: file.document.fileVersionId,
+    contentDigest: file.contentDigest, byteLength: file.byteLength,
+    paragraphs: file.paragraphs.map(row => row.text), previewPng,
+  };
+}
+
+it('reads the saved version reached from its receipt, then closes back to the same control', async () => {
+  const f = history(true);
+  await flush();
+  const panel = f.detail(), read = fileButton(panel);
+  const proof = contents(f.b);
+  const { paragraphs, goalId: goal, operation, fileVersionId, contentDigest, byteLength } = proof;
+  f.call.mockResolvedValueOnce(proof);
+  read.focus(); read.click(); read.click();
+  await flush();
+  expect(f.call).toHaveBeenLastCalledWith('campaign_graphical_cv_file', { input: {
+    kind: 'read_saved_file', goalId: goal, operation, fileVersionId, contentDigest, byteLength,
+  } });
+  expect(f.call).toHaveBeenCalledTimes(3);
+  const inside = panel.querySelector<HTMLElement>('[data-saved-contents]')!;
+  expect(inside.textContent).toContain('Inside the saved file');
+  expect(inside.textContent).toContain('No photo');
+  expect(inside.textContent).toContain('Needs inspection');
+  expect(inside.querySelector('img')).toBeNull();
+  expect([...inside.querySelectorAll('li')].map(item => item.textContent)).toEqual(paragraphs);
+  expect(document.activeElement).toBe(inside.querySelector('h3'));
+  const close = fileButton(inside, 'Close saved file');
+  close.focus(); close.click();
+  expect(document.activeElement).toBe(read);
+  expect(panel.querySelector('[data-saved-contents]')).toBeNull();
+  expect(panel.textContent).toContain(f.b.document.fileVersionId);
+  expect(f.call).toHaveBeenCalledTimes(3);
+});
+
+it.each(['fit', 'crop'] as const)('shows only the embedded %s image and revokes it on a disputed Check', async mode => {
+  const f = frozenPhotos();
+  await flush();
+  const choice = f.buttons()[mode === 'fit' ? 2 : 3];
+  choice.focus(); choice.click(); await flush();
+  const detail = f.detail(), read = fileButton(detail);
+  const preview = mode === 'fit' ? png(512, 256) : png(128, 128);
+  const value = contents(f[mode], preview);
+  f.call.mockResolvedValueOnce(value);
+  read.focus(); read.click(); await flush();
+  const image = detail.querySelector<HTMLImageElement>('img')!;
+  expect(image.src).toBe('data:image/png;base64,' + preview);
+  expect(image.alt).toMatch(mode === 'fit' ? /whole photo/i : /cropped photo/i);
+  expect(detail.textContent).not.toContain('Inside the saved file');
+  image.dispatchEvent(new Event('load')); await flush();
+  expect(detail.textContent).toContain('Inside the saved file');
+  expect(image.hidden).toBe(false);
+  const check = fileButton(detail, 'Check saved file');
+  f.call.mockResolvedValueOnce(f.sibling);
+  check.focus(); check.click(); await flush();
+  expect(detail.querySelector('img')).toBeNull();
+  expect(detail.querySelector('[data-saved-contents]')).toBeNull();
+  expect(detail.textContent).toContain('Current confirmation unavailable');
+  read.click(); await flush();
+  expect(f.call).toHaveBeenCalledTimes(4);
+});
+
+it('refuses crossed, incomplete or malformed results and permits a fresh read of the same version', async () => {
+  const f = history(true);
+  await flush();
+  const panel = f.detail(), read = fileButton(panel);
+  const file = contents(f.b);
+  for (const answer of [
+    null, contents(f.a), { ...file, goalId: fixtureId(993) },
+    { ...file, fileVersionId: f.a.document.fileVersionId }, { ...file, byteLength: file.byteLength + 1 },
+    { ...file, operation: { ...file.operation, reviewDigest: 'a'.repeat(64) } },
+    { ...file, contentDigest: 'e'.repeat(64) }, { ...file, paragraphs: file.paragraphs.slice(1) },
+    { ...file, paragraphs: [...file.paragraphs].reverse() }, { ...file, paragraphs: [...file.paragraphs, 'extra'] },
+    { ...file, previewPng: png(128, 128) }, { ...file, extra: true },
+  ]) {
+    f.call.mockResolvedValueOnce(answer);
+    read.focus(); read.click(); await flush();
+    expect(panel.querySelector('[data-saved-contents], img')).toBeNull();
+    expect(panel.textContent).toContain('Could not read');
+    expect(document.activeElement).toBe(read);
+  }
+  f.call.mockResolvedValueOnce(file);
+  read.click(); await flush();
+  expect(panel.textContent).toContain('Inside the saved file');
+  expect(panel.textContent).not.toContain('Could not read');
+});
+
+it('does not present a missing, wrongly sized, tagged or undecodable crop as a verified file', async () => {
+  const f = frozenPhotos();
+  await flush();
+  f.buttons()[3].click(); await flush();
+  const panel = f.detail(), read = fileButton(panel);
+  for (const value of [null, 'unverified', png(512, 256), png(128, 128, true), png(128, 128)]) {
+    f.call.mockResolvedValueOnce(contents(f.crop, value));
+    read.focus(); read.click(); await flush();
+    const image = panel.querySelector('img');
+    if (value === png(128, 128)) {
+      expect(image).not.toBeNull();
+      image!.dispatchEvent(new Event('error')); await flush();
+    } else expect(image).toBeNull();
+    expect(panel.querySelector('[data-saved-contents], img')).toBeNull();
+    expect(panel.textContent).toContain('Could not read');
+    expect(document.activeElement).toBe(read);
+  }
+});
+
+it('leaves later focus and text selection with the reader after a delayed file response', async () => {
+  const f = history(true);
+  await flush();
+  const panel = f.detail(), read = fileButton(panel), edit = fileButton(panel, 'Return to editor');
+  const waiting = delayedReply();
+  f.call.mockReturnValueOnce(waiting.promise);
+  read.focus(); read.click();
+  expect(panel.textContent).toContain('Reading saved file');
+  edit.focus();
+  const original = panel.querySelector('li')!;
+  const selected = document.getSelection()!;
+  selected.selectAllChildren(original);
+  try {
+    waiting.resolve(contents(f.b)); await flush();
+    expect(document.activeElement).toBe(edit);
+    expect(selected.toString()).toBe(original.textContent);
+    expect(panel.querySelector('[data-saved-contents]')).toBeNull();
+    expect(read.getAttribute('aria-disabled')).not.toBe('true');
+  } finally { selected.removeAllRanges(); }
+});
+
+it('refuses the reply from a previous visit even when the same file has been reopened', async () => {
+  const f = history(true);
+  await flush();
+  const original = f.detail(), waiting = delayedReply();
+  const first = fileButton(original);
+  f.call.mockReturnValueOnce(waiting.promise);
+  first.focus(); first.click();
+  for (const row of [f.buttons()[0], f.buttons()[2]]) {
+    row.focus(); row.click(); await flush();
+  }
+  expect(f.detail()).not.toBe(original);
+  expect(f.detail().textContent).toContain(f.b.document.fileVersionId);
+  const owner = document.activeElement;
+  waiting.resolve(contents(f.b)); await flush();
+  expect(document.activeElement).toBe(owner);
+  expect(f.detail().querySelector('[data-saved-contents], img')).toBeNull();
+  expect(original.querySelector('[data-saved-contents], img')).toBeNull();
 });
