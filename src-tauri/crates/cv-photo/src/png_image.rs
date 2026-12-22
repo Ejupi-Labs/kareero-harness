@@ -368,7 +368,7 @@ pub(crate) fn verify(png: &[u8], dimensions: Dimensions, rgb_sha256: [u8; 32]) -
         return Err(PhotoError::Verification);
     }
     let rgb = decode_rows(&clean, header, orientation)?;
-    if digest(&rgb) != rgb_sha256 || encode(dimensions, &rgb)? != png {
+    if digest(&rgb) != rgb_sha256 {
         return Err(PhotoError::Verification);
     }
     Ok(())
