@@ -1,8 +1,10 @@
 import type { CvDraftService, DraftView, FactReference } from './campaign-cv-draft';
 import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
 import type { Paragraph } from './campaign-reviewed-material';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
+import { mountCvPhotoEditor, type CvPhotoState } from './campaign-cv-photo-editor';
+import type { PhotoDecision } from './native-cv-photo';
 import './campaign-cv-layout-editor.css';
 
 type Options = {
@@ -48,10 +50,17 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   const review = source.review.draft;
   const visit = 'cv-appearance-' + ++nextVisit;
   let generation = 0, pending = false, disposed = false;
-  let releaseDecision: (() => void) | undefined;
+  let releaseDecision: ReturnType<typeof mountGraphicalFileDecision> | undefined;
+  let releasePhoto: (() => void) | undefined, photoBusy = false;
   function retireDecision() {
-    releaseDecision?.();
+    releaseDecision?.dispose();
     releaseDecision = undefined;
+  }
+  function retireLayout() {
+    releasePhoto?.();
+    releasePhoto = undefined;
+    photoBusy = false;
+    retireDecision();
   }
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, style?: string) {
     const node = doc.createElement(tag);
@@ -134,6 +143,17 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   status.setAttribute('aria-atomic', 'true');
   const content = element('div', undefined, 'cv-layout-result');
   panel.append(appearance, controls, status, content);
+  let selectedAppearance = plain.checked, selectedWidth = width.value, selectedPlacement = placement.value;
+
+  function refreshControls() {
+    if (pending || photoBusy) generate.setAttribute('aria-disabled', 'true');
+    else generate.removeAttribute('aria-disabled');
+    for (const control of [plain, graphical, width, placement]) {
+      if (photoBusy) control.setAttribute('aria-disabled', 'true');
+      else control.removeAttribute('aria-disabled');
+    }
+    releaseDecision?.setBlocked(photoBusy);
+  }
 
   function paragraphs(parent: HTMLElement, lines: Paragraph[]) {
     for (const line of lines) {
@@ -161,6 +181,9 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     const first = lines.findIndex(row => row.provenance.kind === 'fact');
     const head = first < 0 ? lines.length : first;
     paragraphs(sheet, lines.slice(0, head));
+    const drawing = element('p');
+    drawing.hidden = true;
+    sheet.append(drawing);
     const body = lines.slice(head);
     if (body.length) {
       const grouping = element('div', undefined, 'cv-layout-columns');
@@ -180,36 +203,117 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       sheet.append(grouping);
     }
     const facts = element('details');
-    facts.append(element('summary', 'Generated file details · DOCX'),
-      element('p', data.byteLength.toLocaleString() + ' bytes · Editable Word document.'),
-      element('strong', 'SHA-256'), element('code', data.contentDigest));
+    const byteCount = element('p'), digest = element('code');
+    facts.append(element('summary', 'Generated file details · DOCX'), byteCount, element('strong', 'SHA-256'), digest);
+    function fileDetails(effective?: CvLayoutPreview) {
+      facts.hidden = !effective;
+      byteCount.textContent = effective ? effective.byteLength.toLocaleString() + ' bytes · Editable Word document.' : '';
+      digest.textContent = effective?.contentDigest ?? '';
+    }
+    function showPhoto(state: CvPhotoState | null) {
+      drawing.replaceChildren();
+      drawing.hidden = true;
+      if (state?.outcome !== 'ready' || !state.photo || !state.previewPng) return;
+      const photo = state.photo;
+      const crop = photo.mode === 'crop' ? photo.crop : { x: 0, y: 0, side: 0 };
+      const imageWidth = photo.mode === 'crop' ? crop.side : photo.width;
+      const imageHeight = photo.mode === 'crop' ? crop.side : photo.height;
+      const scale = 32 / Math.max(imageWidth, imageHeight);
+      const ns = 'http://www.w3.org/2000/svg';
+      const frame = doc.createElementNS(ns, 'svg');
+      frame.setAttribute('viewBox', `${crop.x} ${crop.y} ${imageWidth} ${imageHeight}`);
+      frame.setAttribute('overflow', 'hidden');
+      frame.setAttribute('width', `${imageWidth * scale}mm`);
+      frame.setAttribute('height', `${imageHeight * scale}mm`);
+      frame.setAttribute('role', 'img');
+      frame.setAttribute('aria-label', photo.mode === 'fit' ? 'Whole photo in the CV' : 'Cropped photo in the CV');
+      const image = doc.createElementNS(ns, 'image');
+      image.setAttribute('width', String(photo.width));
+      image.setAttribute('height', String(photo.height));
+      image.setAttribute('preserveAspectRatio', 'none');
+      image.setAttribute('href', 'data:image/png;base64,' + state.previewPng);
+      frame.append(image);
+      drawing.append(frame);
+      drawing.hidden = false;
+    }
     const estimate = body.length
       ? 'Estimated columns. Word can wrap text and move it between pages differently.'
       : 'This revision has no fact sections. Its opening text uses the full width.';
     content.replaceChildren(element('h3', 'Graphical · Estimated layout'), element('p', estimate, 'hint'),
       sheet, readingOrder(lines), facts);
-    if (options.graphicalFile && options.makeId) {
-      if (!body.length) {
-        content.prepend(element('p', 'Return to the CV and include a section before saving a two-column file.', 'hint'));
-        return;
-      }
-      const request = generation;
-      const area = element('section', undefined, 'cv-graphical-file');
-      area.setAttribute('aria-label', 'Two-column Word document');
-      content.prepend(area);
-      releaseDecision = mountGraphicalFileDecision(area, {
-        source, preview: data, service: options.graphicalFile, makeId: options.makeId, onHistory: options.onHistory,
-        active: () => current() && generation === request && graphical.checked && area.parentElement === content,
-      });
+    const service = options.graphicalFile, makeId = options.makeId;
+    if (!service || !makeId) { fileDetails(data); return; }
+    if (!body.length) {
+      fileDetails(data);
+      content.prepend(element('p', 'Return to the CV and include a section before saving a two-column file.', 'hint'));
+      return;
     }
+    const request = generation;
+    const area = element('section', undefined, 'cv-graphical-file');
+    area.setAttribute('aria-label', 'Two-column Word document');
+    content.prepend(area);
+    const owns = () => current() && generation === request && graphical.checked && area.parentElement === content;
+    function present(effective: CvLayoutPreview, photo?: PhotoDecision) {
+      const hadFocus = area.contains(doc.activeElement);
+      retireDecision();
+      area.replaceChildren();
+      releaseDecision = mountGraphicalFileDecision(area, {
+        source, preview: effective, photo, service: service!, makeId: makeId!, onHistory: options.onHistory, active: owns,
+      });
+      releaseDecision.setBlocked(photoBusy);
+      if (hadFocus && (!doc.activeElement || doc.activeElement === doc.body)) {
+        const next = area.querySelector<HTMLButtonElement>('button:not([hidden])');
+        if (next) focusWithoutMovingReadingPosition(next);
+      }
+    }
+    if (!service.photo) {
+      fileDetails(data);
+      present(data);
+      return;
+    }
+    fileDetails();
+    const photoArea = element('div');
+    content.prepend(photoArea);
+    // The native editor instance has its own identity, separate from the
+    // operation IDs for deliberate photo changes and document reviews.
+    const editorId = doc.defaultView!.crypto.randomUUID();
+    releasePhoto = mountCvPhotoEditor(photoArea, {
+      service: service.photo(structuredClone(data), editorId), makeId,
+      active: () => owns() && photoArea.parentElement === content,
+      onBusy(busy) {
+        if (!owns()) return;
+        photoBusy = busy;
+        refreshControls();
+      },
+      onChange(value) {
+        if (!owns()) return;
+        showPhoto(value);
+        if (value?.outcome === 'ready') {
+          const photo: PhotoDecision = value.generation === null ? 'off' : { generation: value.generation, choice: value.photo };
+          const effective = { ...data, byteLength: value.byteLength, contentDigest: value.contentDigest };
+          fileDetails(effective);
+          present(effective, photo);
+          status.textContent = 'Layout ready for revision ' + source.head.ordinal + '. The actual pages have not been inspected.';
+        } else {
+          retireDecision();
+          area.replaceChildren();
+          fileDetails();
+        }
+      },
+    });
   }
   function progress(value: boolean) {
     pending = value;
-    if (value) generate.setAttribute('aria-disabled', 'true');
-    else generate.removeAttribute('aria-disabled');
+    refreshControls();
   }
   function changed() {
-    retireDecision();
+    if (photoBusy) {
+      plain.checked = selectedAppearance; graphical.checked = !selectedAppearance;
+      width.value = selectedWidth; placement.value = selectedPlacement;
+      return;
+    }
+    selectedAppearance = plain.checked; selectedWidth = width.value; selectedPlacement = placement.value;
+    retireLayout();
     generation++;
     progress(false);
     controls.hidden = !graphical.checked;
@@ -224,14 +328,14 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     }
   }
   async function preview() {
-    if (pending || !graphical.checked || !current()) return;
+    if (pending || photoBusy || !graphical.checked || !current()) return;
     const selected = width.value;
     if (selected !== 'equal' && selected !== 'wider_left' && selected !== 'wider_right') return;
     const index = placement.value === 'auto' ? null : Number(placement.value);
     if (index !== null && (!Number.isInteger(index) || index < 1 || !source.head.order[index])) return;
     const layout: CvLayout = { profile: 'two_columns_v1', widths: selected,
       startNext: index === null ? null : structuredClone(source.head.order[index]) };
-    retireDecision();
+    retireLayout();
     const request = ++generation;
     progress(true);
     status.textContent = 'Checking the saved revision and preparing the DOCX…';
@@ -251,14 +355,18 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     content.replaceChildren();
     status.textContent = 'Could not verify this layout. Return to the CV and refresh the saved draft, or try again.';
   }
-  for (const control of [plain, graphical, width, placement]) control.addEventListener('change', () => {
-    if (current()) changed();
-  });
+  for (const control of [plain, graphical, width, placement]) {
+    control.addEventListener('change', () => { if (current()) changed(); });
+    control.addEventListener('click', event => { if (photoBusy) event.preventDefault(); });
+    control.addEventListener('keydown', event => {
+      if (photoBusy && event.key !== 'Tab' && event.key !== 'Escape') event.preventDefault();
+    });
+  }
   changed();
   host.append(panel);
   return {
     focus() { if (current()) focusWorkspaceControl(title, headline); },
     ownsFocus: () => panel.contains(doc.activeElement),
-    dispose() { disposed = true; generation++; retireDecision(); panel.remove(); },
+    dispose() { disposed = true; generation++; retireLayout(); panel.remove(); },
   };
 }
