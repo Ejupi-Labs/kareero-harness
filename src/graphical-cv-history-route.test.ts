@@ -23,6 +23,12 @@ it('offers the exact graphical operation to goal History from the mounted native
     if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
     if (name === 'read_campaign_cv_draft') return view;
     if (name === 'preview_campaign_cv_layout') return { ...input, paragraphs: view.review.draft.paragraphs, byteLength: 4157, contentDigest: 'a'.repeat(64) };
+    if (name === 'campaign_cv_photo') {
+      const action = input.action as { kind: string };
+      if (action.kind === 'open') return { ...input, result: { outcome: 'ready', generation: null, photo: null, previewPng: null,
+        canUndo: false, byteLength: 4157, contentDigest: 'a'.repeat(64) } };
+      if (action.kind === 'retire') return { ...input, result: null };
+    }
     if (name === 'campaign_graphical_cv_file' && input.kind === 'review') throw Error('unavailable');
     throw Error(name);
   });
@@ -46,6 +52,8 @@ it('offers the exact graphical operation to goal History from the mounted native
   history.click();
   expect(requested).toHaveLength(1);
   expect(call.mock.calls.filter(([name]) => name === 'campaign_graphical_cv_file')).toHaveLength(1);
+  expect(call.mock.calls.filter(([name]) => name === 'campaign_cv_photo').map(([, args]) =>
+    (args.input as { action: { kind: string } }).action.kind)).toEqual(['open', 'retire']);
   expect(call.mock.calls.some(([name]) => name === 'save_campaign_material' || name === 'save_campaign_cv_draft_export')).toBe(false);
   expect(request.requestId).not.toBe(fixtureId(241));
 });
