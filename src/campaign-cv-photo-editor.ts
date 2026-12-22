@@ -108,8 +108,9 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
   function setFrame(frame: ReturnType<typeof photoFrame>, photo: CvPhoto, png: string) {
     const { x, y, width, height } = selectedRectangle(photo);
     frame.svg.setAttribute('viewBox', `${x} ${y} ${width} ${height}`);
-    frame.svg.setAttribute('width', String(width));
-    frame.svg.setAttribute('height', String(height));
+    const viewportScale = 512 / Math.max(width, height);
+    frame.svg.setAttribute('width', String(width * viewportScale));
+    frame.svg.setAttribute('height', String(height * viewportScale));
     frame.svg.setAttribute('aria-label', photo.mode === 'fit' ? 'Whole photo preview' : 'Cropped photo preview');
     frame.image.setAttribute('width', String(photo.width));
     frame.image.setAttribute('height', String(photo.height));
@@ -334,13 +335,14 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
   async function dismiss(initiator: HTMLElement) {
     if (!staged || unresolved || pending) return;
     const token = staged.token, returnTo = openedBy ?? logicalControl();
+    const initiatedWithFocus = hasFocus(initiator);
     pending = true;
     drag = null;
     status.textContent = 'Closing the photo choice…';
     render();
     await discardToken(token);
     if (!current()) return;
-    const focused = hasFocus(initiator);
+    const focused = hasFocus(initiator) || (initiatedWithFocus && doc.activeElement === doc.body);
     clearStage();
     pending = false;
     status.textContent = 'Photo choice cancelled.';
