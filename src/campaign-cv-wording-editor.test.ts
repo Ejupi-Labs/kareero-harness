@@ -743,7 +743,11 @@ describe('shared CV wording review and exact recovery', () => {
     const editor = fixture.mount(root, () => { throw Error('No source correction was chosen'); });
     try {
       const opener = root.querySelector<HTMLButtonElement>(`[data-cv-focus="edit-wording-${fixtureId(220)}-${fixtureId(230)}-2"]`)!;
-      expect(opener.textContent).toBe(action);
+      const other = root.querySelector<HTMLButtonElement>(`[data-cv-focus="edit-wording-${fixtureId(221)}-${fixtureId(231)}-2"]`)!;
+      expect([opener.textContent, other.textContent]).toEqual([
+        'Edit paragraph 2 · Section 1 · Checked stock.',
+        'Edit paragraph 2 · Section 2 · Checked stock.',
+      ]);
       press(opener);
       const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
       const field = panel.querySelector<HTMLTextAreaElement>('textarea')!;
