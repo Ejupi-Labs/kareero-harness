@@ -1290,6 +1290,25 @@ mod tests {
         let store = DocumentStore::new(dir.path());
         (dir, store)
     }
+
+    #[test]
+    fn a_graphical_claim_never_adopts_an_intervening_documents_store() {
+        let (dir, store) = setup();
+        let (other_dir, other) = setup();
+        let profile = crate::store_file::directory_identity(dir.path()).unwrap();
+        let absent = ClaimDestination { profile, existing: None };
+        assert!(other.claim_graphical_destination(absent).is_err());
+        assert!(!other_dir.path().join(FILE).exists());
+        assert_eq!(store.read_file_destination().unwrap(), None);
+        let first = store.claim_graphical_destination(absent).unwrap();
+        assert_eq!(first.0, profile);
+        assert_eq!(store.read_file_destination().unwrap(), Some(first));
+        let before = std::fs::read(dir.path().join(FILE)).unwrap();
+        assert!(store.claim_graphical_destination(absent).is_err());
+        let exact = ClaimDestination { profile, existing: Some(first) };
+        assert_eq!(store.claim_graphical_destination(exact).unwrap(), first);
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), before);
+    }
     fn import(store: &DocumentStore, filename: &str, bytes: &[u8]) -> StoredDocument {
         let item = inspect(filename, bytes.to_vec()).unwrap();
         store

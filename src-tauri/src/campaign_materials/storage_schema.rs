@@ -223,6 +223,7 @@ mod tests {
             Catalogue::CvWording | Catalogue::LetterDraft => 3,
             Catalogue::Authored => 4,
             Catalogue::AuthoredFiles => 5,
+            Catalogue::GraphicalCvs => 6,
         };
         db.pragma_update(None, "application_id", APP).unwrap();
         db.pragma_update(None, "user_version", version).unwrap();
@@ -236,8 +237,11 @@ mod tests {
         if catalogue.has_letter_drafts() {
             install(&db, LETTER_DRAFT_OBJECTS).unwrap();
         }
-        if catalogue == Catalogue::AuthoredFiles {
+        if catalogue.has_letter_files() {
             install(&db, &[LETTER_FILE_CLAIM]).unwrap();
+        }
+        if catalogue.has_graphical_cvs() {
+            install(&db, GRAPHICAL_CV_OBJECTS).unwrap();
         }
         db
     }
@@ -251,6 +255,7 @@ mod tests {
             (Catalogue::LetterDraft, 9),
             (Catalogue::Authored, 10),
             (Catalogue::AuthoredFiles, 11),
+            (Catalogue::GraphicalCvs, 13),
         ] {
             let db = empty_catalogue(shape);
             assert_eq!(recognize(&db), Ok(shape));
@@ -275,6 +280,75 @@ mod tests {
         }
         let db = empty_catalogue(Catalogue::Authored);
         db.pragma_update(None, "user_version", 3).unwrap();
+        assert_eq!(recognize(&db), Err(Error::StoreUnavailable));
+    }
+
+    #[test]
+    fn graphical_review_upgrades_only_with_its_transaction_and_preserves_every_earlier_shape() {
+        for shape in [
+            Catalogue::CvDraft,
+            Catalogue::CvWording,
+            Catalogue::LetterDraft,
+            Catalogue::Authored,
+            Catalogue::AuthoredFiles,
+        ] {
+            let mut db = empty_catalogue(shape);
+            let id = uuid::Uuid::new_v4();
+            db.execute(
+                "INSERT INTO material_reviews VALUES(?1,'goal','review','draft','token','record',X'010203','content',1)",
+                [id.to_string()],
+            ).unwrap();
+            {
+                let tx = db.transaction().unwrap();
+                enable_graphical_cvs(&tx).unwrap();
+                assert_eq!(recognize(&tx), Ok(Catalogue::GraphicalCvs));
+                tx.rollback().unwrap();
+            }
+            assert_eq!(recognize(&db), Ok(shape));
+            let tx = db.transaction().unwrap();
+            enable_graphical_cvs(&tx).unwrap();
+            enable_authored_drafts(&tx).unwrap();
+            enable_letter_file_claims(&tx).unwrap();
+            enable_graphical_cvs(&tx).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(recognize(&db), Ok(Catalogue::GraphicalCvs));
+            let before: (String, Vec<u8>, i64) = db.query_row(
+                "SELECT record,docx,save_attempted FROM material_reviews WHERE operation=?",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ).unwrap();
+            assert_eq!(before, ("record".to_owned(), vec![1, 2, 3], 1));
+            assert_eq!(require_no_other_graphical_owner(&db, id), Err(Error::RequestConflict));
+            db.pragma_update(None, "user_version", 7).unwrap();
+            assert_eq!(recognize(&db), Err(Error::StoreUnavailable));
+        }
+    }
+
+    #[test]
+    fn a_graphical_operation_cannot_reuse_a_letter_or_cv_request_in_either_direction() {
+        let db = empty_catalogue(Catalogue::GraphicalCvs);
+        for statement in [
+            "INSERT INTO cv_order_saves VALUES(NULL,?1,'d','p','r','o')",
+            "INSERT INTO cv_wording_saves VALUES(?1,'d','p','r','o')",
+            "INSERT INTO cv_draft_revisions VALUES(?1,'d',1,'r')",
+            "INSERT INTO cv_draft_file_claims VALUES(?1,'d','r')",
+            "INSERT INTO letter_draft_revisions VALUES(?1,'l',1,'r','p')",
+            "INSERT INTO letter_draft_saves VALUES(NULL,?1,'l','r','o')",
+            "INSERT INTO letter_file_claims VALUES(?1,'l','v','r','p',X'00',NULL,NULL)",
+        ] {
+            let id = uuid::Uuid::new_v4();
+            require_no_other_graphical_owner(&db, id).unwrap();
+            db.execute(statement, [id.to_string()]).unwrap();
+            assert_eq!(require_no_other_graphical_owner(&db, id), Err(Error::RequestConflict));
+        }
+        let id = uuid::Uuid::new_v4();
+        db.execute(
+            "INSERT INTO graphical_cv_reviews VALUES(?1,'g','d','r',X'0102',NULL,NULL)",
+            [id.to_string()],
+        ).unwrap();
+        assert_eq!(require_no_graphical_review(&db, id), Err(Error::RequestConflict));
+        require_no_graphical_review(&db, uuid::Uuid::new_v4()).unwrap();
+        db.execute("DROP INDEX graphical_cv_reviews_by_goal", []).unwrap();
         assert_eq!(recognize(&db), Err(Error::StoreUnavailable));
     }
 }
