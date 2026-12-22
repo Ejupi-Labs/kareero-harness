@@ -64,11 +64,13 @@ function setup(initial = snapshot(), view: AgentView = Object.assign({}, { captu
   document.body.append(root);
   const returned = vi.fn(), back = vi.fn(), connections = vi.fn(), inbox = vi.fn();
   let request = 700;
+  let canLeave = () => true;
   const mount = () => {
     const child = mountAgentSession(root, Object.assign({ goal, view, adapter: createAgentAdapter(native),
       readChoices: async () => structuredClone(choices), readBrowserListings: async () => [listing, namesake],
       makeId: () => id(request++), back, connections, inbox, online: vi.fn(), panta: vi.fn(),
       assess: vi.fn(), packet: vi.fn() }, { returnCapturedMail: returned }));
+    canLeave = child.canLeave;
     const dispose = () => { child.dispose(); cleanup.delete(dispose); };
     cleanup.add(dispose);
     return dispose;
@@ -91,7 +93,8 @@ function setup(initial = snapshot(), view: AgentView = Object.assign({}, { captu
     edit('account', account.generation); edit('recipient', draftAction.recipient);
     edit('subject', draftAction.subject); edit('message', draftAction.body);
   }
-  return { root, view, native, changes, mount, button, click, field, edit, compose, returned, connections, inbox,
+  return { root, view, native, changes, mount, button, click, field, edit, compose, returned, back, connections, inbox,
+    canLeave: () => canLeave(),
     setState: (next: AgentSnapshot) => { state = next; }, setChoices: (next: AgentChoices) => { choices = next; } };
 }
 
@@ -291,27 +294,29 @@ describe('continuing the exact captured Word attachment pair', () => {
     expect(f.changes).not.toHaveBeenCalled();
   });
 
-  it('keeps unsent fields with their original packet across a tool visit', async () => {
+  it('holds an ordinary unfinished message before a tool or another route can discard its session', async () => {
     const old = { ...snapshot(), packet: packet(version1) };
     const f = setup(old, {});
-    const dispose = f.mount(); await flush();
+    f.mount(); await flush();
     f.compose();
     await f.click('Choose a source');
     await f.click('Open Browser Inbox');
-    if (!f.inbox.mock.calls.length) {
-      expect(f.field('message')?.value).toBe(draftAction.body);
-      return;
-    }
-    dispose();
-    Object.assign(f.view, { capturedMail: intent() });
-    const disposeReturn = f.mount(); await flush();
-    noForm(f);
-    expect(f.button(confirmation)).toBeUndefined();
-    expect(f.changes).not.toHaveBeenCalled();
-    disposeReturn(); f.mount(); await flush();
+    await f.click('Open Connections');
+    await f.click('Back to goal');
+    expect(f.inbox).not.toHaveBeenCalled();
+    expect(f.connections).not.toHaveBeenCalled();
+    expect(f.back).not.toHaveBeenCalled();
+    expect(f.canLeave()).toBe(false);
     expect(f.field('recipient')?.value).toBe(draftAction.recipient);
     expect(f.field('subject')?.value).toBe(draftAction.subject);
     expect(f.field('message')?.value).toBe(draftAction.body);
+    expect(f.field('account')?.value).toBe(account.generation);
+    expect(f.changes).not.toHaveBeenCalled();
+    await f.click('Clear application draft');
+    expect(f.canLeave()).toBe(true);
+    await f.click('Open Browser Inbox');
+    expect(f.inbox).toHaveBeenCalledTimes(1);
+    expect(f.changes).not.toHaveBeenCalled();
   });
 
   it('offers Connections with no current account after confirming exact materials', async () => {
@@ -356,5 +361,82 @@ describe('continuing the exact captured Word attachment pair', () => {
       expect(f.field('message')?.value).toBe('Keep my newer writing.');
       expect(document.activeElement).toBe(f.field('message'));
     }
+  });
+
+  it('holds a different packet draft and offers deliberate clearance without transferring its text', async () => {
+    const old = { ...snapshot(), packet: packet(version1) };
+    const f = setup(old, {});
+    const dispose = f.mount(); await flush();
+    f.compose(); dispose();
+    Object.assign(f.view, { capturedMail: intent() });
+    f.mount(); await flush();
+    noForm(f);
+    await f.click('Return to saved documents');
+    expect(f.returned).not.toHaveBeenCalled();
+    expect(f.canLeave()).toBe(false);
+    expect(f.view.mailDraft?.recipient).toBe(draftAction.recipient);
+    expect(f.view.mailDraft?.subject).toBe(draftAction.subject);
+    expect(f.view.mailDraft?.body).toBe(draftAction.body);
+    await f.click('Clear held mail draft');
+    expect(f.canLeave()).toBe(true);
+    noForm(f);
+    expect(f.changes).not.toHaveBeenCalled();
+    await f.click('Return to saved documents');
+    expect(f.returned).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a different current packet from receiving the old unfinished address or writing', async () => {
+    const f = setup({ ...snapshot(), packet: packet(version1) }, {});
+    f.mount(); await flush();
+    f.compose(); f.setState(selected());
+    await f.click('Check session');
+    noForm(f);
+    expect(f.canLeave()).toBe(false);
+    await f.click('Choose a source'); await f.click('Open Browser Inbox');
+    expect(f.inbox).not.toHaveBeenCalled();
+    expect(f.view.mailDraft?.binding).toContain(version1.operation.operationId);
+    expect(f.view.mailDraft?.body).toBe(draftAction.body);
+    await f.click('Clear held mail draft');
+    expect(f.canLeave()).toBe(true);
+    expect(f.field('recipient')?.value).toBe('');
+    expect(f.field('subject')?.value).toBe('');
+    expect(f.field('message')?.value).toBe('');
+    expect(f.changes).not.toHaveBeenCalled();
+  });
+
+  it('holds return and navigation while a captured selection is busy or its response is uncertain', async () => {
+    const f = setup(snapshot(sameTitle));
+    f.mount(); await flush();
+    const lost = deferred(); f.changes.mockImplementationOnce(async () => lost.promise as Promise<AgentSnapshot>);
+    f.button(confirmation)!.click(); await flush();
+    expect(f.canLeave()).toBe(false);
+    await f.click('Choose a source'); await f.click('Open Browser Inbox');
+    expect(f.inbox).not.toHaveBeenCalled();
+    lost.resolve({ unavailable: true }); await flush();
+    expect(f.button(check)).toBeDefined();
+    await f.click('Return to saved documents');
+    expect(f.returned).not.toHaveBeenCalled();
+    expect(f.canLeave()).toBe(false);
+    f.setState(selected());
+    await f.click(check);
+    expect(f.canLeave()).toBe(true);
+    await f.click('Return to saved documents');
+    expect(f.returned).toHaveBeenCalledTimes(1);
+    expect(f.changes).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows ordinary navigation once the exact message has been recorded for review', async () => {
+    const f = setup(snapshot(), {});
+    f.mount(); await flush();
+    f.compose();
+    const application: AgentApplication = { ...historicalReview, id: id(799),
+      review: { ...historicalReview.review, packetOperationId: version2.operation.operationId, packetVersion: 2 } };
+    f.changes.mockResolvedValueOnce({ ...selected(), applications: [application] });
+    await f.click('Review application');
+    expect(f.canLeave()).toBe(true);
+    expect(f.field('message')?.value).toBe('');
+    await f.click('Back to goal');
+    expect(f.back).toHaveBeenCalledTimes(1);
+    expect(f.changes).toHaveBeenCalledTimes(1);
   });
 });

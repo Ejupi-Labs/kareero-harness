@@ -339,6 +339,91 @@ describe('continuing from a saved Browser application to the ordinary email form
   });
 });
 
+it('keeps an ordinary unsent Browser application in the Agent form when tools or the workspace header would leave it', async () => {
+  const peer = capturedApplicationPeer(true);
+  // The actual Browser inbox can be reached on the earlier behavior. Give its
+  // ordinary read a valid empty result so a lost draft cannot be blamed on a failed inbox read.
+  const pending = vi.fn(async () => null);
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> =>
+    command === 'get_pending_browser_listing' ? pending() : peer.native(command, args));
+  const access = { ...peer, native };
+  const external = installPeer(access);
+  const view = mount(access, true);
+  await view.openGoal();
+  await press(button(view.root, 'Open agent session'));
+  await press(button(view.materials(), resume));
+  await press(historyRow(view.panel(), version2));
+  await press(button(view.panel(), useVersion));
+  expect(peer.session().packet?.operationId).toBe(version2.operation.operationId);
+  expect(peer.session().packet?.version).toBe(2);
+  const chosenSession = peer.session();
+  const originalCalls = structuredClone(peer.calls);
+
+  function mailControl(label: string) {
+    const named = [...view.root.querySelectorAll<HTMLLabelElement>('label')].find(item => item.textContent === label);
+    expect(named, `The ordinary mail field ${label}`).toBeDefined();
+    const control = named!.control as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+    expect(control).not.toBeNull();
+    expect(visible(control)).toBe(true);
+    return control;
+  }
+  const labels = ['Gmail account', 'Recipient email', 'Subject', 'Message'];
+  const [account, recipient, subject, message] = labels.map(mailControl);
+  expect([...((account as HTMLSelectElement).options)].find(option => option.value === 'current-account')?.textContent).toBe('Synthetic Gmail account');
+  account.focus(); account.value = 'current-account'; account.dispatchEvent(new Event('change', { bubbles: true }));
+  recipient.focus(); recipient.value = 'survey@example.test'; recipient.dispatchEvent(new Event('input', { bubbles: true }));
+  message.focus(); message.value = 'I wanted to ask about the field notebook before preparing the message.';
+  message.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(subject.value).toBe('');
+  const values = ['current-account', 'survey@example.test', '', 'I wanted to ask about the field notebook before preparing the message.'];
+  const originalControls = [account, recipient, subject, message];
+  const header = view.root.querySelector<HTMLElement>('.app-header')!;
+
+  function assertHeldDraft() {
+    for (const [index, control] of originalControls.entries()) {
+      expect(control.isConnected, labels[index]).toBe(true);
+      expect(mailControl(labels[index])).toBe(control);
+      expect(control.value).toBe(values[index]);
+    }
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(peer.session()).toEqual(chosenSession);
+    expect(peer.calls).toEqual(originalCalls);
+    expect(pending).not.toHaveBeenCalled();
+    expect(view.root.textContent).toMatch(/Clear or finish your application draft/i);
+  }
+
+  await press(button(header, 'Today'));
+  assertHeldDraft();
+  await press(button(view.root, 'Choose a source'));
+  await press(button(view.root, 'Open Browser Inbox'));
+  assertHeldDraft();
+  await press(button(header, 'Settings'));
+  assertHeldDraft();
+  await press(button(view.materials(), resume));
+  assertHeldDraft();
+  await press(button(header, 'Today'));
+  assertHeldDraft();
+
+  await press(button(view.root, 'Clear application draft'));
+  expect(originalControls.map(control => control.value)).toEqual(['', '', '', '']);
+  expect(labels.map(mailControl)).toEqual(originalControls);
+  await press(button(view.materials(), resume));
+  assertHistoryFirst(view.panel(), version2, version1);
+  await press(button(header, 'Today'));
+  expect(action(view.root, '[data-action="open-recent"]')).toBeTruthy();
+  expect(view.root.querySelector(panelSelector)).toBeNull();
+  expect(originalControls.every(control => !control.isConnected)).toBe(true);
+  expect(peer.calls).toEqual([...originalCalls, contextRequest]);
+  expect(peer.session()).toEqual(chosenSession);
+  expect(peer.session().applications).toEqual([]);
+  expect(peer.saved()).toEqual([version1, version2]);
+  expect(peer.unexpected).toEqual([]);
+  expect(pending).not.toHaveBeenCalled();
+  expect(peer.careerDocumentsInvoke).not.toHaveBeenCalled();
+  expect(external.fetch).not.toHaveBeenCalled();
+  expect(external.openedWindow).not.toHaveBeenCalled();
+});
+
 describe('returning to the same captured application from either view', () => {
   it('saves in Direct, inspects and deliberately selects in Agent, revises only motivation and reopens both frozen versions in fresh Direct', async () => {
     const peer = capturedApplicationPeer();
