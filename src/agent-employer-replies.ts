@@ -24,7 +24,7 @@ const recordingTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', 
 
 export function createReplyPanel(
   doc: Document, item: AgentApplication, actions: { save(values: ReplyDraft): void; check(): void; retry(): void },
-): { element: HTMLElement; update(state: ReplyPanelState): void; hasDraft(): boolean } {
+): { element: HTMLElement; update(state: ReplyPanelState): void; hasDraft(): boolean; showUnfinishedReply(): void } {
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
     const node = doc.createElement(tag);
     if (text !== undefined) node.textContent = text;
