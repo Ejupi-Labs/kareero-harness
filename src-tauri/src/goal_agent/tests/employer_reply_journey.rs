@@ -465,7 +465,7 @@ fn failure_after_creating_the_first_report_rolls_back_migration_revision_and_req
 
     let injected = std::cell::Cell::new(false);
     let failure = Store::new(f.root()).apply(input.request(), "update", &input, |tx, session| {
-        employer_replies::record(tx, session, &input)?;
+        super::super::employer_replies::record(tx, session, &input)?;
         assert_eq!(session.revision, before.revision + 1);
         assert_eq!(
             tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))

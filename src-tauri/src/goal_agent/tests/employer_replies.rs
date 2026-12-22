@@ -241,7 +241,7 @@ fn compatible_earlier_schemas_remain_passive_and_upgrade_only_on_the_first_repor
                 PRAGMA user_version=1;").unwrap();
         } else {
             Store::new(f.root())
-                .write_history(|tx| store::ensure_mandates(tx))
+                .write_history(store::ensure_mandates)
                 .unwrap();
         }
         assert_eq!(version(&f), prior);
