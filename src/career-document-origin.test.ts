@@ -59,7 +59,7 @@ afterEach(() => { library?.dispose(); document.body.replaceChildren(); vi.useRea
 
 describe('exact saved origin in the native document library', () => {
   it('requires a separate action and shows two same-name and same-byte graphical identities independently', async () => {
-    const api = setup(async id => id === firstFile.fileVersionId ? graphical() : graphical(secondFile, 811, 'wider_left'));
+    const api = setup(async id => id === firstFile.fileVersionId ? graphical(firstFile, 810, 'wider_left') : graphical(secondFile, 811, 'wider_left'));
     await flush();
     expect(api.reads()).toHaveLength(0);
     expect(row(providedFile).textContent).toContain('Provided');
@@ -71,8 +71,8 @@ describe('exact saved origin in the native document library', () => {
     expect(api.reads()).toEqual([[readCommand, { input: { fileVersionId: firstFile.fileVersionId, contentDigest: bytes } }]]);
     expect(row(firstFile).textContent).toContain('Graphical CV');
     expect(row(firstFile).textContent).toContain('Warehouse role');
-    expect(row(firstFile).textContent).toContain('Equal');
-    expect(row(firstFile).textContent).toContain('Automatic flow');
+    expect(row(firstFile).textContent).toContain('Wider left');
+    expect(row(firstFile).textContent).toContain('Printed labels.');
     expect(row(firstFile).textContent).toContain('Photo off');
     expect(row(firstFile).textContent).toContain(fixtureId(810));
     expect(document.activeElement).toBe(open(firstFile));
@@ -129,7 +129,7 @@ describe('exact saved origin in the native document library', () => {
     expect(row(secondFile).textContent).toContain('Wider left');
     const choose = host.querySelector<HTMLButtonElement>('[data-document-focus="choose"]')!; choose.focus();
     const announcements = api.announce.mock.calls.length;
-    finish(graphical()); await flush();
+    finish(graphical(firstFile, 810, 'wider_left')); await flush();
     expect(row(firstFile).textContent).not.toContain('Graphical CV');
     expect(row(secondFile).textContent).toContain('Wider left');
     expect(document.activeElement).toBe(choose);
@@ -146,6 +146,8 @@ describe('exact saved origin in the native document library', () => {
     expect(document.activeElement).toBe(open(firstFile));
     open(firstFile).click(); await flush();
     expect(row(firstFile).textContent).toContain('Graphical CV');
+    expect(row(firstFile).textContent).toContain('Equal');
+    expect(row(firstFile).textContent).toContain('Automatic flow');
     finish(graphical(secondFile)); await flush();
     expect(row(firstFile).textContent).toContain('Graphical CV');
     expect(api.reads()).toHaveLength(2);
