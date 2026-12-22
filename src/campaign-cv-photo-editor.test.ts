@@ -74,10 +74,13 @@ it('previews the complete photo, stages a changed crop and remembers it across F
   expect(f.onBusy).toHaveBeenLastCalledWith(true);
   f.mode('Crop photo');
   expect(f.frame()).toBe('120 0 240 240');
+  const stagedPicture = [...f.host.querySelectorAll('svg[viewBox]')].find(item => !item.closest('[hidden]'))!;
+  const displayedWidth = stagedPicture.getAttribute('width');
   expect(f.host.textContent).toMatch(/below 300 PPI/i);
   f.click('Zoom in'); f.click('Move crop left'); f.click('Move crop up');
   const changed = f.frame()!;
   expect(changed).not.toBe('120 0 240 240');
+  expect(stagedPicture.getAttribute('width')).toBe(displayedWidth);
   f.mode('Fit whole photo');
   expect(f.frame()).toBe('0 0 480 240');
   f.mode('Crop photo');
@@ -107,6 +110,7 @@ it('leaves the effective retained crop and review in place when editing, replace
   expect(f.service.stage).toHaveBeenCalledExactlyOnceWith(generation, 'edit');
   expect(f.frame()).toBe('38 16 120 120');
   f.click('Reset crop');
+  f.mode('Crop photo');
   document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));
   await settle();
   expect(f.service.cancel).toHaveBeenCalledExactlyOnceWith(token);
