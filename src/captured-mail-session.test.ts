@@ -131,6 +131,71 @@ describe('continuing the exact captured Word attachment pair', () => {
     expect(f.native.mock.calls.every(([command]) => ['get_goal_agent_session', 'update_goal_agent_session'].includes(command))).toBe(true);
   });
 
+  it.each(['goal', 'agent'] as const)('reads both saved files from %s without clearing the email or changing session', async origin => {
+    const f = setup(snapshot(), Object.assign({}, { capturedMail: intent(origin) }));
+    f.mount(); await flush();
+    f.compose();
+    const area = f.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    const fields = ['account', 'recipient', 'subject', 'message'].map(name => f.field(name)!);
+    const message = fields[3] as HTMLTextAreaElement;
+    message.focus();
+    message.setSelectionRange(6, 14, 'backward');
+    const before = f.native.mock.calls.length;
+    expect(area.textContent).toContain('Preparing an email does not send it.');
+    expect(f.button('Return to saved documents')?.getAttribute('aria-disabled')).toBe('true');
+    const words = version2.reviewed.documents;
+    for (const [index, paragraphs] of [words.cv, words.letter].entries()) {
+      const file = files[index];
+      const summary = [...area.querySelectorAll('summary')].find(node => node.textContent?.includes(file.name))!;
+      expect(summary, file.name).toBeDefined();
+      expect(summary.textContent).toContain(String(file.bytes));
+      const disclosure = summary.closest('details')!;
+      expect(disclosure.open).toBe(false);
+      summary.focus(); summary.click(); await flush();
+      expect(disclosure.open).toBe(true);
+      expect([...disclosure.querySelectorAll('p, h4')].map(node => node.textContent)).toEqual(paragraphs.map(p => p.text));
+      expect(f.native).toHaveBeenCalledTimes(before + index);
+      await f.click('Check session');
+      expect(disclosure.isConnected && disclosure.open).toBe(true);
+      expect(document.activeElement).toBe(summary);
+      summary.click(); await flush();
+      expect(disclosure.open).toBe(false);
+      expect(f.native).toHaveBeenCalledTimes(before + index + 1);
+      expect(f.native.mock.calls.at(-1)?.[0]).toBe('get_goal_agent_session');
+      expect(nativeAttachments).toHaveBeenCalledTimes(1);
+      expect(f.changes).not.toHaveBeenCalled();
+      expect(f.returned).not.toHaveBeenCalled();
+      for (const field of fields) expect(field.isConnected).toBe(true);
+      expect(fields.map(item => item.value)).toEqual([account.generation, draftAction.recipient, draftAction.subject, draftAction.body]);
+      expect([message.selectionStart, message.selectionEnd, message.selectionDirection]).toEqual([6, 14, 'backward']);
+    }
+    await f.click('Clear application draft');
+    expect(f.button('Return to saved documents')?.getAttribute('aria-disabled')).toBeNull();
+    await f.click('Return to saved documents');
+    expect(f.returned).toHaveBeenCalledTimes(1);
+    expect(f.changes).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original comparison and protects mail when another same-title capture replaces the selection', async () => {
+    const f = setup();
+    f.mount(); await flush();
+    f.compose();
+    const area = f.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    const letter = [...area.querySelectorAll('summary')].find(item => item.textContent?.includes(files[1].name))!;
+    letter.click();
+    f.setState({ ...snapshot(sameTitle), revision: 6 });
+    await f.click('Check session');
+    expect(letter.closest('details')?.open).toBe(true);
+    expect(area.textContent).toContain(version2.reviewed.documents.letter[2].text);
+    expect(area.textContent).toContain(draftAction.body);
+    expect(area.textContent).toContain(draftAction.recipient);
+    expect(area.textContent).toContain(draftAction.subject);
+    noForm(f);
+    expect(f.button('Review application')).toBeUndefined();
+    expect(f.changes).not.toHaveBeenCalled();
+    expect(f.returned).not.toHaveBeenCalled();
+  });
+
   it('asks before switching between equal-title captures and checks the pair at the displayed revision', async () => {
     const f = setup(snapshot(sameTitle));
     f.mount(); await flush();
