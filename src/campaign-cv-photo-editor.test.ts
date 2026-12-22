@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { mountCvPhotoEditor, type CvPhoto, type CvPhotoService, type CvPhotoStage, type CvPhotoState } from './campaign-cv-photo-editor';
+
+const asset = '29c3e1a3-88db-4a2a-a200-22e0b03a6c85';
+const generation = '194c53aa-441c-4409-b23e-42abc2233c01';
+const nextGeneration = '194c53aa-441c-4409-b23e-42abc2233c02';
+const requestId = 'c30d90b5-732d-4c13-96a1-790022f95703';
+const token = 'b2f6d85b-72bb-4db4-b897-d2beb523056e';
+const preview = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRGsAAAAASUVORK5CYII=';
+const photo: CvPhoto = { assetId: asset, width: 480, height: 240, format: 'png', orientation: 1,
+  mode: 'fit', crop: { x: 120, y: 0, side: 240 } };
+const stage: CvPhotoStage = { token, photo, previewPng: preview };
+const off: CvPhotoState = { outcome: 'ready', generation: null, photo: null, previewPng: null,
+  canUndo: false, byteLength: 4157, contentDigest: 'a'.repeat(64) };
+function included(selection: CvPhoto = photo, current = generation): CvPhotoState {
+  return { outcome: 'ready', generation: current, photo: structuredClone(selection), previewPng: preview,
+    canUndo: true, byteLength: 4818, contentDigest: 'b'.repeat(64) };
+}
+const closers = new Set<() => void>();
+afterEach(() => {
+  for (const close of closers) close();
+  closers.clear();
+  document.getSelection()?.removeAllRanges();
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+async function settle() {
+  for (let step = 0; step < 12; step++) await Promise.resolve();
+}
+function editor(initial: CvPhotoState = off) {
+  const host = document.body.appendChild(document.createElement('main'));
+  const service = {
+    open: vi.fn<CvPhotoService['open']>().mockResolvedValue(initial),
+    stage: vi.fn<CvPhotoService['stage']>().mockResolvedValue(structuredClone(stage)),
+    change: vi.fn<CvPhotoService['change']>().mockRejectedValue(new Error('Unexpected change')),
+    check: vi.fn<CvPhotoService['check']>().mockRejectedValue(new Error('Unexpected check')),
+    cancel: vi.fn<CvPhotoService['cancel']>().mockResolvedValue(undefined),
+    retire: vi.fn<CvPhotoService['retire']>(),
+  } satisfies CvPhotoService;
+  const onChange = vi.fn<(state: CvPhotoState | null) => void>();
+  const onBusy = vi.fn<(busy: boolean) => void>();
+  let active = true;
+  const close = mountCvPhotoEditor(host, { service, active: () => active, makeId: () => requestId, onChange, onBusy });
+  closers.add(close);
+  function button(label: string) {
+    return [...host.querySelectorAll('button')].find(item => !item.closest('[hidden]') && item.textContent === label);
+  }
+  function click(label: string) {
+    const item = button(label)!;
+    expect(item).toBeTruthy(); item.focus(); item.click(); return item;
+  }
+  function mode(name: string) {
+    const input = [...host.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+      .find(node => node.labels?.[0]?.textContent?.trim() === name)!;
+    expect(input).toBeTruthy(); input.focus(); input.click();
+  }
+  function frame() {
+    return [...host.querySelectorAll('svg[viewBox]')].find(item => !item.closest('[hidden]'))?.getAttribute('viewBox');
+  }
+  return { host, service, onChange, onBusy, button, click, mode, frame,
+    retire() { active = false; close(); closers.delete(close); } };
+}
+
+it('previews the complete photo, stages a changed crop and remembers it across Fit before confirming', async () => {
+  const f = editor(); await settle();
+  expect(f.host.textContent).toContain('Photo off');
+  expect(f.onChange).toHaveBeenLastCalledWith(off);
+  expect(f.onBusy).toHaveBeenLastCalledWith(false);
+  f.click('Choose local photo'); await settle();
+  expect(f.service.stage).toHaveBeenCalledExactlyOnceWith(null, 'choose');
+  expect(f.frame()).toBe('0 0 480 240');
+  expect(f.host.textContent).toContain('300 PPI');
+  expect(f.onBusy).toHaveBeenLastCalledWith(true);
+  f.mode('Crop photo');
+  expect(f.frame()).toBe('120 0 240 240');
+  f.click('Zoom in'); f.click('Move crop left'); f.click('Move crop up');
+  const changed = f.frame()!;
+  expect(changed).not.toBe('120 0 240 240');
+  f.mode('Fit whole photo');
+  expect(f.frame()).toBe('0 0 480 240');
+  f.mode('Crop photo');
+  expect(f.frame()).toBe(changed);
+  f.click('Reset crop'); expect(f.frame()).toBe('120 0 240 240');
+  f.click('Zoom in'); f.click('Move crop right');
+  const [x, y, side] = f.frame()!.split(' ').map(Number);
+  const selected: CvPhoto = { ...photo, mode: 'crop', crop: { x, y, side } };
+  expect(f.service.change).not.toHaveBeenCalled();
+  expect(f.onChange).toHaveBeenCalledTimes(1);
+  f.service.change.mockResolvedValueOnce(included(selected));
+  f.click('Use photo in this CV'); await settle();
+  expect(f.service.change).toHaveBeenCalledExactlyOnceWith(null, requestId, { kind: 'use', token, mode: 'crop', crop: selected.crop });
+  expect(f.onChange).toHaveBeenLastCalledWith(included(selected));
+  expect(f.onBusy).toHaveBeenLastCalledWith(false);
+  expect(f.frame()).toBe(`${x} ${y} ${side} ${side}`);
+  expect(f.button('Edit photo')).toBeTruthy();
+  expect(f.host.querySelectorAll('[role=status]')).toHaveLength(1);
+});
+
+it('leaves the effective retained crop and review in place when editing, replacement or Escape is cancelled', async () => {
+  const selected: CvPhoto = { ...photo, mode: 'crop', crop: { x: 38, y: 16, side: 120 } };
+  const initial = included(selected);
+  const f = editor(initial); await settle();
+  f.service.stage.mockResolvedValueOnce({ ...stage, photo: selected });
+  const opener = f.click('Edit photo'); await settle();
+  expect(f.service.stage).toHaveBeenCalledExactlyOnceWith(generation, 'edit');
+  expect(f.frame()).toBe('38 16 120 120');
+  f.click('Reset crop');
+  document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));
+  await settle();
+  expect(f.service.cancel).toHaveBeenCalledExactlyOnceWith(token);
+  expect(f.service.change).not.toHaveBeenCalled();
+  expect(f.onChange).toHaveBeenCalledTimes(1);
+  expect(f.frame()).toBe('38 16 120 120');
+  expect(document.activeElement).toBe(opener);
+  f.service.stage.mockResolvedValueOnce(null);
+  f.click('Replace photo'); await settle();
+  expect(f.service.stage).toHaveBeenLastCalledWith(generation, 'choose');
+  expect(f.onChange).toHaveBeenCalledTimes(1);
+  expect(f.frame()).toBe('38 16 120 120');
+  expect(f.onBusy).toHaveBeenLastCalledWith(false);
+});
+
+it('moves the displayed crop by dragging and clamps it to oriented pixel bounds', async () => {
+  const f = editor(); await settle();
+  f.click('Choose local photo'); await settle(); f.mode('Crop photo'); f.click('Zoom in');
+  const picture = [...f.host.querySelectorAll('svg[viewBox]')].find(item => !item.closest('[hidden]'))!;
+  vi.spyOn(picture, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 100, 100));
+  const pointer = (kind: string, clientX: number, clientY: number) => picture.dispatchEvent(new PointerEvent(kind,
+    { clientX, clientY, pointerId: 1, button: 0, isPrimary: true, bubbles: true, cancelable: true }));
+  pointer('pointerdown', 50, 50); pointer('pointermove', 200, 200); pointer('pointerup', 200, 200);
+  expect(f.frame()!.split(' ').slice(0, 2)).toEqual(['0', '0']);
+  for (let step = 0; step < 40; step++) f.click('Zoom in');
+  expect(f.frame()!.split(' ')[2]).toBe('64');
+  expect(f.service.change).not.toHaveBeenCalled();
+});
+
+it('blocks review during an unknown mutation while Check uses the exact original request', async () => {
+  const initial = included();
+  const removed: CvPhotoState = { ...off, generation: nextGeneration, canUndo: true };
+  const f = editor(initial); await settle();
+  f.service.change.mockRejectedValueOnce(new Error('private fixture path'));
+  f.click('Remove photo'); await settle();
+  expect(f.onChange).toHaveBeenCalledTimes(1);
+  expect(f.frame()).toBe('0 0 480 240');
+  expect(f.onBusy).toHaveBeenLastCalledWith(true);
+  expect(f.host.textContent).not.toContain('private fixture path');
+  expect(f.button('Remove photo')).toBeUndefined();
+  f.service.check.mockRejectedValueOnce(new Error('Unknown outcome')).mockResolvedValueOnce(removed);
+  f.click('Check photo change'); await settle();
+  expect(f.onBusy).toHaveBeenLastCalledWith(true);
+  f.click('Check photo change'); await settle();
+  expect(f.service.check.mock.calls).toEqual([[generation, requestId], [generation, requestId]]);
+  expect(f.service.change).toHaveBeenCalledExactlyOnceWith(generation, requestId, { kind: 'remove' });
+  expect(f.onChange).toHaveBeenLastCalledWith(removed);
+  expect(document.activeElement).toBe(f.button('Choose local photo'));
+  f.service.change.mockResolvedValueOnce(included(photo, '194c53aa-441c-4409-b23e-42abc2233c03'));
+  f.click('Undo photo change'); await settle();
+  expect(f.service.change).toHaveBeenLastCalledWith(nextGeneration, requestId, { kind: 'undo' });
+  expect(f.frame()).toBe('0 0 480 240');
+});
+
+it('offers only explicit replacement or continuing without a known missing photo', async () => {
+  const missing: CvPhotoState = { outcome: 'missing', generation, canUndo: false };
+  const f = editor(missing); await settle();
+  expect(f.host.textContent).toMatch(/unavailable|missing/i);
+  expect(f.button('Replace photo')).toBeTruthy();
+  expect(f.button('Choose local photo')).toBeUndefined();
+  expect(f.button('Remove photo')).toBeUndefined();
+  f.service.stage.mockResolvedValueOnce(null);
+  f.click('Replace photo'); await settle();
+  expect(f.onChange).toHaveBeenCalledExactlyOnceWith(missing);
+  const cleared: CvPhotoState = { ...off, generation: nextGeneration };
+  f.service.change.mockResolvedValueOnce(cleared);
+  f.click('Continue without photo'); await settle();
+  expect(f.service.change).toHaveBeenCalledExactlyOnceWith(generation, requestId, { kind: 'clear' });
+  expect(f.onChange).toHaveBeenLastCalledWith(cleared);
+  expect(f.button('Choose local photo')).toBeTruthy();
+});
+
+it('ignores a late choice on retirement and keeps a surviving outside selection and focus on a returned choice', async () => {
+  const f = editor(); await settle();
+  let deliver!: (value: CvPhotoStage) => void;
+  f.service.stage.mockReturnValueOnce(new Promise(resolve => { deliver = resolve; }));
+  f.click('Choose local photo');
+  f.retire(); deliver(structuredClone(stage)); await settle();
+  expect(f.host.textContent).toBe('');
+  expect(f.onChange).toHaveBeenCalledExactlyOnceWith(off);
+  expect(f.service.retire).toHaveBeenCalledOnce();
+
+  const g = editor(); await settle();
+  let answer!: (value: CvPhotoStage) => void;
+  g.service.stage.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+  g.click('Choose local photo');
+  const elsewhere = document.body.appendChild(document.createElement('button'));
+  elsewhere.textContent = 'Other control'; elsewhere.focus();
+  const passage = document.body.appendChild(document.createElement('p'));
+  passage.textContent = 'Selected source words'; document.getSelection()!.selectAllChildren(passage);
+  answer(structuredClone(stage)); await settle();
+  expect(document.activeElement).toBe(elsewhere);
+  expect(document.getSelection()!.toString()).toBe('Selected source words');
+  expect(g.button('Use photo in this CV')).toBeTruthy();
+});
