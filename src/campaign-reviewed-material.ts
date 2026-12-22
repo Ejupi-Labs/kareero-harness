@@ -784,7 +784,9 @@ export function createCampaignReviewedMaterial(options: Options) {
           if (event.type === 'compositionend') read.compositionEnded = area;
           if (event.type === 'compositionend' || event.type === 'blur') read.composing = undefined;
         }
-        if (area.value !== narrative.excerpt) {
+        // A paste can replace the selected occurrence with identical text.
+        // Only a new selection from the original part can identify it again.
+        if (area.value !== narrative.excerpt || (event.type === 'input' && !editedExcerpt)) {
           viewIntent++;
           selectedPassage = null;
           editedExcerpt = true;
@@ -814,12 +816,12 @@ export function createCampaignReviewedMaterial(options: Options) {
       feedback.className = 'feedback';
       feedback.hidden = true;
       const present = (note: string) => {
+        const owned = doc.hasFocus() && (doc.activeElement === area || passage.contains(doc.activeElement));
         feedback.hidden = false;
+        if (owned && !options.announce) feedback.setAttribute('role', 'status');
+        else feedback.removeAttribute('role');
         feedback.textContent = note;
-        if (doc.hasFocus() && (doc.activeElement === area || passage.contains(doc.activeElement))) {
-          if (options.announce) options.announce(note);
-          else feedback.setAttribute('role', 'status');
-        }
+        if (owned) options.announce?.(note);
       };
       const available = () => renderVersion === preparationVersion && currentField() && !composingExcerpt &&
         !sourceRead && !busy && !loading && !pending && !checking && !awaitingReview && !area.disabled;

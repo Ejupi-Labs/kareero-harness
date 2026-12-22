@@ -36,7 +36,8 @@ export function chooseNarrativePassage(page: NarrativeSource, previous: Narrativ
     source.slice(previous.start, previous.end).join('') !== previous.selectedText)) return null;
   if (field !== (previous?.selectedText ?? page.text)) return null;
   const selectedText = field.slice(first, last);
-  if (!selectedText.trim() || /[\u0000-\u0009\u000b-\u001f\u007f\ud800-\udfff]/u.test(selectedText)) return null;
+  if (!selectedText.trim() || /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\ud800-\udfff]/u.test(selectedText) ||
+    [...selectedText].some(character => (character.codePointAt(0)! & 0xffff) >= 0xfffe)) return null;
   const start = (previous?.start ?? 0) + [...field.slice(0, first)].length;
   return {
     fileVersionId: page.fileVersionId, contentDigest: page.contentDigest, pageOffset: page.offset,
