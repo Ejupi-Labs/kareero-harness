@@ -1017,12 +1017,13 @@ describe('choosing a passage for the current preparation', () => {
     const app = await loadStory();
     try {
       app.area().setSelectionRange(3, 7); app.press('use-narrative-selection');
-      const later = Promise.withResolvers<Awaited<ReturnType<MaterialService['narrative']>>>();
-      vi.mocked(app.service.narrative).mockReturnValueOnce(later.promise);
+      type Part = Awaited<ReturnType<MaterialService['narrative']>>;
+      let finish!: (value: Part) => void;
+      vi.mocked(app.service.narrative).mockReturnValueOnce(new Promise<Part>(resolve => { finish = resolve; }));
       app.press('previous-narrative');
       app.control<HTMLButtonElement>('restore-narrative-part').click();
       expect(app.area().value).toBe('Café');
-      later.resolve({ outcome: 'unavailable' }); await flush();
+      finish({ outcome: 'unavailable' }); await flush();
       expect(app.area().value).toBe('Café');
       expect(app.root.textContent).toContain('Characters 2403–2406');
       expect(app.service.review).not.toHaveBeenCalled();
