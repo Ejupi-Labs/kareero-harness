@@ -159,6 +159,61 @@ it('recovers the exact version when the graphical Save acknowledgement was lost'
   expect(f.other).not.toHaveBeenCalled();
 });
 
+it('requires a new Enter press after Review and after a pending file check', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  const key = (button: HTMLButtonElement, type: 'keydown' | 'keyup', repeat = false) => {
+    button.focus();
+    const event = new KeyboardEvent(type, { key: 'Enter', code: 'Enter', repeat, bubbles: true, cancelable: true });
+    if (button.dispatchEvent(event) && type === 'keydown') button.click();
+    return event.defaultPrevented;
+  };
+  f.call.mockResolvedValueOnce(f.review).mockRejectedValueOnce('outcome_unknown')
+    .mockResolvedValueOnce({ ...f.review, state: 'save_pending' }).mockResolvedValueOnce(f.saved);
+  expect(key(f.action('Review graphical CV')!, 'keydown')).toBe(false);
+  await flushRestore();
+  const save = f.action('Save this document')!;
+  expect(key(save, 'keydown', true)).toBe(true);
+  expect(f.call).toHaveBeenCalledTimes(1);
+  key(save, 'keyup');
+  expect(key(save, 'keydown')).toBe(false);
+  key(save, 'keyup'); await flushRestore();
+  const check = f.action('Check saved file')!;
+  expect(key(check, 'keydown')).toBe(false);
+  await flushRestore();
+  expect(key(check, 'keydown', true)).toBe(true);
+  expect(f.call).toHaveBeenCalledTimes(3);
+  key(check, 'keyup');
+  expect(key(check, 'keydown')).toBe(false);
+  key(check, 'keyup'); await flushRestore();
+  expect(f.call).toHaveBeenCalledTimes(4);
+  expect(f.panel().textContent).toContain(f.saved.document.fileVersionId);
+});
+
+it('ignores a pointer press begun before a file check became available again', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  let answer!: (result: unknown) => void;
+  f.call.mockResolvedValueOnce(f.review).mockRejectedValueOnce('outcome_unknown')
+    .mockImplementationOnce(() => new Promise(resolve => { answer = resolve; })).mockResolvedValueOnce(f.saved);
+  f.click('Review graphical CV'); await flushRestore();
+  f.click('Save this document'); await flushRestore();
+  const check = f.click('Check saved file');
+  await flushRestore();
+  expect(check.getAttribute('aria-disabled')).toBe('true');
+  const pointer = { pointerId: 31, isPrimary: true, button: 0, bubbles: true, cancelable: true };
+  check.dispatchEvent(new PointerEvent('pointerdown', pointer));
+  answer({ ...f.review, state: 'save_pending' });
+  await flushRestore();
+  expect(check.hasAttribute('aria-disabled')).toBe(false);
+  check.dispatchEvent(new PointerEvent('pointerup', pointer));
+  expect(check.dispatchEvent(new PointerEvent('click', { ...pointer, detail: 1 }))).toBe(false);
+  await flushRestore();
+  expect(f.call).toHaveBeenCalledTimes(3);
+  f.click('Check saved file'); await flushRestore();
+  expect(f.panel().textContent).toContain(f.saved.document.fileVersionId);
+});
+
 it('does not present a lost review by passive Check or change the request on re-presentation', async () => {
   const f = fileSequence();
   f.start(); await flushRestore();
