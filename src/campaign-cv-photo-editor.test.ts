@@ -70,10 +70,11 @@ it('previews the complete photo, stages a changed crop and remembers it across F
   f.click('Choose local photo'); await settle();
   expect(f.service.stage).toHaveBeenCalledExactlyOnceWith(null, 'choose');
   expect(f.frame()).toBe('0 0 480 240');
-  expect(f.host.textContent).toContain('300 PPI');
+  expect(f.host.textContent).toContain('381 PPI');
   expect(f.onBusy).toHaveBeenLastCalledWith(true);
   f.mode('Crop photo');
   expect(f.frame()).toBe('120 0 240 240');
+  expect(f.host.textContent).toMatch(/below 300 PPI/i);
   f.click('Zoom in'); f.click('Move crop left'); f.click('Move crop up');
   const changed = f.frame()!;
   expect(changed).not.toBe('120 0 240 240');
