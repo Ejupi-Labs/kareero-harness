@@ -291,8 +291,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const capturedCurrent = el('p', undefined, 'supporting');
   const capturedControls = el('div', undefined, 'actions');
   const capturedForm = el('div');
+  const returnHelp = el('p', undefined, 'supporting');
   if (captured) {
-    capturedArea.append(capturedIdentity, capturedStatus, capturedCurrent, capturedControls, capturedForm);
+    returnHelp.id = 'agent-attachment-return-help';
+    returnHelp.hidden = true;
+    capturedForm.addEventListener('input', syncCapturedReturn);
+    capturedForm.addEventListener('change', syncCapturedReturn);
+    capturedArea.append(capturedIdentity, capturedStatus, capturedCurrent, capturedControls, returnHelp, capturedForm);
     panel.append(capturedArea);
   }
   const saved = section('Opportunities', 'agent-opportunities');
@@ -1878,8 +1883,24 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         clearMail();
         mailDraft.binding = binding;
         account.value = recipient.value = subject.value = body.value = '';
-        if (capturedReview) capturedNotice('The application draft was cleared.');
+        if (capturedReview) {
+          syncCapturedReturn();
+          capturedNotice('The application draft was cleared.');
+        }
       })));
+  }
+  function syncCapturedReturn() {
+    const back = capturedControls.querySelector<HTMLButtonElement>('[data-agent-focus="return-captured-mail"]');
+    if (!captured || !back) { returnHelp.hidden = true; return; }
+    const editing = dirtyMail();
+    returnHelp.hidden = !editing;
+    if (editing) {
+      updateText(returnHelp, mailDraft.binding === requestedMailBinding()
+        ? 'Read either file above without leaving your draft. Finish or clear the draft before returning to the document editor.'
+        : 'An unsent draft belongs to other materials. Resolve it in Applications before leaving this session.');
+      back.setAttribute('aria-describedby', returnHelp.id);
+    } else back.removeAttribute('aria-describedby');
+    block(back, editing || captured.busy || captured.phase === 'uncertain-use' || captured.phase === 'uncertain-review');
   }
   let capturedControlKey = '';
   let capturedFormKey = '';
@@ -1890,13 +1911,26 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const observation = saved.reviewed.source.browserObservation!;
       capturedIdentity.append(facts([
         ['Requested vacancy', captured.target.title], ['Employer', captured.target.employer ?? 'Unknown'],
-        ['Capture receipt', observation.commitReceiptId], ['Capture operation', observation.operationId],
-        ['Capture SHA-256', observation.payloadSha256], ['Listing', observation.payload.source.originalUrl],
-        ['Saved packet', saved.operation.operationId], ['Reviewed version', String(saved.version)],
+        ['Reviewed version', String(saved.version)], ['Saved', saved.savedAt],
       ]));
-      const list = el('ul');
-      for (const file of captured.intent.review.attachments) list.append(el('li', file.name + ' · ' + file.bytes + ' bytes · SHA-256 ' + file.sha256));
-      capturedIdentity.append(el('h3', 'Word attachments'), list);
+      const receipt = el('details');
+      receipt.append(el('summary', 'Listing and file details'), facts([
+        ['Listing', observation.payload.source.originalUrl], ['Capture receipt', observation.commitReceiptId],
+        ['Capture operation', observation.operationId], ['Capture SHA-256', observation.payloadSha256],
+        ['Saved packet', saved.operation.operationId],
+      ]));
+      capturedIdentity.append(el('h3', 'Word attachments'),
+        el('p', 'Read the saved wording here. Word may lay out the pages differently.', 'supporting'));
+      const words = saved.reviewed.documents;
+      for (const [index, file] of captured.intent.review.attachments.entries()) {
+        const document = el('details', undefined, 'agent-attachment');
+        document.append(el('summary', file.name + ' · ' + file.bytes.toLocaleString() + ' bytes'));
+        for (const paragraph of index === 0 ? words.cv : words.letter)
+          document.append(el(paragraph.style === 'body' ? 'p' : 'h4', paragraph.text));
+        capturedIdentity.append(document);
+        receipt.append(facts([[file.name + ' SHA-256', file.sha256]]));
+      }
+      capturedIdentity.append(receipt);
     }
     updateText(capturedStatus, captured.message);
     const currentChoice = selected();
@@ -1923,14 +1957,25 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         capturedControls.replaceChildren(...controls);
       }, capturedArea.querySelector<HTMLElement>('h2')!);
     }
+    syncCapturedReturn();
     const showForm = captured.phase === 'ready' && exactCaptured();
-    const formKey = JSON.stringify([showForm, choices.accounts]);
+    const held = (!showForm || !choices.accounts.length) && dirtyMail() && mailDraft.binding === requestedMailBinding();
+    const formKey = JSON.stringify([showForm, choices.accounts, held]);
     if (capturedFormKey !== formKey) {
       capturedFormKey = formKey;
       preserveFocus(capturedForm, () => {
         capturedForm.replaceChildren();
-        if (showForm && choices.accounts.length) drawReviewForm(capturedForm, requestedMailBinding()!, true);
-        else if (showForm) {
+        if (held) {
+          const draft = el('details', undefined, 'agent-held-email');
+          draft.append(el('summary', 'Read your unsent draft for these documents'), facts([
+            ['Recipient', mailDraft.recipient], ['Subject', mailDraft.subject], ['Message', mailDraft.body],
+          ]));
+          capturedForm.append(draft);
+        }
+        if (showForm && choices.accounts.length) {
+          capturedForm.append(el('h3', 'Write your email'), el('p', 'Preparing an email does not send it. Review the application first.', 'supporting'));
+          drawReviewForm(capturedForm, requestedMailBinding()!, true);
+        } else if (showForm) {
           capturedForm.append(el('p', 'Connect a Gmail account to review this application.', 'supporting'));
           if (dirtyMail()) capturedForm.append(actions(button('Clear held mail draft', 'clear-captured-draft', () => { clearMail(); capturedFormKey = ''; draw(); })));
         }
