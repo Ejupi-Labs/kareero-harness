@@ -58,7 +58,7 @@ import { createGoalAdapter, newGoalId, validateDraft, validateGoalField, type Fi
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
 type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
-type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
+type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView; returnAction?: 'open-saved-search' };
 type AgentTool = { kind: 'verified-openings' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
   | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment' | 'packet'; vacancyId: string };
 type PriorHistoryRoute = { kind: 'prior-application-history'; from: Detail; posting: SelectedHistoryPosting;
@@ -141,7 +141,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let restoringFocus = false;
   let focusVersion = 0;
   let openingKey: string | null = null;
-  let inboxOpeningPress: ListingEnterPress | undefined;
+  let pendingOpeningPress: ListingEnterPress | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
@@ -288,6 +288,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         </div>
         ${back}
       </header>
+      <div class="actions goal-actions" role="group" aria-label="Continue this goal" data-focus-context>
+        ${button('Open agent session', 'open-agent')}
+        ${button('Search saved vacancies', 'open-saved-search', { secondary: true })}
+        ${button('Document review history', 'open-material-history', { secondary: true })}
+      </div>
       ${aim ? `<p class="goal-aim">${escapeHtml(aim)}</p>` : ''}
       <section class="saved-opportunities" aria-labelledby="saved-opportunities-heading">
         <h2 id="saved-opportunities-heading">Saved opportunities</h2>
@@ -297,15 +302,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           <div class="panta-shelf"></div>
         </div>
       </section>
-      <div class="goal-next">
-        <div class="goal-task" data-focus-context>
-          <div><h2>Work on this goal</h2><p>Search saved vacancies in the agent session or return to a document.</p></div>
-          <div class="actions">${button('Open agent session', 'open-agent')}${button('Document review history', 'open-material-history', { secondary: true })}</div>
-        </div>
-        <div class="goal-task" data-focus-context>
-          <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
-          <div class="actions listing-entry"></div>
-        </div>
+      <div class="goal-task" data-focus-context>
+        <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
+        <div class="actions listing-entry"></div>
       </div>
       <div class="goal-shortlist"></div>
       <div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>
@@ -448,7 +447,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           readBrowserListings: id => inboxApi.forGoal(id),
           back: () => {
             const { id, origin, expandedSources } = session.from;
-            if (route === session) void openGoal(id, origin, 'open-agent', expandedSources);
+            if (route === session) void openGoal(id, origin, session.returnAction ?? 'open-agent', expandedSources);
           },
           connections: () => { if (route === session) openSettings('connections'); },
           inbox: () => openAgentTool(session, { kind: 'browser-inbox' }),
@@ -465,7 +464,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (route.kind === 'agent-tool') {
       if (!agentTool) agentTool = mountAgentTool(route,
-        route.tool.kind === 'browser-inbox' ? takeInboxOpeningPress(active) : undefined);
+        route.tool.kind === 'browser-inbox' ? takeOpeningPress(active) : undefined);
       return;
     }
     if (route.kind === 'portal-passwords') {
@@ -504,7 +503,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'inbox') {
-      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute, takeInboxOpeningPress(active));
+      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute, takeOpeningPress(active));
       return;
     }
     if (route.kind === 'listings') {
@@ -727,13 +726,20 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render('open-followed-companies');
   }
 
-  function openAgent() {
+  function openAgent(searchOpener?: HTMLButtonElement) {
     const from = route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
     leaveCurrentGoal(() => {
       epoch++;
-      route = { kind: 'agent', from: rememberOpenSources(from), goal, view: {}, entry: from.entry?.move('enter_person_agent') };
+      const view: AgentView = searchOpener ? {
+        openSavedSearch: true, savedSearchOpeningPress: takeOpeningPress(searchOpener),
+      } : {};
+      route = {
+        kind: 'agent', from: rememberOpenSources(from), goal, view,
+        returnAction: searchOpener ? 'open-saved-search' : undefined,
+        entry: from.entry?.move('enter_person_agent'),
+      };
       render();
     });
   }
@@ -1138,13 +1144,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         break;
       }
       case 'open-agent': openAgent(); break;
+      case 'open-saved-search': openAgent(target); break;
       case 'open-followed-companies': openFollowedCompanies(); break;
       case 'back-from-followed-companies': returnFromFollowedCompanies(); break;
       case 'open-material-history':
         if (route.kind === 'detail' && route.state === 'ready') {
           const from = route;
           leaveCurrentGoal(() => {
-            route = { kind: 'goal-material-history', from };
+            route = { kind: 'goal-material-history', from: rememberOpenSources(from) };
             render();
           });
         }
@@ -1204,34 +1211,34 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'confirm-discard': if (draft && !draft.saving) { draft = null; notice = ''; goToday('editor'); } break;
     }
   }
-  // The inbox mounts after native Return activation. Carry only the press
-  // that belonged to the outgoing focused opener into its decision view.
-  function takeInboxOpeningPress(active: Element | null) {
-    const press = inboxOpeningPress;
-    inboxOpeningPress = undefined;
+  // The inbox and saved search can mount before Return is released.
+  // Transfer only the press that belonged to the outgoing focused opener.
+  function takeOpeningPress(active: Element | null) {
+    const press = pendingOpeningPress;
+    pendingOpeningPress = undefined;
     return press?.start.target === active ? press : undefined;
   }
   function onOpeningKeyDown(event: KeyboardEvent) {
     onEditorKeyDown(event);
     if (event.defaultPrevented || event.isComposing) return;
-    if (inboxOpeningPress && isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
+    if (pendingOpeningPress && isListingEnterModifier(event)) pendingOpeningPress.modifierChanged = true;
     if (event.key !== 'Enter' || event.repeat) return;
     const target = event.target;
-    inboxOpeningPress = target instanceof HTMLButtonElement && target === doc.activeElement && !target.disabled &&
-      target.matches('[data-action="browser-inbox"], [data-focus="review-inbox"], [data-agent-focus="source-inbox"]')
+    pendingOpeningPress = target instanceof HTMLButtonElement && target === doc.activeElement && !target.disabled &&
+      target.matches('[data-action="open-saved-search"], [data-action="browser-inbox"], [data-focus="review-inbox"], [data-agent-focus="source-inbox"]')
       ? { start: event, modifierChanged: false } : undefined;
   }
   function onOpeningKeyUp(event: KeyboardEvent) {
     onEditorKeyUp(event);
-    if (!inboxOpeningPress) return;
-    if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(inboxOpeningPress.start)) inboxOpeningPress = undefined;
-    else if (isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
+    if (!pendingOpeningPress) return;
+    if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(pendingOpeningPress.start)) pendingOpeningPress = undefined;
+    else if (isListingEnterModifier(event)) pendingOpeningPress.modifierChanged = true;
   }
   function releaseOpeningKeys() {
     releaseOpeningKey();
-    inboxOpeningPress = undefined;
+    pendingOpeningPress = undefined;
   }
-  function onOpeningVisibility() { if (doc.hidden) inboxOpeningPress = undefined; }
+  function onOpeningVisibility() { if (doc.hidden) pendingOpeningPress = undefined; }
   root.addEventListener('keydown', onOpeningKeyDown, true);
   doc.addEventListener('keyup', onOpeningKeyUp, true);
   doc.addEventListener('visibilitychange', onOpeningVisibility, true);
@@ -1243,7 +1250,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const target = event.target;
     const tracked = target instanceof HTMLElement && root.contains(target) &&
       target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
-        '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
+        '.goal-heading, .goal-actions, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
         '.agent-heading, .agent-saved');

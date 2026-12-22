@@ -520,8 +520,10 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .goal-heading > div { flex: 1 1 25rem; min-width: 0; }
 .goal-heading h1 { font-size: 2rem; line-height: 1.2; text-wrap: balance; }
 .goal-heading .goal-date { margin-block-start: .5rem; color: var(--muted); }
+.goal-actions { margin-block-start: 1.25rem; }
+.goal-actions + .saved-opportunities { margin-block-start: 1.5rem; }
 .goal-workspace > .goal-aim { max-width: 70ch; margin-block-start: 1rem; line-height: 1.6; }
-.goal-workspace :is(.goal-heading, .goal-task, .saved-group) { scroll-margin-block: .75rem; }
+.goal-workspace :is(.goal-heading, .goal-actions, .goal-task, .saved-group) { scroll-margin-block: .75rem; }
 .saved-opportunities { margin-block: 2.25rem 1.35rem; }
 .saved-opportunities > h2, .goal-task h2, .panta-start h2 { font-size: 1.25rem; }
 .saved-sources {
@@ -584,7 +586,6 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .saved-rows .saved-actions > .button, .saved-rows > .button { margin: 0; }
 .saved-rows > .button, .saved-pagination:not(:empty) { display: block; margin-block-start: 1rem; }
 .goal-task { padding-block: 1.4rem; }
-.goal-task + .goal-task { border-block-start: 1px solid var(--border); }
 .goal-task > div:first-child { flex: 1 1 20rem; }
 .goal-task > .actions { flex: 0 1 auto; }
 .goal-task p, .panta-start .supporting { color: var(--muted); margin-block-start: .45rem; max-width: 65ch; }
