@@ -234,6 +234,36 @@ describe('employer reply panel on a confirmed application', () => {
     expect(panel.response.value).toBe('reply');
   });
 
+  it('protects unsaved values until deliberate cancel without trapping an unresolved write', () => {
+    const panel = setup();
+    expect(panel.hasDraft()).toBe(false);
+    panel.record.click();
+    expect(panel.hasDraft()).toBe(false);
+    edit(panel.note, 'Draft to protect on Back');
+    expect(panel.hasDraft()).toBe(true);
+    panel.cancel.click();
+    expect(panel.hasDraft()).toBe(false);
+    panel.record.click();
+    edit(panel.response, 'offer');
+    panel.save.click();
+    stateOf(panel, { phase: 'unconfirmed', message: 'Save unconfirmed', canRetry: true });
+    expect(panel.hasDraft()).toBe(true);
+    expect(panel.element.textContent).toContain('Cancel clears this form');
+    panel.cancel.click();
+    expect(panel.hasDraft()).toBe(false);
+    expect(panel.note.value).toBe('');
+    expect(panel.response.value).toBe('');
+    expect(panel.actions.save).toHaveBeenCalledOnce();
+    panel.check.click();
+    expect(panel.actions.check).toHaveBeenCalledOnce();
+    panel.record.click();
+    expect(panel.hasDraft()).toBe(false);
+    edit(panel.response, 'reply');
+    expect(panel.hasDraft()).toBe(true);
+    panel.save.click();
+    expect(panel.actions.save).toHaveBeenCalledOnce();
+  });
+
   it('guards repeating Enter on action buttons and permits a later deliberate Save after refusal', () => {
     const panel = setup();
     panel.record.click();
