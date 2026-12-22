@@ -214,6 +214,36 @@ function expectSectionCue(root: HTMLElement, index: number, cue: string) {
   expect(passages.join(' ')).toContain(cue);
 }
 
+// jsdom collapses a DOM selection on a new HTMLElement.focus(). Observe the
+// actual click before the app's non-capture handler, without refocusing or
+// rebuilding the range. Owned commands must already be focused by the caller.
+function clickWithRetainedSelection(control: HTMLButtonElement, selection: Selection, owned = false) {
+  expect(control.getAttribute('aria-disabled')).not.toBe('true');
+  expect(selection.isCollapsed).toBe(false);
+  expect(selection.rangeCount).toBe(1);
+  const active = document.activeElement, anchor = selection.anchorNode, end = selection.focusNode;
+  if (owned) expect(active === control).toBe(true);
+  const range = selection.getRangeAt(0), start = range.startContainer, finish = range.endContainer;
+  const snapshot = () => {
+    const current = selection.rangeCount ? selection.getRangeAt(0) : undefined;
+    return {
+      focusUnchanged: document.activeElement === active,
+      anchorUnchanged: selection.anchorNode === anchor,
+      endpointUnchanged: selection.focusNode === end,
+      rangeStartUnchanged: current?.startContainer === start,
+      rangeEndUnchanged: current?.endContainer === finish,
+      anchorOffset: selection.anchorOffset, focusOffset: selection.focusOffset,
+      startOffset: current?.startOffset, endOffset: current?.endOffset,
+      collapsed: selection.isCollapsed, rangeCount: selection.rangeCount, text: selection.toString(),
+    };
+  };
+  const before = snapshot();
+  let received: ReturnType<typeof snapshot> | undefined;
+  control.addEventListener('click', () => { received = snapshot(); }, { capture: true, once: true });
+  control.click();
+  expect(received).toEqual(before);
+}
+
 async function review(root: HTMLElement, proposal: string) {
   dispatch(root, action);
   const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
@@ -4506,6 +4536,8 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
     const contributions = ['Logged arrivals.\n\nChecked totals.', 'Packed boxes.\n\nChecked labels.', 'Prepared the van.\n\nChecked the route.'];
     const fixture = setup(true, context, false, paragraphDraft(cues, [0, 1, 2], contributions)), mounted = fixture.mount(root);
     try {
+      const move = cvControl(root, `down-${referenceFor(0).id}`); move.focus();
+      expect(document.activeElement === move).toBe(true);
       const selection = document.getSelection()!;
       const firstList = rowFor(root, 0).parentElement!, originalRowKey = rowFor(root, 0).dataset.cvText;
       selection.setBaseAndExtent(firstList, backward ? 1 : 0, firstList, backward ? 0 : 1);
@@ -4527,14 +4559,14 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
         expect(rows.filter(item => range.intersectsNode(item)).map(item => item.dataset.cvText)).toEqual([originalRowKey]);
       };
       check([0, 1, 2]);
-      activateCv(root, `down-${referenceFor(0).id}`); check([1, 0, 2]);
+      clickWithRetainedSelection(move, selection, true); check([1, 0, 2]);
       const drag = dragSurface(root, referenceFor(2).id);
       try { drag.start(); drag.move(61); drag.finish(61); } finally { drag.dispose(); }
       check([2, 1, 0]);
-      activateCv(root, 'undo'); check([1, 0, 2]);
-      activateCv(root, `omit-${referenceFor(1).id}`); check([0, 2]);
-      activateCv(root, 'undo-omission'); check([1, 0, 2]);
-      activateCv(root, 'undo'); check([0, 1, 2]);
+      clickWithRetainedSelection(cvControl(root, 'undo'), selection); check([1, 0, 2]);
+      clickWithRetainedSelection(cvControl(root, `omit-${referenceFor(1).id}`), selection); check([0, 2]);
+      clickWithRetainedSelection(cvControl(root, 'undo-omission'), selection); check([1, 0, 2]);
+      clickWithRetainedSelection(cvControl(root, 'undo'), selection); check([0, 1, 2]);
       expect(fixture.service.stage).not.toHaveBeenCalled();
       expect(fixture.service.wording.review).not.toHaveBeenCalled();
       expect(fixture.service.wording.commit).not.toHaveBeenCalled();
@@ -4545,6 +4577,8 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
     const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
     const fixture = setup(true, context, false, paragraphDraft(cues)), mounted = fixture.mount(root);
     try {
+      const omit = cvControl(root, `omit-${referenceFor(0).id}`); omit.focus();
+      expect(document.activeElement === omit).toBe(true);
       const selection = document.getSelection()!, selected = rowFor(root, 1), list = selected.parentElement!;
       const key = selected.dataset.cvText;
       selection.setBaseAndExtent(list, backward ? 2 : 1, list, backward ? 1 : 2);
@@ -4564,8 +4598,40 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
         expect(displayedRows(root).filter(item => range.intersectsNode(item)).map(item => item.dataset.cvText)).toEqual([key]);
       };
       check([0, 1, 2]);
-      activateCv(root, `omit-${referenceFor(0).id}`); check([1, 2]);
-      activateCv(root, 'undo-omission'); check([0, 1, 2]);
+      clickWithRetainedSelection(omit, selection, true); check([1, 2]);
+      clickWithRetainedSelection(cvControl(root, 'undo-omission'), selection); check([0, 1, 2]);
+      expect(fixture.service.stage).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it.each([false, true])('keeps a complete row selected when the already-focused Undo moves it back backward=%s', backward => {
+    const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
+    const fixture = setup(true, context, false, paragraphDraft(cues)), mounted = fixture.mount(root);
+    try {
+      activateCv(root, `down-${referenceFor(0).id}`);
+      expectOpeners(root, [1, 0, 2], cues); expectPositions(root, [1, 0, 2]);
+      const undo = cvControl(root, 'undo'); undo.focus();
+      expect(document.activeElement === undo).toBe(true);
+      const selection = document.getSelection()!, selected = rowFor(root, 0), list = selected.parentElement!;
+      const key = selected.dataset.cvText;
+      selection.setBaseAndExtent(list, backward ? 2 : 1, list, backward ? 1 : 2);
+      const copied = selection.toString();
+      expect(copied).toContain(cues[0]); expect(copied).not.toContain(cues[1]);
+      clickWithRetainedSelection(undo, selection, true);
+      expectOpeners(root, [0, 1, 2], cues); expectPositions(root, [0, 1, 2]);
+      const row = rowFor(root, 0), current = row.parentElement!;
+      expect(document.activeElement === cvControl(root, `section-${referenceFor(0).id}`)).toBe(true);
+      expect(row.dataset.cvText).toBe(key);
+      expect(selection.toString()).toBe(copied);
+      expect(selection.isCollapsed).toBe(false);
+      expect(selection.rangeCount).toBe(1);
+      expect(selection.anchorNode === current).toBe(true);
+      expect(selection.focusNode === current).toBe(true);
+      expect([selection.anchorOffset, selection.focusOffset]).toEqual(backward ? [1, 0] : [0, 1]);
+      const range = selection.getRangeAt(0);
+      expect(range.startContainer === current && range.endContainer === current).toBe(true);
+      expect([range.startOffset, range.endOffset]).toEqual([0, 1]);
+      expect(displayedRows(root).filter(item => range.intersectsNode(item)).map(item => item.dataset.cvText)).toEqual([key]);
       expect(fixture.service.stage).not.toHaveBeenCalled();
     } finally { mounted.dispose(); }
   });
@@ -4574,13 +4640,15 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
     const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
     const fixture = setup(true, context, false, paragraphDraft(cues)), mounted = fixture.mount(root);
     try {
+      const move = cvControl(root, `up-${referenceFor(2).id}`); move.focus();
+      expect(document.activeElement === move).toBe(true);
       const selection = document.getSelection()!, list = displayedRows(root)[0].parentElement!;
       selection.setBaseAndExtent(list, backward ? 2 : 0, list, backward ? 0 : 2);
       const copied = selection.toString();
       expect(copied).toContain(cues[0]); expect(copied).toContain(cues[1]); expect(copied).not.toContain(cues[2]);
       // Moving the third section between the two selected sections leaves no
       // single contiguous range with the same row identities and text.
-      activateCv(root, `up-${referenceFor(2).id}`);
+      clickWithRetainedSelection(move, selection, true);
       expectOpeners(root, [0, 2, 1], cues); expectPositions(root, [0, 2, 1]);
       expect(selection.isCollapsed).toBe(true);
       expect(selection.toString()).toBe('');
