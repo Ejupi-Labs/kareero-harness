@@ -427,12 +427,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'goal-material-history') {
-      const { from } = route;
-      materialHistory ??= mountGoalMaterialHistory(content, from.id, () => {
-        if (route.kind !== 'goal-material-history') return;
-        route = from;
-        render('open-material-history');
-      }, options.careerDocumentsInvoke, route.letter);
+      const page = route;
+      const { id, origin, expandedSources } = page.from;
+      materialHistory ??= mountGoalMaterialHistory(content, id, () => {
+        // Opening history closed the previous native entry. A return must own a fresh one.
+        if (route === page) void openGoal(id, origin, 'open-material-history', expandedSources);
+      }, options.careerDocumentsInvoke, page.letter);
       return;
     }
     if (route.kind === 'agent') {
