@@ -1,0 +1,109 @@
+import type { GraphicalReview } from './campaign-cv-graphical-file';
+import { graphicalFileDescription } from './campaign-cv-graphical-action';
+import { sameValue } from './campaign-cv-draft';
+import type { HistoryItem } from './campaign-reviewed-material';
+import type { DocumentHistoryItem } from './native-campaign-reviewed-material';
+
+export type GraphicalItem = Exclude<DocumentHistoryItem, HistoryItem>;
+export const isGraphicalItem = (item: DocumentHistoryItem): item is GraphicalItem =>
+  'graphical' in item || 'graphicalUnavailable' in item;
+
+export function historyPosition(item: DocumentHistoryItem) {
+  if ('graphicalUnavailable' in item) return item.graphicalUnavailable.operationId;
+  if ('graphical' in item) return item.graphical.operation.operationId;
+  return ('review' in item ? item.review : item.unavailable).operation.operationId;
+}
+
+export function sameGraphicalVersion(earlier: GraphicalReview, next: GraphicalReview) {
+  return sameValue(earlier.operation, next.operation) && sameValue(earlier.composition, next.composition) &&
+    earlier.photo === next.photo && earlier.byteLength === next.byteLength && earlier.contentDigest === next.contentDigest &&
+    sameValue(earlier.paragraphs, next.paragraphs) &&
+    (earlier.state !== 'saved' || next.state === 'saved' && sameValue(earlier.document, next.document)) &&
+    (earlier.state !== 'save_pending' || next.state !== 'reviewed');
+}
+
+function stateText(review: GraphicalReview) {
+  if (review.state === 'saved') return 'Saved locally';
+  if (review.state === 'save_pending') return 'Save not confirmed';
+  return 'Reviewed · File not saved';
+}
+
+export function graphicalRowKey(item: GraphicalItem) {
+  const id = historyPosition(item);
+  return 'graphical' in item ? id + ':graphical:' + item.graphical.operation.reviewDigest : id + ':unavailable';
+}
+
+export function paintGraphicalChoice(button: HTMLButtonElement, item: GraphicalItem) {
+  const doc = button.ownerDocument;
+  const summary = doc.createElement('span'), status = doc.createElement('span');
+  const version = doc.createElement('span'), reference = doc.createElement('span');
+  summary.className = 'review-choice-summary'; status.className = 'review-choice-state';
+  version.className = 'review-choice-file'; reference.className = 'review-reference';
+  summary.append(status, version);
+  const review = 'graphical' in item ? item.graphical : null;
+  let title = 'Document review unavailable';
+  if (review) {
+    title = 'Graphical CV · ' + review.paragraphs[0].text;
+    status.textContent = stateText(review) + ' · ' + graphicalFileDescription({ ...review.composition, paragraphs: review.paragraphs });
+    if (review.document) version.textContent = 'File version ' + review.document.fileVersionId;
+    button.removeAttribute('aria-disabled');
+  } else if ('graphicalUnavailable' in item) {
+    const reason = item.graphicalUnavailable.reason;
+    status.textContent = reason === 'collision' ? 'Conflicting reviews share this ID.' :
+      reason === 'unsupported' ? 'This version needs a compatible app.' : 'The original document could not be verified.';
+    button.setAttribute('aria-disabled', 'true');
+  }
+  reference.textContent = 'Review ID ' + historyPosition(item);
+  const name = [title, status.textContent, version.textContent, reference.textContent].filter(Boolean).join(' · ');
+  button.dataset.reviewBinding = graphicalRowKey(item);
+  if (button.getAttribute('aria-label') !== name) {
+    button.setAttribute('aria-label', name);
+    button.replaceChildren(title + ' ', summary, reference);
+  }
+}
+
+export function graphicalHistoryDetail(doc: Document, review: GraphicalReview) {
+  function text<K extends keyof HTMLElementTagNameMap>(tag: K, words: string) {
+    const node = doc.createElement(tag); node.textContent = words; return node;
+  }
+  const panel = doc.createElement('section');
+  panel.dataset.graphicalReview = review.operation.operationId;
+  panel.className = 'graphical-history-detail';
+  const title = text('h2', 'Graphical CV · ' + review.paragraphs[0].text);
+  title.tabIndex = -1;
+  const status = text('p', stateText(review));
+  const choice = text('p', graphicalFileDescription({ ...review.composition, paragraphs: review.paragraphs }));
+  panel.append(title, status, choice);
+  if (review.document) {
+    const file = review.document;
+    panel.append(text('p', file.filename + ' · ' + file.byteLength.toLocaleString() + ' bytes'),
+      text('p', 'File version ' + file.fileVersionId));
+  } else {
+    panel.append(text('p', review.state === 'save_pending'
+      ? 'Check the original save. This does not create another file.'
+      : 'Return to the editor to review the current CV before saving a separate file.'));
+  }
+  const proof = doc.createElement('details');
+  proof.append(text('summary', 'Review and file details'), text('p', 'Review ID ' + review.operation.operationId),
+    text('p', 'Saved source ' + review.composition.revision.operationId),
+    text('p', 'DOCX · ' + review.byteLength.toLocaleString() + ' bytes · SHA-256'),
+    text('code', review.contentDigest));
+  const check = text('button', review.state === 'reviewed' ? 'Check review' : 'Check saved file');
+  const edit = text('button', 'Return to editor');
+  const actions = doc.createElement('div');
+  actions.className = 'actions';
+  for (const control of [check, edit]) {
+    control.type = 'button'; control.className = 'button button-secondary';
+    control.addEventListener('keydown', event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    });
+  }
+  actions.append(check, edit);
+  const notice = text('p', '');
+  notice.setAttribute('role', 'status');
+  const order = doc.createElement('ol');
+  for (const row of review.paragraphs) order.append(text('li', row.text));
+  panel.append(proof, actions, text('p', 'Return checks the latest saved CV locally. This earlier review stays in History.'),
+    notice, text('h3', 'Reading order'), order);
+  return { panel, title, status, edit, check, notice };
+}
