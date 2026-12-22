@@ -252,13 +252,12 @@ it('binds photo generation and the exact framed asset to review and save even fo
   const choice = { generation: fixtureId(992), choice: { assetId: fixtureId(991), width: 96, height: 64,
     format: 'png' as const, orientation: 1, mode: 'crop' as const, crop: { x: 16, y: 0, side: 64 } } };
   const sibling = { ...choice, generation: fixtureId(993) };
-  const included = { ...f.review, photo: choice };
-  native.mockResolvedValueOnce({ ...included, photo: sibling });
+  const reviewed = { ...f.review, photo: choice, state: 'reviewed' as const, document: null, origin: null };
+  native.mockResolvedValueOnce({ ...reviewed, photo: sibling });
   expect((await file.review(f.view, f.preview, requestId, choice)).ok).toBe(false);
-  expect((await file.save(included as never)).ok).toBe(false);
-  native.mockResolvedValueOnce(included);
-  expect(await file.review(f.view, f.preview, requestId, choice)).toEqual({ ok: true, value: included });
-  const reviewed = { ...included, state: 'reviewed' as const, document: null, origin: null };
+  expect((await file.save(reviewed)).ok).toBe(false);
+  native.mockResolvedValueOnce(reviewed);
+  expect(await file.review(f.view, f.preview, requestId, choice)).toEqual({ ok: true, value: reviewed });
   expect((await file.save({ ...reviewed, photo: sibling })).ok).toBe(false);
   native.mockResolvedValueOnce({ ...f.saved, photo: sibling });
   expect((await file.save(reviewed)).ok).toBe(false);
