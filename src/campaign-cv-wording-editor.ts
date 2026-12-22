@@ -100,7 +100,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const proposal = make('textarea'); proposal.rows = 4; proposal.id = `${identity}-proposal`;
   const label = make('label', 'Your CV wording'); label.htmlFor = proposal.id;
   const hint = make('p', 'Use one paragraph and up to 2,000 characters.'); hint.id = `${identity}-help`;
-  const guidance = make('p', 'Change the paragraph to review it. Undo wording change restores the saved wording you started with. If Save CV wording finds a newer version, Undo restores that version once verified.');
+  const guidance = make('p', 'Change the paragraph to review it. Undo restores the saved wording this edit is based on. Review and Undo are unavailable when the field is read-only.');
   guidance.id = `${identity}-guidance`;
   proposal.setAttribute('aria-describedby', `${occurrenceLabel.id} ${savedText.id} ${hint.id} ${guidance.id}`);
   const proposalField = make('div'); proposalField.className = 'campaign-cv-wording-field';
