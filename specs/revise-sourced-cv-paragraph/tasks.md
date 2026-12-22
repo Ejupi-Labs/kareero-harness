@@ -40,3 +40,7 @@ T001 precedes native writes and T002 precedes T003. T003 precedes UI and file in
 ## Find a paragraph from its action
 
 - [ ] T004n Review FR-018 through FR-020 and the draft entry contract. Reproduce the stale quotation, ambiguous names and rank confusion before changing the list. Cover distinct, unavailable and colliding sources, both entry modes, owned and interrupted Save, selection, movement, omission and restoration. Verify type checks, builds, relevant regression suites and the [visible and spoken paths](quickstart.md#find-a-revised-paragraph-after-saving) on the integrated revision.
+
+## See the focused proposal
+
+- [ ] T004o Review FR-021 and the [entry contract](contracts/sourced-cv-wording.md#show-the-proposal-on-entry). Demonstrate the clipped field, add failing mounted checks, then correct the owned proposal reveal. Run the affected editor suites, type and build checks. Compare [immediate arrival](quickstart.md#read-the-focused-wording-immediately) before and after, with independent visual and interaction review. Keep installed, speech and cross-version checks open until verified.

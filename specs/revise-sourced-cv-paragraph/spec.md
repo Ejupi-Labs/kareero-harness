@@ -91,3 +91,10 @@ A saved draft can contain two sections with the same words. Each section can rep
 - **FR-020** After Save, return to that same action and place the result alongside it only under existing ownership rules. Reopening it must expose the saved words of that exact occurrence and its original source line. Preserve interruptions, expiry, passive review, one answer, busy and disabled states, stale-result refusal, the proposal and accuracy path. No new read, write, schema or file operation. The paragraph editor from FR-015 through FR-017, history and packet remain outside this list change.
 
 Verify the [draft entry contract](contracts/sourced-cv-wording.md#identify-an-edit-action) with [repeated sources](quickstart.md#find-a-revised-paragraph-after-saving).
+
+## See the paragraph as soon as editing starts
+
+- **FR-021** When an explicit action hands focus to **Your CV wording**, immediately show the field with its full focus outline where it fits. Keep the label and character limit in view with it when space permits. Prioritize a readable beginning and the native insertion point over longer instructions. Keep the rest of the guidance in reading order. Preserve existing focus ownership, value, selection, text scale, accessible description and key handling. No automatic return while the person reads, selects, types or waits for a reply.
+- **SC-006** On first opening A2 and reopening the saved occurrence at 600 × 480 with doubled text, read its opening words and identify the focused field before any further key, wheel or pointer action. Repeat [the arrival check](quickstart.md#read-the-focused-wording-immediately) at both sizes in both entries and themes.
+
+This separate field correction supplements FR-016 and FR-020. The [arrival contract](contracts/sourced-cv-wording.md#show-the-proposal-on-entry) leaves the draft list, receipt, confirmation, refusal and storage rules unchanged.
