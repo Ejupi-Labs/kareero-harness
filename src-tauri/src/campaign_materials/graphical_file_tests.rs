@@ -1,0 +1,190 @@
+use super::*;
+use crate::{
+    campaign_materials::draft_order::{graphical_file as native, layout_preview},
+    career_documents::{DocumentMember, DocumentOrigin, DocumentStore},
+};
+use serde_json::Value;
+
+fn composition(view: &DraftView, widths: &str) -> Value {
+    json!({"binding": view.binding, "root": view.root, "revision": view.head.operation,
+        "layout": {"profile":"two_columns_v1", "widths": widths, "startNext": view.head.order.get(1)}})
+}
+
+fn review_request(root: &Path, composition: &Value, request_id: Uuid) -> (Value, Vec<u8>) {
+    let (preview, bytes) = layout_preview::preview_bytes(root, layout_preview::Input::parse(composition).unwrap()).unwrap();
+    let preview = serde_json::to_value(preview).unwrap();
+    (json!({"kind":"review", "requestId":request_id, "composition":composition,
+        "photo":"off", "contentDigest":preview["contentDigest"], "byteLength":preview["byteLength"]}), bytes)
+}
+
+fn apply(reviews: &Reviews, root: &Path, value: &Value) -> Result<native::GraphicalReview, Error> {
+    native::handle(reviews, root, native::Input::parse(value)?)?.ok_or(Error::ReviewUnavailable)
+}
+
+fn save_request(goal: Uuid, operation: &Operation) -> Value {
+    json!({"kind":"save", "goalId":goal, "operation":operation})
+}
+
+fn readback(root: &Path, goal: Uuid, operation: &Operation) -> native::GraphicalReview {
+    native::check(root, goal, operation.operation_id, Some(&operation.review_digest)).unwrap().unwrap()
+}
+
+fn state(record: &native::GraphicalReview) -> Value {
+    serde_json::to_value(record).unwrap()["state"].clone()
+}
+
+fn stored_bytes(root: &Path, file: &crate::career_documents::StoredDocument) -> Vec<u8> {
+    DocumentStore::new(root).read_verified_members(&[DocumentMember {
+        file_version_id: file.file_version_id.clone(), filename: file.filename.clone(), content_digest: file.content_digest.clone(),
+    }]).unwrap().pop().unwrap().bytes
+}
+
+fn file_count(root: &Path) -> usize {
+    DocumentStore::new(root).list_documents(None).unwrap().documents.len()
+}
+
+#[test]
+fn exact_graphical_review_save_and_cold_read_keep_plain_and_equal_byte_siblings_distinct() {
+    tauri::async_runtime::block_on(async {
+        for panta in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = if panta { draft_order_fixture::retained_panta(root, goal_id).await } else {
+                draft_order_fixture::current_campaign(root, goal_id, "42").await
+            };
+            let reviews = Reviews::default();
+            let original = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            present_file(&reviews, root, export(&original)).unwrap();
+            let plain = save_file(&reviews, root, export(&original)).unwrap();
+            let plain_bytes = stored_bytes(root, &plain.document);
+            let head = append_authored_paragraph(root, &original, "Contrôle & <six> 𐀀e\u{301}");
+            let composition = composition(&head, "wider_left");
+            let (request, expected) = review_request(root, &composition, Uuid::new_v4());
+            assert_ne!(expected, plain_bytes);
+            let before = material_counts(root);
+            let count = file_count(root);
+            let review = apply(&reviews, root, &request).unwrap();
+            assert_eq!(review.operation.operation_id.to_string(), request["requestId"]);
+            assert_eq!(review.content_digest, request["contentDigest"]);
+            assert!(review.document.is_none());
+            assert_eq!(serde_json::to_value(&review).unwrap(), json!({
+                "operation":review.operation, "composition":composition, "photo":"off", "paragraphs":head.review.draft.paragraphs,
+                "byteLength":expected.len(), "contentDigest":request["contentDigest"], "state":"reviewed", "document":null, "origin":null,
+            }));
+            assert_eq!(material_counts(root), before);
+            assert_eq!(file_count(root), count);
+            let frozen: Vec<u8> = read(root, |db| db.query_row("SELECT docx FROM graphical_cv_reviews WHERE operation=?", [review.operation.operation_id.to_string()], |row| row.get(0)).map_err(|_| Error::StoreUnavailable)).unwrap().unwrap();
+            assert_eq!(frozen, expected);
+            let materials = root.join(crate::campaign_materials::FILE);
+            let before_check = fs::read(&materials).unwrap();
+            let lost = native::check(root, goal_id, review.operation.operation_id, None).unwrap().unwrap();
+            assert_eq!(state(&lost), "reviewed");
+            assert_eq!(fs::read(&materials).unwrap(), before_check);
+            let save = save_request(goal_id, &review.operation);
+            let cold = Reviews::default();
+            assert!(apply(&cold, root, &save).is_err());
+            assert_eq!(file_count(root), count);
+            let replayed = apply(&cold, root, &request).unwrap();
+            assert_eq!(replayed.operation, review.operation);
+            let saved = apply(&cold, root, &save).unwrap();
+            let file = saved.document.clone().unwrap();
+            assert_eq!(state(&saved), "saved");
+            assert_eq!(file.filename, "CV variant.docx");
+            assert_eq!(stored_bytes(root, &file), expected);
+            let (_, origin) = DocumentStore::new(root).document_operation(&file.file_version_id, &file.content_digest).unwrap();
+            assert_eq!(origin, DocumentOrigin::Generated {review_operation: review.operation.operation_id.to_string(), review_digest: review.operation.review_digest.clone()});
+            let second_request = review_request(root, &composition, Uuid::new_v4()).0;
+            let sibling_review = apply(&reviews, root, &second_request).unwrap();
+            assert_ne!(sibling_review.operation, review.operation);
+            let sibling = apply(&reviews, root, &save_request(goal_id, &sibling_review.operation)).unwrap();
+            let sibling_file = sibling.document.unwrap();
+            assert_eq!(stored_bytes(root, &sibling_file), expected);
+            assert_ne!(sibling_file.file_version_id, file.file_version_id);
+            assert_eq!(sibling_file.duplicate_of.as_ref(), Some(&file.file_version_id));
+            assert_eq!(file_count(root), count + 2);
+            assert_eq!(stored_bytes(root, &plain.document), plain_bytes);
+            let advanced = stage(root, request(&head, head.head.order.iter().rev().cloned().collect())).unwrap();
+            settle(root, &advanced).unwrap();
+            let before_check = fs::read(&materials).unwrap();
+            let verified = readback(root, goal_id, &review.operation);
+            assert_eq!(verified.document, Some(file.clone()));
+            assert_eq!(readback(root, goal_id, &sibling_review.operation).document, Some(sibling_file));
+            assert_eq!(apply(&Reviews::default(), root, &save).unwrap().document, Some(file));
+            assert_eq!(fs::read(&materials).unwrap(), before_check);
+            assert_eq!(file_count(root), count + 2);
+            assert_eq!(check_file(root, export(&original)).unwrap().document, Some(plain.document));
+        }
+    });
+}
+
+#[test]
+fn original_claim_is_never_restarted_and_committed_import_reconciles_without_receipt_write() {
+    tauri::async_runtime::block_on(async {
+        for after_import in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let (request, bytes) = review_request(root, &composition(&view, "equal"), Uuid::new_v4());
+            let review = apply(&reviews, root, &request).unwrap();
+            let count = file_count(root);
+            let boundary = if after_import { native::SavePoint::AfterImport } else { native::SavePoint::AfterClaim };
+            let _ = native::save_with_hook(&reviews, root, goal_id, review.operation.clone(), |point| {
+                if point == boundary { Err(Error::WriteOutcomeUnknown) } else { Ok(()) }
+            });
+            let materials = root.join(crate::campaign_materials::FILE);
+            let after = fs::read(&materials).unwrap();
+            let observed = readback(root, goal_id, &review.operation);
+            let expected = if after_import { "saved" } else { "save_pending" };
+            assert_eq!(state(&observed), expected);
+            if after_import { assert_eq!(stored_bytes(root, observed.document.as_ref().unwrap()), bytes); }
+            else { assert!(observed.document.is_none()); }
+            let again = apply(&reviews, root, &save_request(goal_id, &review.operation)).unwrap();
+            assert_eq!(state(&again), expected);
+            assert_eq!(again.document, observed.document);
+            assert_eq!(fs::read(&materials).unwrap(), after);
+            assert_eq!(file_count(root), count + usize::from(after_import));
+        }
+    });
+}
+
+#[test]
+fn stale_preview_and_foreign_review_or_wire_cannot_reserve_or_import() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let composition = composition(&view, "equal");
+        let (request, _) = review_request(root, &composition, Uuid::new_v4());
+        let materials = root.join(crate::campaign_materials::FILE);
+        let before = fs::read(&materials).unwrap();
+        for (field, replacement) in [("photo", json!("on")), ("byteLength",json!(0)), ("contentDigest",json!("bad")), ("requestId",json!("bad"))] {
+            let mut bad = request.clone(); bad[field] = replacement;
+            assert!(native::Input::parse(&bad).is_err());
+        }
+        let mut bad = request.clone(); bad["contentDigest"] = json!("b".repeat(64));
+        assert!(apply(&reviews, root, &bad).is_err());
+        let mut bad = request.clone(); bad["requestId"] = json!(view.root.operation_id);
+        assert!(matches!(apply(&reviews, root, &bad), Err(Error::RequestConflict)));
+        let mut bad = request.clone(); bad["path"] = json!("somewhere");
+        assert!(native::Input::parse(&bad).is_err());
+        assert_eq!(fs::read(&materials).unwrap(), before);
+        let reviewed = apply(&reviews, root, &request).unwrap();
+        let head = append_authored_paragraph(root, &view, "Changed saved wording.");
+        assert_ne!(head.head.operation, view.head.operation);
+        let before = fs::read(&materials).unwrap();
+        assert!(apply(&reviews, root, &request).is_err());
+        assert!(apply(&reviews, root, &save_request(goal_id, &reviewed.operation)).is_err());
+        assert!(native::check(root, Uuid::new_v4(), reviewed.operation.operation_id, None).is_err());
+        assert!(native::check(root, goal_id, reviewed.operation.operation_id, Some(&"a".repeat(64))).is_err());
+        assert_eq!(state(&readback(root, goal_id, &reviewed.operation)), "reviewed");
+        assert_eq!(fs::read(&materials).unwrap(), before);
+        assert_eq!(file_count(root), 0);
+    });
+}
