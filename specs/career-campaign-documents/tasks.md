@@ -63,3 +63,9 @@
 - [ ] Add failing renderer checks for hostile or mismatched responses, the current-version comparison, Back and delayed replies. Implement the shared saved view and explicit continuation.
 - [ ] Cover both real parent views, exact and conflicting session state, uncertain updates, account changes, draft preservation and the deliberate review boundary before integrating the session changes.
 - [ ] Verify native and renderer tests, build, independent code and visual review, controlled and installed evidence and required repository checks on the combined revision. Keep incomplete coverage explicit.
+
+## Read the reviewed wording without clearing an email
+
+- [ ] Review the [in-place reading contract](contracts/captured-word-attachments.md#reading-while-composing) independently.
+- [ ] Reproduce the missing return to both files with a partially written email. Verify both contents, preserved fields, focus, selection, passive refresh and no new action.
+- [ ] Add the local comparison and protect the distinct return to editing. Confirm ordinary and blocked recovery, independent code and usability review, and installed keyboard and visual checks.

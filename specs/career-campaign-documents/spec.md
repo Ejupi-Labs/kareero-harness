@@ -100,3 +100,7 @@ A person who has saved a CV and cover letter for a captured listing can compare 
 4. Only a separate, deliberate review creates an application. Recheck exact attachments before that review. The handoff grants no permission to approve, export, send or contact a service. Existing approval, expiration, delivery, history, Campaign, Panta and other channel contracts remain in force.
 
 Follow the [attachment and session contract](contracts/captured-word-attachments.md) and [acceptance cases](acceptance.md#compare-the-saved-browser-pair-before-composing-mail).
+
+## Check the wording while writing
+
+While composing a Browser application, I can read the exact CV and cover letter again without giving up my in-progress email. I can distinguish reading, editing documents, reviewing the application and sending it. I can find the employer, saved version, both file names and sizes without scanning long technical identifiers. I can expand details, including the complete fingerprints, when needed. The email form explains that preparing a message does not send it.

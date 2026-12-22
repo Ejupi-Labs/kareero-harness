@@ -71,3 +71,7 @@ Use the [local attachment contract](contracts/captured-word-attachments.md). The
 In the renderer validate the typed response with the existing saved-packet checks. Use the shared packet view, Browser shelf, goal navigation and person-operated Agent session. Keep the temporary comparison and confirmation distinct from the existing deferred selection action. Bind confirmation to the exact revision the person saw. The account form continues to use its existing local connection choices. No email text, recipient or file identity is derived from arbitrary page content.
 
 Verify native parity and no writes with disposable data and a local mail double. Use focused mounted tests for both parent routes, deterministic asynchronous failures and conflicting drafts before the production build and broader client, native and platform checks. Check physical keyboard and visual evidence separately from simulated interactions. Keep installed recovery and any unavailable platform open.
+
+## Keep the email form in place
+
+Use the existing session view and its frozen comparison. Present a local read-only disclosure for each file with the same paragraph order and text as the saved view. Keep the form and disclosure nodes mounted during ordinary updates. Retain the current protection when leaving would discard unsaved fields. Do not cache a second packet or recipient, introduce a route, or call the session or mail adapter when opening a file.
