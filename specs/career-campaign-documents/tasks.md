@@ -55,3 +55,11 @@
 - [ ] Cover delayed context, version, preview, save and Check results, later editing and reading, Back and fresh reopening before changing ownership handling. Retain the exact pending operation after interruption and bound each presentation to the active visit and capture.
 - [ ] Run the focused and full checks in the [plan](plan.md#resume-the-captured-listing-documents). Obtain independent acceptance of the mounted Direct to Agent to Direct comparison, including the negative controls and exact command counts.
 - [ ] Exercise the separate installed cold-reopen comparisons on the exact candidate. Compare stored versions and session selection, lost reply and changed evidence recovery, readable focus, keyboard and pointer access and actual spoken status. Record each result and remaining cross-product or release gate independently.
+
+## Compare the Browser attachments and continue into the same session
+
+- [ ] Obtain independent specification and product review of the [local read and session decision](contracts/captured-word-attachments.md).
+- [ ] Add failing native checks for exact generated attachments, unchanged stores and stale or unrelated input. Share the file builder with ordinary Gmail and expose only the passive Browser read.
+- [ ] Add failing renderer checks for hostile or mismatched responses, the current-version comparison, Back and delayed replies. Implement the shared saved view and explicit continuation.
+- [ ] Cover both real parent views, exact and conflicting session state, uncertain updates, account changes, draft preservation and the deliberate review boundary before integrating the session changes.
+- [ ] Verify native and renderer tests, build, independent code and visual review, controlled and installed evidence and required repository checks on the combined revision. Keep incomplete coverage explicit.
