@@ -15,3 +15,39 @@
 .graphical-history-detail ol { padding-inline-start: 1.5rem; }
 .graphical-history-detail li { margin-block: .55rem; white-space: pre-wrap; }
 .document-history[hidden] { display: none; }
+.saved-file-contents {
+  margin-block-start: 1.25rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+}
+.saved-file-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.saved-file-heading h3 {
+  margin: 0;
+  scroll-margin-block: 1rem;
+}
+.saved-file-heading h3:focus-visible {
+  outline: 3px solid var(--action);
+  outline-offset: 3px;
+}
+.saved-file-contents figure {
+  margin: 1rem 0;
+  display: grid;
+  gap: .5rem;
+  justify-items: start;
+}
+.saved-file-contents img {
+  display: block;
+  max-inline-size: min(100%, 16rem);
+  max-block-size: 15rem;
+  inline-size: auto;
+  block-size: auto;
+  object-fit: contain;
+}
+.saved-file-contents figcaption { color: var(--muted); }
+.saved-file-contents ol { user-select: text; }

@@ -43,14 +43,24 @@ function readU32(bytes: string, offset: number) {
   return bytes.charCodeAt(offset) * 0x1000000 + bytes.charCodeAt(offset + 1) * 0x10000 +
     bytes.charCodeAt(offset + 2) * 0x100 + bytes.charCodeAt(offset + 3);
 }
-function previewDimensions(photo: CvPhoto) {
+function previewDimensions(photo: Pick<CvPhoto, 'width' | 'height'>, limit = 512) {
   const long = Math.max(photo.width, photo.height), short = Math.min(photo.width, photo.height);
-  const scaledLong = Math.min(long, 512), scaledShort = Math.max(1, Math.floor((2 * scaledLong * short + long) / (2 * long)));
+  const scaledLong = Math.min(long, limit), scaledShort = Math.max(1, Math.floor((2 * scaledLong * short + long) / (2 * long)));
   return photo.width >= photo.height ? [scaledLong, scaledShort] : [scaledShort, scaledLong];
 }
+// The file reader scales the actual embedded pixels, including the chosen crop.
+// Rounding the two reductions separately matters for nonsquare photographs.
+export function validSavedPhotoPreview(value: unknown, photo: PhotoDecision): value is string | null {
+  if (photo === 'off' || !photo.choice) return value === null;
+  const { mode, crop } = photo.choice;
+  const selected = mode === 'fit' ? photo.choice : { width: crop.side, height: crop.side };
+  const [width, height] = previewDimensions(selected, 1200);
+  return validPreviewPng(value, { width, height });
+}
+
 // Inspect the sanitized native RGB preview's bounded envelope before making it
 // available to a DOM image. No metadata chunks or trailing bytes are accepted.
-function validPreviewPng(value: unknown, photo: CvPhoto): value is string {
+function validPreviewPng(value: unknown, photo: Pick<CvPhoto, 'width' | 'height'>): value is string {
   if (typeof value !== 'string' || value.length > Math.ceil(pngLimit / 3) * 4 || value.length % 4 !== 0 ||
     !/^[A-Za-z0-9+/]+={0,2}$/u.test(value)) return false;
   try {
