@@ -94,3 +94,7 @@ Follow the [file and History contract](contracts/save-two-column-cv.md) and [rep
 ## Add a photo only to the selected document
 
 From the saved CV comparison choose a local image, inspect the framing, switch between the full photo and a remembered crop and explicitly apply the choice. Review the current result before saving it separately. The [local photo contract](contracts/retained-cv-photo.md) defines recovery after cancellation, replacement, a stale review, asset loss and a restart. Existing Plain and Photo-off versions stay available.
+
+## Check the contents of an earlier version
+
+After I save a graphical CV, I can [read that file](contracts/read-saved-file.md) from its History entry. I can check the words and the actual embedded photo even if I have since changed the draft. Page layout still needs inspection.

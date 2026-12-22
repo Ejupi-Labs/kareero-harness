@@ -147,3 +147,9 @@ Use disposable Campaign and Panta sources and the retained editor. Use the [froz
 2. Crop and move the window, switch to Fit and apply. Exit. Delete only the synthetic original. Reopen this draft, switch back to Crop and verify the last window. Cancel, replace, Undo and compare an unrelated CV.
 3. Review the chosen crop. Change it before Save and verify the old review is held. Review again and explicitly save once. Check the original operation, exact embedded image and every paragraph. Reopen the precise file from History and Local documents.
 4. Repeat with no confirmed Contact and with a missing retained image before and after the original claim. Require deliberate recovery and the same earlier receipt. Check the whole keyboard journey, screen reader and saved pages using the [acceptance cases](contracts/retained-cv-photo.md#acceptance).
+
+## Check an earlier file after changing the draft
+
+1. Save a two-column file without a photo and a second with a visibly off-centre crop. Change the draft photo. Restart and open the earlier receipt in **Document review history**.
+2. Choose **Read saved file** on each. Compare the selectable words, their order and the actual embedded image with an independent reader. Close and return to the same entry. Check that the open draft and saved files have not changed.
+3. Switch rows during a delayed reply, return after a failed read and repeat with the same bytes saved as a different version. Follow the [negative and accessible cases](contracts/read-saved-file.md#acceptance). No page conversion or inspection decision should occur.

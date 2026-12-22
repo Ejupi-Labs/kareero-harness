@@ -52,3 +52,10 @@ Unit fixtures for the compositor and media guards can proceed in parallel after 
 - [ ] Exercise the chooser, identity through capture, oriented normalized pixels, exact resampling, print metrics and marked-source exclusions before integrating the stage.
 - [ ] Verify keyboard staging, cancel, confirmation, removal, replacement, remembered crop, concurrent edits, loss and cold recovery for the same document.
 - [ ] Prove the reviewed file, claim, exact internal drawing, inspected version and mixed History. Retest both installed entries and preserve all outstanding platform requirements.
+
+## Read the original contents during T009
+
+- [ ] Review the [saved file contract](contracts/read-saved-file.md), existing graphical readback, image custody and History ownership before implementation.
+- [ ] Begin with failures for a real retained file, changed editor, sibling versions, damaged evidence and a lost reply. Verify exact text and a bounded projection of the embedded photo through the original file boundary.
+- [ ] Exercise the shared History detail, direct receipt return, stale results, accessible status, retry and close. Check both document selections and the existing Plain routes.
+- [ ] Independently verify stored content, no writes, ordinary launch and the keyboard journey. Keep page-level inspection and its provider gates open.

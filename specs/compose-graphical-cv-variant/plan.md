@@ -66,3 +66,7 @@ Use the [Photo-off contract](contracts/save-two-column-cv.md). Share the current
 ## Integrate the optional photo with a retained graphical file
 
 Keep document selection and capture native. Use a reusable Rust image library, a single main-window selection owner and scoped immutable pixels. Version the Materials extension and graphical review explicitly. Keep the existing guarded file claim, verification of original bytes and view retirement. The [photo contract](contracts/retained-cv-photo.md) defines admission, recovery and legacy behavior. Render a local stage and confirmation beside the current comparison. Preserve a clear route back to the same placement and document without external calls.
+
+## Read the saved file from History
+
+Reuse the existing graphical command with a separate read-only request for the exact saved version. Recheck the generated file through both stores, compare the decoded occurrences and derive a bounded preview only from verified embedded pixels. Keep the existing request and response shapes for other operations. Connect the passive reader to one current History detail. The [file contract](contracts/read-saved-file.md) separates this comparison from physical pages and a human decision.
