@@ -557,6 +557,24 @@ pub(crate) async fn check_campaign_cv_draft_export(
 }
 
 #[test]
+fn mixed_history_is_an_explicit_page_read_without_a_second_operation() {
+    use serde_json::json;
+    let goal = Uuid::new_v4();
+    let page = json!({"view":"document_history","goalId":goal,"before":null});
+    let input = serde_json::from_value::<ListInput>(page.clone()).unwrap();
+    assert!(input.is_history_page().unwrap());
+    let strict = serde_json::from_value::<ListInput>(json!({"goalId":goal,"before":null})).unwrap();
+    assert!(!strict.is_history_page().unwrap());
+    let mut crossed = page.clone();
+    crossed["operationId"] = json!(Uuid::new_v4());
+    let exact = serde_json::from_value::<ListInput>(crossed).unwrap();
+    assert_eq!(exact.is_history_page(), Err(Error::ReviewUnavailable));
+    let mut unknown = page;
+    unknown["view"] = json!("other");
+    assert!(serde_json::from_value::<ListInput>(unknown).is_err());
+}
+
+#[test]
 fn saved_cv_binding_accepts_only_the_input_envelope() {
     use serde_json::json;
     use tauri::ipc::InvokeBody;
