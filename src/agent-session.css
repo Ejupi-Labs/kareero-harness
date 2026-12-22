@@ -15,6 +15,9 @@
 .agent-history, .agent-record { margin-top: 1rem; }
 .agent-record { padding: .9rem 0 0; border-top: 1px solid var(--border); }
 .agent-record h3, .agent-record h4 { overflow-wrap: anywhere; }
+.agent-submitted-message { overflow-wrap: anywhere; margin-block: .75rem; }
+.agent-submitted-message summary { cursor: pointer; font-weight: 650; padding-block: .5rem; }
+.agent-submitted-message summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .agent-record .manual-listing-evidence { margin-block: .6rem 0; }
 .agent-session [data-agent-focus='manual-listing-detail']:focus-visible,
 .agent-session [data-agent-focus='saved-results']:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }

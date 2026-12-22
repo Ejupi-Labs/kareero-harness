@@ -62,9 +62,8 @@ export function replyAction(item: AgentApplication, values: ReplyDraft): RecordR
 const reportFields = ['applicationId', 'reviewDigest', 'attemptId', 'providerRef', 'settledAt',
   'response', 'receivedOn', 'note', 'goalId', 'requestId', 'revision', 'recordedAt'];
 
-export function verifiedReplyList(list: unknown, goalId: string, revision: number, applications: AgentApplication[],
-  count?: unknown): list is EmployerReply[] {
-  if (!Array.isArray(list) || list.length > replyLimit || (count !== undefined && count !== list.length)) return false;
+export function verifiedReplyList(list: unknown, goalId: string, revision: number, applications: AgentApplication[]): list is EmployerReply[] {
+  if (!Array.isArray(list) || list.length > replyLimit) return false;
   const targets = new Map<string, Acceptance>(), attempts = new Set<string>(), ids = new Set<string>();
   for (const app of applications) {
     if (ids.has(app.id)) return false;

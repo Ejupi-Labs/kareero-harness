@@ -14,6 +14,8 @@ import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspa
 import { isListingEnterModifier, listingEnterKey, type ListingEnterPress } from './listing-decision';
 import { manualListingEvidence } from './manual-listings';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
+import { createReplyHistory } from './agent-reply-history';
+import type { ReplyRequest } from './employer-reply';
 import { readCapturedAttachments, sameCapturedAttachments } from './local-packets';
 import { mailTarget, matchingCapturedPacket, matchingCapturedApplication, sameVacancy,
   type CapturedMailIntent, type MailReviewAction } from './captured-mail';
@@ -26,6 +28,7 @@ export type AgentView = {
   // Source tools can temporarily unmount this view. Await the same attempt on
   // return without sending it again or persisting any inspection evidence.
   pendingSearch?: SavedSearchAttempt;
+  pendingReplies?: Map<string, ReplyRequest>;
   campaignMail?: { packet: CampaignMailPacket; title: string };
   capturedMail?: CapturedMailIntent;
   mailDraft?: MailDraft;
@@ -728,6 +731,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     Object.assign(mailDraft, { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' });
   }
   function canLeave() {
+    if (replyHistory.hasDraft()) {
+      setStatus('Save or cancel your unfinished employer reply in Applications before leaving this session.', true);
+      return false;
+    }
     const held = captured?.busy || captured?.phase === 'uncertain-use' || captured?.phase === 'uncertain-review';
     // Any child tool can be followed by Today or Settings. Keep the sole
     // in-memory draft here until the person clears it or reviews its message.
@@ -2078,6 +2085,38 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   const applicationList = el('div');
+  const replyHistory = createReplyHistory(applicationList, {
+    goalId: goal.id, makeId: options.makeId, pending: view.pendingReplies ??= new Map(),
+    snapshot: () => snapshot, usable, canCheck: () => alive && !mutating,
+    redraw: () => draw(),
+    async run(request, checking) {
+      if (!alive || request.goalId !== goal.id || mutating) return { ok: false, code: 'unavailable' };
+      mutating = true;
+      draw();
+      let result: AgentResult;
+      try {
+        result = checking ? await adapter.read(goal.id) : await updateSession({
+          requestId: request.requestId, expectedRevision: request.expectedRevision,
+          mutation: { command: 'update_goal_agent_session', action: request.action },
+        });
+      } catch {
+        result = { ok: false, code: checking ? 'unavailable' : 'unconfirmed' };
+      }
+      mutating = false;
+      if (!alive) return { ok: false, code: 'unconfirmed' };
+      if (result.ok) {
+        if (result.value.goalId !== goal.id || result.value.revision < request.expectedRevision) {
+          result = { ok: false, code: 'unconfirmed' };
+        } else {
+          apply(result.value);
+        }
+      } else if (result.code === 'stale_revision' || result.code === 'request_conflict') {
+        current = false;
+      }
+      draw();
+      return result;
+    },
+  });
   const storageNotice = el('p', 'Kareero could not check the send-attempt record on this device.', 'supporting');
   type ApplicationRow = {
     item: AgentApplication;
@@ -2102,7 +2141,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
       record.append(applicationHeading, stateLabel, facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],
-        ['Message', reviewed.body], ['Reviewed packet version', String(reviewed.packetVersion)],
+        ...(!item.receipt ? [['Message', reviewed.body] as [string, string]] : []),
+        ['Reviewed packet version', String(reviewed.packetVersion)],
         ...(reviewed.campaignMail ? [
           ['Publication', reviewed.campaignMail.sourceUrl], ['Published application instructions', reviewed.campaignMail.excerpt],
           ['Campaign packet', reviewed.campaignMail.packet.operation.packetVersionId],
@@ -2113,10 +2153,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         const label = attachment.name + ' · ' + attachment.bytes + ' bytes';
         files.append(el('li', reviewed.campaignMail || reviewed.vacancyId.startsWith('browser:') ? label + ' · SHA-256 ' + attachment.sha256 : label));
       }
-      record.append(el('h4', 'Attachments'), files);
+      if (item.receipt) {
+        const proof = el('details', undefined, 'agent-submitted-message');
+        const summary = el('summary', 'Submitted message and attachments');
+        summary.dataset.agentFocus = 'submitted-message-' + item.id;
+        proof.append(summary, facts([['Message', reviewed.body]]), el('h4', 'Attachments'), files);
+        record.append(proof);
+      } else record.append(el('h4', 'Attachments'), files);
       if (item.receipt) {
         record.append(facts([['Acceptance recorded', item.receipt.settledAt], ['Provider reference', item.receipt.providerRef]]),
-          el('p', 'Recipient delivery remains unknown.', 'supporting'));
+          el('p', 'Recipient delivery remains unknown.', 'supporting'), replyHistory.open(item),
+          el('h4', 'Follow-up and reminder'));
         drawFollowup(record, item);
       } else if (item.status === 'review') {
         const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packetOperation) && connected && !heldCapturedReview;
@@ -2230,6 +2277,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const sections = [plan, materials.node, applications.node];
     if (state.events.length) sections.push(activity);
     reconcileChildren(work, sections);
+    replyHistory.render(state);
   }
 
   function draw(focusSearchResult = false) {

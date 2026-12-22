@@ -127,7 +127,7 @@ describe('recorded responses on an older accepted application in the desktop', (
     const detail = { response: 'interview' as const, receivedOn: '2026-12-03', note: 'Morning call',
       applicationId: first.id, reviewDigest: first.reviewDigest, ...first.receipt };
     const report = { ...detail, requestId, revision: 13, goalId, recordedAt: '2026-12-04T10:00:00Z' };
-    const saved: AgentSnapshot = { ...state, revision: 13, reportedReplies: [report], employerReplyCount: 1 };
+    const saved: AgentSnapshot = { ...state, revision: 13, reportedReplies: [report] };
     const update = ['update_goal_agent_session', { input: {
       goalId, requestId, expectedRevision: 12, action: { kind: 'record_employer_reply', ...detail },
     } }];

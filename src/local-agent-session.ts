@@ -47,7 +47,6 @@ export type AgentSnapshot = {
   vacancies: AgentVacancy[]; assessment: AgentAssessment | null; packet: AgentPacket | null;
   applications: AgentApplication[]; turns: AgentTurn[];
   reportedReplies?: EmployerReply[] | null;
-  employerReplyCount?: number;
 };
 export type AgentAction =
   | { kind: 'save_context'; note: string }
@@ -175,9 +174,8 @@ export function isAgentSnapshot(v: unknown, goalId: string): v is AgentSnapshot 
   return every(v.plan, step) && every(v.events, event)
     && every(v.vacancies, vacancy) && nullable(v.assessment, assessment) && nullable(v.packet, (value): value is AgentPacket => packet(value, goalId))
     && every(v.applications, application) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId)
-    && (v.employerReplyCount === undefined || integer(v.employerReplyCount))
     && (v.reportedReplies === undefined || v.reportedReplies === null ||
-      verifiedReplyList(v.reportedReplies, goalId, v.revision, v.applications, v.employerReplyCount));
+      verifiedReplyList(v.reportedReplies, goalId, v.revision, v.applications));
 }
 
 export const agentReadTimeoutMs = 10_000;
@@ -200,7 +198,7 @@ export function createAgentAdapter(call: Invoke = invoke) {
         }
         if (oneOf(code, ['stale_packet', 'stale_evidence', 'stale_fact', 'review_changed', 'mandate_unavailable',
           'mandate_expired', 'packet_not_found', 'turn_not_resumable', 'turn_not_found', 'turn_budget_exhausted',
-          'turn_in_progress', 'delivery_not_uncertain', 'session_limit'])) {
+          'turn_in_progress', 'delivery_not_uncertain', 'delivery_unconfirmed', 'session_limit'])) {
           return { ok: false, code: 'invalid_state' };
         }
         if (oneOf(code, ['invalid_recipient', 'invalid_selection', 'invalid_criteria', 'turn_input_limit'])) {
