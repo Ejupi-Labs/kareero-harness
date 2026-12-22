@@ -49,9 +49,9 @@ fn mixed_history_holds_one_collision_at_the_page_boundary_without_exposing_other
         for ordinal in 1..=22 {
             graphical_row(&bound.db, goal, position(ordinal), "{");
         }
-        // The same-goal collision is just past the twentieth position. The foreign
+        // The same-goal collision is exactly the twentieth position. The foreign
         // collision appears in the second page even though its graphical row belongs elsewhere.
-        legacy_row(&bound.db, goal, position(3));
+        legacy_row(&bound.db, goal, position(4));
         legacy_row(&bound.db, foreign, position(2));
         graphical_row(&bound.db, foreign, position(23), "{");
         graphical_row(&bound.db, foreign, position(24), "{");
@@ -60,12 +60,13 @@ fn mixed_history_holds_one_collision_at_the_page_boundary_without_exposing_other
     let baseline = std::fs::read(root.join(FILE)).unwrap();
     let first = page(root, goal, None);
     let expected_first = std::iter::once(unavailable(goal, position(24), "collision"))
-        .chain((4..=22).rev().map(|n| unavailable(goal, position(n), "unavailable")))
+        .chain((5..=22).rev().map(|n| unavailable(goal, position(n), "unavailable")))
+        .chain(std::iter::once(unavailable(goal, position(4), "collision")))
         .collect::<Vec<_>>();
     assert_eq!(first, json!({"reviews":expected_first,"nextBefore":position(4)}));
     assert_eq!(
         page(root, goal, Some(position(4))),
-        json!({"reviews":[unavailable(goal, position(3), "collision"), unavailable(goal, position(2), "collision"), unavailable(goal, position(1), "unavailable")], "nextBefore":null})
+        json!({"reviews":[unavailable(goal, position(3), "unavailable"), unavailable(goal, position(2), "collision"), unavailable(goal, position(1), "unavailable")], "nextBefore":null})
     );
     assert_eq!(
         page(root, goal, Some(position(3))),
@@ -73,7 +74,7 @@ fn mixed_history_holds_one_collision_at_the_page_boundary_without_exposing_other
     );
     let reviews = Reviews::default();
     assert!(matches!(reviews.mixed_catalogue(root, goal, Some(position(23))), Err(Error::ReviewUnavailable)));
-    assert!(matches!(reviews.catalogue(root, goal, None), Err(_)));
+    assert!(reviews.catalogue(root, goal, None).is_err());
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
 }
 
@@ -122,4 +123,25 @@ fn a_graphical_hold_never_becomes_a_complete_strict_page() {
     }
     let result = Reviews::default().mixed_catalogue(root, goal, None).unwrap();
     assert!(matches!(result.complete(), Err(Error::ReviewUnavailable)));
+}
+
+#[test]
+fn mixed_history_names_future_versions_and_holds_damaged_graphical_metadata() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    {
+        let bound = graphical_store(root);
+        graphical_row(&bound.db, goal, position(1), r#"{"version":2}"#);
+        graphical_row(&bound.db, goal, position(2), r#"{"version":0}"#);
+        graphical_row(&bound.db, goal, position(3), r#"{"version":"2"}"#);
+        graphical_row(&bound.db, goal, position(4), "{");
+        graphical_row(&bound.db, goal, position(5), "{");
+        graphical_row(&bound.db, goal, position(6), r#"{"version":2}"#);
+        bound.db.execute("UPDATE graphical_cv_reviews SET record=hex(zeroblob(262144)) WHERE operation=?1",[position(4).to_string()]).unwrap();
+        bound.db.execute("UPDATE graphical_cv_reviews SET record=CAST(X'80' AS TEXT) WHERE operation=?1",[position(5).to_string()]).unwrap();
+        bound.db.execute("UPDATE graphical_cv_reviews SET review_digest=CAST(X'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff' AS TEXT) WHERE operation=?1",[position(6).to_string()]).unwrap();
+    }
+    let expected = (1..=6).rev().map(|n| unavailable(goal, position(n), if n == 1 { "unsupported" } else { "unavailable" })).collect::<Vec<_>>();
+    assert_eq!(page(root, goal, None), json!({"reviews":expected,"nextBefore":null}));
 }
