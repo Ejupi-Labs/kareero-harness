@@ -330,7 +330,7 @@ impl ReviewedLetterSession {
             Some(bytes)
         };
         match timeout_at(deadline.into(), exchange).await {
-            Ok(Some(bytes)) => Received(bytes),
+            Ok(Some(bytes)) if Instant::now() < deadline => Received(bytes),
             _ => Uncertain,
         }
     }
