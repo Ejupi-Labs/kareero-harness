@@ -73,6 +73,7 @@ export function createReplyPanel(
   element.setAttribute('aria-labelledby', heading.id);
   const attribution = el('p', 'Reported by you', 'agent-reply-attribution');
   const emptyHistory = el('p', undefined, 'agent-reply-empty');
+  emptyHistory.id = key('history-state');
   const history = el('ol', undefined, 'agent-reply-history');
   history.setAttribute('role', 'list');
   history.setAttribute('aria-label', 'Saved employer replies');
@@ -84,15 +85,13 @@ export function createReplyPanel(
   formHeading.id = key('form-heading');
   form.setAttribute('aria-labelledby', formHeading.id);
   record.setAttribute('aria-controls', form.id);
-  const identity = el('dl', undefined, 'agent-reply-identity');
-  addFact(identity, 'Application', item.review.vacancyTitle);
-  addFact(identity, 'Recipient', item.review.recipient);
-  addFact(identity, 'Gmail account', item.review.accountLabel);
-  addFact(identity, 'Subject', item.review.subject);
-  addFact(identity, 'Packet version', String(item.review.packetVersion));
+  const identity = el('div', undefined, 'agent-reply-identity');
+  identity.append(el('p', item.review.vacancyTitle, 'agent-reply-target'),
+    el('p', 'To ' + item.review.recipient + ' · Gmail account ' + item.review.accountLabel));
   if (item.receipt) {
-    addFact(identity, 'Accepted', time(item.receipt.settledAt));
-    addFact(identity, 'Provider reference', item.receipt.providerRef);
+    const acceptance = el('p');
+    acceptance.append('Accepted ', time(item.receipt.settledAt), ' · Provider reference ' + item.receipt.providerRef);
+    identity.append(acceptance);
   }
 
   const response = named('type', el('select'));
@@ -208,8 +207,8 @@ export function createReplyPanel(
       : '';
     dateError.hidden = !dateProblem;
     noteError.hidden = !noteProblem;
-    received.setCustomValidity(dateError.textContent);
-    note.setCustomValidity(noteError.textContent);
+    received.setCustomValidity(dateError.textContent ?? '');
+    note.setCustomValidity(noteError.textContent ?? '');
     if (dateProblem) received.setAttribute('aria-invalid', 'true');
     else received.removeAttribute('aria-invalid');
     if (noteProblem) note.setAttribute('aria-invalid', 'true');
@@ -258,6 +257,8 @@ export function createReplyPanel(
     form.hidden = !composing;
     record.setAttribute('aria-expanded', String(composing));
     block(save, !available || !confirmedApplication || state.reports === null || state.busy || waiting);
+    if (state.reports === null) save.setAttribute('aria-describedby', emptyHistory.id);
+    else save.removeAttribute('aria-describedby');
     cancelHint.hidden = !waiting;
     if (waiting) cancel.setAttribute('aria-describedby', cancelHint.id);
     else cancel.removeAttribute('aria-describedby');

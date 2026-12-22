@@ -24,7 +24,7 @@
 .agent-reply-history li { padding-block: .7rem; }
 .agent-reply-history li + li { border-block-start: 1px solid var(--border); }
 .agent-reply-type { font-weight: 650; }
-.agent-reply-dates, .agent-reply-identity {
+.agent-reply-dates {
   display: grid;
   grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
   column-gap: .85rem;
@@ -32,8 +32,8 @@
   margin: .35rem 0 0;
   font-size: .9375rem;
 }
-.agent-reply-dates dt, .agent-reply-identity dt { color: var(--muted); }
-.agent-reply-dates dd, .agent-reply-identity dd {
+.agent-reply-dates dt { color: var(--muted); }
+.agent-reply-dates dd {
   margin: 0;
   min-inline-size: 0;
   white-space: pre-wrap;
@@ -55,7 +55,11 @@
   padding: .55rem .75rem;
   background: var(--soft);
   border-radius: .4rem;
+  font-size: .9375rem;
+  color: var(--muted);
 }
+.agent-reply-identity p + p { margin-block-start: .2rem; }
+.agent-reply-target { color: var(--ink); font-weight: 650; }
 .agent-reply-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
@@ -74,10 +78,6 @@
   font-weight: 600;
 }
 .agent-employer-replies [hidden] { display: none; }
-@media (max-width: 600px) {
-  .agent-reply-identity { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
-  .agent-reply-identity dt:not(:first-child) { margin-block-start: .35rem; }
-}
 @media (max-width: 26rem) {
   .agent-reply-dates { grid-template-columns: minmax(0, 1fr); }
   .agent-reply-dates dt:not(:first-child) { margin-block-start: .25rem; }
