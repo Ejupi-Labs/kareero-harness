@@ -1188,7 +1188,6 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       reviewed.id = 'campaign-cv-reviewed-revision';
       submit.id = 'campaign-cv-save-document';
       submit.setAttribute('aria-labelledby', submit.id + ' ' + reviewed.id);
-      files.append(reviewed);
       return reviewed;
     }
     const fileScope = savedMembership && `Revision ${view.head.ordinal} · ${savedMembership.included.length} included · ${savedMembership.omitted.length} omitted`;
@@ -1243,7 +1242,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           submit.setAttribute('aria-describedby', scope.id);
           files.append(heading('h3', 'Reviewed DOCX', 'file-review'), preview, scope);
         } else {
-          identifyReviewedRevision(submit);
+          files.append(identifyReviewedRevision(submit));
         }
         files.append(submit);
       }
@@ -1294,11 +1293,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           if (reviewed) {
             // A late success is available for deliberate navigation. Rebuilding
             // this section would refocus the reader and speak over their action.
-            result.remove();
             review.tabIndex = -1;
             const submit = saveFileButton();
             decision = { submit, note: identifyReviewedRevision(submit) };
-            files.append(submit);
+            // Save stays next after Review, ahead of the layout comparison.
+            result.replaceWith(decision.note, submit);
             enableDrag();
           } else result.hidden = false;
           const selected = doc.getSelection();
