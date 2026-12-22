@@ -29,7 +29,7 @@ enum Photo { Off }
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
 enum Request {
-    Review { request_id: Uuid, composition: layout_preview::Input, photo: Photo, content_digest: String, byte_length: u32 },
+    Review { request_id: Uuid, composition: Box<layout_preview::Input>, photo: Photo, content_digest: String, byte_length: u32 },
     Save { goal_id: Uuid, operation: Operation },
     Check { goal_id: Uuid, request_id: Uuid, #[serde(deserialize_with = "required_option")] review_digest: Option<String> },
 }
@@ -419,7 +419,7 @@ pub(super) fn save_with_hook(reviews: &Reviews, root: &Path, goal: Uuid, operati
 
 pub(crate) fn handle(reviews: &Reviews, root: &Path, input: Input) -> Result<Option<GraphicalReview>, Error> {
     match input.0 {
-        Request::Review { request_id, composition, photo, content_digest, byte_length } => review(reviews, root, request_id, composition, photo, content_digest, byte_length).map(Some),
+        Request::Review { request_id, composition, photo, content_digest, byte_length } => review(reviews, root, request_id, *composition, photo, content_digest, byte_length).map(Some),
         Request::Save { goal_id, operation } => save_with_hook(reviews, root, goal_id, operation, |_| Ok(())).map(Some),
         Request::Check { goal_id, request_id, review_digest } => check(root, goal_id, request_id, review_digest.as_deref()),
     }
