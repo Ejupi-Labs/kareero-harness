@@ -422,7 +422,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const rows = rowsIn(mountedSection), selected = included(rows, range);
     const listEdge = selection.anchorNode === list || selection.focusNode === list;
     const words = selection.toString();
-    const before = moving || listEdge || selected.length ? { rows: selected, order: rows.map(keyFor), text: words } : undefined;
+    const before = { rows: selected, order: rows.map(keyFor), text: words };
     const endpoint = (node: Node | null, offset: number) => {
       if (!node || !mountedSection?.contains(node)) return;
       const element = node instanceof HTMLElement ? node : node.parentElement;
@@ -450,9 +450,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return (section: HTMLElement) => {
       const candidates = [...section.querySelectorAll<HTMLElement>('[data-cv-text], [data-cv-paragraph], [data-cv-focus]')];
       const nextList = section.querySelector<HTMLOListElement>('.campaign-cv-sections'), nextRows = rowsIn(section);
-      // If the list changes, interior rows are part of the proof even when
-      // both endpoints were inside text. Keep ordinary non-list redraws as before.
-      const guarded = before && (moving || listEdge || !sameValue(before.order, nextRows.map(keyFor))) ? before : undefined;
+      // Undo can return a selection wholly inside omitted sections to the
+      // list. Even an empty original row set is part of the proof when the
+      // list changes. Keep ordinary non-list redraws as before.
+      const guarded = moving || listEdge || !sameValue(before.order, nextRows.map(keyFor)) ? before : undefined;
       const paragraphs = paragraphKey ? candidates.filter(item => item.dataset.cvParagraph === paragraphKey) : [];
       const paragraph = uniqueParagraph && paragraphs.length === 1 ? paragraphs[0] : undefined;
       const resolve = (point: typeof anchor) => {
@@ -461,9 +462,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           return paragraph?.childNodes.length === 1 && node?.nodeType === Node.TEXT_NODE && node.textContent === point.text
             ? { node, offset: point.offset } : undefined;
         }
-        const element = candidates.find(item => keyFor(item) === point.key && item.textContent === point.text
+        const matches = candidates.filter(item => keyFor(item) === point.key && item.textContent === point.text
           && (point.edge !== undefined ? item.tagName === 'LI' && item.parentElement === nextList
-            : point.inText || point.offset <= item.childNodes.length));
+            : point.inText ? item.childNodes.length === 1 && item.firstChild?.nodeType === Node.TEXT_NODE
+            : point.offset <= item.childNodes.length));
+        const element = guarded && matches.length !== 1 ? undefined : matches[0];
         if (point.edge !== undefined && element?.parentElement) {
           const node = element.parentElement;
           return { node, offset: [...node.children].indexOf(element) + point.edge };
@@ -473,7 +476,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       };
       const first = resolve(anchor), last = resolve(end);
       if (!first || !last) {
-        if ((paragraphKey || guarded && (listEdge || guarded.rows.length)) && !selection.isCollapsed && selection.rangeCount &&
+        if ((paragraphKey || guarded) && !selection.isCollapsed && selection.rangeCount &&
             selection.getRangeAt(0).intersectsNode(section)) selection.removeAllRanges();
         return;
       }
