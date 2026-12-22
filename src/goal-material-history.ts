@@ -35,6 +35,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const list = doc.createElement('ul'), detail = doc.createElement('section');
   const rows = new Map<string, MaterialReview>();
   const graphRows = new Map<string, GraphicalItem>();
+  let deferredItems: readonly DocumentHistoryItem[] = [];
   let openedGraphical: { review: GraphicalReview; view: ReturnType<typeof graphicalHistoryDetail>; held: boolean;
     fileReader?: ReturnType<typeof attachSavedFileReader> } | undefined;
   let editor: { target: HTMLElement; dispose(): void } | undefined;
@@ -493,6 +494,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     cvDetail?.receipt?.close();
     openedGraphical?.fileReader?.dismiss();
     const current = ++catalogRead;
+    deferredItems = [];
     retainedPageSelection?.abort();
     pendingRefresh = before === null ? current : undefined;
     if (before === null && pendingSectionRead === reviewRead) claimRecoveryIntent();
@@ -515,11 +517,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     const selection = textInteraction.waitForRelease(catalogMessage);
     if (selection) {
+      // Both readers may be released by the same selectionchange. The receipt
+      // must see the observed identities even before the list can be painted.
+      if (result.outcome === 'available') deferredItems = result.value.items;
       if (!refused.length) retainedPageSelection = selection.controller;
       await finishInteraction(selection, refused, () => current === catalogRead);
       if (!currentHost() || current !== catalogRead) return;
     }
     pendingRefresh = undefined;
+    deferredItems = [];
     more.removeAttribute('aria-disabled');
     if (result.outcome === 'available') {
       const { items, nextBefore } = result.value;
@@ -717,6 +723,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (!current()) return;
     const next = answer?.ok ? answer.value : null;
     const agreesWithHistory = (file: GraphicalReview) => {
+      const waiting = deferredItems.find(item => historyPosition(item) === id);
+      if (waiting && (!('graphical' in waiting) || !sameGraphicalVersion(waiting.graphical, file))) return false;
       const listed = graphRows.get(id);
       return (!listed || ('graphical' in listed && sameGraphicalVersion(listed.graphical, file))) &&
         !rows.has(id) && !unavailable.has(id) && !sectionIdentities.has(id) && !knownLetterFiles.has(id);
