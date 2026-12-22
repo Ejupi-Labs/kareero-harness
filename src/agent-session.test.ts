@@ -153,6 +153,51 @@ describe('recorded responses on an older accepted application in the desktop', (
   }
   const read = ['get_goal_agent_session', { input: { goalId } }];
 
+  it('explains a refused departure at the actual draft and lets the person cancel', async () => {
+    const { state } = history();
+    const native = vi.fn<Call>().mockResolvedValue(state);
+    const view = setup(native);
+    await view.open();
+    field(view, 'open').click();
+    fill(view, 'note', 'Keep these details');
+    view.button('Back to goal').focus(); view.button('Back to goal').click(); await flush();
+    const draft = field(view, 'note');
+    const notice = draft.closest('.agent-employer-replies')!.querySelector<HTMLElement>('[role="status"]')!;
+    expect(notice.textContent).toMatch(/save or cancel/i);
+    expect(notice.closest('.visually-hidden, [hidden]')).toBeNull();
+    expect(document.activeElement).toBe(notice);
+    expect(draft.value).toBe('Keep these details');
+    field(view, 'cancel').click();
+    view.button('Back to goal').click(); await flush();
+    expect(view.action('open-agent')).toBeTruthy();
+    expect(native.mock.calls).toEqual([read]);
+  });
+
+  it('does not reopen a canceled draft when a pending reply returns from Gmail approvals', async () => {
+    const { state, update } = history();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockRejectedValueOnce('unknown')
+      .mockResolvedValue(structuredClone(state));
+    const local = vi.fn<Call>(async name => {
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'manage_goal_gmail_mandate') return { status: 'listed', mandates: [], campaigns: [] };
+      throw new Error('No external action is expected');
+    });
+    const view = setup(native, undefined, { careerDocumentsInvoke: local });
+    await view.open();
+    reportInterview(view); await flush();
+    field(view, 'cancel').click();
+    view.button('Manage Gmail approvals').click(); await flush();
+    view.button('Back to agent session').click(); await flush();
+    expect(field(view, 'note').closest('form')?.hidden).toBe(true);
+    expect(field(view, 'check').closest('[hidden]')).toBeNull();
+    expect(field(view, 'note').value).toBe('');
+    field(view, 'check').click(); await flush();
+    expect(field(view, 'retry').hasAttribute('aria-disabled')).toBe(false);
+    view.button('Back to goal').click(); await flush();
+    expect(view.action('open-agent')).toBeTruthy();
+    expect(native.mock.calls).toEqual([read, update, read, read]);
+  });
+
   it('finds the original report after a lost reply and reopens it without account access', async () => {
     const { state, saved, update, second, uncertain } = history();
     const native = vi.fn<Call>().mockResolvedValueOnce(state).mockRejectedValueOnce('outcome_unknown')
