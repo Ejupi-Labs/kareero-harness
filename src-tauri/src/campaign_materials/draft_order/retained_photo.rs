@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, atomic::{AtomicU64, Ordering}},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -304,14 +307,20 @@ pub(crate) struct Ticket {
 impl Ticket {
     pub(crate) fn current(&self, reviews: &Reviews, path: &Path) -> bool {
         reviews.photo_editor.desk.try_lock().is_ok_and(|desk| {
-            reviews.photo_editor.page() == self.page && desk.editor
-                .as_ref()
-                .is_some_and(|e| e.matches(path, &self.request) && e.choosing == Some(self.attempt))
+            reviews.photo_editor.page() == self.page
+                && desk.editor.as_ref().is_some_and(|e| {
+                    e.matches(path, &self.request) && e.choosing == Some(self.attempt)
+                })
         })
     }
 }
 
-pub(crate) fn begin_choice(reviews: &Reviews, root: &Path, input: Input, page: Page) -> Result<Ticket, Error> {
+pub(crate) fn begin_choice(
+    reviews: &Reviews,
+    root: &Path,
+    input: Input,
+    page: Page,
+) -> Result<Ticket, Error> {
     let Action::Stage {
         source: Source::Choose,
         generation,
@@ -452,7 +461,12 @@ fn change(
     Ok(result)
 }
 
-pub(crate) fn handle(reviews: &Reviews, root: &Path, input: Input, page: Page) -> Result<Value, Error> {
+pub(crate) fn handle(
+    reviews: &Reviews,
+    root: &Path,
+    input: Input,
+    page: Page,
+) -> Result<Value, Error> {
     let mut desk = reviews.photo_editor.current_desk(page)?;
     let composition = &input.composition;
     match input.action {

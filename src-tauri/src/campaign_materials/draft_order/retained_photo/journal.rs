@@ -65,9 +65,9 @@ impl Edit {
                 if valid_id(*token)
                     && self
                         .choice
-                        .is_some_and(|v| v.photo.mode == *mode && v.photo.crop == *crop) =>
-            {}
-            Change::Remove if self.choice.is_none() && self.previous.is_some() && self.can_undo => {}
+                        .is_some_and(|v| v.photo.mode == *mode && v.photo.crop == *crop) => {}
+            Change::Remove if self.choice.is_none() && self.previous.is_some() && self.can_undo => {
+            }
             Change::Clear if self.choice.is_none() && !self.can_undo => (),
             Change::Undo if !self.can_undo => (),
             _ => return Err(Error::StoreUnavailable),

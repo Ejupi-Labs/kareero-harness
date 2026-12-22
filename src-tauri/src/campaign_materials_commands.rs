@@ -571,7 +571,8 @@ pub(crate) async fn campaign_cv_photo(
     let result = if input.chooses_file() {
         let parent = reviews.clone();
         let initial = path.clone();
-        let ticket = local(move || retained_photo::begin_choice(&parent, &initial, task, page)).await?;
+        let ticket =
+            local(move || retained_photo::begin_choice(&parent, &initial, task, page)).await?;
         let current = reviews.clone();
         let selected = path.clone();
         let attempt = ticket.clone();

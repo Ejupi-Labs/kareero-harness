@@ -18,7 +18,12 @@ impl Editor<'_> {
 
     fn send(&self, action: Value) -> Result<Value, Error> {
         let input = retained_photo::Input::parse(&self.request(action))?;
-        retained_photo::handle(self.reviews, self.root, input, self.reviews.photo_editor.page())
+        retained_photo::handle(
+            self.reviews,
+            self.root,
+            input,
+            self.reviews.photo_editor.page(),
+        )
     }
 
     fn open(&self) -> Value {
@@ -29,7 +34,12 @@ impl Editor<'_> {
         let input = retained_photo::Input::parse(&self.request(json!({
             "kind":"stage","source":"choose","generation":current["generation"]
         })))?;
-        let ticket = retained_photo::begin_choice(self.reviews, self.root, input, self.reviews.photo_editor.page())?;
+        let ticket = retained_photo::begin_choice(
+            self.reviews,
+            self.root,
+            input,
+            self.reviews.photo_editor.page(),
+        )?;
         retained_photo::finish_choice(self.reviews, self.root, ticket, Some(synthetic_asset()))
     }
 
