@@ -161,7 +161,7 @@ fn parse(source: &[u8], embedded: bool) -> Result<(Header, u8, Vec<u8>), PhotoEr
             b"PLTE" => {
                 let info = hdr.as_ref().unwrap();
                 if embedded || palette_entries != 0 || transparency || idat || matches!(info.color, 0 | 4)
-                    || !(3..=768).contains(&length) || length % 3 != 0
+                    || !(3..=768).contains(&length) || !length.is_multiple_of(3)
                     || (info.color == 3 && length / 3 > (1usize << info.depth))
                 {
                     return Err(PhotoError::Malformed);

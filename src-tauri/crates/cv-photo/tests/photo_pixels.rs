@@ -285,7 +285,7 @@ fn mixed_cells_round_once_and_crop_memory_is_valid_even_in_fit() {
     for y in 0..size.height {
         rows.push(0);
         for x in 0..size.width {
-            let selected = (x + y) % 2 == 0;
+            let selected = (x+y).is_multiple_of(2);
             rows.extend_from_slice(if selected { &[1, 5, 0] } else { &[0, 0, 255] });
         }
     }

@@ -372,7 +372,7 @@ fn orientation_from_tiff(tiff: &[u8]) -> Result<u8, PhotoError> {
         return Err(PhotoError::Metadata);
     }
     let start = long(&tiff[4..8]) as usize;
-    if start < 8 || start > tiff.len() - 2 || start % 2 != 0 {
+    if start < 8 || start > tiff.len() - 2 || !start.is_multiple_of(2) {
         return Err(PhotoError::Metadata);
     }
     let count = usize::from(short(&tiff[start..start + 2]));
@@ -410,7 +410,7 @@ fn orientation_from_tiff(tiff: &[u8]) -> Result<u8, PhotoError> {
         }
     }
     let next = long(&tiff[end..end + 4]) as usize;
-    if next != 0 && (next < 8 || next > tiff.len() - 2 || next % 2 != 0) {
+    if next != 0 && (next < 8 || next > tiff.len() - 2 || !next.is_multiple_of(2)) {
         return Err(PhotoError::Metadata);
     }
     Ok(orientation.unwrap_or(1))

@@ -40,10 +40,9 @@ impl Huffman {
         let mut code = 0u32;
         for index in 0..16 {
             code = (code << 1) | bits.read(1)?;
-            if let Some(position) = code.checked_sub(self.first[index]) {
-                if position < u32::from(self.count[index]) {
-                    return Ok(self.values[self.offset[index] + position as usize]);
-                }
+            if let Some(position) = code.checked_sub(self.first[index])
+                && position < u32::from(self.count[index]) {
+                return Ok(self.values[self.offset[index] + position as usize]);
             }
         }
         Err(PhotoError::Malformed)
