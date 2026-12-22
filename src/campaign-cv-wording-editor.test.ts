@@ -836,7 +836,7 @@ describe('shared CV wording review and exact recovery', () => {
       dispatch(root, 'Save CV wording'); await wait();
       expect(field.value).toBe('Recorded proposal C.');
       expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
-      expect.soft(proposalGuidance(field)).toMatch(/verif|known|available/i);
+      expect.soft(proposalGuidance(field)).toContain('Review and Undo are unavailable when the field is read-only.');
       finish(); await wait();
       expect(root.querySelector('#campaign-cv-wording-original')).toBe(original);
       expect(root.querySelector('#campaign-cv-wording-current')).toBe(saved);
@@ -850,6 +850,96 @@ describe('shared CV wording review and exact recovery', () => {
       expect(button(root, 'Undo wording change').getAttribute('aria-disabled')).toBe('true');
       expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
       expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
+    } finally { editor.dispose(); }
+  });
+
+  it.each(['Direct', 'Agent'])('keeps %s Undo unavailable after a stale Commit until deliberate reapply', async entry => {
+    const root = el(), fixture = setup(true, comparisonContext(entry)), editor = fixture.mount(root);
+    try {
+      await review(root, 'Recorded the earlier delivery.');
+      dispatch(root, 'Save CV wording'); await wait();
+      expect(fixture.exact()?.outcome.state).toBe('committed');
+      const earlier = fixture.view();
+      const field = await review(root, 'Recorded proposal C.');
+      const panel = field.closest<HTMLElement>('.campaign-cv-wording')!;
+      const saved = panel.querySelector<HTMLElement>('#campaign-cv-wording-current')!;
+      const reviewControl = button(panel, 'Review wording'), undo = button(panel, 'Undo wording change');
+      expect(saved.textContent).toBe('Recorded the earlier delivery.');
+      let release!: () => void;
+      fixture.installBarrier(new Promise<void>(resolve => { release = resolve; }));
+      dispatch(panel, 'Save CV wording'); await wait();
+      const pending = fixture.exact()!;
+      expect(pending.outcome.state).toBe('pending');
+      expect(pending.wording.request).toMatchObject({ parent: earlier.head.operation, proposed: field.value });
+      expect(pending.wording.source.effectiveText).toBe('Recorded the earlier delivery.');
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.commit).toHaveBeenLastCalledWith(wordingKey(pending));
+      expect(fixture.view()).toBe(earlier);
+      expect(field.readOnly).toBe(true);
+
+      fixture.advanceWording(); const winner = fixture.view();
+      release(); await wait();
+      expect(await vi.mocked(fixture.service.wording.commit).mock.results[1].value).toEqual({ ok: false, reason: 'stale_parent' });
+      expect(fixture.exact()).toBe(pending);
+      expect(fixture.view()).toBe(winner);
+      expect([saved.previousElementSibling?.textContent, saved.textContent]).toEqual([
+        `Current saved wording · Revision ${winner.head.ordinal}`, 'Recorded the final delivery.',
+      ]);
+      expect(saved.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+      expect(field.value).toBe('Recorded proposal C.');
+      expect(field.readOnly).toBe(true);
+      const check = button(panel, 'Check this save'), reapply = button(panel, 'Reapply to current revision');
+      for (const control of [check, reapply]) {
+        expect(control.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+        expect(control.getAttribute('aria-disabled')).toBe('false');
+      }
+      for (const control of [reviewControl, undo]) {
+        expect(control.getAttribute('aria-disabled')).toBe('true');
+        press(control); await wait();
+        expect(field.value).toBe('Recorded proposal C.');
+        expect(field.readOnly).toBe(true);
+      }
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(3);
+      const compared = vi.mocked(fixture.service.wording.review).mock.calls[2][0];
+      expect(compared).toMatchObject({ parent: winner.head.operation, proposed: field.value });
+      const guidance = panel.querySelector<HTMLElement>('#campaign-cv-wording-guidance')!;
+      expect(guidance.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+      expect(guidance.classList.contains('visually-hidden')).toBe(false);
+      expect(describedBy(field)).toContain(guidance);
+      proposalGuidance(field);
+      expect.soft(guidance.textContent).toBe('Change the paragraph to review it. Undo restores the saved wording this edit is based on. Review and Undo are unavailable when the field is read-only.');
+
+      press(reapply); await wait();
+      expect(fixture.service.wording.review).toHaveBeenCalledTimes(4);
+      const fresh = vi.mocked(fixture.service.wording.review).mock.calls[3][0];
+      expect(fresh).toMatchObject({ parent: winner.head.operation, proposed: 'Recorded proposal C.' });
+      expect(fresh.requestId).not.toBe(compared.requestId);
+      expect(fresh.requestId).not.toBe(pending.wording.request.requestId);
+      expect(field.value).toBe('Recorded proposal C.');
+      expect(field.readOnly).toBe(false);
+      const accuracy = panel.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      expect(accuracy.closest('[hidden]')).toBeNull();
+      expect(accuracy.checked).toBe(false);
+      expect(accuracy.disabled).toBe(false);
+      expect(button(panel, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+      expect(reviewControl.getAttribute('aria-disabled')).toBe('false');
+      expect(undo.getAttribute('aria-disabled')).toBe('false');
+      expect(check.hidden).toBe(true);
+      expect(reapply.hidden).toBe(true);
+      press(undo);
+      expect(field.value).toBe('Recorded the final delivery.');
+      expect(document.activeElement).toBe(field);
+      expect(reviewControl.getAttribute('aria-disabled')).toBe('true');
+      expect(undo.getAttribute('aria-disabled')).toBe('true');
+      expect(fixture.view()).toBe(winner);
+      expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.commit).toHaveBeenCalledTimes(2);
+      expect(fixture.service.wording.check).not.toHaveBeenCalled();
+      expect(fixture.service.wording.latest).not.toHaveBeenCalled();
+      expect(fixture.service.stage).not.toHaveBeenCalled();
+      expect(fixture.service.save).not.toHaveBeenCalled();
+      expect(fixture.service.saveFile).not.toHaveBeenCalled();
     } finally { editor.dispose(); }
   });
 
