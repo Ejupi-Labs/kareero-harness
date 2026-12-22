@@ -165,18 +165,21 @@ function expectOpeners(root: HTMLElement, order: number[], cues: string[], parag
     expect(opener.textContent).toBe(expected);
     expect(accessibleName(opener)).toBe(expected);
     expect(opener.tabIndex).toBe(0);
-    expect(opener.closest('[hidden], [aria-hidden="true"]')).toBeNull();
-    expect(opener.closest('li')).toBe(rowFor(root, index));
+    expect(opener.closest('[hidden], [aria-hidden="true"]') === null).toBe(true);
+    expect(opener.closest('li') === rowFor(root, index)).toBe(true);
     const words = wordsFor(root, index, offset + 1);
     expect(words.compareDocumentPosition(opener) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     return opener;
   }));
-  expect([...root.querySelectorAll('[data-cv-focus^="edit-wording-"]')]).toEqual(buttons);
+  const actual = [...root.querySelectorAll<HTMLButtonElement>('[data-cv-focus^="edit-wording-"]')];
+  expect(actual.map(node => node.dataset.cvFocus)).toEqual(buttons.map(node => node.dataset.cvFocus));
+  expect(actual.every((node, index) => node === buttons[index])).toBe(true);
   expect(new Set(buttons.map(button => accessibleName(button))).size).toBe(buttons.length);
 }
 function expectPositions(root: HTMLElement, order: number[]) {
   const rows = displayedRows(root);
-  expect(rows).toEqual(order.map(index => rowFor(root, index)));
+  expect(rows.map(row => row.querySelector('h3')?.dataset.cvFocus)).toEqual(order.map(index => `section-${referenceFor(index).id}`));
+  expect(rows.every((row, rank) => row === rowFor(root, order[rank]))).toBe(true);
   expect(rows[0].parentElement?.tagName).toBe('OL');
   for (const [rank, row] of rows.entries()) {
     const label = `CV position ${rank + 1}`;
@@ -185,9 +188,17 @@ function expectPositions(root: HTMLElement, order: number[]) {
       .filter(separate).flatMap(node => [node.getAttribute('aria-label'), ...['aria-labelledby', 'aria-describedby'].map(attribute =>
         node.getAttribute(attribute)?.split(/\s+/u).map(id => document.getElementById(id)?.textContent).join(' '))]);
     const matchesRank = (name: string | null | undefined) => name === label || name === `${label} of ${order.length}`;
-    const visibleRank = Array.from(row.querySelectorAll<HTMLElement>('*'))
-      .some(node => separate(node) && node.childElementCount === 0 && matchesRank(node.textContent?.trim()));
-    expect(positionNames.some(matchesRank) || visibleRank).toBe(true);
+    expect(positionNames.filter(matchesRank).length).toBe(1);
+    // The accessible name alone cannot establish that the rank is painted.
+    // Its separate marker carries the exact CSS-generated value, outside the
+    // selectable section text and without a duplicate accessibility node.
+    const markers = row.querySelectorAll<HTMLElement>('[data-cv-position]');
+    expect(markers.length).toBe(1);
+    const marker = markers[0];
+    expect(marker?.dataset.cvPosition).toBe(label);
+    expect(marker?.getAttribute('aria-hidden')).toBe('true');
+    expect(marker?.textContent).toBe('');
+    expect(marker?.closest('[hidden]') === null).toBe(true);
     expect(row.querySelector(':scope > h3')?.textContent).not.toContain('CV position');
     expect([...row.querySelectorAll<HTMLButtonElement>('[data-cv-focus^="edit-wording-"]')]
       .every(node => !accessibleName(node)?.includes('CV position'))).toBe(true);
@@ -4363,7 +4374,7 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
       assertList(false);
       dispatch(root, targetName);
       const field = root.querySelector<HTMLTextAreaElement>('textarea')!;
-      expect(document.activeElement).toBe(field);
+      expect(document.activeElement === field).toBe(true);
       expect(field.value).toBe(repeatedSentence);
       expect(root.querySelector('#campaign-cv-wording-origin')?.textContent).toBe(
         `Confirmed fact · Warehouse shift note A · Revision ${target.factRevision} · Source line 3`);
@@ -4377,13 +4388,15 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
       dispatch(root, 'Save CV wording'); await wait();
       assertList(true);
       const returned = openerFor(root, 0, 2);
-      expect(document.activeElement).toBe(returned);
+      expect(document.activeElement === returned).toBe(true);
       expect(accessibleName(returned)).toBe(targetName);
       const result = document.getElementById(returned.getAttribute('aria-details')!);
-      expect(result?.parentElement).toBe(returned.parentElement);
-      expect(returned.nextElementSibling).toBe(result);
+      expect(result?.parentElement === returned.parentElement).toBe(true);
+      expect(returned.nextElementSibling === result).toBe(true);
       expect(result?.textContent).toMatch(/^CV wording saved in revision 2\. Local editor · /u);
-      expect([...root.querySelectorAll('[data-cv-focus^="edit-wording-"][aria-details]')]).toEqual([returned]);
+      const resultOwners = [...root.querySelectorAll('[data-cv-focus^="edit-wording-"][aria-details]')];
+      expect(resultOwners.length).toBe(1);
+      expect(resultOwners[0] === returned).toBe(true);
       expect(fixture.announce.mock.calls.filter(([text]) => text?.startsWith('CV wording saved in revision 2.'))).toHaveLength(1);
       const text = wordsFor(root, 0, 2).firstChild!;
       document.getSelection()!.setBaseAndExtent(text, 0, text, proposal.length);
@@ -4399,7 +4412,7 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
       assertList(true);
       const readCount = vi.mocked(fixture.service.read).mock.calls.length;
       dispatch(root, targetName);
-      expect(document.activeElement).toBe(root.querySelector('textarea'));
+      expect(document.activeElement === root.querySelector('textarea')).toBe(true);
       expect(root.querySelector('textarea')?.value).toBe(proposal);
       expect(root.querySelector('#campaign-cv-wording-original')?.textContent).toBe(repeatedSentence);
       expect(root.querySelector('#campaign-cv-wording-current')?.textContent).toBe(proposal);
@@ -4407,7 +4420,7 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
       expect(root.querySelector('#campaign-cv-wording-origin')?.textContent).toBe(
         `Confirmed fact · Warehouse shift note A · Revision ${target.factRevision} · Source line 3`);
       dispatch(root, 'Cancel edit');
-      expect(document.activeElement).toBe(openerFor(root, 0, 2));
+      expect(document.activeElement === openerFor(root, 0, 2)).toBe(true);
       expect(fixture.service.read).toHaveBeenCalledTimes(readCount);
       expect(fixture.service.wording.stage).toHaveBeenCalledTimes(1);
       expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
@@ -4441,10 +4454,137 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
         `Confirmed fact · ${sources[0]} · Revision ${referenceFor(0).revision} · Source line 3`);
       expect(root.querySelector('textarea')?.value).toBe('Checked totals.');
       dispatch(root, 'Cancel edit');
-      expect(document.activeElement).toBe(openerFor(root, 0, 2));
+      expect(document.activeElement === openerFor(root, 0, 2)).toBe(true);
       expect(fixture.service.wording.review).toHaveBeenCalledTimes(reviewCalls);
       expect(fixture.service.wording.stage).not.toHaveBeenCalled();
       expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it.each([
+    { collision: 'visually empty zero-width space', sources: ['\u200B', 'Receiving', 'Café · dispatch'], cues: ['Section 1', 'Receiving', 'Café · dispatch'] },
+    { collision: 'embedded zero-width space', sources: ['Log', 'Lo\u200Bg', 'Ångström register'], cues: ['Section 1', 'Section 2', 'Ångström register'] },
+    { collision: 'visually empty word joiner and reserved section', sources: ['Section 2\u200B', '\u2060', 'Café · dispatch'], cues: ['Section 1', 'Section 2', 'Café · dispatch'] },
+    { collision: 'embedded invisible word joiner', sources: ['Line log', 'Line lo\u2060g', 'Cafe\u0301  dispatch'], cues: ['Section 1', 'Section 2', 'Café dispatch'] },
+    { collision: 'Unicode sharp s case fold', sources: ['Straße', 'STRASSE', 'Résumé · notes'], cues: ['Section 1', 'Section 2', 'Résumé · notes'] },
+    { collision: 'Unicode final sigma case fold', sources: ['ΟΣ', 'οσ', 'Équipe de nuit'], cues: ['Section 1', 'Section 2', 'Équipe de nuit'] },
+  ])('keeps visually distinguishable action names and exact original evidence with $collision', ({ sources, cues }) => {
+    const root = el(), order = [2, 0, 1];
+    const contributions = ['Logged arrivals.\n\nChecked totals.', 'Packed boxes.\n\nChecked labels.', 'Prepared the van.\n\nChecked the route.'];
+    const fixture = setup(true, context, false, paragraphDraft(sources, order, contributions));
+    expect(validHistoricalMaterial(fixture.view().review, context.selection.goalId)).toBe(true);
+    const initial = structuredClone(fixture.view().review.draft.facts);
+    const mounted = fixture.mount(root);
+    try {
+      expectOpeners(root, order, cues);
+      expectPositions(root, order);
+      for (const [index, original] of sources.entries()) {
+        const { id, revision } = referenceFor(index);
+        if (/^Section /u.test(cues[index])) expectSectionCue(root, index, cues[index]);
+        expect(rowFor(root, index).querySelector(`[data-cv-text="source-${id}-${revision}"]`)?.textContent).toBe(
+          `Confirmed source · ${original} · Revision ${revision}`);
+        dispatch(root, `Edit paragraph 2 · ${cues[index]}`);
+        expect(document.activeElement === root.querySelector('textarea')).toBe(true);
+        expect(root.querySelector('#campaign-cv-wording-origin')?.textContent).toBe(
+          `Confirmed fact · ${original} · Revision ${revision} · Source line 3`);
+        expect(root.querySelector('#campaign-cv-wording-source')?.textContent).toBe(contributions[index]);
+        expect(root.querySelector('textarea')?.value).toBe(contributions[index].split('\n')[2]);
+        dispatch(root, 'Cancel edit');
+        expect(document.activeElement === openerFor(root, index, 2)).toBe(true);
+        expectOpeners(root, order, cues);
+      }
+      expect(fixture.view().review.draft.facts).toEqual(initial);
+      expect(fixture.service.read).not.toHaveBeenCalled();
+      expect(fixture.service.wording.review).not.toHaveBeenCalled();
+      expect(fixture.service.wording.stage).not.toHaveBeenCalled();
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it.each([false, true])('retains the same complete row through Move, drag, omission and their Undos backward=%s', backward => {
+    const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
+    const contributions = ['Logged arrivals.\n\nChecked totals.', 'Packed boxes.\n\nChecked labels.', 'Prepared the van.\n\nChecked the route.'];
+    const fixture = setup(true, context, false, paragraphDraft(cues, [0, 1, 2], contributions)), mounted = fixture.mount(root);
+    try {
+      const selection = document.getSelection()!;
+      const firstList = rowFor(root, 0).parentElement!, originalRowKey = rowFor(root, 0).dataset.cvText;
+      selection.setBaseAndExtent(firstList, backward ? 1 : 0, firstList, backward ? 0 : 1);
+      const copied = selection.toString();
+      expect(copied).toContain('Checked totals.'); expect(copied).not.toContain('Checked labels.');
+      const check = (order: number[]) => {
+        expectOpeners(root, order, cues); expectPositions(root, order);
+        const rows = displayedRows(root), row = rowFor(root, 0), list = row.parentElement!, index = order.indexOf(0);
+        expect(row.dataset.cvText).toBe(originalRowKey);
+        expect(selection.toString()).toBe(copied);
+        expect(selection.isCollapsed).toBe(false);
+        expect(selection.rangeCount).toBe(1);
+        expect(selection.anchorNode === list).toBe(true);
+        expect(selection.focusNode === list).toBe(true);
+        expect([selection.anchorOffset, selection.focusOffset]).toEqual(backward ? [index + 1, index] : [index, index + 1]);
+        const range = selection.getRangeAt(0);
+        expect(range.startContainer === list && range.endContainer === list).toBe(true);
+        expect([range.startOffset, range.endOffset]).toEqual([index, index + 1]);
+        expect(rows.filter(item => range.intersectsNode(item)).map(item => item.dataset.cvText)).toEqual([originalRowKey]);
+      };
+      check([0, 1, 2]);
+      activateCv(root, `down-${referenceFor(0).id}`); check([1, 0, 2]);
+      const drag = dragSurface(root, referenceFor(2).id);
+      try { drag.start(); drag.move(61); drag.finish(61); } finally { drag.dispose(); }
+      check([2, 1, 0]);
+      activateCv(root, 'undo'); check([1, 0, 2]);
+      activateCv(root, `omit-${referenceFor(1).id}`); check([0, 2]);
+      activateCv(root, 'undo-omission'); check([1, 0, 2]);
+      activateCv(root, 'undo'); check([0, 1, 2]);
+      expect(fixture.service.stage).not.toHaveBeenCalled();
+      expect(fixture.service.wording.review).not.toHaveBeenCalled();
+      expect(fixture.service.wording.commit).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it.each([false, true])('does not drift into a neighboring row when an earlier unrelated section is omitted and restored backward=%s', backward => {
+    const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
+    const fixture = setup(true, context, false, paragraphDraft(cues)), mounted = fixture.mount(root);
+    try {
+      const selection = document.getSelection()!, selected = rowFor(root, 1), list = selected.parentElement!;
+      const key = selected.dataset.cvText;
+      selection.setBaseAndExtent(list, backward ? 2 : 1, list, backward ? 1 : 2);
+      const copied = selection.toString(); expect(copied).toContain('Warehouse shift note B');
+      const check = (order: number[]) => {
+        expectOpeners(root, order, cues); expectPositions(root, order);
+        const row = rowFor(root, 1), current = row.parentElement!, index = order.indexOf(1);
+        expect(row.dataset.cvText).toBe(key);
+        expect(selection.toString()).toBe(copied);
+        expect(selection.isCollapsed).toBe(false);
+        expect(selection.anchorNode === current).toBe(true);
+        expect(selection.focusNode === current).toBe(true);
+        expect([selection.anchorOffset, selection.focusOffset]).toEqual(backward ? [index + 1, index] : [index, index + 1]);
+        const range = selection.getRangeAt(0);
+        expect(range.startContainer === current && range.endContainer === current).toBe(true);
+        expect([range.startOffset, range.endOffset]).toEqual([index, index + 1]);
+        expect(displayedRows(root).filter(item => range.intersectsNode(item)).map(item => item.dataset.cvText)).toEqual([key]);
+      };
+      check([0, 1, 2]);
+      activateCv(root, `omit-${referenceFor(0).id}`); check([1, 2]);
+      activateCv(root, 'undo-omission'); check([0, 1, 2]);
+      expect(fixture.service.stage).not.toHaveBeenCalled();
+    } finally { mounted.dispose(); }
+  });
+
+  it.each([false, true])('does not silently add an intervening section to a complete two-row selection backward=%s', backward => {
+    const root = el(), cues = [...warehouseSources, 'Warehouse shift note C'];
+    const fixture = setup(true, context, false, paragraphDraft(cues)), mounted = fixture.mount(root);
+    try {
+      const selection = document.getSelection()!, list = displayedRows(root)[0].parentElement!;
+      selection.setBaseAndExtent(list, backward ? 2 : 0, list, backward ? 0 : 2);
+      const copied = selection.toString();
+      expect(copied).toContain(cues[0]); expect(copied).toContain(cues[1]); expect(copied).not.toContain(cues[2]);
+      // Moving the third section between the two selected sections leaves no
+      // single contiguous range with the same row identities and text.
+      activateCv(root, `up-${referenceFor(2).id}`);
+      expectOpeners(root, [0, 2, 1], cues); expectPositions(root, [0, 2, 1]);
+      expect(selection.isCollapsed).toBe(true);
+      expect(selection.toString()).toBe('');
+      expect(fixture.service.stage).not.toHaveBeenCalled();
     } finally { mounted.dispose(); }
   });
 
@@ -4476,13 +4616,13 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
         expect(selection.isCollapsed).toBe(false);
         const movedRow = rowFor(root, 1);
         if (wholeRow) {
-          expect(selection.anchorNode).toBe(movedRow.parentElement);
-          expect(selection.focusNode).toBe(movedRow.parentElement);
+          expect(selection.anchorNode === movedRow.parentElement).toBe(true);
+          expect(selection.focusNode === movedRow.parentElement).toBe(true);
           expect([selection.anchorOffset, selection.focusOffset]).toEqual(backward ? [2, 1] : [1, 2]);
         } else {
           const movedHeading = movedRow.querySelector('h3')!.firstChild!, movedSource = movedRow.querySelector(sourceKey)!.firstChild!;
-          expect(selection.anchorNode).toBe(backward ? movedSource : movedHeading);
-          expect(selection.focusNode).toBe(backward ? movedHeading : movedSource);
+          expect(selection.anchorNode === (backward ? movedSource : movedHeading)).toBe(true);
+          expect(selection.focusNode === (backward ? movedHeading : movedSource)).toBe(true);
           expect([selection.anchorOffset, selection.focusOffset]).toEqual(backward ? [8, 2] : [2, 8]);
         }
         selection.removeAllRanges();
@@ -4504,7 +4644,7 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
       expectOpeners(root, [0, 2], cues); expectPositions(root, [0, 2]);
       expect(openerFor(root, 0, 2).getAttribute('aria-disabled')).toBe('true');
       expectSectionCue(root, 0, 'Section 1');
-      expect(openerFor(root, 1, 2)).toBeNull();
+      expect(openerFor(root, 1, 2) === null).toBe(true);
       activateCv(root, 'undo-omission');
       expectOpeners(root, [1, 0, 2], cues); expectPositions(root, [1, 0, 2]);
       expect(openerFor(root, 0, 2).getAttribute('aria-disabled')).not.toBe('true');
@@ -4513,9 +4653,12 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
     } finally { mounted.dispose(); }
   });
 
-  it('keeps an omitted saved root sibling reserved through Restore, Undo and a fresh mount', async () => {
+  it.each([
+    { collision: 'folded whitespace', sources: ['Dock log', 'DOCK   LOG', 'Section 2'] },
+    { collision: 'invisible root and reserved-name collisions', sources: ['Log', 'Lo\u200Bg', 'Section 2\u200B'] },
+    { collision: 'Unicode caseless root collision', sources: ['Straße', 'STRASSE', 'Section 2'] },
+  ])('keeps an omitted saved root sibling reserved through Restore, Undo and a fresh mount with $collision', async ({ sources }) => {
     const { before, root, target } = sectionRestoreFixture(context);
-    const sources = ['Dock log', 'DOCK   LOG', 'Section 2'];
     const cues = ['Section 1', 'Section 2', 'Section 3'];
     for (const draft of [root.draft, before.review.draft]) for (const fact of draft.facts) {
       fact.source = sources.find((_source, index) => referenceFor(index).id === fact.id)!;
@@ -4533,7 +4676,20 @@ describe.each(['Direct', 'Agent'] as const)('stable paragraph actions in %s', en
           for (const index of order) expectSectionCue(host, index, cues[index]);
         };
         check([0, 2]);
-        expect(openerFor(host, 1, 1)).toBeNull();
+        expect(openerFor(host, 1, 1) === null).toBe(true);
+        const { id, revision } = referenceFor(0);
+        expect(rowFor(host, 0).querySelector(`[data-cv-text="source-${id}-${revision}"]`)?.textContent).toBe(
+          `Confirmed source · ${sources[0]} · Revision ${revision}`);
+        const beforeOpen = native.mock.calls.length;
+        dispatch(host, 'Edit paragraph 2 · Section 1');
+        expect(document.activeElement === host.querySelector('textarea')).toBe(true);
+        expect(host.querySelector('textarea')?.value).toBe('Recorded the count.');
+        expect(host.querySelector('#campaign-cv-wording-source')?.textContent).toBe('Checked stock.\nRecorded the count.');
+        expect(host.querySelector('#campaign-cv-wording-origin')?.textContent).toBe(
+          `Confirmed fact · ${sources[0]} · Revision ${revision} · Source line 2`);
+        dispatch(host, 'Cancel edit');
+        expect(document.activeElement === openerFor(host, 0, 2)).toBe(true);
+        expect(native.mock.calls.length).toBe(beforeOpen);
         const callsBefore = native.mock.calls.length;
         activateCv(host, `restore-section-${target.id}`); await flushRestore();
         check([0, 1, 2]);
