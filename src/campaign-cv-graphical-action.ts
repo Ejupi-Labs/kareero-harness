@@ -49,7 +49,6 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
   let action: Action | null = null, busy = false, disposed = false;
   let control: HTMLButtonElement | undefined;
   const owns = () => !disposed && host.isConnected && options.active();
-  const keys = watchCvDecisionKeys(host, () => owns() ? host : null, () => true);
   const summary = doc.createElement('p');
   summary.className = 'cv-graphical-choice';
   summary.textContent = graphicalFileDescription(preview);
@@ -58,6 +57,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
   explanation.textContent = 'Review keeps this version in local history. Save creates a separate Word file. Your Plain CV and application stay unchanged.';
   const actions = doc.createElement('div');
   actions.className = 'cv-graphical-actions';
+  const keys = watchCvDecisionKeys(host, () => owns() ? actions : null, () => true);
   const notice = doc.createElement('p');
   notice.className = 'cv-graphical-status';
   notice.setAttribute('role', 'status');
@@ -69,8 +69,10 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
   history.className = 'button button-secondary';
   history.textContent = 'Document review history';
   history.hidden = true;
-  history.addEventListener('click', () => {
-    if (owns() && !history.hidden && requestId) options.onHistory?.({ goalId: goal, requestId, reviewDigest: digest });
+  history.addEventListener('click', event => {
+    if (!event.defaultPrevented && owns() && !history.hidden && requestId) {
+      options.onHistory?.({ goalId: goal, requestId, reviewDigest: digest });
+    }
   });
   actions.append(history);
   host.append(summary, explanation, actions, notice, receipt);
@@ -91,8 +93,9 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       button.type = 'button';
       button.className = 'button button-primary';
       button.textContent = labels[next];
-      button.addEventListener('click', () => {
-        if (owns() && !busy && action === next && control === button && button.parentElement === actions) void decide(next);
+      button.addEventListener('click', event => {
+        if (!event.defaultPrevented && owns() && !busy && action === next &&
+            control === button && button.parentElement === actions) void decide(next);
       });
       control = button;
       history.before(button);
