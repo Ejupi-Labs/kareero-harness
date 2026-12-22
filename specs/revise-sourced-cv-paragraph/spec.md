@@ -66,6 +66,12 @@ I can hold Return or keypad Enter on **Restore previous order** and read the con
 
 When the saved CV has changed, I can compare my words and choose **Reapply to current revision**. Once the editor has verified the new review, the workspace must stop offering the old comparison as my next step. Keep the new confirmation instruction available. Preserve my selection and any message that has since taken its place. Apply [the same rule](contracts/sourced-cv-wording.md#finish-the-previous-comparison) on both entry paths.
 
+### Recognize the source, saved text and proposal
+
+- **FR-015** From the shortlist or a delegated session, identify the paragraph and human source, then read the complete confirmed contribution, source line and revision. Give the complete revision a quieter treatment. Make the source line available as its own readable text in the accessibility tree. Keep the original and saved wording individually labelled and selectable even when identical. At a comfortable width compare the two values together. At narrow widths or with large text read them top to bottom in the same order. No hidden or truncated value, horizontal page reading or extra disclosure control.
+- **FR-016** Visually separate the editable proposal from saved text. Keep **Your CV wording**, its focus ring and character guidance together. Explain the change needed for **Review wording** and what **Undo wording change** restores before a person has to guess why they are unavailable. Keep **Correct source in Career profile** separate. Group the frozen proposal, accuracy choice, current instruction and **Save CV wording** as a single decision. Keep unconfirmed, ready, pending, refused and saved meanings distinct in both themes and without relying on colour. No saved claim until a verified receipt.
+- **FR-017** Retain existing visible and accessible names, descriptive references, target ordinals, native controls, tab order, sources, selection and copy semantics, announcements, return and exact recovery. Remain readable when a prior save is checked without an active edit, when the saved wording changes during review and when an applicant reapplies their proposal. Do not edit the draft list, order, drag handles, or document and file operations in this change.
+
 ## Success criteria
 
 - **SC-001** In a fixture with byte-identical paragraphs from the same and a second fact, only the selected native occurrence changes. Unedited text, source snapshots and their exact confirmed revisions compare equal.
