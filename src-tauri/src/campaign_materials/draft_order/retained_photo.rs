@@ -186,7 +186,10 @@ impl Desk {
 pub(crate) struct PhotoEditor(Mutex<Desk>);
 impl PhotoEditor {
     pub(crate) fn page_replaced(&self) {
-        let mut desk = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut desk = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(editor) = desk.editor.take() {
             desk.retire(editor.id);
         }

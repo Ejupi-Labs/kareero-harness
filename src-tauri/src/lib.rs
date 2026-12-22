@@ -336,7 +336,9 @@ pub fn run() {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 view.state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(view.label());
-                if view.label() == "main" && let Some(reviews) = view.try_state::<Arc<campaign_materials::Reviews>>() {
+                if view.label() == "main"
+                    && let Some(reviews) = view.try_state::<Arc<campaign_materials::Reviews>>()
+                {
                     reviews.photo_editor.page_replaced();
                 }
             }
@@ -346,7 +348,9 @@ pub fn run() {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
-                if window.label() == "main" && let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>() {
+                if window.label() == "main"
+                    && let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>()
+                {
                     reviews.photo_editor.page_replaced();
                 }
                 if window.label() == "main"
