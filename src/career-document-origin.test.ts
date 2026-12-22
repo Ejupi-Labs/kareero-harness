@@ -21,7 +21,7 @@ function graphical(file = firstFile as SavedDocument, number = 810, width: 'equa
     kind: 'graphical_cv', review: {
       operation, composition: layoutInput(view, { profile: 'two_columns_v1', widths: width,
         startNext: width === 'equal' ? null : view.head.order[1] }), photo: 'off', paragraphs: view.review.draft.paragraphs,
-      contentDigest: file.contentDigest, byteLength: file.byteLength, state: 'saved', document: file,
+      contentDigest: file.contentDigest, byteLength: file.byteLength, state: 'saved', document: { ...file },
       origin: { kind: 'generated', review: operation },
     },
   };
@@ -93,11 +93,12 @@ describe('exact saved origin in the native document library', () => {
     ['a crossed duplicate identity', () => graphical({ ...firstFile, duplicateOf: providedFile.fileVersionId })],
     ['a changed file length', () => graphical({ ...firstFile, byteLength: 5900 })],
     ['a crossed operation', () => { const response = graphical(); response.review.origin = { kind: 'generated', review: { operationId: fixtureId(812), reviewDigest: 'a'.repeat(64) } }; return response; }],
+    ['a wrapper with a contradictory field', () => ({ ...graphical(), sourcePath: 'local/unexpected.docx' })],
     ['an unattributed answer', () => ({ kind: 'unattributed' })],
     ['no answer', () => null],
     ['a rejected read', () => { throw new Error('origin unavailable'); }],
   ] as const)('holds %s without guessing from a DOCX name or bytes', async (_label, wrong) => {
-    const read = vi.fn(async () => wrong());
+    const read = vi.fn<() => Promise<unknown>>(async () => wrong());
     const api = setup(read); await flush();
     open(firstFile).focus(); open(firstFile).click(); await flush();
     expect(row(firstFile).textContent).toContain('origin of this saved version is unavailable');
@@ -133,6 +134,21 @@ describe('exact saved origin in the native document library', () => {
     expect(row(secondFile).textContent).toContain('Wider left');
     expect(document.activeElement).toBe(choose);
     expect(api.announce).toHaveBeenCalledTimes(announcements);
+  });
+
+  it('allows the exact read to recover after a timeout and ignores the earlier result', async () => {
+    vi.useFakeTimers();
+    let finish!: (value: unknown) => void;
+    const read = vi.fn<(id: string) => Promise<unknown>>().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(graphical());
+    const api = setup(read); await flush();
+    open(firstFile).focus(); open(firstFile).click(); await vi.advanceTimersByTimeAsync(10_000);
+    expect(row(firstFile).textContent).toContain('origin of this saved version is unavailable');
+    expect(document.activeElement).toBe(open(firstFile));
+    open(firstFile).click(); await flush();
+    expect(row(firstFile).textContent).toContain('Graphical CV');
+    finish(graphical(secondFile)); await flush();
+    expect(row(firstFile).textContent).toContain('Graphical CV');
+    expect(api.reads()).toHaveLength(2);
   });
 
   it('preserves later focus in the import flow or after a route departure', async () => {
