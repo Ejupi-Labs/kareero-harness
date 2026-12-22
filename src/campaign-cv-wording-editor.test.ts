@@ -2375,8 +2375,9 @@ describe('shared CV wording review and exact recovery', () => {
     ['panel', 'forward', 'before', false], ['panel', 'backward', 'before', true],
     ['back', 'forward', 'outside', true], ['back', 'backward', 'outside', false],
   ] as const;
-  it.each(reapplyPairCases)('latest reapply pair survives %s %s selection and %s release (host %s)', async (surface, direction, timing, host) => {
-    const root = el(), fixture = setup(host, draftContext, host);
+  const scopedReapplyPairCases = (['Direct', 'Agent'] as const).flatMap(entry => reapplyPairCases.map(args => [...args, entry] as const));
+  it.each(scopedReapplyPairCases)('latest reapply pair survives %s %s selection and %s release (host %s, %s)', async (surface, direction, timing, host, entry) => {
+    const root = el(), fixture = setup(host, comparisonContext(entry), host);
     const first = fixture.mount(root);
     const earlier = 'Recorded the earlier delivery.', proposed = 'Recorded pending proposal C.', newer = 'Recorded the final delivery.';
     await review(root, earlier); dispatch(root, 'Save CV wording'); await wait();
@@ -2390,6 +2391,11 @@ describe('shared CV wording review and exact recovery', () => {
     warm.dispose(); fixture.mount(root); dispatch(root, 'Check saved CV wording');
     const panel = root.querySelector<HTMLElement>('.campaign-cv-wording')!;
     const check = button(panel, 'Check this save'), cancel = button(panel, 'Back to CV draft');
+    const { listingTitle } = before.review.draft.source;
+    const { authority, tenant, postingId } = before.binding.scope.publication.identity;
+    const scope = expectLookupScope(panel, check, before).find(node => visibleWordingText(node).includes(listingTitle)
+      && visibleWordingText(node).includes(postingId))!;
+    expect(scope).toBeDefined();
     const current = panel.querySelector<HTMLElement>('#campaign-cv-wording-current')!, heading = current.previousElementSibling!;
     const field = panel.querySelector<HTMLTextAreaElement>('textarea')!;
     const primary = feedback(root), publisher = fixture.appStatus ?? primary.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
@@ -2476,6 +2482,27 @@ describe('shared CV wording review and exact recovery', () => {
     expect(panel.querySelector('#campaign-cv-wording-frozen')?.textContent).toBe(proposed);
     expect(current.textContent).toBe(newer);
     expect(button(panel, 'Save CV wording').getAttribute('aria-disabled')).toBe('true');
+    // The lookup's CV is still the same, but the reviewed proposal now belongs
+    // to the winner. Its original scope must not call the old revision open.
+    expect(winner.head.ordinal).toBeGreaterThan(before.head.ordinal);
+    expect(scope.isConnected && panel.contains(scope)).toBe(true);
+    expect(scope.closest('[hidden], [aria-hidden="true"], .visually-hidden')).toBeNull();
+    const scopedText = visibleWordingText(scope);
+    for (const exact of [listingTitle, authority, tenant, postingId]) expect(scopedText).toContain(exact);
+    selectElement(selection, scope, direction);
+    const scopedSelection = selectionSnapshot(selection);
+    for (const exact of [listingTitle, authority, tenant, postingId]) expect(scopedSelection.text).toContain(exact);
+    document.dispatchEvent(new Event('copy', { bubbles: true }));
+    expect(selectionSnapshot(selection)).toEqual(scopedSelection);
+    await releaseSelection(selection);
+    const oldRevision = new RegExp(`\\brevision\\s+${before.head.ordinal}\\b`, 'i');
+    const newRevision = new RegExp(`\\brevision\\s+${winner.head.ordinal}\\b`, 'i');
+    const revisionLabels = scopedText.split(/[.\n]/).filter(line => oldRevision.test(line) || newRevision.test(line));
+    expect(revisionLabels.length).toBeGreaterThan(0);
+    for (const prior of revisionLabels.filter(line => oldRevision.test(line))) {
+      expect.soft(prior).toMatch(/\b(initial|original|previous|earlier|prior|opened|opening|initially|originally)\b/i);
+      expect.soft(prior).not.toMatch(new RegExp(`\\b(?:open|current)\\s+(?:CV\\s+)?revision\\s+${before.head.ordinal}\\b`, 'i'));
+    }
     expect(fixture.service.wording.stage).toHaveBeenCalledTimes(2);
     expect(fixture.service.wording.commit).toHaveBeenCalledTimes(1);
   });
