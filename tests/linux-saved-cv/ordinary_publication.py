@@ -1,0 +1,924 @@
+"""Independent observation of the first ordinary Materials catalogue.
+
+Only the admitted synthetic account and exact native test actor are used here.
+Direct fixture mutations model directory contenders and corruption; they do not
+qualify an earlier product, stock startup, power-loss durability or inspection.
+"""
+
+import ctypes
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import pwd
+import re
+import selectors
+import signal
+import struct
+import subprocess
+import time
+import uuid
+
+import observe
+import ordinary_publication_records as records
+
+
+PREFIX = ".kareero-catalogue-"
+FINAL = "com.ejupilabs.kareero"
+CONFIG = "configuration/" + FINAL
+DATA = "data"
+CONTROL = CONFIG + "/saved-cv-inspection-workspace-ownership"
+CHAIN = CONTROL + "/workspace-chain.log"
+TERMINAL = CONTROL + "/workspace-terminal.log"
+ORIGIN = CONTROL + "/workspace-origin.json"
+PENDING = CONTROL + "/workspace-origin.pending"
+MATERIALS = CONFIG + "/saved-cv-materials"
+RESERVED = MATERIALS + "/origin-reserved.json"
+SETTLED = MATERIALS + "/origin-settled.json"
+DATABASE = "campaign-reviewed-materials.sqlite3"
+SELECTOR = ("applicant_enrollment_bootstrap::linux::anchor::workspace_birth::"
+            "ordinary_tests::ordinary_publication_actor")
+ACTOR_ARGS = ("--ignored", "--exact", SELECTOR, "--nocapture", "--test-threads=1", "--format", "pretty")
+READY = "ORDINARY_CV_PUBLICATION_READY"
+PAUSED = "ORDINARY_CV_PUBLICATION_PAUSED "
+CONFIRMED = "ORDINARY_CV_PUBLICATION_CONFIRMED"
+HELD = "ORDINARY_CV_PUBLICATION_HELD"
+TEST_PREFIX = f"test {SELECTOR} ... "
+TEST_SUMMARY = re.compile(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                          r"[0-9]+ filtered out; finished in [0-9]+\.[0-9]+s")
+EXPECTED_COUNTS = {"ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
+                   "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
+                   "ordinaryMoves": 21, "ordinarySyncBoundaries": 269}
+
+IN_ATTRIB = 0x4
+IN_MODIFY = 0x2
+IN_CLOSE_WRITE = 0x8
+IN_MOVED_FROM = 0x40
+IN_MOVED_TO = 0x80
+IN_CREATE = 0x100
+IN_DELETE = 0x200
+IN_DELETE_SELF = 0x400
+IN_MOVE_SELF = 0x800
+IN_ISDIR = 0x40000000
+WATCH_MASK = IN_ATTRIB | IN_MOVE_SELF | IN_DELETE_SELF | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
+EVENT = struct.Struct("=iIII")
+LIBC = ctypes.CDLL(None, use_errno=True)
+LIBC.inotify_init1.argtypes = [ctypes.c_int]
+LIBC.inotify_init1.restype = ctypes.c_int
+LIBC.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+LIBC.inotify_add_watch.restype = ctypes.c_int
+DATABASE_SCHEMA = ("CREATE TABLE material_reviews(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,"
+                   "review_digest TEXT NOT NULL,draft_digest TEXT NOT NULL,token TEXT NOT NULL,record TEXT NOT NULL,"
+                   "docx BLOB NOT NULL,content_digest TEXT NOT NULL,save_attempted INTEGER NOT NULL "
+                   "CHECK(save_attempted IN (0,1))) STRICT")
+
+
+def require(condition, category="ORDINARY_STATE"):
+    observe.require(condition, category)
+
+
+@dataclass(frozen=True)
+class Stage:
+    chain: int
+    terminal: int
+    origin: str | None = None
+    workspace: str | None = None
+    materials: int = 0  # 1 reserved, 2 empty file, 3 closed database, 4 settled
+
+    @property
+    def published(self):
+        return self.chain == self.terminal == 3 and self.workspace == FINAL and self.materials == 4
+
+
+def stages():
+    """Independent milestones from the accepted first-publication contract."""
+    result = {}
+
+    def append(label, before, after):
+        result[f"before-{label}"] = before
+        for suffix in (f"before-{label}-sync", f"after-{label}-sync", f"after-{label}"):
+            result[suffix] = after
+
+    reserve = Stage(1, 1)
+    origin = Stage(1, 1, ORIGIN)
+    sibling = Stage(1, 1, ORIGIN, "sibling")
+    prepared = Stage(2, 2, ORIGIN, "sibling")
+    settled = Stage(2, 2, ORIGIN, "sibling", 4)
+    moved = Stage(2, 2, ORIGIN, FINAL, 4)
+    published = Stage(3, 3, ORIGIN, FINAL, 4)
+    append("reserved-chain", Stage(0, 0), Stage(1, 0))
+    append("reserved-terminal", Stage(1, 0), reserve)
+    result["before-origin"] = reserve
+    for point in ("before-origin-sync", "after-origin-sync", "after-origin-close"):
+        result[point] = Stage(1, 1, PENDING)
+    result["after-origin"] = result["before-preparation"] = origin
+    result["after-preparation"] = sibling
+    append("prepared-chain", sibling, Stage(2, 1, ORIGIN, "sibling"))
+    append("prepared-terminal", Stage(2, 1, ORIGIN, "sibling"), prepared)
+    result["before-materials-reservation"] = prepared
+    for index, name in enumerate(("materials-reserved", "materials-created", "materials-initialized", "materials-settled"), 1):
+        result[name] = Stage(2, 2, ORIGIN, "sibling", index)
+    result["before-move"] = settled
+    for point in ("after-move", "before-parent-sync", "after-parent-sync"):
+        result[point] = moved
+    append("published-chain", moved, Stage(3, 2, ORIGIN, FINAL, 4))
+    append("published-terminal", Stage(3, 2, ORIGIN, FINAL, 4), published)
+    result["before-release"] = result["after-release"] = published
+    return result
+
+
+STAGES = stages()
+MILESTONES = tuple(STAGES)
+
+
+def read_marker():
+    try:
+        descriptor, meta = observe.regular(observe.SCOPE_ROOT / "ordinary-publication-account", 0, 32, 0o444)
+        with os.fdopen(descriptor, "rb") as stream:
+            raw = stream.read(33)
+            require(len(raw) == meta.st_size and os.fstat(stream.fileno()).st_ino == meta.st_ino,
+                    "ORDINARY_GATE")
+            return raw
+    except (OSError, observe.Refusal):
+        raise observe.Refusal("ORDINARY_GATE") from None
+
+
+def require_marker(uid):
+    require(uid > 0 and read_marker() == f"{uid}\n".encode("ascii"), "ORDINARY_GATE")
+
+
+class Activity:
+    """Exactly one ready, the prescribed ordered pauses, and one result."""
+    def __init__(self, pauses):
+        self.expected = [READY, *(PAUSED + phase for phase in pauses)]
+        self.position = 0
+        self.result = None
+
+    def accept(self, token):
+        require(self.result is None, "ORDINARY_SEQUENCE")
+        if self.position < len(self.expected):
+            require(token == self.expected[self.position], "ORDINARY_SEQUENCE")
+            self.position += 1
+        else:
+            require(token in (CONFIRMED, HELD), "ORDINARY_SEQUENCE")
+            self.result = token.removeprefix("ORDINARY_CV_PUBLICATION_")
+
+    def finish(self, expected, retired):
+        require(self.position == len(self.expected) and self.result == expected, "ORDINARY_SEQUENCE")
+        require(retired, "ORDINARY_RETIREMENT")
+
+    def finish_interrupted(self, retired):
+        require(self.position == len(self.expected) and self.result is None, "ORDINARY_SEQUENCE")
+        require(retired, "ORDINARY_RETIREMENT")
+
+
+def require_created(events, parent, sibling):
+    require(events == [(parent, IN_CREATE | IN_ISDIR, 0, sibling)], "ORDINARY_MOVE")
+
+
+def require_move(events, parent, original, sibling):
+    require(len(events) == 3, "ORDINARY_MOVE")
+    departure, arrival, self_move = events
+    require(departure[:2] == (parent, IN_MOVED_FROM | IN_ISDIR) and departure[3] == sibling
+            and arrival == (parent, IN_MOVED_TO | IN_ISDIR, departure[2], FINAL.encode())
+            and departure[2] != 0 and self_move[0] == original and self_move[2:] == (0, b"")
+            and self_move[1] & ~IN_ISDIR == IN_MOVE_SELF, "ORDINARY_MOVE")
+
+
+class Movement:
+    """One independent native queue from absent data leaf through actor retirement."""
+    def __init__(self, data):
+        self.fd = LIBC.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        require(self.fd >= 0, "ORDINARY_MOVE")
+        try:
+            self.parent = self.add(data)
+        except BaseException:
+            os.close(self.fd)
+            raise
+        self.original = None
+        self.sibling = None
+        self.moved = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+
+    def add(self, path, mask=WATCH_MASK):
+        watch = LIBC.inotify_add_watch(self.fd, os.fsencode(path), mask)
+        require(watch >= 0, "ORDINARY_MOVE")
+        return watch
+
+    def drain(self):
+        events = []
+        while True:
+            try:
+                raw = os.read(self.fd, 65536)
+            except BlockingIOError:
+                break
+            require(raw, "ORDINARY_MOVE")
+            offset = 0
+            while offset < len(raw):
+                require(len(raw) - offset >= EVENT.size and len(events) < 128, "ORDINARY_MOVE")
+                watch, mask, cookie, length = EVENT.unpack_from(raw, offset)
+                offset += EVENT.size
+                require(length <= len(raw) - offset and length <= 272, "ORDINARY_MOVE")
+                value = raw[offset:offset + length]
+                offset += length
+                name = value.split(b"\0", 1)[0]
+                require(not length or value[len(name):] == b"\0" * (length - len(name)), "ORDINARY_MOVE")
+                events.append((watch, mask, cookie, name))
+        return events
+
+    def stage(self, point, root, sibling):
+        events = self.drain()
+        if point == "after-preparation":
+            require(self.original is None and sibling is not None, "ORDINARY_MOVE")
+            self.sibling = os.fsencode(sibling)
+            require_created(events, self.parent, self.sibling)
+            self.original = self.add(root / DATA / sibling)
+            require(self.original != self.parent and not self.drain(), "ORDINARY_MOVE")
+        elif point == "materials-created":
+            require(self.original is not None and events[:1] == [(self.original, IN_CREATE, 0, DATABASE.encode())]
+                    and all(event == (self.original, IN_ATTRIB, 0, DATABASE.encode()) for event in events[1:]),
+                    "ORDINARY_MOVE")
+        elif point == "materials-initialized":
+            self.material_events(events)
+        elif point == "after-move":
+            require(not self.moved and self.original is not None, "ORDINARY_MOVE")
+            require_move(events, self.parent, self.original, self.sibling)
+            self.moved = True
+        else:
+            require(not events, "ORDINARY_MOVE")
+
+    def material_events(self, events):
+        journal = DATABASE.encode() + b"-journal"
+        journal_present = False
+        for watch, mask, cookie, name in events:
+            require(watch == self.original and cookie == 0, "ORDINARY_MOVE")
+            if name == journal and mask == IN_CREATE and not journal_present:
+                journal_present = True
+            elif name == journal and mask == IN_DELETE and journal_present:
+                journal_present = False
+            else:
+                require(mask == IN_ATTRIB and (name == DATABASE.encode() or name == journal and journal_present),
+                        "ORDINARY_MOVE")
+        require(not journal_present, "ORDINARY_MOVE")
+
+    def challenge(self, challenge):
+        events = self.drain()
+        final = FINAL.encode()
+        creation = (self.parent, IN_CREATE | IN_ISDIR, 0, final)
+        if challenge in ("gap-empty", "gap-populated"):
+            require(events == [creation], "ORDINARY_MOVE")
+        elif challenge == "transient":
+            require(events == [creation, (self.parent, IN_DELETE | IN_ISDIR, 0, final)], "ORDINARY_MOVE")
+        elif challenge == "sibling-content":
+            require(events == [(self.original, IN_CREATE, 0, b"uninvited")], "ORDINARY_MOVE")
+        elif challenge == "sibling-substitution":
+            require(len(events) == 4, "ORDINARY_MOVE")
+            departure, arrival, own_move, replacement = events
+            require(departure[:2] == (self.parent, IN_MOVED_FROM | IN_ISDIR) and departure[2] != 0
+                    and departure[3] == self.sibling
+                    and arrival == (self.parent, IN_MOVED_TO | IN_ISDIR, departure[2], b"retained-sibling")
+                    and own_move[0] == self.original and own_move[1] & ~IN_ISDIR == IN_MOVE_SELF
+                    and own_move[2:] == (0, b"")
+                    and replacement == (self.parent, IN_CREATE | IN_ISDIR, 0, self.sibling), "ORDINARY_MOVE")
+        else:
+            require(not events, "ORDINARY_MOVE")
+
+    def quiet(self):
+        require(not self.drain(), "ORDINARY_MOVE")
+
+    def watch_passive(self, root, inventory):
+        """Detect transient writes on every existing owner-private directory."""
+        watches = {self.add(root / leaf, WATCH_MASK | IN_MODIFY | IN_CLOSE_WRITE)
+                   for leaf, entry in inventory.items() if entry.directory}
+        require(len(watches) == sum(entry.directory for entry in inventory.values())
+                and self.parent in watches, "ORDINARY_MOVE")
+        self.quiet()
+
+
+def write_fixture(path, raw):
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(raw)
+
+
+def identity(entry):
+    return entry.directory, entry.device, entry.inode, entry.mode, entry.handle
+
+
+def native_identity(path):
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        return observe.native_handle(fd)
+    finally:
+        os.close(fd)
+
+
+def closed_catalogue(path):
+    try:
+        with observe.reader(path, 0x4B434D54) as db:
+            require(db.execute("PRAGMA user_version").fetchone() == (1,), "ORDINARY_CATALOGUE")
+            schema = observe.rows(db, "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name", 2)
+            require(schema == [("table", "material_reviews", "material_reviews", DATABASE_SCHEMA),
+                               ("index", "sqlite_autoindex_material_reviews_1", "material_reviews", None)],
+                    "ORDINARY_CATALOGUE")
+            require(db.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",), "ORDINARY_CATALOGUE")
+            require(observe.rows(db, "SELECT * FROM material_reviews", 0) == [], "ORDINARY_CATALOGUE")
+    except (OSError, ValueError, observe.sqlite3.Error, observe.Refusal):
+        raise observe.Refusal("ORDINARY_CATALOGUE") from None
+
+
+class Case:
+    def __init__(self, args):
+        self.args = args
+        self.root = args.home / (PREFIX + str(uuid.uuid4()))
+        self.root.mkdir(mode=0o700)
+        for name in ("configuration", CONFIG, DATA, DATA + "/unrelated-installed"):
+            (self.root / name).mkdir(mode=0o700)
+        for name in ("configuration/unrelated-configuration", CONFIG + "/unrelated-settings",
+                     DATA + "/unrelated-installed/entry"):
+            write_fixture(self.root / name, b"synthetic unrelated content\n")
+        self.base = self.snapshot()
+        require(set(self.base) == {"", "configuration", CONFIG, DATA, DATA + "/unrelated-installed",
+                                  "configuration/unrelated-configuration", CONFIG + "/unrelated-settings",
+                                  DATA + "/unrelated-installed/entry"})
+        self.objects = {}
+        self.immutable = {}
+        self.last = self.base
+        self.operation = None
+        self.sibling = None
+        self.stage_value = None
+
+    def snapshot(self):
+        return observe.snapshot(self.root, self.args.uid, physical=True)
+
+    def base_current(self, current):
+        for name, old in self.base.items():
+            require(name in current)
+            if old.directory:
+                require(identity(current[name]) == identity(old))
+            else:
+                require(current[name] == old)
+
+    def locations_current(self):
+        for name in ("", "configuration", CONFIG, DATA):
+            location = self.root / name
+            observe.private_directory(location, self.args.uid)
+            require(location.resolve(strict=True) == location, "ORDINARY_ACTOR")
+
+    def workspace(self, stage):
+        if stage.workspace is None:
+            return None
+        require(self.sibling is not None)
+        return DATA + "/" + (self.sibling if stage.workspace == "sibling" else FINAL)
+
+    def read(self, leaf, limit):
+        return observe.read_private(self.root / leaf, self.args.uid, limit)
+
+    def expected_leaves(self, stage):
+        leaves = {CONTROL, CHAIN, TERMINAL}
+        if stage.origin:
+            leaves.add(stage.origin)
+        workspace = self.workspace(stage)
+        if workspace:
+            leaves.add(workspace)
+        if stage.materials:
+            leaves.update((MATERIALS, RESERVED))
+        if stage.materials >= 2:
+            leaves.add(workspace + "/" + DATABASE)
+        if stage.materials >= 4:
+            leaves.add(SETTLED)
+        return leaves
+
+    def role_leaves(self, stage):
+        paths = {"config": CONFIG, "data": DATA, "control": CONTROL, "chain": CHAIN, "terminal": TERMINAL}
+        if stage.origin:
+            paths["origin"] = stage.origin
+        workspace = self.workspace(stage)
+        if workspace:
+            paths["workspace"] = workspace
+        if stage.materials:
+            paths.update(materials_control=MATERIALS, materials_reserved=RESERVED)
+        if stage.materials >= 2:
+            paths["store"] = workspace + "/" + DATABASE
+        if stage.materials >= 4:
+            paths["materials_settled"] = SETTLED
+        return paths
+
+    def check_records(self, current, stage):
+        paths = self.role_leaves(stage)
+        require(set(paths.values()) <= set(current))
+        chain = self.read(CHAIN, records.MAX_LOG)
+        terminal = self.read(TERMINAL, records.MAX_LOG)
+        origin = self.read(stage.origin, records.MAX_PAYLOAD) if stage.origin else None
+        material = []
+        if stage.materials:
+            material.append(self.read(RESERVED, records.MAX_MATERIAL_RECORD))
+        if stage.materials >= 4:
+            material.append(self.read(SETTLED, records.MAX_MATERIAL_RECORD))
+        operation = records.verify_records(self.args.uid, str(self.root / DATA / FINAL),
+                                           {role: current[leaf] for role, leaf in paths.items()},
+                                           chain, terminal, origin, material, (stage.chain, stage.terminal))
+        if operation is not None:
+            require(self.operation is None or self.operation == operation, "ORDINARY_RECORDS")
+            self.operation = operation
+            self.sibling = ".kareero-cv-" + operation + ".pending"
+        return paths
+
+    def check_stage(self, stage):
+        current = self.snapshot()
+        self.base_current(current)
+        require(set(current) == set(self.base) | self.expected_leaves(stage))
+        paths = self.check_records(current, stage)
+        for role, leaf in paths.items():
+            entry = current[leaf]
+            original = self.objects.setdefault(role, identity(entry))
+            require(identity(entry) == original, "ORDINARY_RECORDS")
+            immutable = role in ("origin", "materials_reserved", "materials_settled") or role == "store" and stage.materials >= 3
+            if immutable:
+                previous = self.immutable.setdefault(role, entry)
+                require(previous == entry, "ORDINARY_RECORDS")
+        if stage.materials == 2:
+            require(current[paths["store"]].size == 0, "ORDINARY_CATALOGUE")
+        if stage.materials >= 3:
+            require(current[paths["store"]].size > 0, "ORDINARY_CATALOGUE")
+            closed_catalogue(self.root / paths["store"])
+            observe.unchanged(current, self.snapshot())
+        self.stage_value = stage
+        self.last = current
+
+    def unchanged(self, expected=None):
+        observe.unchanged(self.last if expected is None else expected, self.snapshot())
+
+    def mutate(self, challenge):
+        before = self.snapshot()
+        self.unchanged()
+        final = self.root / DATA / FINAL
+        if challenge in ("occupied", "gap-empty", "gap-populated", "transient"):
+            final.mkdir(mode=0o700)
+            if challenge in ("occupied", "gap-populated"):
+                write_fixture(final / "earlier-material", b"synthetic contender bytes\n")
+            if challenge == "transient":
+                final.rmdir()
+                self.unchanged()
+        elif challenge == "sibling-content":
+            write_fixture(self.root / DATA / self.sibling / "uninvited", b"synthetic sibling content\n")
+        elif challenge == "sibling-substitution":
+            sibling = self.root / DATA / self.sibling
+            sibling.rename(self.root / DATA / "retained-sibling")
+            sibling.mkdir(mode=0o700)
+        else:
+            raise observe.Refusal("ORDINARY_STATE")
+        self.last = self.snapshot()
+        self.base_current(self.last)
+        added = set()
+        if challenge == "sibling-substitution":
+            original = DATA + "/" + self.sibling
+            added.add(DATA + "/retained-sibling")
+            require(identity(before[original]) == identity(self.last[DATA + "/retained-sibling"])
+                    and identity(before[original]) != identity(self.last[original]), "ORDINARY_MOVE")
+        elif challenge in ("occupied", "gap-empty", "gap-populated"):
+            added.add(DATA + "/" + FINAL)
+            if challenge in ("occupied", "gap-populated"):
+                added.add(DATA + "/" + FINAL + "/earlier-material")
+        elif challenge == "sibling-content":
+            added.add(DATA + "/" + self.sibling + "/uninvited")
+        require(added.isdisjoint(before) and set(self.last) == set(before) | added)
+        for name, old_entry in before.items():
+            if challenge == "sibling-substitution" and name == DATA + "/" + self.sibling:
+                continue
+            if old_entry.directory:
+                require(identity(self.last[name]) == identity(old_entry))
+            else:
+                require(self.last[name] == old_entry)
+
+    def corrupt(self, kind):
+        require(self.stage_value.published)
+        self.unchanged()
+        original = self.last
+        if kind in ("chain-prefix", "terminal-prefix"):
+            leaf = CHAIN if kind == "chain-prefix" else TERMINAL
+            raw = self.read(leaf, records.MAX_LOG)
+            frames = records.split_frames(raw, 3)
+            fd = os.open(self.root / leaf, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                os.ftruncate(fd, len(frames[0][1]) + len(frames[1][1]))
+            finally:
+                os.close(fd)
+            self.last = self.snapshot()
+            require(set(self.last) == set(original) and identity(self.last[leaf]) == identity(original[leaf])
+                    and self.last[leaf].size < original[leaf].size and self.last[leaf].sha256 != original[leaf].sha256)
+        elif kind in ("origin-copy", "store-copy"):
+            leaf = ORIGIN if kind == "origin-copy" else DATA + "/" + FINAL + "/" + DATABASE
+            raw = self.read(leaf, records.MAX_PAYLOAD if kind == "origin-copy" else observe.MAX_INVENTORY_BYTES)
+            retired = self.root / "retained-original"
+            (self.root / leaf).rename(retired)
+            write_fixture(self.root / leaf, raw)
+            self.last = self.snapshot()
+            require(set(self.last) == set(original) | {"retained-original"}
+                    and identity(self.last["retained-original"]) == identity(original[leaf])
+                    and identity(self.last[leaf]) != identity(original[leaf])
+                    and self.last[leaf].sha256 == original[leaf].sha256 and self.last[leaf].size == original[leaf].size)
+        else:
+            raise observe.Refusal("ORDINARY_STATE")
+        for name, entry in original.items():
+            if name != leaf:
+                if entry.directory:
+                    require(identity(self.last[name]) == identity(entry))
+                else:
+                    require(self.last[name] == entry)
+        try:
+            self.check_records(self.last, self.stage_value)
+        except observe.Refusal as refusal:
+            require(refusal.args == ("ORDINARY_RECORDS",), "ORDINARY_RECORDS")
+        else:
+            raise observe.Refusal("ORDINARY_RECORDS")
+
+
+class Actor:
+    def __init__(self, run, case, action, pauses):
+        self.run = run
+        self.case = case
+        self.activity = Activity(pauses)
+        self.process = None
+        self.buffer = bytearray()
+        self.total = 0
+        self.identity = None
+        self.prefixed = False
+        self.eof = False
+        self.environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C", "RUST_BACKTRACE": "0",
+                            "HOME": str(run.args.home), "XDG_CONFIG_HOME": str(case.root / "configuration"),
+                            "XDG_DATA_HOME": str(case.root / DATA), "KAREERO_ORDINARY_CV_PUBLICATION_TEST": action,
+                            "KAREERO_ORDINARY_CV_PUBLICATION_PAUSE": "all"}
+
+    def __enter__(self):
+        self.run.principal()
+        self.case.locations_current()
+        self.process = subprocess.Popen((str(self.run.args.executable), *ACTOR_ARGS), stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, close_fds=True,
+                                        start_new_session=True, cwd=observe.SCOPE_ROOT, env=self.environment)
+        self.deadline = time.monotonic() + 120
+        os.set_blocking(self.process.stdout.fileno(), False)
+        try:
+            require(self.nonempty() == "running 1 test", "ORDINARY_ACTOR")
+            token = self.nonempty()
+            if token.startswith(TEST_PREFIX):
+                self.prefixed = True
+                token = token.removeprefix(TEST_PREFIX)
+            self.activity.accept(token)
+            self.attest(fresh=True)
+            return self
+        except BaseException:
+            self.cleanup()
+            raise
+
+    def __exit__(self, *exc):
+        self.cleanup()
+
+    def read_more(self):
+        require(not self.eof and time.monotonic() < self.deadline, "ORDINARY_ACTOR")
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.process.stdout, selectors.EVENT_READ)
+            require(selector.select(timeout=max(0, self.deadline - time.monotonic())), "ORDINARY_ACTOR")
+        raw = os.read(self.process.stdout.fileno(), 4096)
+        if not raw:
+            self.eof = True
+            return
+        self.total += len(raw)
+        require(self.total <= 32 * 1024, "ORDINARY_ACTOR")
+        self.buffer.extend(raw)
+
+    def line(self):
+        while b"\n" not in self.buffer:
+            if self.eof:
+                require(not self.buffer, "ORDINARY_ACTOR")
+                return None
+            self.read_more()
+        end = self.buffer.index(b"\n")
+        raw = bytes(self.buffer[:end])
+        del self.buffer[:end + 1]
+        require(len(raw) <= 1024, "ORDINARY_ACTOR")
+        try:
+            return raw.decode("ascii")
+        except UnicodeError:
+            raise observe.Refusal("ORDINARY_ACTOR") from None
+
+    def nonempty(self):
+        line = self.line()
+        while line == "":
+            line = self.line()
+        require(line is not None, "ORDINARY_ACTOR")
+        return line
+
+    def attest(self, fresh=False):
+        args = self.run.args
+        self.run.principal()
+        self.case.locations_current()
+        process = self.process
+        require(process.poll() is None, "ORDINARY_ACTOR")
+        current = observe.process_identity(process.pid, os.getpid(), args.uid, args.gid,
+                                           args.executable, self.run.image, self.run.namespaces, ACTOR_ARGS)
+        proc = Path("/proc") / str(process.pid)
+        raw = (proc / "environ").read_bytes()
+        expected = {os.fsencode(key + "=" + value) for key, value in self.environment.items()}
+        fields = raw.split(b"\0")
+        require(len(raw) <= 4096 and fields[-1] == b"" and len(fields) == len(expected) + 1
+                and set(fields[:-1]) == expected, "ORDINARY_ACTOR")
+        if fresh:
+            require(current not in self.run.identities, "ORDINARY_ACTOR")
+            self.run.identities.add(current)
+            self.identity = current
+            require(all(not os.readlink(fd).startswith(str(args.home)) for fd in (proc / "fd").iterdir()),
+                    "ORDINARY_ACTOR")
+            self.run.report["ordinaryActors"] += 1
+        else:
+            require(self.identity == current, "ORDINARY_ACTOR")
+
+    def reply(self, answer="continue"):
+        require(answer in ("continue", "withdraw") and self.process.poll() is None, "ORDINARY_ACTOR")
+        self.process.stdin.write((answer + "\n").encode("ascii"))
+        self.process.stdin.flush()
+
+    def pause(self, point):
+        self.activity.accept(self.nonempty())
+        require(self.activity.expected[self.activity.position - 1] == PAUSED + point, "ORDINARY_SEQUENCE")
+        self.attest()
+
+    def retire(self):
+        require(self.process.wait(timeout=5) in (0, -signal.SIGKILL), "ORDINARY_RETIREMENT")
+        require(observe.exited(self.process.pid), "ORDINARY_RETIREMENT")
+        return True
+
+    def finish(self, expected):
+        self.activity.accept(self.nonempty())
+        reply = "ok" if self.prefixed else TEST_PREFIX + "ok"
+        require(self.nonempty() == reply, "ORDINARY_ACTOR")
+        require(TEST_SUMMARY.fullmatch(self.nonempty()) is not None, "ORDINARY_ACTOR")
+        while (line := self.line()) is not None:
+            require(line == "", "ORDINARY_ACTOR")
+        retired = self.retire()
+        require(self.process.returncode == 0, "ORDINARY_ACTOR")
+        self.activity.finish(expected, retired)
+
+    def interrupt(self):
+        self.attest()
+        os.killpg(self.process.pid, signal.SIGKILL)
+        retired = self.retire()
+        require(self.process.returncode == -signal.SIGKILL, "ORDINARY_RETIREMENT")
+        while (line := self.line()) is not None:
+            require(line == "", "ORDINARY_ACTOR")
+        self.activity.finish_interrupted(retired)
+
+    def cleanup(self):
+        if self.process is None:
+            return
+        if self.process.poll() is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.process.wait(timeout=5)
+        self.process.stdin.close()
+        self.process.stdout.close()
+        require(observe.exited(self.process.pid), "ORDINARY_RETIREMENT")
+
+
+def require_retired_descriptors(actor, case, point):
+    """The observer checks descriptors independent of the creator's phase label."""
+    stage = case.stage_value
+    watched = {}
+    if stage.materials >= 3:
+        roles = case.role_leaves(stage)
+        watched["store"] = case.last[roles["store"]]
+    if point == "after-origin-close":
+        watched["origin"] = case.last[PENDING]
+    if point == "after-release":
+        watched.update({role: case.last[leaf] for role, leaf in case.role_leaves(stage).items()
+                        if role in ("chain", "terminal", "origin", "workspace", "control", "materials_control",
+                                    "materials_reserved", "materials_settled")})
+    if watched:
+        originals = {(entry.device, entry.inode) for entry in watched.values()}
+        for fd in (Path("/proc") / str(actor.process.pid) / "fd").iterdir():
+            info = fd.stat()
+            require((info.st_dev, info.st_ino) not in originals, "ORDINARY_RETIREMENT")
+
+
+class Run:
+    def __init__(self, args, image, namespaces, report):
+        self.args = args
+        self.image = image
+        self.namespaces = namespaces
+        self.report = report
+        self.identities = set()
+        self.operations = set()
+        self.specimen_identities = set()
+        self.retained = {}
+        self.home_identity = native_identity(args.home)
+        self.principal()
+
+    def principal(self):
+        args = self.args
+        require_marker(args.uid)
+        require(os.getpid() == 1 and os.getresuid() == (args.uid,) * 3 and os.getresgid() == (args.gid,) * 3
+                and not os.getgroups(), "ORDINARY_GATE")
+        require(args.home == observe.SCOPE_ROOT / "home" and args.executable == observe.SCOPE_ROOT / "test-image"
+                and args.gate == observe.SCOPE_ROOT / "observation", "ORDINARY_GATE")
+        account = pwd.getpwuid(args.uid)
+        require((account.pw_uid, account.pw_gid, account.pw_dir) == (args.uid, args.gid, str(args.home)), "ORDINARY_GATE")
+        require(args.home.resolve(strict=True) == args.home and native_identity(args.home) == self.home_identity,
+                "ORDINARY_GATE")
+        observe.private_directory(args.home, args.uid)
+        require(all(os.readlink(Path("/proc/self/ns") / name) == value for name, value in self.namespaces.items()),
+                "ORDINARY_GATE")
+        require(not list(args.gate.iterdir()), "ORDINARY_GATE")
+
+    def no_actors(self):
+        require({entry.name for entry in Path("/proc").iterdir() if entry.name.isdigit()} == {str(os.getpid())},
+                "ORDINARY_RETIREMENT")
+
+    def specimen(self):
+        self.no_actors()
+        case = Case(self.args)
+        original = identity(case.base[""])
+        require(case.root.name not in self.retained and original not in self.specimen_identities)
+        self.specimen_identities.add(original)
+        return case
+
+    def remember(self, case):
+        self.no_actors()
+        case.unchanged()
+        if case.operation is not None:
+            require(case.operation not in self.operations, "ORDINARY_RECORDS")
+            self.operations.add(case.operation)
+        self.retained[case.root.name] = case.last
+        self.report["ordinaryCases"] += 1
+
+    def actor(self, case, action, pauses):
+        return Actor(self, case, action, pauses)
+
+    def early(self, case, action):
+        with Movement(case.root / DATA) as movement, self.actor(case, action, ()) as actor:
+            case.unchanged()
+            movement.watch_passive(case.root, case.last)
+            actor.reply()
+            actor.finish("HELD")
+            case.unchanged()
+            movement.quiet()
+        self.no_actors()
+
+    def cold(self, case, confirmed):
+        self.no_actors()
+        prior = case.last
+        case.unchanged(prior)
+        pauses = ("before-release", "after-release") if confirmed else ()
+        if confirmed:
+            require(case.stage_value is not None and case.stage_value.published)
+            case.check_stage(case.stage_value)
+        with Movement(case.root / DATA) as movement, self.actor(case, "verify", pauses) as actor:
+            case.unchanged(prior)
+            movement.watch_passive(case.root, prior)
+            actor.reply()
+            for point in pauses:
+                actor.pause(point)
+                case.unchanged(prior)
+                if point == "after-release":
+                    require_retired_descriptors(actor, case, point)
+                movement.quiet()
+                actor.reply()
+            actor.finish("CONFIRMED" if confirmed else "HELD")
+            movement.quiet()
+        self.no_actors()
+        case.unchanged(prior)
+        self.report["ordinaryColdReads"] += 1
+        self.report["ordinaryColdConfirmed"] += int(confirmed)
+
+    def advance(self, case, movement, actor, pauses, stop=None, disposition=None, competing=None):
+        case.unchanged()
+        actor.reply()
+        for point in pauses:
+            actor.pause(point)
+            case.check_stage(STAGES[point])
+            require_retired_descriptors(actor, case, point)
+            movement.stage(point, case.root, case.sibling)
+            if point == "after-move":
+                self.report["ordinaryMoves"] += 1
+            if point.startswith("after-") and point.endswith("-sync"):
+                self.report["ordinarySyncBoundaries"] += 1
+            if competing is not None and point == MILESTONES[0]:
+                # The winner remains stopped while the other actor makes its
+                # own attempt. The losing attempt may not make even a temporary
+                # change to the already reserved account specimen.
+                with Movement(case.root / DATA) as passive:
+                    passive.watch_passive(case.root, case.last)
+                    competing.reply()
+                    competing.finish("HELD")
+                    case.unchanged()
+                    passive.quiet()
+                    movement.quiet()
+            if point == stop:
+                if disposition == "interrupt":
+                    actor.interrupt()
+                elif disposition == "withdraw":
+                    actor.reply("withdraw")
+                    actor.finish("HELD")
+                else:
+                    case.mutate(disposition)
+                    movement.challenge(disposition)
+                    actor.reply()
+                    actor.finish("HELD")
+                break
+            actor.reply()
+        else:
+            require(stop is None, "ORDINARY_SEQUENCE")
+            actor.finish("CONFIRMED")
+        case.unchanged()
+        movement.quiet()
+
+    def publish(self, case, stop=None, disposition=None):
+        pauses = MILESTONES if stop is None else MILESTONES[:MILESTONES.index(stop) + 1]
+        with Movement(case.root / DATA) as movement, self.actor(case, "publish", pauses) as actor:
+            self.advance(case, movement, actor, pauses, stop, disposition)
+        self.no_actors()
+        if disposition in (None, "interrupt", "withdraw"):
+            case.check_stage(case.stage_value)
+        return case.stage_value.published
+
+    def race(self, winner_first):
+        case = self.specimen()
+        with Movement(case.root / DATA) as movement:
+            if winner_first:
+                with self.actor(case, "publish", MILESTONES) as winner, self.actor(case, "publish", ()) as loser:
+                    self.advance(case, movement, winner, MILESTONES, competing=loser)
+            else:
+                with self.actor(case, "publish", ()) as loser, self.actor(case, "publish", MILESTONES) as winner:
+                    self.advance(case, movement, winner, MILESTONES, competing=loser)
+        self.no_actors()
+        case.check_stage(STAGES["after-release"])
+        self.early(case, "publish")
+        self.cold(case, True)
+        self.remember(case)
+
+    def execute(self):
+        require(len(MILESTONES) == 42 and all(self.report[key] == 0 for key in EXPECTED_COUNTS), "ORDINARY_COUNTS")
+        case = self.specimen()
+        require(self.publish(case))
+        self.cold(case, True)
+        self.remember(case)
+
+        for point in MILESTONES:
+            case = self.specimen()
+            completed = self.publish(case, point, "interrupt")
+            self.cold(case, completed)
+            self.report["ordinaryInterruptions"] += 1
+            self.remember(case)
+        for action in ("decline", "expired"):
+            case = self.specimen()
+            self.early(case, action)
+            self.cold(case, False)
+            self.remember(case)
+        for point in ("before-move", "after-release"):
+            case = self.specimen()
+            completed = self.publish(case, point, "withdraw")
+            self.cold(case, completed)
+            self.remember(case)
+
+        case = self.specimen()
+        case.mutate("occupied")
+        self.early(case, "publish")
+        self.cold(case, False)
+        self.remember(case)
+        for point, challenge in (("materials-settled", "transient"), ("before-move", "gap-empty"),
+                                 ("before-move", "gap-populated"), ("after-preparation", "sibling-substitution"),
+                                 ("materials-settled", "sibling-content")):
+            case = self.specimen()
+            require(not self.publish(case, point, challenge))
+            self.cold(case, False)
+            self.remember(case)
+        for winner_first in (True, False):
+            self.race(winner_first)
+        for kind in ("chain-prefix", "terminal-prefix", "origin-copy", "store-copy"):
+            case = self.specimen()
+            require(self.publish(case))
+            case.corrupt(kind)
+            self.cold(case, False)
+            self.remember(case)
+
+        self.no_actors()
+        self.principal()
+        names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
+        require(names == set(self.retained) and len(names) == EXPECTED_COUNTS["ordinaryCases"], "ORDINARY_COUNTS")
+        for name, inventory in self.retained.items():
+            require(observe.canonical_uuid(name.removeprefix(PREFIX)), "ORDINARY_COUNTS")
+            observe.unchanged(inventory, observe.snapshot(self.args.home / name, self.args.uid, physical=True))
+        require(all(self.report[key] == count for key, count in EXPECTED_COUNTS.items()), "ORDINARY_COUNTS")
+        require(len(self.identities) == EXPECTED_COUNTS["ordinaryActors"]
+                and len(self.specimen_identities) == EXPECTED_COUNTS["ordinaryCases"], "ORDINARY_COUNTS")
+        return names
+
+
+def run(args, identity, namespaces, report):
+    """Return exact new home basenames after independent completed observation."""
+    return Run(args, identity, namespaces, report).execute()
