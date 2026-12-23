@@ -2,9 +2,11 @@
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 
 from test_installed_desktop_window import load_window as captured_window
 import installed_form_reader as reader
@@ -25,7 +27,132 @@ def choice(name="Include a confirmed fact", **changes):
     return row
 
 
+class CachedNode:
+    """Simulate a bus proxy retaining properties from an editor that was just replaced."""
+
+    def __init__(self, role, name='', *, previous='', states=(), text='', old_text='', children=(), labels=(), stale_children=False):
+        self.role = role
+        self.actual_name, self.previous_name = name, previous
+        self.actual_states = set(states)
+        self.actual_text, self.previous_text = text, old_text
+        self.children = children
+        self.labels = labels
+        self.stale_children = stale_children
+        self.refreshes = 0
+        self.identity_reads = 0
+
+    def get_process_id(self):
+        self.identity_reads += 1
+        return 42
+
+    def clear_cache(self):
+        if self.identity_reads == 0:
+            raise AssertionError('refresh before identity')
+        self.refreshes += 1
+
+    def getRoleName(self):
+        return self.role
+
+    @property
+    def name(self):
+        return self.actual_name if self.refreshes else self.previous_name
+
+    @property
+    def childCount(self):
+        return 0 if self.stale_children and not self.refreshes else len(self.children)
+
+    def getChildAtIndex(self, index):
+        return self.children[index]
+
+    def getState(self):
+        flags = self.actual_states if self.refreshes else set()
+        return SimpleNamespace(contains=lambda state: state in flags)
+
+    def getRelationSet(self):
+        if not self.refreshes or not self.labels:
+            return []
+        return [SimpleNamespace(getRelationType=lambda: 'labelled-by', getNTargets=lambda: len(self.labels),
+                                getTarget=lambda index: self.labels[index])]
+
+    def queryText(self):
+        value = self.actual_text if self.refreshes else self.previous_text
+        return SimpleNamespace(characterCount=len(value), getText=lambda start, end: value[start:end])
+
+    def queryComponent(self):
+        return SimpleNamespace(getExtents=lambda _: SimpleNamespace(x=10, y=12, width=120, height=20))
+
+
+def read_cached_fields(*fields):
+    root = CachedNode('application', children=fields)
+    desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: root)
+    at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
+                         DESKTOP_COORDS='desktop', **{'STATE_' + flag: flag for flag in reader.STATES})
+    gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+    with patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}), \
+            patch.object(reader, 'original_process') as original, \
+            patch.object(reader, 'owned', return_value=True), \
+            patch.object(reader, 'proc_identity', return_value=(1000, 1, 'generation')):
+        result = reader.read_form(42, 'generation')
+        original.assert_has_calls([call(42, 'generation'), call(42, 'generation')])
+    return reader.decode_rows(json.dumps(result).encode())
+
+
 class FormReaderTests(unittest.TestCase):
+    def test_fresh_form_observer_refreshes_owned_roles_and_each_relation_label_node(self):
+        expected = 'Include a confirmed fact'
+        states = choice()['states']
+        leaf = CachedNode('label', expected, previous='stale child label')
+        label = CachedNode('label', children=[leaf], stale_children=True, previous='stale relation target')
+        checkbox = CachedNode('check box', expected, previous='Include a different contribution', states=states, labels=[label])
+        entry_label = CachedNode('label', question.QUESTION, previous='previous question')
+        entry = CachedNode('entry', question.QUESTION, previous='old field', states=states | {'EDITABLE'},
+                           text='Current answer', old_text='Old answer', labels=[entry_label])
+        wording_label = CachedNode('label', 'CV wording', previous='Previous wording')
+        wording = CachedNode('text', 'CV wording', previous='old text field', states=states | {'EDITABLE'},
+                             text='Current wording', old_text='Old wording', labels=[wording_label])
+        heading = CachedNode('heading', name='current heading', previous='unchanged heading')
+        rows = read_cached_fields(checkbox, entry, wording, heading)
+        self.assertEqual([(row['name'], row['labelled_by'], row['text']) for row in rows[1:4]], [
+            (expected, expected, ''), (question.QUESTION, question.QUESTION, 'Current answer'),
+            ('CV wording', 'CV wording', 'Current wording')])
+        self.assertEqual(rows[1]['states'], states)
+        self.assertEqual(rows[2]['states'], states | {'EDITABLE'})
+        self.assertEqual(question.field_choices(rows, expected, ('check box',)), [rows[1]])
+        self.assertEqual(question.field_choices(rows, question.QUESTION, ('entry', 'text')), [rows[2]])
+        for node in (checkbox, entry, wording, label, leaf, entry_label, wording_label):
+            self.assertGreater(node.refreshes, 0)
+        self.assertEqual(heading.refreshes, 0)
+
+    def test_refreshed_missing_duplicate_or_conflicting_relation_still_refuses_exact_choice(self):
+        expected = 'Include a confirmed fact'
+        states = choice()['states']
+        for labels, detail in (([], 'relation'), ([expected, expected], 'include-duplicate-wording'),
+                               (['A conflicting label'], 'relation')):
+            with self.subTest(labels=labels):
+                relations = [CachedNode('label', label, previous=expected) for label in labels]
+                checkbox = CachedNode('check box', expected, previous=expected, states=states, labels=relations)
+                rows = read_cached_fields(checkbox)
+                self.assertEqual(rows[1]['name'], expected)
+                self.assertEqual(rows[1]['labelled_by'], ' '.join(labels))
+                self.assertFalse(question.field_choices(rows, expected, ('check box',)))
+                window = Mock()
+                window.snapshot.return_value = rows
+                with self.assertRaisesRegex(ValueError, '^packet-fact-' + detail + '$'):
+                    question.reach_field(window, expected, ('check box',), 'packet-fact', require)
+                window.key.assert_not_called()
+                window.focused_in_view.assert_not_called()
+        two = [CachedNode('check box', expected, states=states, labels=[CachedNode('label', expected)]) for _ in range(2)]
+        window = Mock()
+        window.snapshot.return_value = read_cached_fields(*two)
+        with self.assertRaisesRegex(ValueError, '^packet-fact-duplicate$'):
+            question.reach_field(window, expected, ('check box',), 'packet-fact', require)
+        window.focused_in_view.assert_not_called()
+
+    def test_cache_refresh_failure_refuses_the_snapshot(self):
+        field = CachedNode('check box', 'Include a confirmed fact')
+        with patch.object(field, 'clear_cache', side_effect=RuntimeError('cache unavailable')), self.assertRaises(RuntimeError):
+            read_cached_fields(field)
+
     def test_bounds_and_closed_private_reply(self):
         row = choice(states=["VISIBLE", "FOCUSED"])
         data = json.dumps([row]).encode()
@@ -92,7 +219,7 @@ class FormReaderTests(unittest.TestCase):
         for rows, expected in (
                 ([choice(empty, role="paragraph", states={"VISIBLE"})], "empty-list"),
                 ([choice(role="label", states={"VISIBLE"})], "caption-only"),
-                ([choice("Include a different contribution")], "include-changed"),
+                ([choice("Include a different contribution")], "include-replacement"),
                 ([choice("")], "next-unnamed"),
                 ([choice("Review CV and cover letter", role="push button")], "next-review"),
                 ([choice("Unrelated private fact")], "next-choice"),
@@ -106,6 +233,32 @@ class FormReaderTests(unittest.TestCase):
                     question.reach_field(window, choice()["name"], ("check box",), reason, require)
                 window.focused_in_view.assert_not_called()
                 self.assertEqual([call.args[0] for call in window.key.call_args_list], ["Tab"] * 24)
+
+    def test_contribution_diagnostics_never_confuse_unrelated_include_choices_or_changed_wording_with_the_target(self):
+        target = choice()['name']
+        note = 'Include the saved session note'
+        vacancy = 'Include the selected saved vacancy'
+        changed = 'Include a different contribution'
+        cases = (([choice(note)], 'include-session-note'), ([choice(vacancy)], 'include-saved-vacancy'),
+                 ([choice(note), choice(vacancy)], 'include-unrelated-both'),
+                 ([choice(target + ' ' + target)], 'include-duplicate-wording'),
+                 ([choice(target + ' ' + target.removeprefix('Include '))], 'include-duplicate-wording'),
+                 ([choice('Earlier ' + target)], 'include-extra-prefix'),
+                 ([choice(target + ' later')], 'include-extra-suffix'),
+                 ([choice('Earlier ' + target + ' later')], 'include-extra-around'),
+                 ([choice(target.removeprefix('Include '))], 'include-replacement'),
+                 ([choice(changed), choice(note)], 'include-replacement'),
+                 ([choice('', labelled_by=changed)], 'include-empty-name'),
+                 ([choice(note), choice('', labelled_by=changed)], 'include-empty-name'))
+        for rows, detail in cases:
+            for reason in ('packet-fact', 'capture-fact'):
+                with self.subTest(detail=detail, reason=reason):
+                    window = Mock()
+                    window.snapshot.return_value = rows
+                    with patch.object(question.time, 'sleep'), self.assertRaisesRegex(ValueError, '^' + reason + '-' + detail + '$'):
+                        question.reach_field(window, target, ('check box',), reason, require)
+                    window.focused_in_view.assert_not_called()
+                    self.assertTrue(all(call.args[0] == 'Tab' for call in window.key.call_args_list))
 
     def test_report_the_traversal_deadline_independently_of_an_unknown_checkbox(self):
         window = Mock()

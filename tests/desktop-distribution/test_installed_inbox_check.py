@@ -98,7 +98,11 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             _, steps, _ = check.contract(**mode)
             for reason in ("capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement",
                            "capture-fact-empty-list", "capture-fact-caption-only",
-                           "capture-fact-include-changed", "capture-fact-next-unnamed",
+                           "capture-fact-include-changed", "capture-fact-include-session-note",
+            "capture-fact-include-saved-vacancy", "capture-fact-include-unrelated-both",
+            "capture-fact-include-duplicate-wording", "capture-fact-include-extra-prefix",
+            "capture-fact-include-extra-suffix", "capture-fact-include-extra-around",
+            "capture-fact-include-replacement", "capture-fact-include-empty-name", "capture-fact-next-unnamed",
                            "capture-fact-next-review", "capture-fact-next-choice",
                            "capture-fact-next-other", "capture-fact-next-unfocused",
                            "capture-fact-deadline",
