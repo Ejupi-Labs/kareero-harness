@@ -282,6 +282,43 @@ fn review_text(
     paragraph(&mut letter, Body, &d.contact);
     Ok((Documents { cv, letter }, questions))
 }
+/// A saved packet keeps the contributions approved at review time. A later
+/// profile change must neither rewrite those words nor invalidate the original.
+pub(crate) fn validate_manual_review(reviewed: &ReviewedPacket) -> Result<(), VacancyError> {
+    let source = &reviewed.source;
+    let draft = &reviewed.draft;
+    let selection = &draft.selection;
+    crate::vacancy_assessment::validate_manual_source(source)?;
+    if source.manual_observation.is_none()
+        || selection.goal_id != source.goal_id
+        || selection.vacancy_id != source.vacancy_id
+        || selection.posting_index.is_some()
+        || selection.revision != assessment_store::evidence_revision(source)?
+        || crate::vacancies::source_time(Some(&reviewed.reviewed_at)).as_deref()
+            != Some(reviewed.reviewed_at.as_str())
+        || draft.facts.len() > 32
+        || draft.facts.len() != reviewed.facts.len()
+    {
+        return Err(VacancyError::store());
+    }
+    let mut ids = HashSet::new();
+    for (pick, fact) in draft.facts.iter().zip(&reviewed.facts) {
+        if pick.id != fact.id
+            || pick.revision != fact.revision
+            || !ids.insert(&fact.id)
+            || crate::profile_fact_store::validate_stored_fact(fact).is_err()
+        {
+            return Err(VacancyError::store());
+        }
+    }
+    let (documents, questions) =
+        review_text(draft, source, &reviewed.facts).map_err(|_| VacancyError::store())?;
+    if !questions.is_empty() || documents != reviewed.documents {
+        return Err(VacancyError::store());
+    }
+    Ok(())
+}
+
 pub fn evidence_digest<T: Serialize>(v: &T) -> Result<String, VacancyError> {
     let bytes = serde_json::to_vec(v).map_err(|_| VacancyError::store())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
