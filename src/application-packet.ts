@@ -111,7 +111,9 @@ export function mountApplicationPacket(
         warnPersistence();
       }
     }
-    draw();
+    // Opening a local packet hides its launch button. Move focus before
+    // observing the visit so a delayed blur cannot discard the first load.
+    draw(localListing);
     load();
   }
 
@@ -981,9 +983,8 @@ export function mountApplicationPacket(
     panel.append(button('Back to listing', leaveListing));
     host.replaceChildren(panel);
     if (focus) {
-      // Saving replaces the review at its bottom with the pending heading.
-      // Settle our own reveal before the visit starts tracking later scrolling.
-      if (pending) focusWorkspaceControl(heading);
+      // Settle our own reveal before tracking later keyboard and scroll changes.
+      if (pending || localListing) focusWorkspaceControl(heading);
       else heading.focus();
     }
   }

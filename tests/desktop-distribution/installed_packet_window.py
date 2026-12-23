@@ -241,6 +241,22 @@ def text_values(node):
     return {value for value in (node["name"], node["text"]) if value}
 
 
+def opening_failure(tree):
+    visible = {value for node in tree if "VISIBLE" in node["states"] for value in text_values(node)}
+    for label, reason in (
+        ("Your place was kept. Choose the action again to continue.", "packet-open-moved"),
+        ("The listing or saved versions could not be verified. Load the packet again or go back.",
+         "packet-open-unverified"),
+        ("Loading the listing and saved versions…", "packet-open-loading"),
+        ("Check this save", "packet-open-pending"),
+        ("Read save status again", "packet-open-unreadable"),
+        ("Load packet", "packet-open-reload"),
+    ):
+        if label in visible:
+            return reason
+    return "packet-open-editor"
+
+
 def visible_text(tree, viewport):
     values = []
     for node in tree:
@@ -757,7 +773,12 @@ class Window:
     def prepare_packet(self):
         packet = self.manual_action("Prepare application packet", "packet-open-control")
         self.click(packet, "packet-open-control")
-        self.expect("Review CV and cover letter", reason="packet-open-editor")
+        try:
+            self.expect("Review CV and cover letter", reason="packet-open-editor")
+        except CheckFailure as failed:
+            if failed.reason != "packet-open-editor":
+                raise
+            raise CheckFailure(opening_failure(self.snapshot())) from None
         self.type("Why are you applying?", MOTIVATION, "packet-motivation")
         self.toggle("I approve this motivation for the letter", "packet-motivation-approval")
         self.toggle("Include " + CONTRIBUTION, "packet-fact-selection")
