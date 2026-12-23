@@ -1194,3 +1194,87 @@ describe('delayed CV entry keeps later local interaction', () => {
     } finally { hasFocus.mockRestore(); app.view.dispose(); }
   });
 });
+
+describe('deliberate local Campaign letter preparation', () => {
+  const title = 'Synthetic opportunity';
+  const intent = { version: 'v1', expected: 'a'.repeat(64) };
+  const direction = { state: 'verified_empty' };
+  const expected = { intent, direction };
+  function localValue(input: MaterialRequest) {
+    return { ...value(input), localLetter: { direction, letter: {
+      version: 'v1', language: input.language, style: 'regular', applicability: 'verified_empty', role: title,
+      passages: [{ slot: 'application', segments: [{ kind: 'generated', text: 'Vi sottopongo la mia candidatura.' }] },
+        { slot: 'evidence', segments: [{ kind: 'generated', text: 'Vi propongo questo contributo:' },
+          { kind: 'fact', id: fact.id, revision: fact.revision, factKind: fact.kind, source: fact.source, text: fact.contribution }] }],
+    } } };
+  }
+  async function localSetup(scope = context) {
+    const preferences = writingPreferenceFixture();
+    const app = setup(scope, { writingPreferences: preferences.adapter, onWritingCareerProfile: vi.fn() });
+    const check = vi.fn(async (_input: MaterialRequest) => ({ outcome: 'available', value: expected }));
+    const prepare = vi.fn(async (input: MaterialRequest, _intent: unknown) => ({ outcome: 'available', value: localValue(input) }));
+    Object.assign(app.service, { checkLocalLetter: check, prepareLocalLetter: prepare });
+    await flush();
+    const field = app.control<HTMLInputElement>('language'); field.value = 'it'; field.dispatchEvent(new Event('input'));
+    app.control<HTMLInputElement>('fact-'+fact.id).click();
+    await flush();
+    return { ...app, check, prepare };
+  }
+  it('checks one exact operation before composing, shows generated and literal evidence once and keeps source-only review separately', async () => {
+    const app = await localSetup();
+    try {
+      expect(app.control('review').textContent).toBe('Review draft text');
+      app.control('check-local-letter').click(); await flush();
+      expect(app.prepare).not.toHaveBeenCalled(); expect(app.service.review).not.toHaveBeenCalled();
+      const request = app.check.mock.calls[0][0];
+      expect(request).toMatchObject({ ...context, operationId: operation.operationId, kind: 'letter', language: 'it',
+        facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }] });
+      expect(app.root.textContent).toContain('No saved writing direction');
+      app.control('prepare-local-letter').click(); await flush();
+      expect(app.prepare).toHaveBeenCalledTimes(1); expect(app.prepare).toHaveBeenCalledWith(request, intent);
+      const review = app.root.querySelector('[data-material-focus="review-heading"]')?.parentElement;
+      expect(review?.textContent).toContain('Vi sottopongo la mia candidatura.');
+      expect(review?.textContent).toContain('Local composition');
+      expect(review?.textContent?.split(fact.contribution)).toHaveLength(2);
+      expect(app.control('save')).toBeTruthy();
+      expect(app.service.save).not.toHaveBeenCalled(); expect(app.service.review).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  it('holds a lost local result and retries the same exact expectation without calling source-only review', async () => {
+    const app = await localSetup();
+    try {
+      app.prepare.mockImplementationOnce(async () => ({ outcome: 'unavailable' } as never));
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      expect(app.control('check-review')).toBeTruthy();
+      app.control('check-review').click(); await flush();
+      expect(app.prepare).toHaveBeenCalledTimes(2);
+      expect(app.prepare.mock.calls[1]).toEqual(app.prepare.mock.calls[0]);
+      expect(app.service.review).not.toHaveBeenCalled();
+      expect(app.root.textContent).toContain('Vi sottopongo la mia candidatura.');
+    } finally { app.view.dispose(); }
+  });
+
+  it('does not expose local composition on the Panta route or for an unsupported language and rejects a substituted fact segment', async () => {
+    const panta = await localSetup({ ...context, campaignId: undefined, pantaContextId: id(90) });
+    try { expect(panta.control('check-local-letter')).toBeNull(); } finally { panta.view.dispose(); }
+    const app = await localSetup();
+    try {
+      const field = app.control<HTMLInputElement>('language'); field.value = 'en'; field.dispatchEvent(new Event('input'));
+      expect(app.control('check-local-letter').closest('[hidden]')).toBeTruthy();
+      field.value = 'it'; field.dispatchEvent(new Event('input'));
+      app.prepare.mockImplementationOnce(async input => {
+        const bad = localValue(input);
+        bad.localLetter.letter.passages[1].segments[1].text = 'Unconfirmed training.';
+        return { outcome: 'available', value: bad };
+      });
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      expect(app.root.querySelector('[data-material-focus="review-heading"]')).toBeNull();
+      expect(app.control('check-review')).toBeTruthy();
+      expect(app.service.review).not.toHaveBeenCalled();
+      expect(app.service.save).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+});
