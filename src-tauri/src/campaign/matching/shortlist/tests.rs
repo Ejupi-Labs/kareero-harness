@@ -67,6 +67,7 @@ async fn goal_shortlist_projects_only_the_exact_retained_panta_adoption() {
             goal_id: goal,
             context_id: context,
             assessment_id: panta.assessment,
+            draft_source: None,
         },
         at,
     )
@@ -160,6 +161,7 @@ async fn goal_shortlist_projects_only_the_exact_retained_panta_adoption() {
                 goal_id: goal,
                 context_id: context,
                 assessment_id: panta.assessment,
+                draft_source: None,
             },
             now()
         ),

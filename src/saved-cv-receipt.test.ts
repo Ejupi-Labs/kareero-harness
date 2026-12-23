@@ -4,6 +4,7 @@ import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed
 import { savedCvReceiptControl, watchCvFileReader } from './saved-cv-receipt-view';
 import { SavedCvReceipts } from './saved-cv-receipt';
 import { mountGoalMaterialHistory } from './goal-material-history';
+import { mountApp } from './main';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { dragSurface, moveMarker, sectionSequence } from './campaign-cv-section-drag.test-fixture';
 import { activateCv, flushRestore as flush, openSectionRestoreRoute, sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
@@ -4279,7 +4280,7 @@ it.each([false, true])('returns using the settled proof when Back interrupts sel
 const openCurrentDraft = 'Open current CV draft';
 const returnToHistory = 'Back to document review history';
 
-function historyDraftJourney(source: typeof contexts[number]) {
+function historyDraftJourney(source: typeof contexts[number], shell = false) {
   const data = fixture(source), { context, publication } = data;
   const revision = (ordinal: number, order?: DraftView['head']['order'], parent: DraftView['head'] | null = null) => {
     const view = draftFixture(context, publication.identity, ordinal, order, parent);
@@ -4322,10 +4323,19 @@ function historyDraftJourney(source: typeof contexts[number]) {
     throw Error('Unexpected native operation ' + name);
   });
   const exit = vi.fn();
-  const history = mountGoalMaterialHistory(host, goalId, exit, call);
-  mounted.push(history);
+  if (shell) {
+    const goal = { id: goalId, title: 'Review my application', aim: null, createdAt: '2026-12-01T10:20:30Z' };
+    mounted.push(mountApp(host, { entrance: false, careerDocumentsInvoke: call,
+      adapter: { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+        listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
+        create: async () => { throw Error('Unexpected goal write'); } } }));
+  } else mounted.push(mountGoalMaterialHistory(host, goalId, exit, call));
   async function showEarlier() {
     await flush();
+    if (shell) {
+      await click(host.querySelector<HTMLButtonElement>('[data-action="open-recent"]') ?? undefined);
+      await click(host.querySelector<HTMLButtonElement>('[data-action="open-material-history"]') ?? undefined);
+    }
     const row = [...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
       .find(button => button.textContent?.includes(earlier.document!.fileVersionId));
     await click(row);
@@ -4455,3 +4465,41 @@ it.each(['later input', 'later scroll', 'different History review', 'departure']
       expect(view.call.mock.calls).toHaveLength(calls);
     }
   });
+
+
+it('keeps the existing inspection setup decision while declining the current draft handoff', async () => {
+  const view = historyDraftJourney('Campaign');
+  window.__KAREERO_CV_INSPECTION_RECORDS__ = true;
+  view.state.setup = true;
+  await view.inspectEarlier();
+  await click(button(view.host, 'Check inspection record'));
+  await click(button(view.host, 'Set up inspection records'));
+  const confirmation = button(view.host, 'Confirm setup')!;
+  expect(confirmation).toBeTruthy();
+  const calls = view.call.mock.calls.length;
+  await click(button(view.host, openCurrentDraft));
+  expect(view.call.mock.calls).toHaveLength(calls);
+  expect(button(view.host, 'Confirm setup')).toBe(confirmation);
+  expect(view.host.textContent).toContain('Finish that decision');
+  expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+  await click(button(view.host, 'Cancel'));
+  await click(button(view.host, openCurrentDraft));
+  expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeTruthy();
+});
+
+it('retains a deliberate local CV edit through the real goal History Back and reentry', async () => {
+  const view = historyDraftJourney('Campaign', true);
+  await view.inspectEarlier();
+  const origin = button(view.host, openCurrentDraft)!;
+  await click(origin);
+  const first = view.current.head.order[0].id;
+  await click(view.host.querySelector<HTMLButtonElement>(`[data-cv-focus="down-${first}"]`) ?? undefined);
+  expect(view.host.textContent).toContain('Unsaved order');
+  await click(button(view.host, returnToHistory));
+  expect(document.activeElement).toBe(origin);
+  await click(origin);
+  expect(view.host.textContent).toContain('Unsaved order');
+  const headings = [...view.host.querySelectorAll<HTMLElement>('.campaign-cv-sections h3')];
+  expect(headings[1].dataset.cvFocus).toBe(`section-${first}`);
+  expect(view.call.mock.calls.some(([name]) => /(^stage_|^save_|^take_over_)/.test(name))).toBe(false);
+});

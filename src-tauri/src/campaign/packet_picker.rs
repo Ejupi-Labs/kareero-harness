@@ -1,4 +1,5 @@
 use super::*;
+use crate::{campaign_document_packet::Scope, vacancy_assessment::{Selection, matching::ObservationVersion}};
 
 const PAGE: usize = 20;
 
@@ -20,12 +21,16 @@ pub(crate) enum Input {
         goal_id: Uuid,
         campaign_id: Uuid,
         assessment_id: Uuid,
+        #[serde(default)]
+        draft_source: Option<DraftSourceInput>,
     },
     GetPanta {
         version: u8,
         goal_id: Uuid,
         context_id: Uuid,
         assessment_id: Uuid,
+        #[serde(default)]
+        draft_source: Option<DraftSourceInput>,
     },
     AdoptPanta {
         version: u8,
@@ -47,6 +52,50 @@ pub(crate) enum Input {
         assessment_id: Uuid,
         candidate_digest: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DraftSourceInput {
+    selection: Selection,
+    publication: ObservationVersion,
+}
+
+/// The History entry already has an adopted draft. Verify that exact existing
+/// selection and full publication under the ordinary guarded draft source.
+/// There is deliberately no fallback to adoption or vacancy creation here.
+fn current_draft_candidate(
+    root: &Path,
+    goal: Uuid,
+    scope: Scope,
+    assessment: Uuid,
+    source: DraftSourceInput,
+) -> Result<Value> {
+    if source.selection.goal_id != goal.to_string() {
+        return Err(Error::ReviewUnavailable);
+    }
+    crate::campaign_document_packet::with_draft_source(
+        root, scope, assessment, &source.selection, &source.publication,
+        |eligibility, _, _, expires_at| {
+            if eligibility.goal_id != goal || eligibility.assessment_id != assessment
+                || eligibility.observation_revision != source.publication || expires_at <= now()
+            {
+                return Err(Error::ReviewUnavailable);
+            }
+            let publication = &eligibility.observation_revision;
+            match scope {
+                Scope::Campaign(campaign) => Ok(json!({"version":1,"status":"candidate","goalId":goal,
+                    "campaignId":campaign,"assessmentId":assessment,"title":publication.title,
+                    "organization":publication.organization,"officialIdentity":publication.identity,
+                    "candidateDigest":matching::candidate_digest(campaign, eligibility)?})),
+                Scope::Panta { context, .. } => Ok(json!({"version":1,"status":"candidate","sourceKind":"panta_local",
+                    "goalId":goal,"contextId":context,"assessmentId":assessment,"title":publication.title,
+                    "organization":publication.organization,"officialIdentity":publication.identity,
+                    "candidateDigest":digest(&("panta-packet-candidate-v1", context, eligibility))?,
+                    "vacancyId":source.selection.vacancy_id,"selection":source.selection,"eligibility":eligibility})),
+            }
+        },
+    )
 }
 
 fn list(root: &Path, goal: Uuid, before: Option<Uuid>, at: i64) -> Result<Value> {
@@ -207,7 +256,15 @@ pub(super) fn execute(root: &Path, input: Input, at: i64) -> Result<Value> {
             goal_id,
             context_id,
             assessment_id,
-        } => panta_candidate(root, version, goal_id, context_id, assessment_id, None, at),
+            draft_source,
+        } => {
+            if let Some(source) = draft_source {
+                ids(version, &[goal_id, context_id, assessment_id])?;
+                current_draft_candidate(root, goal_id, Scope::Panta { goal: goal_id, context: context_id }, assessment_id, source)
+            } else {
+                panta_candidate(root, version, goal_id, context_id, assessment_id, None, at)
+            }
+        }
         Input::AdoptPanta {
             version,
             goal_id,
@@ -228,9 +285,14 @@ pub(super) fn execute(root: &Path, input: Input, at: i64) -> Result<Value> {
             goal_id,
             campaign_id,
             assessment_id,
+            draft_source,
         } => {
             ids(version, &[goal_id, campaign_id, assessment_id])?;
-            get(root, goal_id, campaign_id, assessment_id, at)
+            if let Some(source) = draft_source {
+                current_draft_candidate(root, goal_id, Scope::Campaign(campaign_id), assessment_id, source)
+            } else {
+                get(root, goal_id, campaign_id, assessment_id, at)
+            }
         }
         Input::ReviewAssessmentAdoption { request } => {
             matching::retained::adoption::review(root, request, at)

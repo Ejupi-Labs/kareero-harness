@@ -442,7 +442,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (route !== page) return;
         route = { ...from, entry: page.entry?.moveMaterials('return_to_goal') };
         render('open-material-history');
-      }, options.careerDocumentsInvoke, route.letter);
+      }, options.careerDocumentsInvoke, route.letter, {
+        workspace: cvDraftWorkspace, makeId, announce,
+        correctSource(panel, onReturn) {
+          const source = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: onReturn, returnTo: 'cv-wording', announce });
+          source.mount(panel);
+          return source;
+        },
+      });
       return;
     }
     if (route.kind === 'agent') {

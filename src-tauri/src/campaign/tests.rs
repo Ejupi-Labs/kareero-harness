@@ -266,6 +266,7 @@ fn distinct_gmail_employers_share_one_search_and_take_fair_turns() {
                 goal_id: goal,
                 campaign_id: campaign,
                 assessment_id: unconfigured.get(),
+                draft_source: None,
             },
             at + 10,
         )

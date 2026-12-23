@@ -330,9 +330,25 @@ export class SavedCvReceipts {
       const previous = inspecting; inspecting = undefined;
       previous?.abort(); consent?.retire();
     };
+    const currentDraftBinding = () => entry === 'history' && !!proof && proof.revision === record.revision &&
+      current() && proof.binding.lineage.kind === 'draft' ? structuredClone(proof.binding) : undefined;
+    const draftReady = () => !!currentDraftBinding() && !inspecting && !consent &&
+      !(comparing && !comparing.aborted) && !(typeof window !== 'undefined' && inspectionSetups.has(window));
     return {
       document: record.document,
       language: record.retained.language,
+      currentDraftBinding,
+      draftReady,
+      recheckCurrentDraft: async (owned: () => boolean, signal: AbortSignal) => {
+        // Unlike read(), this never retires an outstanding inspection consent.
+        // The earlier proof must survive unchanged through the independent read.
+        const original = proof;
+        const active = () => !!original && proof === original && draftReady() && owned() && !signal.aborted;
+        if (!active()) return undefined;
+        const result = readResult(await this.request('read_saved_campaign_cv_binding', input, signal), record);
+        return active() && result.state === 'confirmed' && exact(result.binding, original!.binding)
+          ? structuredClone(result.binding) : undefined;
+      },
       canCompare: () => proof?.revision === record.revision && current(),
       canInspect: () => inspectionCurrent(proof, () => true),
       retire,
