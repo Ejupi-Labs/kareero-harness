@@ -261,3 +261,41 @@ further input from the refused observation. Retain the prior positive and
 negative controls, including refusal of an unrecognized title on every shape
 outside this narrowly bound case. A separate installed demonstration must
 still complete the real regular Firefox journey above.
+
+## Distinguish a missing Firefox permission response from a refusal
+
+The native prompt is evidence that Firefox offered a choice. Seeing the
+prompt or pressing Allow establishes neither the answer nor delivery.
+Keep one permission request and at most one Allow click. Do not retry
+permission, reopen a popup that is still present, invoke privileged APIs,
+read the browser profile or send as a probe.
+
+After that click, read the ordinary visible browser and extension through
+the same process-bound accessibility observations and existing deadlines.
+A popup may close. If it stays absent through the existing grace period,
+reopen it once. Wait for the complete unread and allowed state and require
+a new deliberate read of the same job. If it is retained, wait for the
+allowed state and independently confirm the complete destination, action
+and original reading. A new unread popup can be painted in stages. A
+partial presentation is not an allowed decision. Where Read, the allowed
+answer and the absence of earlier delivery have not yet been established
+together, permit only passive waiting within the original deadline.
+Never reinterpret an incomplete or changed reviewed listing as unread.
+Never scroll or focus to make the permission answer appear.
+
+If no valid return has been observed, stop before Send. Distinguish a
+prompt still present, an absent popup, a current explicit off answer, an
+unavailable or still checking answer, an allowed answer outside the
+viewport, an incomplete unread return and missing or contradictory
+evidence. Reserve explicit refusal for visible refusal wording. Bind the
+last classification to a single current observation. Include only a
+fixed non-sensitive reason in the existing result. No text, addresses,
+coordinates, images, identifiers or raw trees leave the observer.
+A diagnostic match never authorizes an action or counts as a successful
+read. Preserve the existing destination gate and refusal of previous
+delivery. An incomplete visit has no permission return and no receipt.
+
+Exercise each failure, contradictory and changing answers, unread content
+that arrives in stages, both valid returns, wrong identities, offscreen
+controls, timeout and a prior result. Require no extra input, no new
+network access and unchanged successful receipt and desktop checks.
