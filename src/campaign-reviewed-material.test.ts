@@ -1262,7 +1262,7 @@ describe('deliberate local Campaign letter preparation', () => {
     const app = await localSetup();
     try {
       const field = app.control<HTMLInputElement>('language'); field.value = 'en'; field.dispatchEvent(new Event('input'));
-      expect(app.control('check-local-letter').closest('[hidden]')).toBeTruthy();
+      expect(app.control('check-local-letter')).toBeNull();
       field.value = 'it'; field.dispatchEvent(new Event('input'));
       app.prepare.mockImplementationOnce(async input => {
         const bad = localValue(input);
