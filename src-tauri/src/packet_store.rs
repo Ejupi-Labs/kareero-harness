@@ -1,7 +1,7 @@
 use crate::{
     application_packet::{
-        PacketOperation, PacketVersion, ReviewedPacket, VersionId, VersionSummary, evidence_digest,
-        validate_manual_review,
+        ClosePacketSave, PacketOperation, PacketVersion, ReviewedPacket, VersionId, VersionSummary,
+        evidence_digest, validate_closure_scope, validate_manual_review,
     },
     assessment_store,
     goals::validate_id,
@@ -10,11 +10,16 @@ use crate::{
     vacancy_store::open_private_database,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, sync::Mutex};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 const APP: i64 = 0x4b504b54;
 const SCHEMA: &str = "CREATE TABLE packet_versions(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,vacancy TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>0),record TEXT NOT NULL,UNIQUE(goal,vacancy,version)) STRICT";
+// First-file creation closes a native descriptor before SQLite opens it. On
+// Unix another thread's close of that inode could otherwise release pager locks.
+static OPENING: Mutex<()> = Mutex::new(());
+
+mod closure;
 
 pub struct PacketStore(PathBuf);
 impl PacketStore {
@@ -22,6 +27,7 @@ impl PacketStore {
         Self(dir.join("application-packets.sqlite3"))
     }
     fn connection(&self, write: bool) -> Result<Option<Connection>, VacancyError> {
+        let _opening = OPENING.lock().map_err(|_| VacancyError::store())?;
         let Some(mut db) = open_private_database(&self.0, write)? else {
             return Ok(None);
         };
@@ -176,6 +182,53 @@ impl PacketStore {
             })?
             .collect::<Result<Vec<_>, _>>()?)
     }
+
+    fn existing_operation(db: &Connection, operation: &str) -> Result<bool, VacancyError> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM packet_versions WHERE operation=?)",
+            [operation],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn close_unfinished(&self, operation: PacketOperation) -> Result<ClosePacketSave, VacancyError> {
+        // An existing empty or malformed database is not absence. Only a genuinely
+        // missing database may enter the ordinary first-creation path.
+        let mut db = match self.connection(false)? {
+            Some(db) => db,
+            None => self.connection(true)?.ok_or_else(VacancyError::store)?,
+        };
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let integrity: String = tx.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if integrity != "ok" {
+            return Err(VacancyError::store());
+        }
+        let directory = self.0.parent().ok_or_else(VacancyError::store)?;
+        validate_closure_scope(directory, &operation)?;
+        let id = VersionId {
+            goal_id: operation.goal_id.clone(),
+            vacancy_id: operation.vacancy_id.clone(),
+            operation_id: operation.operation_id.clone(),
+        };
+        let result = if let Some(version) = self.lookup(&tx, &id)? {
+            if version.operation != operation {
+                return Err(VacancyError::new("packet_conflict"));
+            }
+            ClosePacketSave::Saved { version }
+        } else {
+            if Self::existing_operation(&tx, &operation.operation_id)? {
+                return Err(VacancyError::new("packet_conflict"));
+            }
+            // Both the last manual Save guard and this publication run while the
+            // ordinary packet writer holds BEGIN IMMEDIATE. Closure commits and
+            // closes its own database before we release that common writer.
+            closure::record(directory, &operation)?;
+            ClosePacketSave::Closed { operation }
+        };
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn save(
         &self,
         operation: PacketOperation,
@@ -204,14 +257,14 @@ impl PacketStore {
                 Err(VacancyError::new("packet_conflict"))
             };
         }
-        if manual
-            && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM packet_versions WHERE operation=?)",
-                [&id.operation_id],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Err(VacancyError::new("packet_conflict"));
+        if manual {
+            if Self::existing_operation(&tx, &id.operation_id)? {
+                return Err(VacancyError::new("packet_conflict"));
+            }
+            let directory = self.0.parent().ok_or_else(VacancyError::store)?;
+            if closure::contains(directory, &operation)? {
+                return Err(VacancyError::new("packet_save_closed"));
+            }
         }
         let base: u32 = tx.query_row(
             "SELECT COALESCE(MAX(version),0) FROM packet_versions WHERE goal=? AND vacancy=?",

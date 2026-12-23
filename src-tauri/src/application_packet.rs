@@ -86,6 +86,12 @@ pub struct PacketVersion {
     pub saved_at: String,
     pub reviewed: ReviewedPacket,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClosePacketSave {
+    Closed { operation: PacketOperation },
+    Saved { version: PacketVersion },
+}
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionSummary {
@@ -484,6 +490,39 @@ pub fn check(dir: &Path, op: &PacketOperation) -> Result<Option<PacketVersion>, 
         return Err(error("packet_conflict"));
     }
     Ok(prior)
+}
+
+pub(crate) fn validate_closure_identity(op: &PacketOperation) -> Result<(), VacancyError> {
+    let listing = op.vacancy_id.strip_prefix("manual:").ok_or(error("invalid_packet"))?;
+    for id in [op.goal_id.as_str(), listing, op.operation_id.as_str()] {
+        validate_id(id).map_err(|_| error("invalid_packet"))?;
+    }
+    if op.digest.len() != 64 || !op.digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(error("invalid_packet"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_closure_scope(dir: &Path, op: &PacketOperation) -> Result<(), VacancyError> {
+    validate_closure_identity(op)?;
+    let choices = assessment_store::choices(dir, scope(&op.goal_id, &op.vacancy_id))?;
+    let [choice] = choices.as_slice() else {
+        return Err(error("invalid_packet"));
+    };
+    crate::vacancy_assessment::validate_manual_source(&choice.source)?;
+    if choice.source.manual_observation.is_none()
+        || choice.source.goal_id != op.goal_id || choice.source.vacancy_id != op.vacancy_id
+    {
+        return Err(error("invalid_packet"));
+    }
+    Ok(())
+}
+
+/// Stop only this scoped save, or recover its original committed version.
+pub fn close_unfinished_save(dir: &Path, op: PacketOperation) -> Result<ClosePacketSave, VacancyError> {
+    // Refuse malformed and unlinked scopes before opening either writable database.
+    validate_closure_scope(dir, &op)?;
+    PacketStore::new(dir).close_unfinished(op)
 }
 
 #[cfg(test)]
