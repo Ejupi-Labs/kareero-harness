@@ -52,6 +52,7 @@ PICKER_PROPERTIES = ("_NET_WM_PID(CARDINAL) = 900\n"
                      "WM_TRANSIENT_FOR(WINDOW): window id # 0x1000001\n"
                      "_NET_WM_NAME(UTF8_STRING) = \"Select Manifest File or Package (.xpi)\"\n"
                      "WM_NAME(STRING) = \"Select Manifest File or Package (.xpi)\"\n")
+OTHER_TITLE = "Synthetic native temporary package choice"
 
 
 def row(name, role="paragraph", *, text="", description="", ancestors=POPUP, visible=True,
@@ -127,6 +128,31 @@ def nested_picker(*, location=False, raw="/verified/listing.xpi", outer_role="fi
     return result
 
 
+def debugging_rows(registration, count=0):
+    app = (("application", "Firefox"),)
+    frame = (*app, ("frame", MAIN_ROW[4]))
+    page = (*frame, ("document web", firefox.DEBUG))
+    toolbar = (*frame, ("tool bar", "Navigation"))
+    return [dict(row("Firefox", "application", ancestors=()), path=(1,), native_path="/app", registration=registration),
+            dict(row(MAIN_ROW[4], "frame", ancestors=app), path=(1, 0), native_path="/main", caption=MAIN_ROW[4]),
+            dict(row(firefox.DEBUG, "document web", ancestors=frame, rect=VIEW), path=(1, 0, 0), native_path="/debug"),
+            dict(row(firefox.DEBUG, "page tab", ancestors=frame), path=(1, 0, 1), native_path="/tab",
+                 states={"VISIBLE", "SHOWING", "SELECTED"}),
+            dict(row("Navigation", "tool bar", ancestors=frame), path=(1, 0, 2), native_path="/toolbar"),
+            dict(row("Address", "entry", ancestors=toolbar), path=(1, 0, 2, 0), native_path="/address", raw_text=firefox.DEBUG_URL),
+            dict(row(f"Temporary Extensions ({count})", "button", ancestors=page), path=(1, 0, 0, 0), native_path="/count"),
+            dict(row("Load Temporary Add-on…", "button", ancestors=page), path=(1, 0, 0, 1), native_path="/load")]
+
+
+def bound_picker(registration, *, title=OTHER_TITLE, location=False, outer_role="file chooser"):
+    rows = debugging_rows(registration)[:3]
+    nested = nested_picker(location=location, outer_role=outer_role, outer_title=title)
+    outer = nested[0]
+    panel = dict(row("", "panel", ancestors=(*outer["ancestors"], (outer["role"], outer["name"]))),
+                 path=(1, 1, 0), native_path="/synthetic/panel")
+    return [*rows, outer, panel, *nested[1:]]
+
+
 def native_node(role, name, states, children=(), owner=PID):
     node = Mock()
     node.getRoleName.return_value = role
@@ -147,6 +173,117 @@ def native_node(role, name, states, children=(), owner=PID):
 class FirefoxPopupControls(unittest.TestCase):
     def failure(self, reason):
         return self.assertRaisesRegex(CheckFailure, "^" + reason + "$")
+
+    def bound_session(self, registration):
+        session = firefox.FirefoxSession(Path("/verified/firefox"), Path("/verified/listing.xpi"))
+        session.process, session.window, session.generation = Mock(pid=PID), MAIN, "generation"
+        session.debugger_snapshot = Mock(return_value=(debugging_rows(registration), VIEW, MAIN_ROW[4]))
+        session.click = Mock()
+        session.activate_load()
+        session.click.assert_called_once()
+        session.window_viewport = Mock(return_value=VIEW)
+        session.owned_generation = Mock()
+        session.wait_for_dismissal = Mock()
+        session.picker_owner = Mock(return_value=(PICKER, (OTHER_TITLE,) * 4, MAIN_ROW[4]))
+        return session
+
+    def test_temporary_load_act_is_bound_to_the_selected_debugging_page_and_absence_of_chooser(self):
+        registration = object()
+        for change in ("wrong-tab", "wrong-url", "wrong-doc", "nonzero", "duplicate", "chooser", "missing-registration"):
+            with self.subTest(change=change):
+                session = firefox.FirefoxSession(Path("/verified/firefox"), Path("/verified/listing.xpi"))
+                session.process, session.window, session.generation = Mock(pid=PID), MAIN, "generation"
+                rows = debugging_rows(registration, count=1 if change == "nonzero" else 0)
+                if change == "wrong-tab":
+                    rows[3]["name"] = "Other page"
+                elif change == "wrong-url":
+                    rows[5]["raw_text"] += "-different"
+                elif change == "wrong-doc":
+                    rows[2]["name"] = "Other page"
+                elif change == "duplicate":
+                    rows.append(dict(rows[-1], path=(1, 0, 0, 2)))
+                elif change == "chooser":
+                    rows.extend(nested_picker())
+                elif change == "missing-registration":
+                    rows[0].pop("registration")
+                session.debugger_snapshot = Mock(return_value=(rows, VIEW, MAIN_ROW[4]))
+                session.click = Mock()
+                with self.failure("firefox-addon-load"):
+                    session.activate_load()
+                session.click.assert_not_called()
+
+    def test_bound_native_nested_unrecognized_title_uses_real_focus_transition_and_exact_path(self):
+        registration = object()
+        for outer in ("dialog", "file chooser"):
+            with self.subTest(outer=outer):
+                session = self.bound_session(registration)
+                before = bound_picker(registration, outer_role=outer)
+                after = bound_picker(registration, outer_role=outer, location=True)
+                with patch.object(firefox, 'firefox_tree', side_effect=[before, after, after, after, after]), \
+                     patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox, 'input_command') as press:
+                    session.load_file()
+                self.assertEqual([call.args[1] for call in press.call_args_list], ['key', 'type', 'key'])
+                self.assertEqual(press.call_args_list[0].args[-1], 'ctrl+l')
+                self.assertEqual(press.call_args_list[1].args[-1], '/verified/listing.xpi')
+                self.assertEqual(press.call_args_list[2].args[-1], 'Return')
+                session.wait_for_dismissal.assert_called_once()
+
+    def test_new_caption_case_refuses_missing_agreement_wrong_initial_focus_or_changed_registration_before_any_key(self):
+        registration = object()
+        for change, category in (("missing-x", "caption-missing"), ("missing-window", "caption-missing"),
+                                 ("outer-conflict", "caption-outer-conflict"), ("initial-entry", "focus"),
+                                 ("hidden-table", "focus"), ("registration", "registry"), ("siblings", "shape"),
+                                 ("web", "shape")):
+            with self.subTest(change=change):
+                session = self.bound_session(registration)
+                rows = bound_picker(registration, location=change == "initial-entry")
+                if change == "missing-x":
+                    session.picker_owner.return_value = (PICKER, (OTHER_TITLE, OTHER_TITLE), MAIN_ROW[4])
+                elif change == "missing-window":
+                    session.picker_owner.return_value = (PICKER, (OTHER_TITLE, OTHER_TITLE, '', ''), MAIN_ROW[4])
+                elif change == "outer-conflict":
+                    rows[3]["caption"] = "Different title"
+                elif change == "hidden-table":
+                    next(row for row in rows if row['role'] == 'table')['states'].discard('SHOWING')
+                elif change == "registration":
+                    rows[0]["registration"] = object()
+                elif change == "siblings":
+                    next(row for row in rows if row.get('native_path') == '/synthetic/inner')['path'] = (1, 2)
+                elif change == "web":
+                    rows.append(dict(row("", "document web", ancestors=(*rows[-1]['ancestors'],)), path=(1, 1, 0, 0, 7)))
+                with patch.object(firefox, 'firefox_tree', return_value=rows), \
+                     patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox, 'input_command') as press, \
+                     self.failure('firefox-file-picker-' + category):
+                    session.load_file()
+                press.assert_not_called()
+
+    def test_bound_caption_does_not_authorize_an_unrecognized_single_shape_without_a_nested_browser(self):
+        registration = object()
+        session = self.bound_session(registration)
+        rows = [*debugging_rows(registration)[:3], *picker_rows(OTHER_TITLE)]
+        rows[-2]['path'], rows[-1]['path'] = (1, 1), (1, 1, 0)
+        with patch.object(firefox, 'firefox_tree', return_value=rows), \
+             patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox, 'input_command') as press, \
+             self.failure('firefox-file-picker-caption-unknown'):
+            session.load_file()
+        press.assert_not_called()
+
+    def test_bound_chooser_refuses_replaced_location_identity_and_changed_full_path_before_enter(self):
+        registration = object()
+        for change in ('identity', 'path'):
+            session = self.bound_session(registration)
+            before, after = bound_picker(registration), bound_picker(registration, location=True)
+            changed = bound_picker(registration, location=True)
+            if change == 'identity':
+                changed[-1]['native_path'] = '/personal/but-unreported-replacement'
+            else:
+                changed[-1]['raw_text'] += ' '
+            session.wait_for_location = Mock()
+            with patch.object(firefox, 'firefox_tree', side_effect=[before, after, changed]), \
+                 patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox, 'input_command') as press, \
+                 self.failure('firefox-file-picker-readback'):
+                session.load_file()
+            self.assertEqual([call.args[1] for call in press.call_args_list], ['key', 'type'])
 
     def test_current_firefox_install_caption_requires_exact_agreement(self):
         title = "Select manifest.json file or .xpi/.zip archive"
