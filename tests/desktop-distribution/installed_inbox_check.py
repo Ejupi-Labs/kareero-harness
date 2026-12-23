@@ -100,6 +100,8 @@ FIREFOX_FAILURES = {
     "firefox-file-picker-location-owner", "firefox-file-picker-readback-owner",
     "firefox-file-picker-dismissal-owner",
     "firefox-file-picker-accessible", "firefox-file-picker-shape", "firefox-file-picker-focus",
+    "firefox-file-picker-registry", "firefox-file-picker-roots", "firefox-file-picker-incomplete",
+    "firefox-file-picker-caption",
     "firefox-file-picker-location", "firefox-file-picker-readback",
     "firefox-file-picker-dismissal", "firefox-fixture", "firefox-toolbar", "firefox-unread",
     "firefox-listing-mismatch", "firefox-permission-prompt", "firefox-permission-denied",
