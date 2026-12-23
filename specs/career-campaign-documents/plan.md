@@ -64,6 +64,10 @@ Use the [captured application contract](contracts/resume-captured-application.md
 
 This delivery uses the native `application_packet`, `packet_store`, `assessment_store` and `goal_agent` boundaries already registered by the runtime. No new persistence or command is necessary. A rollback of the resume presentation leaves the saved packet history and exact Check operation readable through the existing native interfaces.
 
+## One editor across the inbox and an entered job
+
+Integrate the independently reviewed Browser history, public observation and entered-job save handling in one working tree. Preserve their existing protocols. Share operation reservation, passive recovery and presentation in the application editor. Validate each source at its own boundary. Add a separate installed Browser document journey alongside the two earlier installed checks. See [return and export](contracts/finish-a-captured-application.md).
+
 ## Connect saved Browser documents to email preparation
 
 Use the [local attachment contract](contracts/captured-word-attachments.md). The existing exporter writes files and the existing email review creates an application. Neither is a passive preview. Share the in-memory file builder with the current Gmail path. Add the read at the goal session boundary and register it in the existing command list. Preserve the current session action format, journal, attachment order, command checks and ordinary version selection. No migration or external dependency.
@@ -75,3 +79,7 @@ Verify native parity and no writes with disposable data and a local mail double.
 ## Keep the email form in place
 
 Use the existing session view and its frozen comparison. Present a local read-only disclosure for each file with the same paragraph order and text as the saved view. Keep the form and disclosure nodes mounted during ordinary updates. Retain the current protection when leaving would discard unsaved fields. Do not cache a second packet or recipient, introduce a route, or call the session or mail adapter when opening a file.
+
+## Check the same pair across both entries
+
+Reuse the [installed public application visit](contracts/finish-a-captured-application.md) and its ordinary package, account, capture and document readers. Compare visible file receipts to the two independently inspected exports before changing the session. Use only visible desktop controls for interaction. Keep inspection, selection, account guidance, application review and submission as separate observations.

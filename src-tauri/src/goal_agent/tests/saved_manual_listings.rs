@@ -329,7 +329,7 @@ fn manual_followup_refuses_without_changing_existing_work_or_authority() {
                 vacancy_id: id.clone(),
                 packet_operation_id: new_id(),
             },
-            "stale_packet",
+            "manual_listing_read_only",
         ),
     ];
     for (action, expected) in actions {
@@ -578,4 +578,362 @@ fn unreadable_manual_storage_refuses_search_and_keeps_previous_results() {
     assert!(model.calls.lock().unwrap().is_empty());
     std::fs::remove_file(manual_path).unwrap();
     assert!(search(&f, "unrelated search").vacancies.is_empty());
+}
+
+#[test]
+fn entered_packet_cannot_be_used_for_portal_or_mail_delivery() {
+    use crate::{
+        application_actions::ApplicationForm,
+        application_commands,
+        application_packet::{self, PacketOperation, PacketVersion, VersionId, evidence_digest},
+        assessment_store::evidence_revision,
+        packet_export,
+        packet_store::PacketStore,
+        vacancies::GetInput,
+    };
+
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    f.review(FIRST, "fixture/delivery-boundary");
+    let mut session = f.session(FIRST);
+    let ordinary = session.packet.clone().unwrap();
+    let packets = PacketStore::new(f.root());
+    let saved = packets
+        .get(&VersionId {
+            goal_id: FIRST.into(),
+            vacancy_id: ordinary.vacancy_id.clone(),
+            operation_id: ordinary.operation_id.clone().unwrap(),
+        })
+        .unwrap()
+        .unwrap();
+    let linked = manual(&f, Some(FIRST), TITLE, None);
+    let mail = FakeMail::default();
+    for mixed in [false, true] {
+        let version = if mixed {
+            // Ordinary evidence carrying a false Manual label must be refused at
+            // Save and when an otherwise digest-consistent row is found in storage.
+            let mut reviewed = saved.reviewed.clone();
+            reviewed.source.provider = "Manual".into();
+            reviewed.draft.selection.revision = evidence_revision(&reviewed.source).unwrap();
+            reviewed.draft.base_version = saved.version;
+            let operation = PacketOperation {
+                goal_id: FIRST.into(),
+                vacancy_id: ordinary.vacancy_id.clone(),
+                operation_id: new_id(),
+                digest: evidence_digest(&reviewed).unwrap(),
+            };
+            assert_eq!(
+                packets
+                    .save(operation.clone(), reviewed.clone())
+                    .unwrap_err()
+                    .code,
+                "store_unavailable"
+            );
+            let id = VersionId {
+                goal_id: operation.goal_id.clone(),
+                vacancy_id: operation.vacancy_id.clone(),
+                operation_id: operation.operation_id.clone(),
+            };
+            assert!(packets.get(&id).unwrap().is_none());
+            assert_eq!(
+                packets.history(FIRST, &ordinary.vacancy_id).unwrap().len(),
+                1
+            );
+            let forged = PacketVersion {
+                operation,
+                version: saved.version + 1,
+                saved_at: saved.saved_at.clone(),
+                reviewed,
+            };
+            {
+                let db = rusqlite::Connection::open(f.root().join("application-packets.sqlite3"))
+                    .unwrap();
+                assert_eq!(
+                    db.execute(
+                        "INSERT INTO packet_versions(operation,goal,vacancy,version,record) VALUES(?,?,?,?,?)",
+                        rusqlite::params![
+                            forged.operation.operation_id,
+                            forged.operation.goal_id,
+                            forged.operation.vacancy_id,
+                            forged.version,
+                            serde_json::to_string(&forged).unwrap(),
+                        ],
+                    )
+                    .unwrap(),
+                    1
+                );
+            }
+            assert_eq!(packets.get(&id).unwrap_err().code, "store_unavailable");
+            assert_eq!(
+                packets
+                    .history(FIRST, &ordinary.vacancy_id)
+                    .unwrap_err()
+                    .code,
+                "store_unavailable"
+            );
+            forged
+        } else {
+            // The linked manual listing supports normal local review, save and export.
+            let context = application_packet::context(
+                f.root(),
+                GetInput {
+                    goal_id: FIRST.into(),
+                    vacancy_id: manual_id(&linked),
+                },
+            )
+            .unwrap();
+            let mut draft = saved.reviewed.draft.clone();
+            draft.selection = context.postings[0].selection.clone();
+            draft.base_version = 0;
+            let reviewer = PacketReviews::default();
+            let preview = reviewer.preview(f.root(), draft).unwrap();
+            assert!(preview.questions.is_empty());
+            let version = reviewer.save(f.root(), preview.operation.unwrap()).unwrap();
+            assert_eq!(
+                version.reviewed.source.manual_observation.as_ref(),
+                Some(&linked)
+            );
+            let id = VersionId {
+                goal_id: version.operation.goal_id.clone(),
+                vacancy_id: version.operation.vacancy_id.clone(),
+                operation_id: version.operation.operation_id.clone(),
+            };
+            assert_eq!(packets.get(&id).unwrap(), Some(version.clone()));
+            let files = packet_export::version_documents(f.root(), &id).unwrap();
+            assert_eq!(files.version, version);
+            assert!(files.cv.starts_with(b"PK") && files.letter.starts_with(b"PK"));
+            version
+        };
+        let expected = if mixed {
+            "store_unavailable"
+        } else {
+            "manual_listing_read_only"
+        };
+        assert_eq!(
+            captured_packet_attachments(
+                f.root(),
+                CapturedPacketAttachmentsInput {
+                    operation: version.operation.clone(),
+                    version: version.version,
+                },
+            )
+            .unwrap_err()
+            .code,
+            "invalid_selection"
+        );
+        let operation = version.operation;
+        let vacancy = operation.vacancy_id.clone();
+        let id = VersionId {
+            goal_id: FIRST.into(),
+            vacancy_id: vacancy.clone(),
+            operation_id: operation.operation_id.clone(),
+        };
+        assert_eq!(
+            tools::posting_identity(&version.reviewed.source)
+                .unwrap_err()
+                .code,
+            "manual_listing_read_only"
+        );
+        assert_eq!(
+            application_commands::review_packet(
+                f.root(),
+                id.clone(),
+                ApplicationForm {
+                    name: "Synthetic Applicant".into(),
+                    reply_address: "candidate@example.invalid".into(),
+                    message: String::new(),
+                }
+            )
+            .err()
+            .unwrap(),
+            expected
+        );
+        let before_selection = serde_json::to_value(&session).unwrap();
+        assert_eq!(
+            tools::use_packet(f.root(), &mut session, &vacancy, &operation.operation_id)
+                .unwrap_err()
+                .code,
+            expected
+        );
+        assert_eq!(session.packet.as_ref(), Some(&ordinary));
+        assert_eq!(serde_json::to_value(&session).unwrap(), before_selection);
+        session.packet = Some(Packet {
+            vacancy_id: vacancy,
+            operation_id: Some(operation.operation_id),
+            version: Some(version.version),
+            facts: Vec::new(),
+            draft: None,
+        });
+        let before = serde_json::to_value(&session).unwrap();
+        assert_eq!(
+            delivery::review(
+                f.root(),
+                &mut session,
+                &mail,
+                delivery::MailDraft {
+                    account_id: "synthetic-account",
+                    account_generation: "original-generation",
+                    recipient: "hiring@example.invalid",
+                    subject: "Research application",
+                    body: "Please find my materials attached.",
+                    campaign_packet: None,
+                    panta_packet: None,
+                }
+            )
+            .unwrap_err()
+            .code,
+            expected
+        );
+        assert_eq!(serde_json::to_value(&session).unwrap(), before);
+        assert_eq!(mail.accounts.load(Ordering::SeqCst), 0);
+        assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
+        session.packet = Some(ordinary.clone());
+        if mixed {
+            assert_eq!(packets.get(&id).unwrap_err().code, "store_unavailable");
+        } else {
+            assert_eq!(
+                packets.get(&id).unwrap().unwrap().operation.operation_id,
+                id.operation_id
+            );
+        }
+    }
+    assert!(
+        crate::application_actions::application_history(f.root())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn persisted_entered_or_missing_packet_has_no_mail_authority() {
+    for manual_source in [true, false] {
+        let f = Fixture::new();
+        f.fact(None, "Independent synthetic research.");
+        let app = f.review(FIRST, "fixture/saved-mail-boundary");
+        let entered = manual(&f, Some(FIRST), TITLE, None);
+        let store = Store::new(f.root());
+        let (before, ()) = store
+            .checkpoint(FIRST, |_, session| {
+                let app = session.application(&app.id)?;
+                if manual_source {
+                    app.review.vacancy_id = manual_id(&entered);
+                } else {
+                    app.review.packet_operation_id = new_id();
+                }
+                app.review_digest = delivery::review_digest(&app.review)?;
+                Ok(())
+            })
+            .unwrap();
+        let digest = before.applications[0].review_digest.clone();
+        let account_error = if manual_source {
+            "manual_listing_read_only"
+        } else {
+            "stale_packet"
+        };
+        let recovery_error = if manual_source {
+            "manual_listing_read_only"
+        } else {
+            "packet_not_found"
+        };
+        let mail = FakeMail::default();
+        let live = LiveOperations::default();
+        assert_eq!(
+            update(
+                f.root(),
+                &mail,
+                UpdateInput {
+                    goal_id: FIRST.into(),
+                    request_id: new_id(),
+                    expected_revision: before.revision,
+                    action: UpdateAction::ApproveApplication {
+                        application_id: app.id.clone(),
+                        review_digest: digest.clone(),
+                    },
+                }
+            )
+            .unwrap_err()
+            .code,
+            account_error
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(delivery::batch(
+                f.root(),
+                &live,
+                &mail,
+                BatchInput {
+                    goal_id: FIRST.into(),
+                    request_id: new_id(),
+                    expected_revision: before.revision,
+                    expires_at: (OffsetDateTime::now_utc() + time::Duration::minutes(2))
+                        .format(&Rfc3339)
+                        .unwrap(),
+                    applications: vec![BatchItem {
+                        application_id: app.id.clone(),
+                        review_digest: digest,
+                    }],
+                }
+            ))
+            .unwrap_err()
+            .code,
+            recovery_error
+        );
+        assert_eq!(f.session(FIRST).revision, before.revision);
+        let mandate = new_id();
+        let (approved, ()) = store
+            .checkpoint(FIRST, |_, session| {
+                let app = session.application(&app.id)?;
+                app.status = DeliveryStatus::Approved;
+                app.mandate_id = Some(mandate.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            tauri::async_runtime::block_on(delivery::send(
+                f.root(),
+                &live,
+                &mail,
+                SendInput {
+                    goal_id: FIRST.into(),
+                    request_id: new_id(),
+                    expected_revision: approved.revision,
+                    application_id: app.id.clone(),
+                    mandate_id: mandate,
+                }
+            ))
+            .unwrap_err()
+            .code,
+            account_error
+        );
+        assert_eq!(f.session(FIRST).revision, approved.revision);
+        let (uncertain, ()) = store
+            .checkpoint(FIRST, |_, session| {
+                let app = session.application(&app.id)?;
+                app.status = DeliveryStatus::Uncertain;
+                app.attempt_id = Some(new_id());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            tauri::async_runtime::block_on(delivery::reconcile(
+                f.root(),
+                &live,
+                &mail,
+                ReconcileInput {
+                    goal_id: FIRST.into(),
+                    request_id: new_id(),
+                    expected_revision: uncertain.revision,
+                    application_id: app.id.clone(),
+                }
+            ))
+            .unwrap_err()
+            .code,
+            recovery_error
+        );
+        assert_eq!(
+            serde_json::to_value(f.session(FIRST)).unwrap(),
+            serde_json::to_value(&uncertain).unwrap()
+        );
+        assert_eq!(mail.accounts.load(Ordering::SeqCst), 0);
+        assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
+    }
 }

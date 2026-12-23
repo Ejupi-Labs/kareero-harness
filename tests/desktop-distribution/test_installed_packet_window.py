@@ -1,0 +1,380 @@
+"""Pure controls for the installed window's accessibility evidence."""
+
+import importlib.util
+from pathlib import Path
+import re
+import sys
+import types
+import unittest
+from unittest.mock import Mock, call, patch
+
+
+class CheckFailure(Exception):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise CheckFailure(reason)
+
+
+def load_window():
+    fixtures = types.ModuleType("installed_packet_check")
+    fixtures.CheckFailure = CheckFailure
+    fixtures.require = require
+    fixtures.sha = lambda value: value
+    fixtures.GOAL = "Laboratory work"
+    fixtures.TITLE = "Research assistant"
+    fixtures.EMPLOYER = "Linden Lab"
+    fixtures.ADDRESS = "https://jobs.example.invalid/roles/sample"
+    fixtures.EXCERPT = "This is an internship."
+    fixtures.CONTRIBUTION = "I mapped three synthetic river basins."
+    fixtures.SOURCE = "Practice notebook"
+    fixtures.MOTIVATION = "I want to bring my field measurements to your research team."
+    gi = types.ModuleType("gi")
+    repository = types.ModuleType("gi.repository")
+    repository.GLib = types.SimpleNamespace(Error=RuntimeError)
+    with patch.dict(sys.modules, {"installed_packet_check": fixtures,
+                                  "pyatspi": types.ModuleType("pyatspi"),
+                                  "gi": gi, "gi.repository": repository}):
+        spec = importlib.util.spec_from_file_location(
+            "installed_packet_window", Path(__file__).with_name("installed_packet_window.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+window = load_window()
+VIEW = (0, 0, 1000, 700)
+ENABLED = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+
+
+def record(name, role="paragraph", rect=(10, 10, 500, 35), states=ENABLED, text=""):
+    return {"name": name, "role": role, "rect": rect,
+            "states": set(states), "text": text, "description": "", "selected": ()}
+
+
+class Observations(unittest.TestCase):
+    def test_exact_focusable_webkit_summary_is_only_a_disclosure(self):
+        manual = "Entered manually, 1 linked"
+        evidence = "Evidence used in this version"
+        linked = record(manual, "unknown", states=ENABLED | {"FOCUSABLE"})
+        summary = record("", "unknown", states=ENABLED | {"FOCUSED"}, text="\ufffc" + evidence)
+        for label, node in [(manual, linked), (evidence, summary)]:
+            with self.subTest(label=label):
+                self.assertIs(window.unique_control([node], label, window.DISCLOSURES), node)
+                self.assertEqual(window.controls([node], label, window.BUTTONS), [])
+                for other in (dict(node, states=ENABLED),
+                              dict(node, states=(ENABLED - {"SENSITIVE"}) | {"FOCUSABLE"}),
+                              dict(node, name="Another goal", text=label),
+                              dict(node, name="", text=label + " from yesterday"),
+                              dict(node, role="paragraph")):
+                    self.assertEqual(window.controls([other], label, window.DISCLOSURES), [])
+                with self.assertRaises(CheckFailure):
+                    window.unique_control([node, dict(node)], label, window.DISCLOSURES)
+        for other in ("Entered manually, 2 linked", "Artwork notice", "Save listing"):
+            node = record(other, "unknown", states=ENABLED | {"FOCUSABLE"})
+            self.assertEqual(window.controls([node], other, window.DISCLOSURES), [])
+
+    def test_assignment_feedback_accepts_only_the_expected_outcome_and_one_action(self):
+        status = "Linked to Laboratory work on this device."
+        action = "Return to this goal"
+        pattern = window.assignment_action(action, status)
+        bare = record(action, "push button")
+        named = record(action + " " + status, "push button")
+        for expected in [bare, named]:
+            self.assertEqual(window.unique_control([expected], pattern, window.BUTTONS), expected)
+        for invalid in (
+            [bare, named],
+            [record(action + " Linked to Field visits on this device.", "push button")],
+            [record(action + " " + status[:-1] + "!", "push button")],
+            [record(action + " " + status, "paragraph")],
+        ):
+            with self.assertRaises(CheckFailure):
+                window.unique_control(invalid, pattern, window.BUTTONS)
+
+    def test_scoped_dynamic_control_requires_full_match_and_unique_visible_target(self):
+        pattern = re.compile(r"Assess for this goal for Research assistant, entered manually, listing [0-9a-f-]{36}")
+        label = "Assess for this goal for Research assistant, entered manually, listing " + "a" * 36
+        rows = [record(label, "push button"),
+                record("Prefix " + label, "push button"),
+                record(label, "paragraph"),
+                record(label, "push button", states={"ENABLED", "SENSITIVE"})]
+        self.assertEqual(window.unique_control(rows, pattern, window.BUTTONS), rows[0])
+        with self.assertRaises(CheckFailure):
+            window.unique_control(rows + [record(label, "push button")], pattern, window.BUTTONS)
+
+    def test_visibility_uses_rectangle_and_role_in_active_client(self):
+        rows = [record("Actual wording"),
+                record("Below viewport", rect=(10, 700, 500, 35)),
+                record("Clipped", rect=(950, 10, 500, 35)),
+                record("Hidden", states={"VISIBLE"}),
+                record("Container aggregation", "document web"),
+                record("Visible text field", "entry", text="typed")]
+        self.assertEqual(window.visible_text(rows, VIEW), "Actual wording Visible text field typed")
+
+    def test_both_document_sections_have_independent_visible_evidence(self):
+        rows = [record("CV", "heading"),
+                record(window.CONTRIBUTION),
+                record(window.CONTRIBUTION),
+                record("Cover letter", "heading"),
+                record(window.MOTIVATION),
+                record(window.CONTRIBUTION, rect=(10, 800, 500, 35))]
+        self.assertEqual(window.document_marks(rows, VIEW), {"cv-contribution", "letter-motivation"})
+        rows[-1]["rect"] = (10, 20, 500, 35)
+        self.assertEqual(window.document_marks(rows, VIEW), {
+            "cv-contribution", "letter-motivation", "letter-contribution"})
+
+    def test_motivation_entry_distinguishes_the_visible_control_from_retained_text(self):
+        name = "Why are you applying?"
+        driver = object.__new__(window.Window)
+        field = record(name, "entry", states=ENABLED | {"FOCUSED"})
+        driver.client = Mock(return_value=VIEW)
+        driver.active = Mock()
+        driver.snapshot = Mock(return_value=[field])
+        driver.key = Mock()
+        driver.wait = lambda predicate, reason, seconds=15: [field] if predicate([field]) else fail(reason)
+
+        def fail(reason):
+            raise CheckFailure(reason)
+
+        def enter():
+            driver.type(name, window.MOTIVATION, "packet-motivation")
+
+        with patch.object(window, "input_command") as write, patch.object(window.time, "sleep"):
+            field["name"] = ""
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-control$"):
+                enter()
+            field["name"] = name
+            field["states"].remove("FOCUSED")
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-focus$"):
+                enter()
+            field["states"].add("FOCUSED")
+            field["rect"] = (100, 670, 500, 35)
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-clipped$"):
+                enter()
+            field["rect"] = (100, 500, 500, 35)
+            write.assert_not_called()
+            write.side_effect = lambda *args, reason: fail(reason)
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-entry$"):
+                enter()
+            write.side_effect = None
+            field["text"] = "incomplete"
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-readback$"):
+                enter()
+            field["text"] = window.MOTIVATION
+            enter()
+            self.assertEqual(write.call_count, 3)
+
+    def test_select_one_visible_fact_with_space_and_confirm_the_same_control(self):
+        name = "Include " + window.CONTRIBUTION
+        driver = object.__new__(window.Window)
+        field = record(name, "check box", states=ENABLED | {"FOCUSED"})
+        rows = [field]
+        driver.client = Mock(return_value=VIEW)
+        driver.snapshot = Mock(return_value=rows)
+        driver.key = Mock()
+
+        def wait(predicate, reason, seconds=15):
+            if predicate(rows):
+                return rows
+            raise CheckFailure(reason)
+
+        def select():
+            driver.toggle(name, "packet-fact-selection")
+
+        driver.wait = wait
+        with patch.object(window.time, "sleep"):
+            field["name"] = "Include another fact"
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-control$"):
+                select()
+            field["name"] = name
+            rows.append(dict(field))
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-control$"):
+                select()
+            rows.pop()
+            field["rect"] = (100, 689, 16, 16)
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-clipped$"):
+                select()
+            driver.key.assert_not_called()
+            field["rect"] = (100, 300, 16, 16)
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-readback$"):
+                select()
+            driver.key.assert_called_once_with("space", "packet-fact-key")
+            driver.key.reset_mock()
+
+            def change(key, reason):
+                self.assertEqual((key, reason), ("space", "packet-fact-key"))
+                field["states"].add("CHECKED")
+                field["states"].discard("FOCUSED")
+
+            driver.key.side_effect = change
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-readback$"):
+                select()
+            driver.key.assert_called_once()
+            field["states"].add("FOCUSED")
+            field["states"].remove("CHECKED")
+            driver.key.reset_mock()
+            driver.key.side_effect = lambda key, reason: field["states"].add("CHECKED")
+            select()
+            driver.key.assert_called_once_with("space", "packet-fact-key")
+
+    def test_packet_editor_preserves_the_explicit_actions_and_their_reasons(self):
+        driver = object.__new__(window.Window)
+        driver.observations = []
+        driver.manual_action = Mock(return_value="exact listing action")
+        driver.click = Mock()
+        driver.expect = Mock()
+        driver.type = Mock()
+        driver.toggle = Mock()
+        driver.focus = Mock(return_value={"text": window.CONTRIBUTION})
+        driver.read_packet = Mock()
+        driver.read_timestamp = Mock(return_value="2026-01-02T03:04:05Z")
+        driver.no_delivery = Mock()
+        driver.return_focus = Mock()
+
+        driver.prepare_packet()
+
+        self.assertEqual(driver.manual_action.call_args_list, [
+            call("Prepare application packet", "packet-open-control")])
+        self.assertEqual(driver.click.call_args_list, [
+            call("exact listing action", "packet-open-control"),
+            call("Review CV and cover letter", "packet-preview-action"),
+            call("Save reviewed version", "packet-save-action"), call("Back to listing", "return-focus")])
+        self.assertEqual(driver.expect.call_args_list, [
+            call("Review CV and cover letter", reason="packet-open-editor"),
+            call("Save reviewed version", reason="packet-preview-ready"),
+            call("Export Word documents", reason="packet-save-ready")])
+        driver.type.assert_called_once_with("Why are you applying?", window.MOTIVATION, "packet-motivation")
+        self.assertEqual(driver.toggle.call_args_list, [
+            call("I approve this motivation for the letter", "packet-motivation-approval"),
+            call("Include " + window.CONTRIBUTION, "packet-fact-selection")])
+        self.assertEqual(driver.focus.call_args_list, [
+            call("CV wording", window.ENTRIES, "packet-cv-wording"),
+            call("Cover letter wording", window.ENTRIES, "packet-letter-wording")])
+        self.assertEqual(driver.read_packet.call_args_list, [call(review=True), call()])
+        driver.read_timestamp.assert_called_once_with("packet", "packet-save-timestamp")
+        driver.no_delivery.assert_called_once_with()
+        driver.return_focus.assert_called_once_with("exact listing action")
+        self.assertEqual(driver.observations, ["packet-reviewed", "packet-saved", "packet-returned"])
+
+        for values, expected in ((["wrong"], "packet-cv-wording"),
+                                 ([window.CONTRIBUTION, "wrong"], "packet-letter-wording")):
+            with self.subTest(reason=expected):
+                driver.focus.side_effect = [{"text": value} for value in values]
+                driver.click.reset_mock()
+                driver.observations.clear()
+                with self.assertRaisesRegex(CheckFailure, "^" + expected + "$"):
+                    driver.prepare_packet()
+                self.assertEqual(driver.click.call_args_list, [call("exact listing action", "packet-open-control")])
+                self.assertEqual(driver.observations, [])
+
+    def test_document_scan_retains_the_original_positive_marks_and_specific_missing_reason(self):
+        cv = [record("CV", "heading"), record(window.CONTRIBUTION)]
+        letter = [record("Cover letter", "heading")]
+        contribution = record(window.CONTRIBUTION)
+        motivation = record(window.MOTIVATION)
+        cases = (
+            ([], "packet-documents-unseen"),
+            (letter + [contribution, motivation], "packet-cv-contribution"),
+            (cv + letter, "packet-letter-document"),
+            (cv + letter + [contribution], "packet-letter-motivation"),
+            (cv + letter + [motivation], "packet-letter-contribution"),
+            (cv + letter + [contribution, motivation], None),
+        )
+        driver = object.__new__(window.Window)
+        for rows, expected in cases:
+            with self.subTest(reason=expected):
+                def scan(collect, done, reason, incomplete_reason):
+                    self.assertEqual(reason, "packet-document-scan")
+                    collect(rows, VIEW)
+                    if not done():
+                        raise CheckFailure(incomplete_reason())
+                driver.scan = scan
+                if expected:
+                    with self.assertRaisesRegex(CheckFailure, "^" + expected + "$"):
+                        driver.observe_documents()
+                else:
+                    driver.observe_documents()
+
+        driver.scan = Mock(side_effect=CheckFailure("window-identity"))
+        with self.assertRaisesRegex(CheckFailure, "^window-identity$"):
+            driver.observe_documents()
+
+    def test_packet_overview_and_disclosure_use_one_scan_each_with_static_reasons(self):
+        driver = object.__new__(window.Window)
+        driver.observe = Mock()
+        driver.observe_documents = Mock()
+        driver.disclose = Mock()
+        driver.read_packet(review=True)
+        self.assertEqual(driver.observe.call_args_list, [
+            call("Review both documents", window.TITLE, window.GOAL, window.ADDRESS,
+                 window.EXCERPT, "Source unverified", reason="packet-overview-scan",
+                 missing_reasons=(("Review both documents", "packet-overview-heading"),
+                                  (window.TITLE, "packet-overview-listing"),
+                                  (window.GOAL, "packet-overview-listing"),
+                                  (window.ADDRESS, "packet-overview-address"),
+                                  (window.EXCERPT, "packet-overview-excerpt"),
+                                  ("Source unverified", "packet-overview-provenance"))),
+            call(window.CONTRIBUTION, window.SOURCE, reason="packet-evidence-scan",
+                 missing_reasons=((window.CONTRIBUTION, "packet-evidence-contribution"),
+                                  (window.SOURCE, "packet-evidence-source"))),
+        ])
+        driver.observe_documents.assert_called_once_with()
+        driver.disclose.assert_called_once_with("Evidence used in this version", "packet-evidence-disclosure")
+
+        # A missing-text diagnosis is selected only at the end of the same sweep.
+        driver = object.__new__(window.Window)
+        def scan(collect, done, reason, incomplete_reason):
+            self.assertEqual(reason, "packet-evidence-scan")
+            collect([record(window.CONTRIBUTION)], VIEW)
+            self.assertFalse(done())
+            raise CheckFailure(incomplete_reason())
+        driver.scan = scan
+        with self.assertRaisesRegex(CheckFailure, "^packet-evidence-source$"):
+            driver.observe(window.CONTRIBUTION, window.SOURCE, reason="packet-evidence-scan",
+                           missing_reasons=((window.CONTRIBUTION, "packet-evidence-contribution"),
+                                            (window.SOURCE, "packet-evidence-source")))
+
+    def test_scan_deadline_selects_diagnostic_without_retrying_or_masking_input_failure(self):
+        driver = object.__new__(window.Window)
+        driver.wheel = Mock()
+        driver.snapshot = Mock(return_value=[])
+        with patch.object(window.time, "monotonic", side_effect=[0, 24]):
+            with self.assertRaisesRegex(CheckFailure, "^packet-cv-contribution$"):
+                driver.scan(lambda *_: None, lambda: False, "packet-document-scan",
+                            lambda: "packet-cv-contribution")
+        driver.snapshot.assert_not_called()
+        driver.wheel.assert_not_called()
+        with patch.object(window.time, "monotonic", return_value=0):
+            driver.wheel.side_effect = CheckFailure("packet-document-scan")
+            with self.assertRaisesRegex(CheckFailure, "^packet-document-scan$"):
+                driver.scan(lambda *_: None, lambda: False, "packet-document-scan",
+                            lambda: "packet-cv-contribution")
+        driver.wheel.assert_called_once_with(4, 36, "packet-document-scan")
+
+    def test_saved_timestamp_requires_the_specific_visible_receipt(self):
+        first = "2026-01-02T03:04:05.123456789Z"
+        later = "2026-01-02T03:05:06Z"
+        rows = [record("Saved on this device " + first),
+                record("Current source observed " + later),
+                record("Saved " + later + " · evidence reviewed " + first,
+                       rect=(10, 740, 500, 35))]
+        self.assertEqual(window.timestamp_matches(rows, VIEW, "assessment"), {first})
+        self.assertEqual(window.timestamp_matches(rows, VIEW, "packet"), set())
+        rows[-1]["rect"] = (10, 25, 500, 35)
+        self.assertEqual(window.timestamp_matches(rows, VIEW, "packet"), {later})
+
+    def test_prohibited_controls_include_disabled_but_exclude_hidden_content(self):
+        rows = [record("Review application", "push button", states={"VISIBLE", "SHOWING"}),
+                record("Use this version in agent session", "push button",
+                       states={"ENABLED", "SENSITIVE"}),
+                record("Export Word documents", "push button")]
+        self.assertEqual(window.prohibited_controls(rows), {"Review application"})
+        rows[1]["states"].add("VISIBLE")
+        self.assertEqual(window.prohibited_controls(rows),
+                         {"Review application", "Use this version in agent session"})
+
+
+if __name__ == "__main__":
+    unittest.main()

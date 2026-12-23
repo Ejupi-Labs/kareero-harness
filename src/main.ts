@@ -588,7 +588,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           },
         });
       const entry = place('.listing-entry');
-      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry,
+      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry, searchGoal.title,
         (review, stillHere) => {
           if (route !== origin || origin.kind !== 'detail' || review.packet.operation.goalId !== searchGoal.id) return;
           openAgent(() => {
@@ -596,7 +596,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
             return { capturedMail: { origin: 'goal', review } };
           });
         });
-      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
+      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry, searchGoal.title);
       vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
@@ -895,7 +895,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
           back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
         }
-      }, tool.captured, mail, tool.resume);
+      }, tool.captured && { ...tool.captured, goalTitle: from.goal.title }, mail, tool.resume);
   }
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {
@@ -1282,7 +1282,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const tracked = target instanceof HTMLElement && root.contains(target) &&
       target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
         '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
-        '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
+        '.saved-pagination, .manual-shelf .vacancy-search, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
         '.agent-heading, .agent-saved');
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);

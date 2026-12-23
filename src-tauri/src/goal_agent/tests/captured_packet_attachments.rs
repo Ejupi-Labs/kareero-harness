@@ -14,7 +14,6 @@ const CV: &str = "Mapped câbles & water levels <5 m>.";
 const LETTER: &str = "J’ai étudié la côte & les marées >2 m.";
 
 fn capture(f: &Fixture, goal: &str, excerpt: &str) -> String {
-    let inbox = listing_inbox::Inbox::new(f.root());
     let listing: listing_inbox::Listing = serde_json::from_value(json!({
         "schemaVersion": 1, "title": TITLE, "employer": "Example laboratory", "excerpt": excerpt,
         "observedAt": "2026-11-30T12:00:00Z",
@@ -23,6 +22,11 @@ fn capture(f: &Fixture, goal: &str, excerpt: &str) -> String {
                 "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"}
     }))
     .unwrap();
+    attach_capture(f, goal, listing)
+}
+
+fn attach_capture(f: &Fixture, goal: &str, listing: listing_inbox::Listing) -> String {
+    let inbox = listing_inbox::Inbox::new(f.root());
     let digest = listing.digest().unwrap();
     let operation = new_id();
     let request = json!({
@@ -520,5 +524,59 @@ fn captured_read_cannot_return_a_capture_removed_from_the_goal_during_generation
     });
     assert!(changed.is_err());
     assert!(captured_packet_attachments(f.root(), input(&packet)).is_err());
+    assert_eq!(stored_tree(f.root()), after_change.unwrap());
+}
+
+#[test]
+fn public_posting_attachment_read_preserves_identity_and_unknown_listing_details() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
+    let posting = new_id();
+    let listing: listing_inbox::Listing = serde_json::from_value(json!({
+        "schemaVersion": 2, "title": TITLE, "employer": null, "excerpt": null,
+        "observedAt": "2026-11-30T12:00:00.000Z",
+        "source": {"kind": "lever-posting", "origin": "https://jobs.lever.co",
+            "listingId": posting, "originalUrl": format!("https://jobs.lever.co/example-lab/{posting}")}
+    }))
+    .unwrap();
+    let vacancy = attach_capture(&f, FIRST, listing.clone());
+    let packet = save(&f, FIRST, &vacancy, "Approved motivation.");
+    let before = stored_tree(f.root());
+    let result = captured_packet_attachments(f.root(), input(&packet)).unwrap();
+    assert_eq!(result.packet, packet);
+    let source = &result.packet.reviewed.source;
+    assert_eq!(source.listing_id, posting);
+    let payload = &source.browser_observation.as_ref().unwrap().payload;
+    assert_eq!(payload, &listing);
+    assert!(payload.employer.is_none() && payload.excerpt.is_none());
+    assert_eq!(result.attachments.len(), 2);
+    assert_eq!(stored_tree(f.root()), before);
+}
+
+#[test]
+fn captured_read_refuses_a_mixed_entered_record_substituted_during_generation() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
+    let vacancy = capture(&f, FIRST, "Synthetic capture.");
+    let packet = save(&f, FIRST, &vacancy, "Approved motivation.");
+    let mut mixed = packet.clone();
+    mixed.reviewed.source.reference_state = "entered".into();
+    mixed.reviewed.draft.selection.revision =
+        crate::assessment_store::evidence_revision(&mixed.reviewed.source).unwrap();
+    mixed.operation.digest = application_packet::evidence_digest(&mixed.reviewed).unwrap();
+
+    let mut after_change = None;
+    let changed = captured_packet_attachments_checked(f.root(), input(&packet), || {
+        replace_saved_record(&f, &mixed);
+        after_change = Some(stored_tree(f.root()));
+    });
+    assert!(changed.is_err());
+    assert!(captured_packet_attachments(f.root(), input(&mixed)).is_err());
     assert_eq!(stored_tree(f.root()), after_change.unwrap());
 }

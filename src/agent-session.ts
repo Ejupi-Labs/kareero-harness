@@ -1,3 +1,7 @@
+import { createAssessmentAdapter } from './local-assessments';
+import { packetAdapter } from './local-packets';
+import { mountVacancyAssessment } from './vacancy-assessment';
+import { mountApplicationPacket } from './application-packet';
 import './agent-session.css';
 import { visibleResultText } from './visible-result-text';
 import {
@@ -12,6 +16,7 @@ import { browserListingEvidence, consistentBrowserListings } from './browser-inb
 import { savedTime } from './saved-opportunities';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { isListingEnterModifier, listingEnterKey, type ListingEnterPress } from './listing-decision';
+import { isManualListing, type ManualListing } from './local-manual-listings';
 import { manualListingEvidence } from './manual-listings';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 import { readCapturedAttachments, sameCapturedAttachments } from './local-packets';
@@ -83,6 +88,7 @@ type ListingInspection = {
   top: number;
   message: HTMLElement;
   body: HTMLElement;
+  preparation?: { dispose(): void };
 };
 
 function isLocalSearch(request: Request): request is SavedSearchRequest {
@@ -145,7 +151,7 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   duplicate_application: 'A matching application already exists. Check its outcome before continuing.',
   goal_not_found: 'This goal is no longer available.',
   vacancy_not_found: 'This saved vacancy is no longer available for the goal.',
-  manual_listing_read_only: 'A manually entered listing needs verified evidence before it can be selected, assessed or used to prepare materials.',
+  manual_listing_read_only: 'This Agent action cannot use a manually entered listing. Open the saved listing to prepare materials locally.',
   invalid_state: 'This action is unavailable in the current state. Check the session.',
   model_unavailable: 'The model is unavailable. You can continue with the saved goal and manual tools.',
   connection_unavailable: 'The connection is unavailable. Open Connections to check it.',
@@ -1309,6 +1315,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   function closeInspection() {
+    listingInspection?.preparation?.dispose();
     listingInspection = null;
     savedItems.hidden = false;
     response.hidden = false;
@@ -1380,12 +1387,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         const result = await adapter.readManualListing(goal.id, listingId);
         if (!alive || listingInspection !== inspection) return;
         if (!result) { presentEvidence(inspection); return; }
-        if (result.goalId !== goal.id || result.listingId !== listingId || result.title !== item.title
+        if (!isManualListing(result) || result.goalId !== goal.id || result.listingId !== listingId || result.title !== item.title
           || result.enteredAt !== item.observedAt || result.employer !== item.employer) {
           presentEvidence(inspection, undefined, true);
           return;
         }
-        presentEvidence(inspection, manualListingEvidence(doc, result, result.enteredAt, goal.title));
+        const evidence = manualListingEvidence(doc, result, result.enteredAt, goal.title);
+        presentEvidence(inspection, evidence);
+        if (inspection.body.contains(evidence)) manualPreparation(inspection, result);
         return;
       }
       if (item.provider !== 'Browser' || !item.id.startsWith('browser:')) {
@@ -1406,16 +1415,57 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       article.querySelector('h3')!.textContent = 'Listing details';
       const facts = article.querySelector('dl')!;
       facts.prepend(el('dt', 'Goal'), el('dd', goal.title));
-      facts.append(el('dt', 'Listing ID'), el('dd', original.source.listingId));
+      if (original.schemaVersion === 1) facts.append(el('dt', 'Listing ID'), el('dd', original.source.listingId));
       presentEvidence(inspection, article);
     } catch {
       presentEvidence(inspection, undefined, true);
     }
   }
 
+  function manualPreparation(inspection: ListingInspection, listing: ManualListing) {
+    const body = inspection.body;
+    const contents = el('div');
+    contents.append(...Array.from(body.childNodes));
+    const prepare = (kind: 'assessment' | 'packet', origin: HTMLButtonElement) => {
+      if (!alive || listingInspection !== inspection || inspection.preparation ||
+        !contents.contains(origin) || contents.hidden ||
+        !shownVacancies().some(row => sameSummary(inspection.item, row))) return;
+      const editor = el('section', undefined, 'vacancy-search');
+      contents.hidden = true;
+      body.append(editor);
+      const scope = { goalId: goal.id, vacancyId: 'manual:' + listing.listingId };
+      const expected = { listing, goalTitle: goal.title };
+      const back = () => {
+        if (!alive || listingInspection !== inspection || !inspection.preparation) return;
+        inspection.preparation.dispose();
+        delete inspection.preparation;
+        editor.remove();
+        if (!shownVacancies().some(row => sameSummary(inspection.item, row))) {
+          backToResults(inspection);
+          return;
+        }
+        contents.hidden = false;
+        focusWorkspaceControl(origin);
+      };
+      inspection.preparation = kind === 'assessment'
+        ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
+        : mountApplicationPacket(editor, scope, back, packetAdapter(undefined, expected));
+    };
+    const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));
+    const packet = button('Prepare application packet', 'manual-packet-' + listing.listingId, () => prepare('packet', packet));
+    for (const control of [assess, packet])
+      control.setAttribute('aria-label', control.textContent + ' for ' + listing.title + ', entered manually, listing ' + listing.listingId);
+    contents.append(actions(assess, packet));
+    body.append(contents);
+  }
+
   function vacancySource(item: AgentVacancy) {
     if (manualListingId(item.id)) return 'Entered manually';
     return item.provider === 'Browser' || item.id.startsWith('browser:') ? 'From your browser' : item.provider;
+  }
+
+  function browserReference(item: AgentVacancy) {
+    return item.id.startsWith('browser:') ? item.id.split(':')[1] : undefined;
   }
 
   function savedResult(item: AgentVacancy, selected: boolean) {
@@ -1424,7 +1474,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const listingId = manualListingId(item.id);
     const browser = item.provider === 'Browser' || item.id.startsWith('browser:');
     const source = vacancySource(item);
-    const reference = listingId ?? (browser ? item.id.split(':')[1] : item.id);
+    const reference = listingId ?? browserReference(item) ?? item.id;
     const heading = el('div', undefined, 'agent-vacancy-identity');
     const when = el('time', listingId || browser ? savedTime(item.observedAt) : item.observedAt);
     when.title = item.observedAt;
@@ -1770,6 +1820,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     identity.id = 'agent-assessment-identity';
     identity.append(el('strong', choice.title), el('p',
       [choice.employer, vacancySource(choice), savedTime(choice.observedAt)].filter(Boolean).join(' · '), 'saved-caption'));
+    const reference = browserReference(choice);
+    if (reference) identity.append(el('p', 'Reference ' + reference, 'saved-caption'));
     const assess = button('Check saved assessment', 'check-assessment',
       () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable());
     const open = button('Open listing assessment', 'open-assessment', () => leaveSession(() => options.assess(choice.id)));
@@ -2243,6 +2295,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     refreshControls();
     drawHistory();
     drawSavedResults(focusSearchResult);
+    if (listingInspection?.preparation &&
+      !shownVacancies().some(row => sameSummary(listingInspection!.item, row))) {
+      const ownedFocus = detail.contains(doc.activeElement);
+      closeInspection();
+      if (ownedFocus) focusWorkspaceControl(savedHeading, response);
+    }
     updateAssessment();
     preserveFocus(recovery, () => {
       recovery.replaceChildren();
@@ -2278,6 +2336,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   void loadChoices();
   return { canLeave: () => canLeave(), dispose() {
     alive = false;
+    listingInspection?.preparation?.dispose();
     searchKeys.abort();
     cancelSearchFocus?.();
     doc.removeEventListener('selectionchange', releaseEarlierMessages);

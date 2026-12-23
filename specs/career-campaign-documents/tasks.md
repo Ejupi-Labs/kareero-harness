@@ -56,6 +56,14 @@
 - [ ] Run the focused and full checks in the [plan](plan.md#resume-the-captured-listing-documents). Obtain independent acceptance of the mounted Direct to Agent to Direct comparison, including the negative controls and exact command counts.
 - [ ] Exercise the separate installed cold-reopen comparisons on the exact candidate. Compare stored versions and session selection, lost reply and changed evidence recovery, readable focus, keyboard and pointer access and actual spoken status. Record each result and remaining cross-product or release gate independently.
 
+## Retrieve documents for a public capture
+
+- [ ] Review the [combined contract](contracts/finish-a-captured-application.md), source boundaries, existing history and installed control isolation.
+- [ ] Start with failed delayed, cold, crossed and unavailable-profile cases. Verify both entry directions and earlier capture formats.
+- [ ] Join the shared editor changes and verify pending-operation continuity and exact saved Browser identity through registered commands.
+- [ ] Reuse installed controls with a separate two-capture, two-goal document check, independent document comparisons and failure controls.
+- [ ] Recheck the original installed visits, current candidate, visual and accessibility behavior and cross-product pairing independently.
+
 ## Compare the Browser attachments and continue into the same session
 
 - [ ] Obtain independent specification and product review of the [local read and session decision](contracts/captured-word-attachments.md).
@@ -69,3 +77,10 @@
 - [ ] Review the [in-place reading contract](contracts/captured-word-attachments.md#reading-while-composing) independently.
 - [ ] Reproduce the missing return to both files with a partially written email. Verify both contents, preserved fields, focus, selection, passive refresh and no new action.
 - [ ] Add the local comparison and protect the distinct return to editing. Confirm ordinary and blocked recovery, independent code and usability review, and installed keyboard and visual checks.
+
+## Verify the route from the saved public posting
+
+- [ ] Exercise both entries with an interrupted save, absent profile, same-title posting, confirmed current version and an unsent message.
+- [ ] Verify the actual installed export pair against both displayed attachment receipts. Reject reordered or changed files.
+- [ ] Follow the explicit Agent choice without a connected account. Check the original history and both files after exit and require zero applications or sends.
+- [ ] Recheck native, renderer, installed, accessibility and independent review evidence for this revision.

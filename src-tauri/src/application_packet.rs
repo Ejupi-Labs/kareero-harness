@@ -282,6 +282,43 @@ fn review_text(
     paragraph(&mut letter, Body, &d.contact);
     Ok((Documents { cv, letter }, questions))
 }
+/// A saved packet keeps the contributions approved at review time. A later
+/// profile change must neither rewrite those words nor invalidate the original.
+pub(crate) fn validate_manual_review(reviewed: &ReviewedPacket) -> Result<(), VacancyError> {
+    let source = &reviewed.source;
+    let draft = &reviewed.draft;
+    let selection = &draft.selection;
+    crate::vacancy_assessment::validate_manual_source(source)?;
+    if source.manual_observation.is_none()
+        || selection.goal_id != source.goal_id
+        || selection.vacancy_id != source.vacancy_id
+        || selection.posting_index.is_some()
+        || selection.revision != assessment_store::evidence_revision(source)?
+        || crate::vacancies::source_time(Some(&reviewed.reviewed_at)).as_deref()
+            != Some(reviewed.reviewed_at.as_str())
+        || draft.facts.len() > 32
+        || draft.facts.len() != reviewed.facts.len()
+    {
+        return Err(VacancyError::store());
+    }
+    let mut ids = HashSet::new();
+    for (pick, fact) in draft.facts.iter().zip(&reviewed.facts) {
+        if pick.id != fact.id
+            || pick.revision != fact.revision
+            || !ids.insert(&fact.id)
+            || crate::profile_fact_store::validate_stored_fact(fact).is_err()
+        {
+            return Err(VacancyError::store());
+        }
+    }
+    let (documents, questions) =
+        review_text(draft, source, &reviewed.facts).map_err(|_| VacancyError::store())?;
+    if !questions.is_empty() || documents != reviewed.documents {
+        return Err(VacancyError::store());
+    }
+    Ok(())
+}
+
 pub fn evidence_digest<T: Serialize>(v: &T) -> Result<String, VacancyError> {
     let bytes = serde_json::to_vec(v).map_err(|_| VacancyError::store())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
@@ -351,13 +388,79 @@ impl PacketReviews {
         PacketStore::new(dir).save(op, reviewed)
     }
 }
+pub(crate) fn require_delivery_vacancy(vacancy: &str) -> Result<(), VacancyError> {
+    if vacancy.starts_with("manual:") {
+        return Err(error("manual_listing_read_only"));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_delivery_evidence(source: &EvidenceSource) -> Result<(), VacancyError> {
+    if crate::vacancy_assessment::is_manual_source(source) {
+        return Err(error("manual_listing_read_only"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_delivery_packet_identity(
+    id: &VersionId,
+    packet: &PacketVersion,
+) -> Result<(), VacancyError> {
+    let source = &packet.reviewed.source;
+    let selection = &packet.reviewed.draft.selection;
+    require_delivery_vacancy(&id.vacancy_id)?;
+    require_delivery_vacancy(&packet.operation.vacancy_id)?;
+    require_delivery_vacancy(&selection.vacancy_id)?;
+    require_delivery_evidence(source)?;
+    if packet.operation.goal_id != id.goal_id
+        || packet.operation.vacancy_id != id.vacancy_id
+        || packet.operation.operation_id != id.operation_id
+        || source.goal_id != id.goal_id
+        || source.vacancy_id != id.vacancy_id
+        || selection.goal_id != id.goal_id
+        || selection.vacancy_id != id.vacancy_id
+        || selection.posting_index != source.posting_index
+        || packet.reviewed.draft.base_version.checked_add(1) != Some(packet.version)
+        || selection.revision != assessment_store::evidence_revision(source)?
+        || packet.operation.digest != evidence_digest(&packet.reviewed)?
+    {
+        return Err(error("stale_evidence"));
+    }
+    Ok(())
+}
+
+// Recovery can validate the original stored packet even after the underlying source changes.
+pub(crate) fn delivery_packet_record(
+    dir: &Path,
+    id: &VersionId,
+) -> Result<Option<PacketVersion>, VacancyError> {
+    require_delivery_vacancy(&id.vacancy_id)?;
+    validate_id(&id.operation_id).map_err(|_| error("invalid_packet"))?;
+    let packet = PacketStore::new(dir).get(id)?;
+    if let Some(packet) = &packet {
+        validate_delivery_packet_identity(id, packet)?;
+    }
+    Ok(packet)
+}
+
+pub(crate) fn require_delivery_packet(
+    dir: &Path,
+    id: &VersionId,
+) -> Result<PacketVersion, VacancyError> {
+    delivery_packet_record(dir, id)?.ok_or(error("packet_not_found"))
+}
+
 pub(crate) fn validate_delivery_source(
     dir: &Path,
     packet: &PacketVersion,
 ) -> Result<(), VacancyError> {
-    if evidence_digest(&packet.reviewed)? != packet.operation.digest
-        || current_source(dir, &packet.reviewed.draft.selection)? != packet.reviewed.source
-    {
+    let id = VersionId {
+        goal_id: packet.operation.goal_id.clone(),
+        vacancy_id: packet.operation.vacancy_id.clone(),
+        operation_id: packet.operation.operation_id.clone(),
+    };
+    validate_delivery_packet_identity(&id, packet)?;
+    if current_source(dir, &packet.reviewed.draft.selection)? != packet.reviewed.source {
         return Err(error("stale_evidence"));
     }
     Ok(())
@@ -382,3 +485,6 @@ pub fn check(dir: &Path, op: &PacketOperation) -> Result<Option<PacketVersion>, 
     }
     Ok(prior)
 }
+
+#[cfg(test)]
+mod entered_history;

@@ -1,0 +1,522 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { validEvidenceSource, createAssessmentAdapter } from './local-assessments';
+import { packetAdapter, type PacketDraft } from './local-packets';
+import { mountGoalManualListings } from './manual-listings';
+import { mountApplicationPacket } from './application-packet';
+import { createManualListings } from './local-manual-listings';
+import { createGoalAdapter } from './local-goals';
+import { mountApp } from './main';
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
+const goalId = '123e4567-e89b-42d3-a456-426614174001';
+const listingId = '123e4567-e89b-42d3-a456-426614174002';
+const enteredAt = '2026-12-01T10:20:30Z';
+const listing = { goalId, listingId, enteredAt, title: 'Water engineer', url: 'https://work.example/jobs/river',
+  employer: null, excerpt: 'Three office days a week.' };
+const scope = { goalId, vacancyId: 'manual:' + listingId };
+const selection = { ...scope, postingIndex: null, revision: 'a'.repeat(64) };
+const source = { ...scope, goalTitle: 'Water research', listingId, listingTitle: listing.title, provider: 'Manual',
+  postingIndex: null, source: null, observedAt: enteredAt, lastCheckedAt: null, referenceState: 'entered',
+  advertisedType: null, manualObservation: listing };
+const choice = { selection, source };
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const root = () => document.body.appendChild(document.createElement('main'));
+const button = (host: HTMLElement, label: string) => {
+  const match = [...host.querySelectorAll('button')].find(b => b.textContent === label);
+  expect(match).toBeDefined();
+  return match!;
+};
+afterEach(() => {
+  invoke.mockReset();
+  document.body.replaceChildren();
+  localStorage.clear();
+});
+it('admits only goal-qualified canonical manual evidence in both editors', async () => {
+  expect(validEvidenceSource(source, scope)).toBe(true);
+  for (const foreign of [
+    { ...source, provider: 'Panta', lastCheckedAt: enteredAt },
+    { ...source, manualObservation: { ...listing, goalId: null } },
+    { ...source, listingTitle: 'Same-looking role' },
+    { ...source, observedAt: '2026-12-02T10:20:30Z' },
+    { ...source, advertisedType: 'permanent' },
+  ]) expect(validEvidenceSource(foreign, scope)).toBe(false);
+  const assessment = createAssessmentAdapter(async () => [choice]);
+  expect(await assessment.choices(scope)).toEqual([choice]);
+  const packet = packetAdapter(async () => ({ postings: [choice], facts: [], history: [] }));
+  expect((await packet.context(scope)).postings).toEqual([choice]);
+});
+it('reveals the entire posting excerpt on the open goal without pulling a reader back after Tab', async () => {
+  const host = root();
+  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: '2026-12-01T10:20:30.000000Z' };
+  const adapter = createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal);
+  invoke.mockImplementation(async (command: string) => {
+    if (command === 'list_assessment_postings') return [choice];
+    if (command === 'list_vacancy_assessments') return [];
+    throw new Error('Unavailable on this device');
+  });
+  const mounted = mountApp(host, { adapter, entrance: false,
+    manualListingsAdapter: createManualListings(async () => ({ listings: [listing], nextAfterListingId: null })) });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await settle();
+    const group = host.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
+    group.open = true;
+    button(group, 'Assess for this goal').click();
+    await settle();
+    group.querySelector<HTMLInputElement>('[name=wantPlacement]')!.click();
+    const mode = group.querySelector<HTMLSelectElement>('[name=placementMode]')!;
+    mode.value = 'quote';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+    const field = group.querySelector<HTMLTextAreaElement>('[name=placementQuote]')!;
+    expect(field.matches(':disabled')).toBe(false);
+    // At 960 by 700 the focused entry began at y=597 and ended ten pixels below the client.
+    vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(86, window.innerHeight - 103, 789, 113));
+    scroll.mockClear();
+    field.focus();
+    await settle();
+    expect(document.activeElement).toBe(field);
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 20, behavior: 'instant' });
+    mode.focus();
+    await settle();
+    scroll.mockClear();
+    field.focus();
+    mode.focus();
+    await settle();
+    expect(document.activeElement).toBe(mode);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally { scroll.mockRestore(); mounted.dispose(); }
+});
+
+it('keeps the manual packet motivation and approval in view with their exact labels and later focus', async () => {
+  const host = root();
+  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: '2026-12-01T10:20:30.000000Z' };
+  const adapter = createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal);
+  invoke.mockImplementation(async (command: string) => {
+    if (command === 'get_packet_context') return { postings: [choice], facts: [], history: [] };
+    throw new Error('Unavailable on this device');
+  });
+  const mounted = mountApp(host, { adapter, entrance: false,
+    manualListingsAdapter: createManualListings(async () => ({ listings: [listing], nextAfterListingId: null })) });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await settle();
+    const group = host.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
+    group.open = true;
+    const origin = button(group, 'Prepare application packet');
+    origin.focus(); origin.click(); await settle();
+    const packet = group.querySelector<HTMLElement>('.packet-editor')!;
+    const label = (name: string) => [...packet.querySelectorAll('label')].find(item => item.textContent === name)!;
+    const motivationLabel = label('Why are you applying?');
+    const approvalLabel = label('I approve this motivation for the letter');
+    const motivation = motivationLabel.querySelector('textarea')!;
+    const approval = approvalLabel.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const contact = label('Contact details (optional)').querySelector('textarea')!;
+    const height = window.innerHeight;
+    const motivationRect = vi.spyOn(motivation, 'getBoundingClientRect');
+    const motivationLabelRect = vi.spyOn(motivationLabel, 'getBoundingClientRect');
+    const approvalRect = vi.spyOn(approval, 'getBoundingClientRect');
+    const approvalLabelRect = vi.spyOn(approvalLabel, 'getBoundingClientRect');
+
+    // The existing reveal already handles a clipped input even if its label
+    // and field together would exceed the available viewport.
+    motivationRect.mockReturnValue(new DOMRect(86, height - 103, 789, 113));
+    motivationLabelRect.mockReturnValue(new DOMRect(86, -100, 789, height + 110));
+    scroll.mockClear(); motivation.focus(); await settle();
+    expect(document.activeElement).toBe(motivation);
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 20, behavior: 'instant' });
+
+    // The complete field now fits, but its label is clipped above the client.
+    // Revealing the field alone would not bring the question into view.
+    contact.focus(); await settle(); scroll.mockClear();
+    motivationRect.mockReturnValue(new DOMRect(86, 20, 789, 113));
+    motivationLabelRect.mockReturnValue(new DOMRect(86, -23, 789, 156));
+    motivation.focus(); await settle();
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY - 33, behavior: 'instant' });
+    const words = 'I want to bring my field measurements to your research team.';
+    motivation.value = words;
+    motivation.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(approval.checked).toBe(false);
+
+    // The checkbox itself fits near the bottom, but its wrapped approval text
+    // extends beyond it and must be revealed before the person confirms it.
+    approvalRect.mockReturnValue(new DOMRect(86, height - 40, 16, 16));
+    approvalLabelRect.mockReturnValue(new DOMRect(86, height - 45, 600, 60));
+    scroll.mockClear(); approval.focus(); await settle();
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 25, behavior: 'instant' });
+    approval.click(); expect(approval.checked).toBe(true);
+    expect(motivation.value).toBe(words);
+
+    // The visible text alone is the accessible name, independent of the live
+    // value inside the associated control. Labels remain unique across fields.
+    const references = [motivation, approval].map(control => {
+      const id = control.getAttribute('aria-labelledby');
+      expect(id).toBeTruthy();
+      const text = document.getElementById(id!)!;
+      expect(text.contains(control)).toBe(false);
+      expect(control.labels?.[0]?.contains(text)).toBe(true);
+      expect(document.querySelectorAll('[id="' + id + '"]')).toHaveLength(1);
+      return text.textContent;
+    });
+    expect(references).toEqual(['Why are you applying?', 'I approve this motivation for the letter']);
+
+    // A rapid Tab away cannot run the stale field reveal. The new control's
+    // own question and ring are fully visible, so no scroll is appropriate.
+    approvalRect.mockReturnValue(new DOMRect(86, 200, 16, 16));
+    approvalLabelRect.mockReturnValue(new DOMRect(86, 195, 600, 30));
+    scroll.mockClear(); motivation.focus(); approval.focus(); await settle();
+    expect(document.activeElement).toBe(approval);
+    expect(scroll).not.toHaveBeenCalled();
+    // Retain the current approval on a resize, including its whole label.
+    approvalRect.mockReturnValue(new DOMRect(86, height - 40, 16, 16));
+    approvalLabelRect.mockReturnValue(new DOMRect(86, height - 45, 600, 60));
+    window.dispatchEvent(new Event('resize'));
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 25, behavior: 'instant' });
+    expect(document.activeElement).toBe(approval);
+    expect(motivation.value).toBe(words);
+    expect(approval.checked).toBe(true);
+    button(packet, 'Back to listing').click();
+    expect(document.activeElement).toBe(origin);
+    expect(invoke.mock.calls.filter(([name]) => name === 'get_packet_context')).toEqual([['get_packet_context', { input: scope }]]);
+  } finally { scroll.mockRestore(); mounted.dispose(); }
+});
+
+it('keeps manual fact controls and other confirmed wording during selection, removal and reselection', async () => {
+  const host = root();
+  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: '2026-12-01T10:20:30.000000Z' };
+  const adapter = createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal);
+  const facts = [
+    'Mapped the river basin.', 'Prepared the field instruments.', 'Recorded the water samples.',
+  ].map((contribution, i) => ({
+    id: '123e4567-e89b-42d3-a456-42661417401' + i,
+    revision: '123e4567-e89b-42d3-a456-42661417402' + i,
+    kind: 'project', contribution, source: 'Practice notebook', confirmedAt: '2026-12-01T10:20:30.000Z',
+  }));
+  const operation = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174030', digest: 'c'.repeat(64) };
+  invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'get_packet_context') return { postings: [choice], facts, history: [] };
+    if (command === 'preview_application_packet') {
+      const draft = structuredClone(args?.input as PacketDraft);
+      return { operation, questions: [], reviewed: {
+        source, reviewedAt: enteredAt, draft,
+        facts: draft.facts.map(p => facts.find(f => f.id === p.id)),
+        documents: { cv: [], letter: [] },
+      } };
+    }
+    throw new Error('Unexpected request ' + command);
+  });
+  const mounted = mountApp(host, { adapter, entrance: false,
+    manualListingsAdapter: createManualListings(async () => ({ listings: [listing], nextAfterListingId: null })) });
+  try {
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await settle();
+    const shelf = host.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
+    shelf.open = true;
+    button(shelf, 'Prepare application packet').click();
+    await settle();
+    const packet = shelf.querySelector<HTMLElement>('.packet-editor')!;
+    const label = (name: string, parent: HTMLElement = packet) =>
+      [...parent.querySelectorAll('label')].find(item => item.textContent === name)!;
+    const check = (name: string, parent: HTMLElement = packet) =>
+      label(name, parent).querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const wording = (name: string, parent: HTMLElement = packet) =>
+      label(name, parent).querySelector<HTMLTextAreaElement>('textarea')!;
+    const write = (field: HTMLTextAreaElement, value: string) => {
+      field.focus(); field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const selectFact = (control: HTMLInputElement, expected: boolean) => {
+      control.focus(); control.click();
+      expect(document.activeElement).toBe(control);
+      expect(control.isConnected).toBe(true);
+      expect(control.checked).toBe(expected);
+      expect(shelf.querySelector('.packet-editor')).toBe(packet);
+    };
+    const groups = () => [...packet.querySelectorAll('fieldset')];
+    const order = () => groups().map(group => group.querySelector('legend')?.textContent);
+    const [first, second, third] = facts.map(f => check('Include ' + f.contribution));
+    const motivation = wording('Why are you applying?');
+    const motivationApproval = check('I approve this motivation for the letter');
+    const review = button(packet, 'Review CV and cover letter');
+    write(motivation, 'I want to bring my field measurements to your research team.');
+    motivationApproval.click();
+
+    selectFact(first, true);
+    const firstGroup = groups()[0];
+    const cv = wording('CV wording', firstGroup);
+    const letter = wording('Cover letter wording', firstGroup);
+    const approval = check('I confirm my revised wording matches this fact', firstGroup);
+    write(cv, 'Mapped the basin during the project.');
+    write(letter, 'During the project, I mapped the basin.');
+    approval.click();
+
+    selectFact(second, true);
+    selectFact(third, true);
+    const thirdGroup = groups()[2];
+    expect(order()).toEqual(facts.map((f, index) => `${index + 1}. ${f.contribution}`));
+    selectFact(second, false);
+    expect(order()).toEqual([`1. ${facts[0].contribution}`, `2. ${facts[2].contribution}`]);
+    selectFact(second, true);
+    // Repeated change notification for the already checked control is idempotent.
+    second.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(document.activeElement).toBe(second);
+    expect(order()).toEqual([`1. ${facts[0].contribution}`, `2. ${facts[2].contribution}`, `3. ${facts[1].contribution}`]);
+    expect(groups()[0]).toBe(firstGroup);
+    expect(groups()[1]).toBe(thirdGroup);
+    expect(wording('CV wording', firstGroup)).toBe(cv);
+    expect(wording('Cover letter wording', firstGroup)).toBe(letter);
+    expect(check('I confirm my revised wording matches this fact', firstGroup)).toBe(approval);
+    expect(approval.checked).toBe(true);
+    expect(label('Why are you applying?').querySelector('textarea')).toBe(motivation);
+    expect(check('I approve this motivation for the letter')).toBe(motivationApproval);
+    expect(motivationApproval.checked).toBe(true);
+    expect(button(packet, 'Review CV and cover letter')).toBe(review);
+    [first, second, third].forEach((control, index) => {
+      expect(check('Include ' + facts[index].contribution)).toBe(control);
+    });
+
+    const secondGroup = groups()[2];
+    const move = button(secondGroup, 'Move fact earlier');
+    move.focus(); move.click();
+    expect(document.activeElement).toBe(move);
+    expect(order()).toEqual(facts.map((f, index) => `${index + 1}. ${f.contribution}`));
+    expect(groups()[0]).toBe(firstGroup);
+    expect(groups()[1]).toBe(secondGroup);
+    expect(groups()[2]).toBe(thirdGroup);
+
+    // The following document controls stay in normal keyboard navigation order.
+    const controls = [...packet.querySelectorAll('input, textarea, select, button')];
+    expect(controls.indexOf(third)).toBeLessThan(controls.indexOf(cv));
+    expect(controls.indexOf(cv)).toBeLessThan(controls.indexOf(letter));
+    expect(controls.indexOf(letter)).toBeLessThan(controls.indexOf(approval));
+    expect(controls.indexOf(approval)).toBeLessThan(controls.indexOf(review));
+    expect(invoke.mock.calls.filter(([name]) => name === 'preview_application_packet')).toHaveLength(0);
+    review.focus(); review.click(); await settle();
+    expect(packet.isConnected).toBe(false);
+    expect(shelf.textContent).toContain('Review both documents');
+    expect(invoke.mock.calls.filter(([name]) => name === 'preview_application_packet')).toEqual([
+      ['preview_application_packet', { input: {
+        selection, baseVersion: 0, name: '', contact: '', narrative: motivation.value, narrativeApproved: true,
+        facts: [
+          { id: facts[0].id, revision: facts[0].revision, cv: cv.value, letter: letter.value, wordingApproved: true },
+          ...[facts[1], facts[2]].map(f => ({ id: f.id, revision: f.revision, cv: f.contribution,
+            letter: f.contribution, wordingApproved: false })),
+        ],
+      } }],
+    ]);
+  } finally { mounted.dispose(); }
+});
+
+it('opens an assessment only on explicit shelf action and returns to the same control and listing', async () => {
+  const host = root();
+  invoke.mockImplementation(async (command: string) => {
+    if (command === 'list_assessment_postings') return [choice];
+    if (command === 'list_vacancy_assessments') return [];
+    throw new Error('Unexpected request ' + command);
+  });
+  const api = createManualListings(async () => ({ listings: [listing], nextAfterListingId: null }));
+  const mounted = mountGoalManualListings(host, goalId, api, vi.fn());
+  await settle();
+  host.querySelector('details')!.open = true;
+  expect(invoke).not.toHaveBeenCalled();
+  const origin = button(host, 'Assess for this goal');
+  origin.focus(); origin.click();
+  await settle();
+  expect(invoke.mock.calls).toContainEqual(['list_assessment_postings', {input: scope}]);
+  expect(host.textContent).toContain(listing.url);
+  expect(host.textContent).toContain('Source unverified');
+  expect(host.querySelector('option[value=advertised]')).toBeNull();
+  button(host, 'Back to vacancy').click();
+  expect(document.activeElement).toBe(origin);
+  expect(host.textContent).toContain(listing.title);
+  mounted.dispose();
+});
+it('reopens a manual packet with local export and no delivery or Agent adoption action', async () => {
+  const host = root();
+  const operation = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174003', digest: 'b'.repeat(64) };
+  const reviewed = { source, reviewedAt: enteredAt, facts: [], documents: { cv: [], letter: [] },
+    draft: { selection, baseVersion: 0, name: '', contact: '', narrative: '', narrativeApproved: false, facts: [] } };
+  const saved = { operation, version: 1, savedAt: enteredAt, reviewed };
+  const native = vi.fn(async (command: string) => {
+    if (command === 'get_packet_context') return { postings: [choice], facts: [], history: [{version: 1, savedAt: enteredAt, operationId: operation.operationId}] };
+    if (command === 'get_application_packet') return saved;
+    if (command === 'export_application_packet') return {cv: 'local/cv.docx', letter: 'local/letter.docx'};
+    throw new Error('Unexpected request ' + command);
+  });
+  const mounted = mountApplicationPacket(host, scope, vi.fn(), packetAdapter(native), vi.fn());
+  await settle();
+  const version = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Open version 1'));
+  expect(version).toBeDefined();
+  version!.click(); await settle();
+  expect(host.textContent).toContain(listing.url);
+  expect(host.textContent).not.toMatch(/Review application|Use this version in agent session/);
+  button(host, 'Export Word documents').click(); await settle();
+  expect(native.mock.calls.some(c => c[0] === 'export_application_packet')).toBe(true);
+  mounted.dispose();
+});
+
+describe('entered packet save recovery', () => {
+  const operation = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174003', digest: 'b'.repeat(64) };
+  const key = 'application-packet-pending.' + goalId + '.' + scope.vacancyId;
+  const pending = JSON.stringify(operation);
+  function fixture() {
+    const host = root();
+    let review: any;
+    let check: () => Promise<unknown> = async () => null;
+    let save: () => Promise<unknown> = async () => { throw Error('lost'); };
+    let contextFails = false;
+    const calls = vi.fn(async (command: string, args: Record<string, any>) => {
+      if (command === 'get_packet_context') {
+        if (contextFails) throw Error('unavailable');
+        return { postings: [choice], facts: [], history: [] };
+      }
+      if (command === 'preview_application_packet') {
+        review = { draft: args.input, source, reviewedAt: enteredAt, facts: [],
+          documents: { cv: [], letter: [{ style: 'body', text: args.input.narrative }] } };
+        return { reviewed: review, operation, questions: [] };
+      }
+      if (command === 'save_application_packet') return save();
+      if (command === 'check_application_packet_save') return check();
+      if (command === 'export_application_packet') return { cv: 'CV.docx', letter: 'Letter.docx' };
+      throw Error(command);
+    });
+    const mount = () => mountApplicationPacket(host, scope, vi.fn(), packetAdapter(calls));
+    const click = async (label: string) => { button(host, label).click(); await settle(); };
+    const has = (label: string) => [...host.querySelectorAll('button')].some(b => b.textContent === label);
+    const saved = () => ({ operation, version: 1, savedAt: enteredAt, reviewed: review });
+    async function prepare() {
+      await settle();
+      const motivation = [...host.querySelectorAll('label')].find(l => l.textContent === 'Why are you applying?')!.querySelector('textarea')!;
+      motivation.value = 'I want to work on water research.';
+      motivation.dispatchEvent(new Event('input', { bubbles: true }));
+      const approval = [...host.querySelectorAll('label')].find(l => l.textContent === 'I approve this motivation for the letter')!.querySelector('input')!;
+      approval.click();
+      await click('Review CV and cover letter');
+    }
+    return { host, calls, mount, click, has, saved, prepare,
+      setCheck: (fn: typeof check) => { check = fn; }, setSave: (fn: typeof save) => { save = fn; },
+      failContext: () => { contextFails = true; } };
+  }
+  it('does not dispatch when reservation fails, retaining the review', async () => {
+    const f = fixture(); f.mount(); await f.prepare();
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('full'); });
+    try { await f.click('Save reviewed version');
+      expect(f.calls.mock.calls.filter(c => c[0] === 'save_application_packet')).toHaveLength(0);
+      expect(f.has('Save reviewed version')).toBe(true);
+    } finally { spy.mockRestore(); }
+  });
+  it.each(['broken', 'changed'])('does not overwrite a %s recovery slot', async kind => {
+    const f = fixture(); f.mount(); await f.prepare();
+    const existing = kind === 'broken' ? '{broken' : JSON.stringify({ ...operation, operationId: '123e4567-e89b-42d3-a456-426614174099' });
+    localStorage.setItem(key, existing);
+    await f.click('Save reviewed version');
+    expect(localStorage.getItem(key)).toBe(existing);
+    expect(f.calls.mock.calls.filter(c => c[0] === 'save_application_packet')).toHaveLength(0);
+  });
+  it.each(['mismatch', 'conflict'])('retains the original after a %s check', async kind => {
+    const f = fixture(); const first = f.mount(); await f.prepare(); await f.click('Save reviewed version'); first.dispose();
+    f.setCheck(async () => { if (kind === 'conflict') throw { code: 'packet_conflict' }; return { ...f.saved(), operation: { ...operation, digest: 'c'.repeat(64) } }; });
+    f.mount(); await settle(); await f.click('Check this save');
+    expect(localStorage.getItem(key)).toBe(pending);
+    expect(f.has('Check this save')).toBe(true);
+    expect(f.has('Retry the same save')).toBe(false);
+    expect(f.calls.mock.calls.filter(c => c[0] === 'check_application_packet_save').at(-1)?.[1].input).toEqual(operation);
+  });
+  it('withdraws retry after a subsequent failed check', async () => {
+    const f = fixture(); const first = f.mount(); await f.prepare(); await f.click('Save reviewed version'); first.dispose();
+    f.mount(); await settle(); await f.click('Check this save'); expect(f.has('Retry the same save')).toBe(true);
+    f.setCheck(async () => { throw Error('unavailable'); }); await f.click('Check this save');
+    expect(f.has('Retry the same save')).toBe(false); expect(localStorage.getItem(key)).toBe(pending);
+  });
+  it('ignores a late check after disposal and preserves the slot', async () => {
+    const f = fixture(); const first = f.mount(); await f.prepare(); await f.click('Save reviewed version'); first.dispose();
+    let resolve!: (value: unknown) => void; f.setCheck(() => new Promise(r => { resolve = r; }));
+    const second = f.mount(); await settle(); button(f.host, 'Check this save').click(); await settle(); second.dispose();
+    resolve(f.saved()); await settle(); expect(localStorage.getItem(key)).toBe(pending);
+  });
+  it('retries exactly the checked operation and preserves a recovered version when revision fails', async () => {
+    const f = fixture(); const first = f.mount(); await f.prepare(); await f.click('Save reviewed version'); first.dispose();
+    f.mount(); await settle(); await f.click('Check this save'); f.setSave(async () => f.saved());
+    await f.click('Retry the same save');
+    expect(f.calls.mock.calls.filter(c => c[0] === 'save_application_packet').map(c => c[1].input)).toEqual([operation, operation]);
+    expect(f.has('Export Word documents')).toBe(true); f.failContext(); await f.click('Revise this version');
+    expect(f.has('Export Word documents')).toBe(true);
+  });
+  it('keeps recovery when an expired retry races an outstanding first save', async () => {
+    const f = fixture(); let complete!: (value: unknown) => void;
+    f.setSave(() => new Promise(r => { complete = r; }));
+    const first = f.mount(); await f.prepare(); button(f.host, 'Save reviewed version').click(); await settle(); first.dispose();
+    f.mount(); await settle(); await f.click('Check this save');
+    f.setSave(async () => { throw { code: 'packet_review_expired' }; }); await f.click('Retry the same save');
+    expect(localStorage.getItem(key)).toBe(pending);
+    complete(f.saved()); await settle();
+    f.setCheck(async () => f.saved()); await f.click('Check this save');
+    expect(f.has('Export Word documents')).toBe(true);
+  });
+  it('cannot resubmit a dispatched review after the retained request goes missing', async () => {
+    const f = fixture();
+    f.mount();
+    await f.prepare();
+    await f.click('Save reviewed version');
+    localStorage.removeItem(key);
+    await f.click('Check this save');
+    await f.click('Read save status again');
+    expect(f.has('Save reviewed version')).toBe(false);
+    expect(f.has('Retry the same save')).toBe(false);
+    expect(f.has('Read save status again')).toBe(true);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'check_application_packet_save')).toHaveLength(0);
+    localStorage.setItem(key, pending);
+    await f.click('Read save status again');
+    expect(f.has('Check this save')).toBe(true);
+    expect(f.has('Retry the same save')).toBe(false);
+  });
+
+  it('leaves a replacement intact if the earlier response arrives during Check', async () => {
+    const f = fixture();
+    f.mount();
+    await f.prepare();
+    await f.click('Save reviewed version');
+    const replacement = JSON.stringify({ ...operation, operationId: '123e4567-e89b-42d3-a456-426614174097' });
+    f.setCheck(async () => {
+      localStorage.setItem(key, replacement);
+      return f.saved();
+    });
+    await f.click('Check this save');
+    expect(localStorage.getItem(key)).toBe(replacement);
+    expect(f.has('Export Word documents')).toBe(false);
+    expect(f.has('Retry the same save')).toBe(false);
+    await f.click('Read save status again');
+    expect(f.has('Check this save')).toBe(true);
+    expect(f.has('Save reviewed version')).toBe(false);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+  });
+
+  it.each([null, 'unreadable', 'extra field'])('does not save when storage reads back %s', async (failure) => {
+    const f = fixture();
+    f.mount();
+    await f.prepare();
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {});
+    const read = vi.spyOn(Storage.prototype, 'getItem').mockReturnValueOnce(null).mockImplementation(() => {
+      if (failure === 'unreadable') throw new Error('device unavailable');
+      if (failure === 'extra field') return JSON.stringify({ ...operation, details: 'untrusted' });
+      return null;
+    });
+    try {
+      await f.click('Save reviewed version');
+      expect(write).toHaveBeenCalledWith(key, pending);
+      expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(0);
+      expect(f.has('Save reviewed version')).toBe(true);
+      expect(f.host.textContent).toContain('I want to work on water research.');
+    } finally {
+      write.mockRestore();
+      read.mockRestore();
+    }
+  });
+});

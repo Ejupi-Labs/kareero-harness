@@ -2,7 +2,7 @@ import { mountApplicationPacket } from './application-packet';
 import { followPacketVisit } from './application-packet-visit';
 import type { CapturedAttachments, Saved } from './local-packets';
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
-import { browserAssessmentId, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
+import { browserAssessmentId, browserSourceLabel, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { GoalSummary } from './local-goals';
 import { listingDecision, listingGoalChoice, type ListingEnterPress, type ListingGoals } from './listing-decision';
@@ -17,19 +17,23 @@ function control(doc: Document, label: string, action: () => void, primary = fal
 }
 
 function evidence(doc: Document, item: BrowserListing) {
+  const { payload } = item;
+  const publicPosting = payload.schemaVersion === 2;
   const article = doc.createElement('article');
   article.className = 'detail-body browser-observation';
   const heading = doc.createElement('h3');
-  heading.textContent = item.payload.title;
+  heading.textContent = payload.title;
   const excerpt = doc.createElement('p');
-  excerpt.textContent = item.payload.excerpt ?? 'No excerpt was available when this listing was read.';
+  excerpt.textContent = publicPosting ? 'The job description was not captured.'
+    : payload.excerpt ?? 'No excerpt was available when this listing was read.';
   const source = doc.createElement('dl');
   source.className = 'vacancy-facts';
   const pairs = [
-    ['Employer', item.payload.employer ?? 'Unknown'],
-    ['Source', item.payload.source.kind === 'odoo-recruitment' ? 'Odoo recruitment' : item.payload.source.kind],
-    ['Original listing', item.payload.source.originalUrl],
-    ['Read in the browser', item.payload.observedAt],
+    ['Employer', publicPosting ? 'Not captured' : payload.employer ?? 'Unknown'],
+    ['Source', browserSourceLabel(payload)],
+    ['Original listing', payload.source.originalUrl],
+    ...(publicPosting ? [['Public posting ID', payload.source.listingId]] : []),
+    ['Read in the browser', payload.observedAt],
   ];
   for (const [label, value] of pairs) {
     const term = doc.createElement('dt');
@@ -46,7 +50,8 @@ export { evidence as browserListingEvidence, consistentListings as consistentBro
 
 function exactCapture(a: BrowserListing, b: BrowserListing) {
   const left = a.payload, right = b.payload;
-  return sameListing(a, b) && left.observedAt === right.observedAt && left.title === right.title
+  return sameListing(a, b) && left.schemaVersion === right.schemaVersion
+    && left.observedAt === right.observedAt && left.title === right.title
     && left.employer === right.employer && left.excerpt === right.excerpt
     && left.source.kind === right.source.kind && left.source.origin === right.source.origin
     && left.source.originalUrl === right.source.originalUrl && left.source.listingId === right.source.listingId;
@@ -96,11 +101,10 @@ export function mountBrowserInbox(
   function review(item: BrowserListing, finish: ReturnType<typeof screen.beginInboxRead>) {
     const article = evidence(doc, item);
     const payload = item.payload;
-    const origin = payload.source.kind === 'odoo-recruitment' ? 'Odoo recruitment' : payload.source.kind;
     article.querySelector('h3')!.textContent = 'Listing details';
     const observation = {
       title: payload.title, evidence: article,
-      source: [payload.employer, origin, 'Job ' + payload.source.listingId].filter(Boolean).join(' · '),
+      source: [payload.employer, browserSourceLabel(payload), 'Job ' + payload.source.listingId].filter(Boolean).join(' · '),
     };
     function present(message: string, controls: HTMLElement[] = []) {
       screen.show(title, message, { item: observation, controls });
@@ -190,6 +194,7 @@ export function mountBrowserInbox(
 
 export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
+  goalTitle?: string,
   continueToMail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
 ) {
   const doc = host.ownerDocument;
@@ -236,7 +241,7 @@ export function mountGoalBrowserListings(
             && capture && exactCapture(retainedItem, capture)) continueToMail(files, stillHere);
       });
       assessment = kind === 'packet'
-        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem }, mail, saved)
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle }, mail, saved)
         : mountVacancyAssessment(review, scope, back);
     };
     if (resuming && exactCapture(resuming.item, item)) {
@@ -282,7 +287,12 @@ export function mountGoalBrowserListings(
       })));
       read.update(() => {
         body.replaceChildren();
-        for (const [i, item] of items.entries()) target = renderRow(item, labels[i]) ?? target;
+        for (const [i, item] of items.entries()) {
+          const label = item.payload.schemaVersion === 2
+            ? [browserSourceLabel(item.payload), item.payload.source.listingId, labels[i]].join(' · ')
+            : labels[i];
+          target = renderRow(item, label) ?? target;
+        }
         const missing = (returnTo && target === summary) || (resuming && !resuming.open);
         returnTo = null;
         const count = items.length ? `${items.length} linked` : 'No browser listings linked to this goal.';

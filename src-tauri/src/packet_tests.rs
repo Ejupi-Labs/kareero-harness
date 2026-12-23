@@ -63,6 +63,177 @@ fn sample(f: &Fixture) -> (SavedVacancy, PacketDraft, ProfileFact) {
     d.facts.push(wording(&fact));
     (vacancy, d, fact)
 }
+
+#[test]
+fn manual_packet_reviews_the_exact_entered_job_and_exports_one_cold_version() {
+    use super::assessment_tests::{entered_listing, manual_scope};
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let entered = entered_listing(
+        &f,
+        Some(FIRST),
+        Some("Work on site in Lausanne. One day a week from home."),
+    );
+    let other = entered_listing(&f, Some(SECOND), None);
+    let previous = f.keep(&f.search(FIRST));
+    let reviewer = PacketReviews::default();
+    let mut previous_draft = input(&f, scope(&previous));
+    let confirmed = fact(&f, None, "Wrote and reviewed four laboratory reports.");
+    previous_draft.facts.push(wording(&confirmed));
+    let old = reviewer
+        .save(
+            dir,
+            reviewer
+                .preview(dir, previous_draft)
+                .unwrap()
+                .operation
+                .unwrap(),
+        )
+        .unwrap();
+    let old_bytes = packet_export::version_documents(dir, &id(&old)).unwrap();
+    assert!(
+        serde_json::to_value(&old.reviewed.source)
+            .unwrap()
+            .get("manualObservation")
+            .is_none()
+    );
+
+    let mut draft = input(&f, manual_scope(FIRST, &entered));
+    draft.narrative_approved = false;
+    let missing = reviewer.preview(dir, draft.clone()).unwrap();
+    assert!(missing.operation.is_none());
+    assert!(!missing.questions.is_empty());
+    draft.facts.push(wording(&confirmed));
+    draft.narrative_approved = true;
+    let reviewed = reviewer.preview(dir, draft.clone()).unwrap();
+    assert!(reviewed.questions.is_empty());
+    let source = serde_json::to_value(reviewed.reviewed.source.clone()).unwrap();
+    assert_eq!(
+        source["manualObservation"],
+        serde_json::to_value(&entered).unwrap()
+    );
+    assert_eq!(source["provider"], "Manual");
+    for paragraph in reviewed
+        .reviewed
+        .documents
+        .cv
+        .iter()
+        .chain(&reviewed.reviewed.documents.letter)
+    {
+        assert!(!paragraph.text.contains(&entered.url));
+        assert!(!paragraph.text.contains(entered.excerpt.as_deref().unwrap()));
+        assert!(!paragraph.text.contains("Entered manually"));
+    }
+    let stale = reviewer
+        .preview(dir, draft.clone())
+        .unwrap()
+        .operation
+        .unwrap();
+    let changed = fact(&f, Some(&confirmed), "Reviewed five laboratory reports.");
+    assert_eq!(reviewer.save(dir, stale).unwrap_err().code, "stale_fact");
+    draft.facts = vec![wording(&changed)];
+    let operation = reviewer.preview(dir, draft).unwrap().operation.unwrap();
+    let saved = reviewer.save(dir, operation.clone()).unwrap();
+    assert_eq!(saved.version, 1);
+    assert_eq!(
+        PacketReviews::default()
+            .save(dir, operation.clone())
+            .unwrap(),
+        saved
+    );
+    assert_eq!(packet::check(dir, &operation).unwrap(), Some(saved.clone()));
+    assert!(
+        packet::context(dir, manual_scope(SECOND, &other))
+            .unwrap()
+            .history
+            .is_empty()
+    );
+    let mut foreign = id(&saved);
+    foreign.goal_id = SECOND.into();
+    assert!(packet_export::version_documents(dir, &foreign).is_err());
+
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            &format!("{module}::check_and_export_entered_packet_cold"),
+        ])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &saved).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed")
+    );
+    let old_again = packet_export::version_documents(dir, &id(&old)).unwrap();
+    assert_eq!(old_again.version, old);
+    assert_eq!(old_again.cv, old_bytes.cv);
+    assert_eq!(old_again.letter, old_bytes.letter);
+    let context = packet::context(dir, manual_scope(FIRST, &entered)).unwrap();
+    assert_eq!(context.history.len(), 1);
+    assert_eq!(context.history[0].operation_id, operation.operation_id);
+}
+
+#[test]
+#[ignore = "cold child of the explicitly entered packet test"]
+fn check_and_export_entered_packet_cold() {
+    let expected: packet::PacketVersion = serde_json::from_reader(std::io::stdin().lock()).unwrap();
+    let dir = std::env::current_dir().unwrap();
+    assert_eq!(
+        dir.parent().unwrap().canonicalize().unwrap(),
+        std::env::temp_dir().canonicalize().unwrap()
+    );
+    assert_eq!(
+        packet::check(&dir, &expected.operation).unwrap(),
+        Some(expected.clone())
+    );
+    let bytes = packet_export::version_documents(&dir, &id(&expected)).unwrap();
+    assert_eq!(bytes.version, expected);
+    let exported = packet_export::export(&dir, &id(&expected)).unwrap();
+    assert_eq!(fs::read(exported.cv).unwrap(), bytes.cv);
+    assert_eq!(fs::read(exported.letter).unwrap(), bytes.letter);
+}
+
+#[test]
+fn corrupted_manual_packet_history_cannot_be_authorized_by_a_matching_digest() {
+    use super::assessment_tests::{entered_listing, manual_scope};
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let entered = entered_listing(&f, Some(FIRST), None);
+    let reviewer = PacketReviews::default();
+    let mut draft = input(&f, manual_scope(FIRST, &entered));
+    draft
+        .facts
+        .push(wording(&fact(&f, None, "Reviewed synthetic reports.")));
+    let mut saved = reviewer
+        .save(
+            dir,
+            reviewer.preview(dir, draft).unwrap().operation.unwrap(),
+        )
+        .unwrap();
+    // A replacement row can recompute its digest. Native validation must still
+    // reject inconsistent reviewed documents and never export them.
+    saved.reviewed.documents.letter[0].text = "Different application wording".into();
+    saved.operation.digest = packet::evidence_digest(&saved.reviewed).unwrap();
+    Connection::open(dir.join("application-packets.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE packet_versions SET record=? WHERE operation=?",
+            rusqlite::params![
+                serde_json::to_string(&saved).unwrap(),
+                saved.operation.operation_id
+            ],
+        )
+        .unwrap();
+    assert!(packet::context(dir, manual_scope(FIRST, &entered)).is_err());
+    assert!(packet::check(dir, &saved.operation).is_err());
+    assert!(packet_export::version_documents(dir, &id(&saved)).is_err());
+    assert!(!dir.join("application-exports").exists());
+}
 #[test]
 fn missing_evidence_and_unapproved_changes_ask_questions_without_writing() {
     let f = Fixture::new();
@@ -172,6 +343,57 @@ fn a_fact_edit_before_save_requires_review_and_one_after_validation_preserves_th
             .any(|p| p.text.contains("Revised and documented"))
     );
 }
+#[test]
+fn a_ready_checkpoint_cannot_authorize_a_posting_replaced_during_the_wait() {
+    use std::{
+        cell::Cell,
+        future::poll_fn,
+        task::{Context, Poll, Waker},
+    };
+
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let read = f.search(FIRST);
+    let kept = f.keep(&read);
+    let mut draft = input(&f, scope(&kept));
+    draft
+        .facts
+        .push(wording(&fact(&f, None, "I sampled a river.")));
+    let reviews = PacketReviews::default();
+    let operation = reviews.preview(dir, draft).unwrap().operation.unwrap();
+    let packet = reviews.save(dir, operation.clone()).unwrap();
+    let ready = Cell::new(false);
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let response = poll_fn(|_| {
+            if ready.get() {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
+        });
+        let mut attempt = std::pin::pin!(async {
+            crate::application_actions::await_delivery_checkpoint(dir, &packet, response).await?;
+            crate::goal_agent::history::claim_portal(
+                dir,
+                &packet.reviewed.source,
+                &Uuid::new_v4().to_string(),
+            )
+            .map_err(|error| error.code)
+        });
+        assert!(attempt.as_mut().poll(&mut cx).is_pending());
+        f.detail(&read, 200, detail("Revised river technician", true));
+        ready.set(true);
+        assert_eq!(
+            attempt.as_mut().poll(&mut cx),
+            Poll::Ready(Err("stale_evidence"))
+        );
+    }
+    assert!(!dir.join("goal-agent.sqlite3").exists());
+    assert!(!dir.join("application-actions.sqlite3").exists());
+    assert_eq!(packet::check(dir, &operation).unwrap(), Some(packet));
+}
+
 #[test]
 fn consent_attaches_to_the_observed_posting_and_stale_or_unassigned_sources_are_rejected() {
     let f = Fixture::new();
