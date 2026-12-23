@@ -442,3 +442,20 @@ replacement or unreadable second observation, hidden or unnamed children,
 nonempty or actionable containers, a competing chooser and incomplete
 native prompts before, during and after a request. Preserve the refusal
 and repeat-prevention controls.
+
+## Identify the incomplete part of the current choice
+
+When the first empty observation fails, distinguish the unavailable native
+read from actual content, children, interface inventory, action, focus,
+visibility or geometry. Separately identify a lost popup, changed source
+or missing exact listing time. Return only a fixed reason for the first
+unproved condition in the existing result. No labels, paths, input,
+geometry or other desktop data may enter the public evidence.
+
+Verify each reason on the real observer with one synthetic change at a
+time, including an accessibility exception, a changed second observation
+and an older incomplete record. Reject unknown categories. Confirm that
+there is no input in any of these cases. Keep every eligibility condition,
+the bounded observation of the original request, both native choices and
+the single deliberate Send unchanged. Recheck with the paired browser
+and desktop in a new disposable profile.
