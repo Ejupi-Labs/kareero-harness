@@ -1689,8 +1689,12 @@ function mountDocument(host: HTMLElement, options: InspectionOptions | PageOptio
     readingPage = true;
     displayedPage = null;
     // Leave the active navigation button in place while retiring the old page.
-    pagePresentation?.viewport.replaceChildren();
-    pagePresentation?.text.replaceChildren();
+    if (pagePresentation) {
+      // The image and its ordered text follow the page controls.
+      const viewport = pagePresentation.viewport;
+      while (viewport.nextSibling) viewport.nextSibling.remove();
+      viewport.remove();
+    }
     pagePresentation = null;
     body.querySelector('[data-page-counter]')?.remove();
     updateControlAvailability();
