@@ -94,3 +94,10 @@
 - [ ] T004M.1 Reproduce the missing reference in an actual mounted Campaign letter. Test passive and ineligible paths, both languages, source and current mismatches, delayed reads and the exact Save input.
 - [ ] T004M.2 Connect a bounded, read-only view to the existing letter editor. Preserve all existing authoring and departure paths. Verify the direction never becomes a document field or an instruction to a model.
 - [ ] T004M.3 Run the [personal editing walkthrough](quickstart.md#consult-a-direction-during-a-personal-edit). Review controls, speech and reopening independently. Separate controlled replies, running renderer and installed results.
+
+## Local composition for a later Campaign letter
+
+- [ ] T005A Freeze the independent paired inputs and controls. Exercise the versioned local writer test first, including content and attribution, both languages, unsupported combinations, misbound and missing inputs, and genuine style and fact controls. Keep the writer isolated until protected admission and file recovery are complete.
+- [ ] T005B Bind the expected state to the active native applicant, exact review and immutable source. Exercise both withdrawal orders, cold replay and stale rejection under the stable material claim. Preserve historical serialization and verify all current and historical projections.
+- [ ] T005C Carry the admitted body and provenance through the original review and Word save, the existing standalone editor and a later edited Word file. Reopen exact historical bytes and source after withdrawal. Verify no corresponding change to source-only, CV or Panta.
+- [ ] T005D Connect deliberate local review in the normal form and the protected historical source view. Verify both actual matched language pairs independently, native negative controls, keyboard and visible results, installed reopening and the separation from model preparation.
