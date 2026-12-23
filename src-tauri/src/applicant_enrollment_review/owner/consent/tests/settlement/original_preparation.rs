@@ -535,3 +535,150 @@ fn unrelated_sibling_changes_preserve_the_verified_warm_reply() {
     }
     assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
 }
+
+fn confirmed_receipt(config: &Path, location: &Path) -> EnrollmentReceipt {
+    let reviews = ApplicantSetupReviews::default();
+    let (_, original) = begin_named_window(&reviews, location, config);
+    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } =
+        reviews.confirm_named(config, location, original.review_id)
+    else {
+        panic!("independent original enrollment required");
+    };
+    receipt
+}
+
+fn first_selection(receipt: &EnrollmentReceipt) -> ApplicantSelection {
+    ApplicantSelection {
+        applicant_id: receipt.applicant_id,
+        enrollment_generation: receipt.enrollment_generation,
+        selection_generation: receipt.selection_generation,
+    }
+}
+
+fn assert_synchronous_fence(config: &Path, preparation: &Path) {
+    for path in [config, preparation] {
+        let file = File::open(path).unwrap();
+        assert_eq!(
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            -1
+        );
+        assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock);
+    }
+}
+
+/// The attempt must compute under genuine original custody, invoke the change at its
+/// pause, and report whether it withheld the computed result. Use fresh admission each time.
+fn compare_delayed_names(
+    files: &OriginalFiles,
+    config: &Path,
+    location: &Path,
+    mut attempt: impl FnMut(&mut dyn FnMut()) -> bool,
+) {
+    let cases = [
+        (files.control.with_file_name("original.pending"), true),
+        (files.published.with_file_name(STAGED), true),
+        (files.registry.join("applicant-registry.sqlite3-wal"), true),
+        (files.registry.join("applicant-registry.sqlite3-shm"), true),
+        (files.control.with_file_name("synthetic-unrelated-sibling"), false),
+        (files.registry.join("synthetic-unrelated-sibling"), false),
+    ];
+    let baseline = files.snapshot(config, location);
+    let mut observations = Vec::new();
+    for (leaf, should_withhold) in cases {
+        for transient in [false, true] {
+            let mut changed = false;
+            let withheld = attempt(&mut || {
+                assert!(!changed);
+                changed = true;
+                write_late_leaf(&leaf);
+                if transient {
+                    fs::remove_file(&leaf).unwrap();
+                }
+            });
+            assert!(changed, "the already admitted operation must reach its pause");
+            if transient {
+                assert!(!leaf.exists());
+            } else {
+                assert_eq!(fs::read(&leaf).unwrap(), b"synthetic late leaf");
+                fs::remove_file(&leaf).unwrap();
+            }
+            assert_eq!(files.snapshot(config, location), baseline);
+            assert!(!attempt(&mut || {}), "fresh restored admission must succeed");
+            assert_eq!(files.snapshot(config, location), baseline);
+            let name = leaf.file_name().unwrap().to_string_lossy().into_owned();
+            println!("{name} in {}: transient={transient}, withheld={withheld}",
+                if leaf.parent() == Some(files.registry.as_path()) { "registry" } else { "control" });
+            observations.push((name, transient, withheld, should_withhold));
+        }
+    }
+    assert_eq!(observations.len(), 12);
+    assert_eq!(original_settlement_counts(config, location), [1, 1, 1, 1]);
+    assert!(observations.iter().all(|(_, _, withheld, expected)| withheld == expected), "{observations:?}");
+}
+
+#[test]
+fn conflicting_names_withhold_the_cold_original_projection() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let receipt = confirmed_receipt(&config, &location);
+    let files = OriginalFiles::open(&config, &location);
+    compare_delayed_names(&files, &config, &location, |change| {
+        let mut visited = false;
+        let result = read_returning(&config, &location, |snapshot| {
+            assert_eq!(snapshot.original, receipt);
+            assert_eq!(snapshot.active, receipt);
+            assert_synchronous_fence(&config, &files.control);
+            visited = true;
+            change();
+            snapshot.original
+        });
+        assert!(visited);
+        if let Ok(ref returned) = result {
+            assert_eq!(returned, &receipt);
+        }
+        result.is_err()
+    });
+}
+
+#[test]
+fn conflicting_names_withhold_the_active_original_selection() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let receipt = confirmed_receipt(&config, &location);
+    let files = OriginalFiles::open(&config, &location);
+    let native = FirstApplicantAuthority::new(config.clone());
+    let expected = first_selection(&receipt);
+    compare_delayed_names(&files, &config, &location, |change| {
+        let mut withheld_inside = None;
+        let result = native.with_hold(&location, Uuid::new_v4(), &mut |held| {
+            assert_eq!(held.selection()?, expected);
+            assert_synchronous_fence(&config, &files.control);
+            change();
+            withheld_inside = Some(held.selection().is_err());
+            Ok(())
+        });
+        assert_eq!(withheld_inside, Some(result.is_err()));
+        result.is_err()
+    });
+}
+
+#[test]
+fn conflicting_names_withhold_the_pending_verified_opening_reply() {
+    use crate::saved_goal_entries::with_first_public_reply_fixture;
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let receipt = confirmed_receipt(&config, &location);
+    let files = OriginalFiles::open(&config, &location);
+    let native = FirstApplicantAuthority::new(config.clone());
+    with_first_public_reply_fixture(&location, &native, first_selection(&receipt), |attempt| {
+        compare_delayed_names(&files, &config, &location, |change| {
+            attempt(&mut || {
+                let _free = files.lock_free(&config);
+                change();
+            })
+        });
+    });
+}
