@@ -195,3 +195,7 @@ fn catalogue_refuses_replacement_even_with_the_same_bytes_before_publication() {
         Err(Error::StoreUnavailable)
     ));
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "catalogue/local_letter_access.rs"]
+mod local_letter_access;
