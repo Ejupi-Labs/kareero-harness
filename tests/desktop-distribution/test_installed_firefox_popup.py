@@ -1653,6 +1653,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:end]))))
 
         baseline = check.FIREFOX_VISIT.index("firefox-fixture-opened") + 1
+        self.assertIsNone(checked(dict(receipt, reason="firefox-permission-preopen-first-object-changed",
+                                       observations=list(check.FIREFOX_VISIT[:baseline]))))
         for reason in ("firefox-permission-preopen-baseline", "firefox-permission-preopen-action",
                        "firefox-permission-preopen-first-acquisition", "firefox-permission-preopen-second-object-changed",
                        "firefox-permission-preopen-toolbar-context", "firefox-permission-preopen-menu-permission-fragments",
