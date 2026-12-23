@@ -398,8 +398,7 @@ pub(crate) fn review_with_access(
     let mut result = RetainedReview::read_with_access(root, input, access)?
         .qualification(root, access)?
         .0;
-    // Keep the ordinary action held until the complete first-claim path has
-    // qualified for the product. Passive eligibility itself grants no claim.
+    // A passive review, including the source-only path, grants no live claim.
     if let ReviewResult::Current { can_save, .. } = &mut result {
         *can_save = false;
     }
@@ -619,6 +618,7 @@ pub(crate) fn save_presented_with_access(
             request: &request,
             continuing,
         },
+        access,
         |shown_bytes, guard| {
             file_claims::admit_guarded_with_access(
                 root,
