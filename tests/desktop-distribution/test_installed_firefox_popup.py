@@ -1215,6 +1215,25 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.read.assert_called_once_with(granted=True)
                 session.click.assert_called_once()
 
+    def test_empty_accessibility_readback_does_not_count_as_continuous_absence(self):
+        absent = self.absent_popup()
+        session = self.grant_sequence(*([absent] * 4), [], *([absent] * 5), self.unread_allowed())
+        with self.permission_clock():
+            self.assertEqual(session.grant(STAMP), session.read.return_value)
+        session.open_popup.assert_not_called()
+        session.read.assert_called_once_with(granted=True)
+
+    def test_reopening_stops_if_the_popup_or_native_prompt_reappears_before_click(self):
+        root = row(firefox.POPUP, "document web", rect=VIEW)
+        for reappeared in (prompt(), [root]):
+            session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+            session.fixture_selected = Mock(return_value=True)
+            session.wait = Mock(side_effect=lambda predicate, *args, **kwargs: predicate(reappeared))
+            session.click = Mock()
+            with self.permission_clock():
+                self.assertFalse(session.open_popup(permission_deadline=16))
+            session.click.assert_not_called()
+
     def test_continuous_absence_permits_one_reopen_and_never_a_second(self):
         absent = self.absent_popup()
         session = self.grant_sequence(*([absent] * 7), [row("Local delivery is allowed.")], self.unread_allowed())
@@ -1239,6 +1258,7 @@ class FirefoxPopupControls(unittest.TestCase):
             ([row(unavailable)], "firefox-permission-unavailable"),
             ([row(checking)], "firefox-permission-checking"),
             ([row("Local delivery is allowed.", rect=(10, 590, 100, 25))], "firefox-permission-allowed-offscreen"),
+            ([row("Local delivery is allowed.", visible=False, rect=(10, 10, 100, 25))], "firefox-permission-evidence"),
             ([row("Local delivery is allowed.")], "firefox-permission-unread-incomplete"),
             ([row("Read this listing", "button"), row("Local delivery is allowed. Other text")], "firefox-permission-evidence"),
             ([*self.unread_allowed(), row(off)], "firefox-permission-conflict"),
@@ -1263,6 +1283,12 @@ class FirefoxPopupControls(unittest.TestCase):
         with self.permission_clock(), self.failure("firefox-permission-conflict"):
             session.grant(STAMP)
         self.assert_no_post_grant_action(session)
+        for retained_field in (row(firefox.EMPLOYER), row(firefox.SOURCE, "static"), row(firefox.EXCERPT),
+                               row("Read 08:31:45 UTC", "static")):
+            session = self.grant_sequence([*self.unread_allowed(), retained_field], self.unread_allowed())
+            with self.permission_clock(), self.failure("firefox-permission-conflict"):
+                session.grant(STAMP)
+            self.assert_no_post_grant_action(session)
         for changed in ([row("Another listing", "heading")],
                         [row("The page changed. Open the listing you want and read it again.")]):
             session = self.grant_session([*self.unread_allowed(), *changed])
