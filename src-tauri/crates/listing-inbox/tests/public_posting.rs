@@ -65,13 +65,25 @@ fn receive(inbox: &Inbox, origin: &str, message: &Value) -> Value {
     )
     .unwrap();
     let (length, reply) = output.split_at(4);
-    assert_eq!(u32::from_ne_bytes(length.try_into().unwrap()) as usize, reply.len());
+    assert_eq!(
+        u32::from_ne_bytes(length.try_into().unwrap()) as usize,
+        reply.len()
+    );
     serde_json::from_slice(reply).unwrap()
 }
 
 fn refused(inbox: &Inbox, origin: &str, paired_origin: &str, bytes: &[u8]) {
     let mut output = Vec::new();
-    assert!(serve_one(origin, paired_origin, inbox, frame(bytes).as_slice(), &mut output).is_err());
+    assert!(
+        serve_one(
+            origin,
+            paired_origin,
+            inbox,
+            frame(bytes).as_slice(),
+            &mut output
+        )
+        .is_err()
+    );
     assert!(output.is_empty());
 }
 
@@ -111,7 +123,8 @@ fn row_counts(directory: &Path) -> (i64, i64, i64) {
 fn different_posting() -> Value {
     let mut payload = lever();
     payload["source"]["listingId"] = json!("69e4dbac-c7b2-48c0-a225-52e09cbaf655");
-    payload["source"]["originalUrl"] = json!("https://jobs.lever.co/linden-lab/69e4dbac-c7b2-48c0-a225-52e09cbaf655");
+    payload["source"]["originalUrl"] =
+        json!("https://jobs.lever.co/linden-lab/69e4dbac-c7b2-48c0-a225-52e09cbaf655");
     payload
 }
 
@@ -134,8 +147,18 @@ fn public_posting_preserves_the_shared_canonical_bytes_and_full_identifier() {
 
     // Posting UUIDs have different rules from native operation UUIDs.
     for (site, posting, title, observed_at) in [
-        ("A_B-0".to_owned(), "00000000-0000-0000-0000-000000000001", "😀".repeat(100), "0001-01-01T00:00:00.000Z"),
-        ("a".repeat(80), "4abcdef0-1234-5678-0123-22ff1234abcd", "Exact Case".to_owned(), "9999-12-31T23:59:59.999Z"),
+        (
+            "A_B-0".to_owned(),
+            "00000000-0000-0000-0000-000000000001",
+            "😀".repeat(100),
+            "0001-01-01T00:00:00.000Z",
+        ),
+        (
+            "a".repeat(80),
+            "4abcdef0-1234-5678-0123-22ff1234abcd",
+            "Exact Case".to_owned(),
+            "9999-12-31T23:59:59.999Z",
+        ),
     ] {
         let mut valid = lever();
         valid["title"] = json!(title);
@@ -172,7 +195,9 @@ fn paired_capability_frame_is_closed_and_never_opens_storage() {
         invalid[key] = value;
         refused(&inbox, CHROME, CHROME, invalid.to_string().as_bytes());
     }
-    let duplicate = message.to_string().replace("\"version\":1", "\"version\":1,\"version\":1");
+    let duplicate = message
+        .to_string()
+        .replace("\"version\":1", "\"version\":1,\"version\":1");
     refused(&inbox, CHROME, CHROME, duplicate.as_bytes());
     assert!(!path.exists());
     assert_eq!(receive(&inbox, CHROME, &message), expected);
@@ -220,7 +245,14 @@ fn malformed_or_mixed_observations_never_reach_the_inbox() {
         payload[key] = value;
         invalid.push(payload);
     }
-    for key in ["employer", "excerpt", "title", "observedAt", "source", "schemaVersion"] {
+    for key in [
+        "employer",
+        "excerpt",
+        "title",
+        "observedAt",
+        "source",
+        "schemaVersion",
+    ] {
         let mut payload = lever();
         payload.as_object_mut().unwrap().remove(key);
         invalid.push(payload);
@@ -231,17 +263,48 @@ fn malformed_or_mixed_observations_never_reach_the_inbox() {
         ("listingId", json!(POSTING_ID.to_uppercase())),
         ("listingId", json!("00000000-0000-0000-0000-000000000000")),
         ("extra", json!(false)),
-        ("originalUrl", different_posting()["source"]["originalUrl"].clone()),
+        (
+            "originalUrl",
+            different_posting()["source"]["originalUrl"].clone(),
+        ),
         ("originalUrl", json!(format!("{POSTING_URL}/apply"))),
         ("originalUrl", json!(format!("{POSTING_URL}?a=b"))),
         ("originalUrl", json!(format!("{POSTING_URL}#info"))),
-        ("originalUrl", json!(format!("https://jobs.lever.co:443/linden-lab/{POSTING_ID}"))),
-        ("originalUrl", json!(format!("https://jobs.lever.co.evil.example/linden-lab/{POSTING_ID}"))),
-        ("originalUrl", json!(format!("https://user@jobs.lever.co/linden-lab/{POSTING_ID}"))),
-        ("originalUrl", json!(format!("https://jobs.lever.co/%6cinden-lab/{POSTING_ID}"))),
-        ("originalUrl", json!(format!("https://jobs.lever.co/linden-lab//{POSTING_ID}"))),
-        ("originalUrl", json!(format!("https://jobs.lever.co/_bad/{POSTING_ID}"))),
-        ("originalUrl", json!(format!("https://jobs.lever.co/{}/{POSTING_ID}", "a".repeat(81)))),
+        (
+            "originalUrl",
+            json!(format!("https://jobs.lever.co:443/linden-lab/{POSTING_ID}")),
+        ),
+        (
+            "originalUrl",
+            json!(format!(
+                "https://jobs.lever.co.evil.example/linden-lab/{POSTING_ID}"
+            )),
+        ),
+        (
+            "originalUrl",
+            json!(format!(
+                "https://user@jobs.lever.co/linden-lab/{POSTING_ID}"
+            )),
+        ),
+        (
+            "originalUrl",
+            json!(format!("https://jobs.lever.co/%6cinden-lab/{POSTING_ID}")),
+        ),
+        (
+            "originalUrl",
+            json!(format!("https://jobs.lever.co/linden-lab//{POSTING_ID}")),
+        ),
+        (
+            "originalUrl",
+            json!(format!("https://jobs.lever.co/_bad/{POSTING_ID}")),
+        ),
+        (
+            "originalUrl",
+            json!(format!(
+                "https://jobs.lever.co/{}/{POSTING_ID}",
+                "a".repeat(81)
+            )),
+        ),
     ] {
         let mut payload = lever();
         payload["source"][key] = value;
@@ -254,14 +317,23 @@ fn malformed_or_mixed_observations_never_reach_the_inbox() {
     // A recomputed wire digest prevents hash mismatch from hiding invalid content checks.
     for payload in invalid {
         let message = submit(&id(), &id(), &payload).to_string();
-        assert!(Request::decode(message.as_bytes()).is_err(), "accepted {payload}");
+        assert!(
+            Request::decode(message.as_bytes()).is_err(),
+            "accepted {payload}"
+        );
         refused(&inbox, CHROME, CHROME, message.as_bytes());
     }
     let original = submit(&id(), &id(), &lever());
     for (old, new) in [
-        ("\"schemaVersion\":2", "\"schemaVersion\":2,\"schemaVersion\":2"),
+        (
+            "\"schemaVersion\":2",
+            "\"schemaVersion\":2,\"schemaVersion\":2",
+        ),
         ("\"employer\":null", "\"employer\":null,\"employer\":null"),
-        ("\"kind\":\"lever-posting\"", "\"kind\":\"lever-posting\",\"kind\":\"lever-posting\""),
+        (
+            "\"kind\":\"lever-posting\"",
+            "\"kind\":\"lever-posting\",\"kind\":\"lever-posting\"",
+        ),
         ("\"version\":1", "\"version\":1,\"version\":1"),
         ("Technicienne de laboratoire – Genève", "\\ud800"),
     ] {
@@ -269,7 +341,8 @@ fn malformed_or_mixed_observations_never_reach_the_inbox() {
         refused(&inbox, CHROME, CHROME, raw.as_bytes());
     }
     let mut changed_site = original.clone();
-    changed_site["payload"]["source"]["originalUrl"] = json!(format!("https://jobs.lever.co/Linden-lab/{POSTING_ID}"));
+    changed_site["payload"]["source"]["originalUrl"] =
+        json!(format!("https://jobs.lever.co/Linden-lab/{POSTING_ID}"));
     refused(&inbox, CHROME, CHROME, changed_site.to_string().as_bytes());
     let mut wrong_digest = original;
     wrong_digest["payloadSha256"] = json!("0".repeat(64));
@@ -296,7 +369,11 @@ fn both_source_orders_share_one_slot_and_the_original_retry_grant() {
         let probe = receive(&inbox, CHROME, &support());
         assert_eq!(probe["kind"], "LISTING_SUPPORT_RESULT");
         assert_eq!(fs::read(&file).unwrap(), before_probe);
-        let blocked = receive(&inbox, CHROME, &submit(&second_operation, &blocked_exchange, &second));
+        let blocked = receive(
+            &inbox,
+            CHROME,
+            &submit(&second_operation, &blocked_exchange, &second),
+        );
         assert_eq!(blocked["outcome"], "OCCUPIED_DIFFERENT");
         assert!(blocked.get("commitReceiptId").is_none());
         let checked = receive(&inbox, CHROME, &check(&second_operation, &second_digest));
@@ -308,18 +385,39 @@ fn both_source_orders_share_one_slot_and_the_original_retry_grant() {
         assert_eq!(serde_json::to_value(&pending.payload).unwrap(), first);
         assert_eq!(pending.operation_id, first_operation);
         let goal = id();
-        inbox.assign(&pending.commit_receipt_id, &first_operation, &first_digest, &goal).unwrap();
+        inbox
+            .assign(
+                &pending.commit_receipt_id,
+                &first_operation,
+                &first_digest,
+                &goal,
+            )
+            .unwrap();
         let settled = receive(&inbox, CHROME, &check(&second_operation, &second_digest));
         assert_eq!(settled["outcome"], "VERIFIED_EMPTY_NOT_COMMITTED");
         let grant = settled["retryExchangeId"].as_str().unwrap();
         assert_eq!(version(path), before_version);
-        assert_eq!(receive(&inbox, CHROME, &submit(&second_operation, &blocked_exchange, &second))["outcome"], "UNAVAILABLE");
-        let accepted = receive(&Inbox::new(path), CHROME, &submit(&second_operation, grant, &second));
+        assert_eq!(
+            receive(
+                &inbox,
+                CHROME,
+                &submit(&second_operation, &blocked_exchange, &second)
+            )["outcome"],
+            "UNAVAILABLE"
+        );
+        let accepted = receive(
+            &Inbox::new(path),
+            CHROME,
+            &submit(&second_operation, grant, &second),
+        );
         assert_eq!(accepted["outcome"], "COMMITTED");
         assert_eq!(accepted["committedExchangeId"], grant);
         assert_eq!(version(path), 2);
         assert_eq!(Inbox::new(path).for_goal(&goal).unwrap(), vec![pending]);
-        assert_eq!(serde_json::to_value(Inbox::new(path).pending().unwrap().unwrap().payload).unwrap(), second);
+        assert_eq!(
+            serde_json::to_value(Inbox::new(path).pending().unwrap().unwrap().payload).unwrap(),
+            second
+        );
         assert_eq!(row_counts(path).0, 2);
         assert_eq!(row_counts(path).1, 2);
     }
@@ -333,21 +431,28 @@ fn cold_checks_and_assignment_preserve_the_exact_receipt_and_earlier_odoo_observ
     let old_exchange = id();
     let old_goal = id();
     let inbox = Inbox::new(path);
-    let old = receive(&inbox, FIREFOX, &submit(&old_operation, &old_exchange, &odoo()));
+    let old = receive(
+        &inbox,
+        FIREFOX,
+        &submit(&old_operation, &old_exchange, &odoo()),
+    );
     assert_eq!(old["outcome"], "COMMITTED");
     assert_eq!(old["payloadSha256"], ODOO_DIGEST);
     let old_receipt = old["commitReceiptId"].as_str().unwrap();
-    inbox.assign(old_receipt, &old_operation, ODOO_DIGEST, &old_goal).unwrap();
+    inbox
+        .assign(old_receipt, &old_operation, ODOO_DIGEST, &old_goal)
+        .unwrap();
     let old_saved = inbox.for_goal(&old_goal).unwrap();
-    let old_record = |db: &Connection| {
-        db.query_row(
+    let old_record =
+        |db: &Connection| {
+            db.query_row(
             "SELECT o.digest, o.first_seen, o.committed_exchange, o.receipt, l.payload, l.goal_id
              FROM operations o JOIN listings l USING(receipt) WHERE o.operation=?1",
             [&old_operation],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?, row.get::<_, Vec<u8>>(4)?, row.get::<_, String>(5)?)),
         ).unwrap()
-    };
+        };
     let before = old_record(&database(path));
     assert_eq!(before.4, serde_json::to_vec(&odoo()).unwrap());
     assert_eq!(version(path), 1);
@@ -362,21 +467,33 @@ fn cold_checks_and_assignment_preserve_the_exact_receipt_and_earlier_odoo_observ
         &inbox,
         frame(message.to_string().as_bytes()).as_slice(),
         LostReply,
-    ).unwrap_err();
+    )
+    .unwrap_err();
     assert_eq!(response_error.kind(), io::ErrorKind::BrokenPipe);
     drop(inbox);
     assert_eq!(version(path), 2);
     let competing_operation = id();
-    let competing = receive(&Inbox::new(path), FIREFOX, &submit(&competing_operation, &id(), &different_posting()));
+    let competing = receive(
+        &Inbox::new(path),
+        FIREFOX,
+        &submit(&competing_operation, &id(), &different_posting()),
+    );
     assert_eq!(competing["outcome"], "OCCUPIED_DIFFERENT");
     assert!(competing.get("commitReceiptId").is_none());
-    let competing_check = receive(&Inbox::new(path), FIREFOX, &check(&competing_operation, &wire_digest(&different_posting())));
+    let competing_check = receive(
+        &Inbox::new(path),
+        FIREFOX,
+        &check(&competing_operation, &wire_digest(&different_posting())),
+    );
     assert_eq!(competing_check["currentSlot"]["state"], "OTHER");
     assert!(competing_check.get("commitReceiptId").is_none());
 
     let reopened = Inbox::new(path);
     let pending = reopened.pending().unwrap().unwrap();
-    assert_eq!(pending.payload.canonical_bytes().unwrap(), LEVER_BYTES.as_bytes());
+    assert_eq!(
+        pending.payload.canonical_bytes().unwrap(),
+        LEVER_BYTES.as_bytes()
+    );
     assert_eq!(&pending.operation_id, &operation);
     assert_eq!(pending.payload_sha256, LEVER_DIGEST);
     let first_check = receive(&reopened, FIREFOX, &check(&operation, LEVER_DIGEST));
@@ -401,13 +518,26 @@ fn cold_checks_and_assignment_preserve_the_exact_receipt_and_earlier_odoo_observ
     let goal = id();
     for (receipt, operation_id, digest) in [
         (old_receipt, operation.as_str(), LEVER_DIGEST),
-        (pending.commit_receipt_id.as_str(), competing_operation.as_str(), LEVER_DIGEST),
-        (pending.commit_receipt_id.as_str(), operation.as_str(), ODOO_DIGEST),
+        (
+            pending.commit_receipt_id.as_str(),
+            competing_operation.as_str(),
+            LEVER_DIGEST,
+        ),
+        (
+            pending.commit_receipt_id.as_str(),
+            operation.as_str(),
+            ODOO_DIGEST,
+        ),
     ] {
-        assert_eq!(reopened.assign(receipt, operation_id, digest, &goal), Err(InboxError::StaleItem));
+        assert_eq!(
+            reopened.assign(receipt, operation_id, digest, &goal),
+            Err(InboxError::StaleItem)
+        );
     }
     // The assignment commits; its caller closes before reading back the result.
-    reopened.assign(&pending.commit_receipt_id, &operation, LEVER_DIGEST, &goal).unwrap();
+    reopened
+        .assign(&pending.commit_receipt_id, &operation, LEVER_DIGEST, &goal)
+        .unwrap();
     drop(reopened);
 
     let reopened = Inbox::new(path);
@@ -420,9 +550,32 @@ fn cold_checks_and_assignment_preserve_the_exact_receipt_and_earlier_odoo_observ
     }
     assert!(reopened.pending().unwrap().is_none());
     assert_eq!(reopened.for_goal(&goal).unwrap(), vec![pending.clone()]);
-    assert_eq!(reopened.attached(&goal, &pending.commit_receipt_id, &operation, LEVER_DIGEST).unwrap(), Some(pending.clone()));
-    assert!(reopened.attached(&old_goal, &pending.commit_receipt_id, &operation, LEVER_DIGEST).unwrap().is_none());
-    assert_eq!(reopened.assign(&pending.commit_receipt_id, &operation, LEVER_DIGEST, &old_goal), Err(InboxError::StaleItem));
+    assert_eq!(
+        reopened
+            .attached(&goal, &pending.commit_receipt_id, &operation, LEVER_DIGEST)
+            .unwrap(),
+        Some(pending.clone())
+    );
+    assert!(
+        reopened
+            .attached(
+                &old_goal,
+                &pending.commit_receipt_id,
+                &operation,
+                LEVER_DIGEST
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reopened.assign(
+            &pending.commit_receipt_id,
+            &operation,
+            LEVER_DIGEST,
+            &old_goal
+        ),
+        Err(InboxError::StaleItem)
+    );
     assert_eq!(reopened.for_goal(&old_goal).unwrap(), old_saved);
     assert_eq!(old_record(&database(path)), before);
     let original_check = receive(&reopened, FIREFOX, &check(&old_operation, ODOO_DIGEST));
@@ -440,7 +593,9 @@ fn failed_first_public_commit_rolls_back_version_and_every_new_record() {
     let old_goal = id();
     let saved = receive(&inbox, CHROME, &submit(&old_operation, &id(), &odoo()));
     let old_receipt = saved["commitReceiptId"].as_str().unwrap();
-    inbox.assign(old_receipt, &old_operation, ODOO_DIGEST, &old_goal).unwrap();
+    inbox
+        .assign(old_receipt, &old_operation, ODOO_DIGEST, &old_goal)
+        .unwrap();
     let old_observation = inbox.for_goal(&old_goal).unwrap();
     let file = path.join("browser-listings.sqlite3");
     let before = fs::read(&file).unwrap();
@@ -449,11 +604,16 @@ fn failed_first_public_commit_rolls_back_version_and_every_new_record() {
     // Hold a rollback-journal reader through the writer's commit attempt.
     let reader = database(path);
     reader.execute_batch("BEGIN").unwrap();
-    let count: i64 = reader.query_row("SELECT count(*) FROM listings", [], |row| row.get(0)).unwrap();
+    let count: i64 = reader
+        .query_row("SELECT count(*) FROM listings", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(count, 1);
     let operation = id();
     let attempted = receive(&inbox, CHROME, &submit(&operation, &id(), &lever()));
-    assert!(matches!(attempted["outcome"].as_str(), Some("UNAVAILABLE" | "BUSY_REFUSED")));
+    assert!(matches!(
+        attempted["outcome"].as_str(),
+        Some("UNAVAILABLE" | "BUSY_REFUSED")
+    ));
     assert!(attempted.get("commitReceiptId").is_none());
     reader.execute_batch("ROLLBACK").unwrap();
     drop(reader);
@@ -462,11 +622,18 @@ fn failed_first_public_commit_rolls_back_version_and_every_new_record() {
     assert_eq!(row_counts(path), before_counts);
     assert_eq!(fs::read(&file).unwrap(), before);
     assert!(Inbox::new(path).pending().unwrap().is_none());
-    assert_eq!(Inbox::new(path).for_goal(&old_goal).unwrap(), old_observation);
+    assert_eq!(
+        Inbox::new(path).for_goal(&old_goal).unwrap(),
+        old_observation
+    );
     let unknown = receive(&Inbox::new(path), CHROME, &check(&operation, LEVER_DIGEST));
     assert_eq!(unknown["outcome"], "UNAVAILABLE");
     assert!(unknown.get("retryExchangeId").is_none());
-    let original = receive(&Inbox::new(path), CHROME, &check(&old_operation, ODOO_DIGEST));
+    let original = receive(
+        &Inbox::new(path),
+        CHROME,
+        &check(&old_operation, ODOO_DIGEST),
+    );
     assert_eq!(original["commitReceiptId"], old_receipt);
     assert_eq!(version(path), 1);
 }
@@ -478,11 +645,16 @@ fn a_newer_observation_in_an_older_store_and_an_unknown_store_version_are_refuse
     let inbox = Inbox::new(path);
     let operation = id();
     let goal = id();
-    let receipt = receive(&inbox, CHROME, &submit(&operation, &id(), &lever()))["commitReceiptId"].as_str().unwrap().to_owned();
+    let receipt = receive(&inbox, CHROME, &submit(&operation, &id(), &lever()))["commitReceiptId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(version(path), 2);
     let file = path.join("browser-listings.sqlite3");
     assert_eq!(fs::read(&file).unwrap()[60..64], 2i32.to_be_bytes());
-    inbox.assign(&receipt, &operation, LEVER_DIGEST, &goal).unwrap();
+    inbox
+        .assign(&receipt, &operation, LEVER_DIGEST, &goal)
+        .unwrap();
 
     // Exercise every receiver guard against hostile version stamping of a copy.
     // Version 1 cannot lawfully contain this exact schema-2 payload, even when linked.
@@ -491,13 +663,21 @@ fn a_newer_observation_in_an_older_store_and_an_unknown_store_version_are_refuse
         let path = copy.path();
         let file = path.join("browser-listings.sqlite3");
         fs::copy(profile.path().join("browser-listings.sqlite3"), &file).unwrap();
-        database(path).pragma_update(None, "user_version", unsupported).unwrap();
+        database(path)
+            .pragma_update(None, "user_version", unsupported)
+            .unwrap();
         let bytes = fs::read(&file).unwrap();
         let reopened = Inbox::new(path);
         assert_eq!(reopened.pending(), Err(InboxError::Unavailable));
         assert_eq!(reopened.for_goal(&goal), Err(InboxError::Unavailable));
-        assert_eq!(reopened.attached(&goal, &receipt, &operation, LEVER_DIGEST), Err(InboxError::Unavailable));
-        assert_eq!(reopened.assign(&receipt, &operation, LEVER_DIGEST, &goal), Err(InboxError::Unavailable));
+        assert_eq!(
+            reopened.attached(&goal, &receipt, &operation, LEVER_DIGEST),
+            Err(InboxError::Unavailable)
+        );
+        assert_eq!(
+            reopened.assign(&receipt, &operation, LEVER_DIGEST, &goal),
+            Err(InboxError::Unavailable)
+        );
         let checked = receive(&reopened, CHROME, &check(&operation, LEVER_DIGEST));
         assert_eq!(checked["outcome"], "UNAVAILABLE");
         assert!(checked.get("commitReceiptId").is_none());
@@ -508,7 +688,13 @@ fn a_newer_observation_in_an_older_store_and_an_unknown_store_version_are_refuse
 
     // The original compatible inbox remains usable and contains the original receipt.
     let db = database(path);
-    let stored: Vec<u8> = db.query_row("SELECT payload FROM listings WHERE receipt=?1", params![receipt], |row| row.get(0)).unwrap();
+    let stored: Vec<u8> = db
+        .query_row(
+            "SELECT payload FROM listings WHERE receipt=?1",
+            params![receipt],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(stored, LEVER_BYTES.as_bytes());
     assert_eq!(version(path), 2);
 }

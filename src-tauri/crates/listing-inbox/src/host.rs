@@ -44,7 +44,8 @@ pub fn serve_one(
             serde_json::to_vec(&SupportResponse::new(exchange_id))?
         }
         envelope => {
-            let request = Request::from_envelope(envelope).map_err(|_| io::ErrorKind::InvalidData)?;
+            let request =
+                Request::from_envelope(envelope).map_err(|_| io::ErrorKind::InvalidData)?;
             serde_json::to_vec(&inbox.exchange(origin, &request))?
         }
     };
