@@ -158,10 +158,17 @@ jobs:
 
   current-linux-package:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Current candidate Linux x86-64 package verification
+    # A slow or incomplete entered-job visit must not hide an independent
+    # Firefox result. Each leg retains its own package and private account.
+    strategy:
+      fail-fast: false
+      matrix:
+        visit: ${{ fromJSON(github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal' && github.run_attempt == 1 && '["standard","firefox"]' || '["standard"]') }}
+    name: Current candidate Linux x86-64 package verification${{ matrix.visit == 'firefox' && ' (Firefox)' || '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
+      INSTALLED_VISIT: ${{ matrix.visit }}
       RUSTUP_TOOLCHAIN: 1.96.0
       EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -204,10 +211,12 @@ jobs:
           if [ "$GITHUB_REPOSITORY" = Ejupi-Labs/kareero-harness ]; then
             test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
             tree=$(git rev-parse 'HEAD^{tree}')
-            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
-            bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
-            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" documents
-            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+            if [ "$INSTALLED_VISIT" = standard ]; then
+              bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
+              bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
+              bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" documents
+            elif [ "$INSTALLED_VISIT" = firefox ] &&
+               [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
                [ "$GITHUB_REF" = refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal ] &&
                [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
               test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -246,5 +255,8 @@ jobs:
                 }
               bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" \
                 "$EXPECTED_REVISION" "$tree" firefox "$output"
+            else
+              echo 'Unexpected installed visit' >&2
+              exit 1
             fi
           fi
