@@ -50,7 +50,7 @@ function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType<ProfileAdapter['list']>) {
+async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType<ProfileAdapter['list']>, alternatePosting = false) {
   const host = document.body.appendChild(document.createElement('main'));
   const scope = { goalId, vacancyId: browser ? browserAssessmentId(capture) : 'manual:' + listing.listingId };
   const selection = { ...scope, postingIndex: null, revision: 'a'.repeat(64) };
@@ -62,6 +62,11 @@ async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType
           referenceState: 'attached', browserObservation: capture }
       : { ...evidence, provider: 'Manual', listingId: listing.listingId, referenceState: 'entered',
           manualObservation: listing } }], facts: first, history: [] };
+  if (alternatePosting) {
+    // Exercise the shared selector with two valid renderer choices for the
+    // same input scope. The native installed manual route has one posting.
+    original.postings.push({ ...original.postings[0], selection: { ...selection, revision: 'b'.repeat(64) } });
+  }
   let facts = first;
   const confirm = vi.fn<ProfileAdapter['confirm']>(async () => { facts = [savedFact]; return commit; });
   const check = vi.fn<ProfileAdapter['check']>(async () => { facts = [savedFact]; return commit; });
@@ -112,6 +117,32 @@ async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType
   return { host, scope, profile, packet, command, context, original, back, announce, confirm, check,
     list, button, field, answers, unchanged, reviewFact };
 }
+
+it('keeps the active posting and ignores the retired selector while the profile owns the view', async () => {
+  const v = await setup(false, [], undefined, true);
+  v.answers();
+  const first = v.host.querySelector<HTMLSelectElement>('.packet-editor select')!;
+  first.value = '1';
+  first.dispatchEvent(new Event('change', { bubbles: true }));
+  const selected = v.host.querySelector<HTMLSelectElement>('.packet-editor select')!;
+  expect(selected).not.toBe(first);
+  expect(selected.value).toBe('1');
+  v.button('Add a career fact');
+  selected.value = '0';
+  selected.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(v.host.querySelector('.application-fact-visit')).not.toBeNull();
+  v.button('Back to application');
+  await flush();
+  const restored = v.host.querySelector<HTMLSelectElement>('.packet-editor select')!;
+  expect(restored).not.toBe(selected);
+  expect(restored.value).toBe('1');
+  selected.dispatchEvent(new Event('change', { bubbles: true }));
+  first.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(v.host.querySelector('.packet-editor select')).toBe(restored);
+  expect(restored.value).toBe('1');
+  v.unchanged();
+  expect(v.command.mock.calls.map(args => args[0])).toEqual(['get_packet_context', 'get_packet_context']);
+});
 
 describe.each([false, true])('First career fact while preparing a local application, Browser %s', browser => {
   it('keeps the first project question and source with their fields when the application opens and resumes', async () => {
