@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 if sys.platform == 'linux':
     import installed_campaign_cv_window as cv
+    import installed_workspace_window as workspace
 
 
 def row(key, parent, role, name='', text='', states=(), position=0):
@@ -66,6 +67,38 @@ class KeyboardEvidence(unittest.TestCase):
                 with patch.object(cv, 'command') as key, self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
                     journey.activate('Create a goal')
                 key.assert_not_called()
+
+    def test_reacquisition_does_not_replace_the_original_application_or_frame(self):
+        for changed in ('application', 'frame'):
+            first = self.owned_rows()
+            second = self.owned_rows()
+            for item in second:
+                if item['id'] == changed:
+                    item['id'] = 'replacement'
+                for key in ('parent', 'actual_parent'):
+                    if item[key] == changed:
+                        item[key] = 'replacement'
+            app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(side_effect=[
+                (first, (0, 0, 100, 100)), (second, (0, 0, 100, 100))]))
+            journey = cv.Journey(app, Mock())
+            journey.snapshot()
+            with self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+                journey.snapshot()
+
+    def test_ordinary_start_can_wait_for_first_frame_but_cannot_replace_the_ready_identity(self):
+        rows = self.owned_rows()
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), window=None, title=None,
+            owned_windows=Mock(return_value=[('0x002a', 42, 'Kareero')]), foreground=Mock(return_value=True),
+            snapshot=Mock(side_effect=[([], (0, 0, 100, 100)), (rows, (0, 0, 100, 100))]))
+        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), patch.object(workspace.time, 'sleep'):
+            workspace.Window.ready_ordinary(app)
+        self.assertEqual(app.window, '0x002a')
+        self.assertEqual(app.campaign_ancestry, workspace.campaign_ancestry(rows))
+        changed = self.owned_rows()
+        changed[0]['id'] = changed[1]['parent'] = changed[1]['actual_parent'] = 'replacement'
+        app.snapshot = Mock(return_value=(changed, (0, 0, 100, 100)))
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+            cv.Journey(app, Mock()).snapshot()
 
     def test_x_keyboard_ownership_remains_required_before_each_input(self):
         app = SimpleNamespace(window='0x002a', active=Mock())
