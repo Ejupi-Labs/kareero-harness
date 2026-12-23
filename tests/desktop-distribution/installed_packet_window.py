@@ -7,6 +7,7 @@ import re
 import signal
 import subprocess
 import time
+from installed_packet_question import QUESTION, answers, reach_answer
 
 import pyatspi
 from gi.repository import GLib
@@ -205,13 +206,10 @@ def assignment_action(label, result):
 
 
 def controls(tree, name, roles):
+    if roles == ENTRIES and name == QUESTION:
+        return answers(tree, roles)
     found = [node for node in tree if matches(node["name"], name) and node["role"] in roles
              and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]]
-    if roles == ENTRIES and name == "Why are you applying?":
-        # A visible caption can itself have the text role. Only the editable
-        # answer can receive input. Two such answers are still ambiguous.
-        return [node for node in found if "EDITABLE" in node["states"]
-                and {"FOCUSABLE", "FOCUSED"} & node["states"]]
     if roles == DISCLOSURES:
         # WebKit can expose a native summary as an unnamed role. Only these
         # exact summaries are eligible. Tab must still reach a unique, visible
@@ -474,7 +472,9 @@ class Window:
         require(in_view(node, self.client()), reason)
 
     def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
-        stage = {"packet-motivation": "packet-motivation", "packet-fact-selection": "packet-fact"}.get(reason)
+        if roles == ENTRIES and name == QUESTION and reason == "packet-motivation":
+            return reach_answer(self, roles, reason, require)
+        stage = "packet-fact" if reason == "packet-fact-selection" else None
         self.expect(name, roles, stage + "-control" if stage else reason)
         if stage:
             reason = stage + "-focus"

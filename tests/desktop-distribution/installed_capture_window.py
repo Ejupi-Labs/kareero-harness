@@ -33,6 +33,9 @@ REOPEN_STEPS = (
 )
 REASONS = {
     "capture-fact", "capture-packet-open", "capture-packet-identity", "capture-packet-motivation",
+    "capture-packet-motivation-question", "capture-packet-motivation-control", "capture-packet-motivation-clipped",
+    "capture-packet-motivation-duplicate", "capture-packet-motivation-name", "capture-packet-motivation-state",
+    "capture-packet-motivation-focus", "capture-packet-motivation-entry", "capture-packet-motivation-readback",
     "capture-fact-control", "capture-fact-focus", "capture-fact-clipped", "capture-fact-already-selected",
     "capture-fact-key", "capture-fact-readback",
     "capture-packet-approval", "capture-packet-fact", "capture-packet-wording", "capture-packet-preview",
@@ -157,6 +160,7 @@ def prepare_packet(window, first: Receipt, second: Receipt, mark):
     packet_identity(window, second, first, "Application packet")
     mark("packet-opened")
 
+    window.observe("Why are you applying?", reason="capture-packet-motivation-question")
     window.type("Why are you applying?", MOTIVATION, "capture-packet-motivation")
     window.toggle("I approve this motivation for the letter", "capture-packet-approval")
     window.toggle("Include " + CONTRIBUTION, "capture-packet-fact")

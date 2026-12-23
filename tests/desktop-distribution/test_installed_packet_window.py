@@ -161,7 +161,7 @@ class Observations(unittest.TestCase):
 
         with patch.object(window, "input_command") as write, patch.object(window.time, "sleep"):
             field["name"] = ""
-            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-control$"):
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-name$"):
                 enter()
             field["name"] = name
             field["states"].remove("FOCUSED")

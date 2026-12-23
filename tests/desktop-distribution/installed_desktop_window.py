@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import time
+from installed_packet_question import QUESTION, answers, reach_answer
 
 import pyatspi
 from gi.repository import GLib
@@ -198,6 +199,8 @@ def matches(name, expected):
 
 
 def controls(tree, name, roles):
+    if roles == ENTRIES and name == QUESTION:
+        return answers(tree, roles)
     found = [node for node in tree if matches(node["name"], name) and node["role"] in roles
              and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]]
     if roles == DISCLOSURES:
@@ -404,6 +407,8 @@ class Window:
         require(in_view(node, self.client()), reason)
 
     def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
+        if roles == ENTRIES and name == QUESTION and reason == "capture-packet-motivation":
+            return reach_answer(self, roles, reason, require)
         fact = reason == "capture-packet-fact"
         self.expect(name, roles, "capture-fact-control" if fact else reason)
         if fact:
@@ -446,11 +451,14 @@ class Window:
 
     def type(self, name, value, reason="control-unavailable"):
         self.focus(name, ENTRIES, reason)
-        self.key("ctrl+a", reason)
+        motivation = reason == "capture-packet-motivation"
+        entry = reason + "-entry" if motivation else reason
+        self.key("ctrl+a", entry)
         self.active()
-        input_command("xdotool", "type", "--clearmodifiers", "--delay", "8", value, reason=reason)
+        input_command("xdotool", "type", "--clearmodifiers", "--delay", "8", value, reason=entry)
         self.wait(lambda rows: any("FOCUSED" in node["states"] and node["text"] == normalize(value)
-                                   for node in controls(rows, name, ENTRIES)), reason)
+                                   for node in controls(rows, name, ENTRIES)),
+                  reason + "-readback" if motivation else reason)
 
     def toggle(self, name, reason):
         node = self.focus(name, CHECKBOXES, reason)
