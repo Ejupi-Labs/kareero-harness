@@ -102,3 +102,5 @@ This separate field correction supplements FR-016 and FR-020. The [arrival contr
 ### Know which CV a wording check will read
 
 When I return to a draft through a goal or the agent session, I can identify the CV and what **Check this save** will do before activating it. I can distinguish the latest recorded wording save from my current CV revision and the paragraph I happened to open last. Checking cannot change my CV. Once the original save is verified, I can tell which paragraph and wording it actually concerned.
+
+- **SC-007** In a dedicated [installed Linux comparison](contracts/reopen-edited-cv-on-linux.md), save one changed A2 paragraph as revision 2, save B,A order as revision 3 and recover the same current CV in a distinct cold Agent visit. After visiting the unchanged B2, a deliberate latest-wording Check identifies A2 and its earlier revision 2 receipt. Require the exact closed native records, unchanged source and prior files, and zero writes on cold return. Record the x86-64 result independently of the ARM64, controlled failure and other installed acceptance cases.
