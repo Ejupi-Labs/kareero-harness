@@ -369,10 +369,7 @@ impl Directory {
         match (previous, current.as_ref()) {
             (None, None) => (),
             (Some(old), Some(new))
-                if old.bytes == new.bytes && same_state(&old.identity, &new.identity) =>
-            {
-                ()
-            }
+                if old.bytes == new.bytes && same_state(&old.identity, &new.identity) => {}
             _ => return Err(CriteriaError::Unavailable),
         }
         Ok(current)
