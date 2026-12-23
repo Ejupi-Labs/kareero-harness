@@ -20,17 +20,96 @@ class LaterWordSaveControls(unittest.TestCase):
         actor.attest = lambda: None
         actor.reply = lambda: None
         actor.requested = 'published-file'
-        correct = ['WRITER ROUTE published-fallback', 'WRITER BEFORE draft-file-begin',
-                   'WRITER BLOCKED StoreUnavailable']
+        correct = ['WRITER ROUTE published-fallback', 'WRITER BEFORE store-open',
+                   'WRITER BEFORE store-begin', 'WRITER BLOCKED StoreUnavailable']
         with patch.object(actor, 'nonempty', side_effect=correct):
             actor.begin('published-fallback', blocked=True)
         for changed in (['WRITER ROUTE published-owner', *correct[1:]],
-                        [correct[0], correct[2]], [*correct[:2], 'WRITER BLOCKED ReviewUnavailable'],
-                        [*correct[:2], 'WRITER HELD draft-file-begin'],
+                        [correct[0], correct[2]], [*correct[:3], 'WRITER BLOCKED ReviewUnavailable'],
+                        [*correct[:3], 'WRITER HELD store-begin'],
+                        [correct[0], 'WRITER BEFORE draft-file-begin', correct[-1]],
                         ['WRITER ROUTE direct-draft', *correct[1:]]):
             with self.subTest(changed=changed), patch.object(actor, 'nonempty', side_effect=changed):
                 with self.assertRaises(observe.Refusal):
                     actor.begin('published-fallback', blocked=True)
+
+    def test_published_owner_uses_its_bound_handle_but_a_direct_save_checks_the_store_first(self):
+        from later_word_save import FileWriterActor
+
+        actor = object.__new__(FileWriterActor)
+        actor.attest = lambda: None
+        actor.reply = lambda: None
+        for requested, actual, prefix in (
+                ('published-file', 'published-owner', []),
+                ('draft-file', 'direct-draft', ['WRITER BEFORE store-open', 'WRITER BEFORE store-begin',
+                                               'WRITER HELD store-begin'])):
+            actor.requested = requested
+            trace = ['WRITER ROUTE ' + actual, *prefix,
+                     'WRITER BEFORE draft-file-begin', 'WRITER HELD draft-file-begin']
+            with patch.object(actor, 'nonempty', side_effect=trace) as read:
+                actor.begin(actual)
+                self.assertEqual(read.call_count, len(trace))
+        actor.requested = 'draft-file'
+        with patch.object(actor, 'nonempty', side_effect=[
+                'WRITER ROUTE direct-draft', 'WRITER BEFORE store-open', 'WRITER BEFORE store-begin',
+                'WRITER BLOCKED StoreUnavailable']):
+            actor.begin('direct-draft', blocked=True)
+
+    def test_publication_adds_one_link_to_the_original_materials_directory_only(self):
+        import ordinary_publication as publication
+        from later_word_save import with_new_operation
+
+        entry = observe.Entry(True, 5, 29, 0o700, 5, 0, '', (4, 'original'))
+        prior = {publication.MATERIALS: entry}
+        self.assertEqual(with_new_operation(prior), {publication.MATERIALS: entry._replace(links=6)})
+        self.assertEqual(prior[publication.MATERIALS], entry)
+        for change in (entry, entry._replace(links=7), entry._replace(links=6, inode=31),
+                       entry._replace(links=6, handle=(4, 'replacement'))):
+            with self.assertRaises(observe.Refusal):
+                from first_reservation import unchanged_files
+                unchanged_files(with_new_operation(prior), {publication.MATERIALS: change})
+
+    def test_provenance_directory_must_be_created_once_before_the_record_watch(self):
+        import ordinary_publication as publication
+        from later_word_save import watch_events
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        folder = publication.MATERIALS + '/operation'
+        made = (5, publication.IN_CREATE | publication.IN_ISDIR, 0, b'operation')
+        mode = (5, publication.IN_ATTRIB | publication.IN_ISDIR, 0, b'operation')
+        def check(events):
+            movement = SimpleNamespace(add=lambda *args: 5, drain=lambda: events)
+            watch_events(movement, SimpleNamespace(root=Path('fixture')),
+                         {folder: {made[1], mode[1]}}, created_directory=folder)
+        check([made, mode])
+        check([made])
+        for trace in ([], [mode], [made, made], [mode, made], [(5, made[1], 91, b'operation')]):
+            with self.assertRaises(observe.Refusal):
+                check(trace)
+
+    def test_each_published_record_moves_only_its_own_temporary_file(self):
+        import ordinary_publication as publication
+        from later_word_save import watch_events
+        from types import SimpleNamespace
+
+        events = []
+        for cookie, phase in enumerate(observe.PHASES, 101):
+            name = phase.encode()
+            temporary = name + b'.pending'
+            events.extend([(8, publication.IN_CREATE, 0, temporary),
+                           (8, publication.IN_MODIFY, 0, temporary),
+                           (8, publication.IN_CLOSE_WRITE, 0, temporary),
+                           (8, publication.IN_MOVED_FROM, cookie, temporary),
+                           (8, publication.IN_MOVED_TO, cookie, name)])
+        def check(items):
+            watch_events(SimpleNamespace(drain=lambda: items), None, {}, 8)
+        check(events)
+        for index, wrong in ((4, (8, publication.IN_MOVED_TO, 102, events[4][3])),
+                             (3, (8, publication.IN_MOVED_FROM, 101, b'other.pending')),
+                             (1, (8, publication.IN_MODIFY, 1, events[1][3]))):
+            with self.assertRaises(observe.Refusal):
+                check([*events[:index], wrong, *events[index+1:]])
 
     def test_only_proven_refusal_allows_a_second_save_attempt(self):
         from later_word_save import permit_retry
