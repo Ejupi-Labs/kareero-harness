@@ -238,7 +238,7 @@ fn first_reservation_actor() {
                 // Closing an ordinary descriptor on this inode drops the
                 // process-wide SQLite POSIX reservation. The original owner must
                 // report uncertainty despite the already durable custody row.
-                drop(std::fs::File::open(root.join(crate::campaign_materials::FILE)).unwrap());
+                drop(std::fs::File::open(root.join("campaign-reviewed-materials.sqlite3")).unwrap());
             }
         });
         assert_eq!(result, ReservationResult::Uncertain);

@@ -274,6 +274,7 @@ fn claimed_draft(
 }
 
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn claimed_in_snapshot(
     db: &Connection,
     input: &ExportInput,

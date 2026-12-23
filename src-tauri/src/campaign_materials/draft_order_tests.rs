@@ -4119,6 +4119,8 @@ mod section_drag_baseline;
 #[cfg(target_os = "linux")]
 struct ReservationWriter {
     root: std::path::PathBuf,
+    original: crate::store_file::StoreFile,
+    identity: crate::store_file::Witness,
     pause_first: bool,
     before: usize,
     acquired: usize,
@@ -4149,7 +4151,9 @@ fn reservation_writer_pause(message: &str) {
 fn reservation_writer_arm(root: &Path, pause_first: bool) {
     RESERVATION_WRITER.with(|writer| {
         assert!(writer.borrow().is_none());
-        *writer.borrow_mut() = Some(ReservationWriter {root: root.to_owned(), pause_first, before: 0, acquired: 0});
+        let original = crate::store_file::StoreFile::bind(root, super::super::FILE, true).unwrap();
+        let identity = original.witness().unwrap();
+        *writer.borrow_mut() = Some(ReservationWriter {root: root.to_owned(), original, identity, pause_first, before: 0, acquired: 0});
     });
 }
 
@@ -4170,10 +4174,12 @@ pub(crate) fn reservation_writer_point(root: &Path, point: &str, connection: Opt
         let mut writer = writer.borrow_mut();
         let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else { return; };
         if let Some(connection) = connection {
-            let witness = crate::store_file::StoreFile::bind(root, super::super::FILE, true).unwrap().witness().unwrap();
-            assert!(crate::career_document_db::original_handle(connection)
+            // The Linux native StoreFile implementation uses symlink_metadata
+            // exclusively. No additional inode descriptor can release this hold.
+            assert!(writer.original.witness().unwrap() == writer.identity
+                && crate::career_document_db::original_handle(connection)
                 && !connection.is_autocommit()
-                && crate::career_document_db::reserved_byte_held(witness.1));
+                && crate::career_document_db::reserved_byte_held(writer.identity.1));
             writer.acquired += 1;
             if writer.pause_first && writer.acquired == 1 {
                 reservation_writer_pause(&format!("WRITER HELD {point}"));

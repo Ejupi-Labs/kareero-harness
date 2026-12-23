@@ -162,7 +162,10 @@ fn with_lock<T>(child: &Child<'_>, action: impl FnOnce(AdmissionLockWitness, &dy
     child.current()?;
     let absent = super::super::leaf_absent(child.profile.root(), INSPECTION_LOCK_FILE);
     child.lock_changes.set(absent);
-    let flags = libc::O_RDWR | if absent { libc::O_CREAT | libc::O_EXCL } else { 0 };
+    // An existing nonce needs only read access. Opening a competing lock
+    // write-capable would emit CLOSE_WRITE when its failed flock is closed,
+    // falsely poisoning the real winner's continuity watch.
+    let flags = if absent { libc::O_RDWR | libc::O_CREAT | libc::O_EXCL } else { libc::O_RDONLY };
     let mut file = open_at(child.directory, LOCK, flags).checked()?;
     let outcome = (|| {
         let identity = lock_identity(child, &file)?;

@@ -844,7 +844,7 @@ fn release_qualification(held: Held, source: &OriginalObservation) -> Result<(),
 }
 
 #[cfg(test)]
-pub(super) fn qualify_first_reservation(
+pub(crate) fn qualify_first_reservation(
     root: &Path,
     lookup: &Lookup,
     proposal: impl FnOnce(&SavedBinding, crate::saved_cv_inspection::contract::AdmissionLockWitness) -> crate::saved_cv_inspection::contract::AdmissionReservation,
@@ -866,7 +866,7 @@ pub(super) fn qualify_first_reservation(
 }
 
 #[cfg(test)]
-pub(super) fn read_first_reservation(
+pub(crate) fn read_first_reservation(
     root: &Path,
     lookup: &Lookup,
     operation: &str,
