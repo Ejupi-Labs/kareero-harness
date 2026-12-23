@@ -837,8 +837,12 @@ describe('physical Tab reveal for open-search actions', () => {
     target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
   }
   function clipped(button: HTMLButtonElement) {
-    button.style.outline = '3px solid currentColor';
+    // Set the measured longhands explicitly in the DOM test environment.
+    button.style.outlineWidth = '3px';
+    button.style.outlineStyle = 'solid';
     button.style.outlineOffset = '3px';
+    expect(getComputedStyle(button).outlineWidth).toBe('3px');
+    expect(getComputedStyle(button).outlineOffset).toBe('3px');
     vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(
       new DOMRect(30, window.innerHeight - 51, 200, 48));
   }
