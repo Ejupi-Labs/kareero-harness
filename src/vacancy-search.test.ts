@@ -827,3 +827,56 @@ describe('open-search review keyboard custody and empty continuation', () => {
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
   });
 });
+
+describe('physical Tab reveal for open-search actions', () => {
+  function tabTo(target: HTMLElement) {
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Tab', code: 'Tab', bubbles: true, cancelable: true,
+    }));
+    target.focus();
+    target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+  }
+  function clipped(button: HTMLButtonElement) {
+    button.style.outline = '3px solid currentColor';
+    button.style.outlineOffset = '3px';
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(30, window.innerHeight - 51, 200, 48));
+  }
+  it('reveals the full ring after native Tab without replacing or refocusing the action', async () => {
+    const view = setup(); await search(view);
+    const next = view.button('Review next page');
+    clipped(next);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const queue: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { queue.push(callback); return queue.length; });
+    tabTo(next);
+    expect(document.activeElement).toBe(next);
+    expect(queue.length).toBeGreaterThanOrEqual(1);
+    expect(scroll).not.toHaveBeenCalled();
+    for (const callback of queue.splice(0)) callback(0);
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 7, behavior: 'instant' });
+    expect(document.activeElement).toBe(next);
+    expect(calls(view, 'prepare_vacancy_read')).toHaveLength(1);
+  });
+
+  it.each(['outside', 'wheel', 'visible'])('does not reposition a later %s reading choice', async scenario => {
+    const view = setup(); await search(view);
+    const next = view.button('Review next page');
+    if (scenario !== 'visible') clipped(next);
+    else vi.spyOn(next, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 50, 200, 48));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const queue: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { queue.push(callback); return queue.length; });
+    let outside: HTMLButtonElement | undefined;
+    tabTo(next);
+    if (scenario === 'outside') {
+      outside = document.body.appendChild(document.createElement('button'));
+      outside.focus();
+    } else if (scenario === 'wheel') {
+      next.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }));
+    }
+    for (const callback of queue.splice(0)) callback(0);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(outside ?? next);
+  });
+});
