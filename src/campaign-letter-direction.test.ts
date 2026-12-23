@@ -364,7 +364,7 @@ describe('lifetime of a direction reading', () => {
     activateWritingControl(app.host, showName); await flush();
     expectReading(app.host, italian, 'Italian');
     const pending = deferred<Awaited<ReturnType<WritingPreferenceAdapter['open']>>>(); api.open.mockReturnValueOnce(pending.promise);
-    const recheck = directionAction(app.host, /refresh|recheck|check again/i);
+    const recheck = directionAction(app.host, /^Refresh direction$/);
     recheck.focus(); recheck.click();
     assertNoWords(app.host);
     expect(api.open.mock.calls[0][0]?.aborted).toBe(true);
