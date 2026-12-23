@@ -18,7 +18,7 @@ import { isListingEnterModifier, listingEnterKey, type ListingEnterPress } from 
 import { isManualListing, type ManualListing } from './local-manual-listings';
 import { manualListingEvidence } from './manual-listings';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
-import { readCapturedAttachments, sameCapturedAttachments } from './local-packets';
+import { readCapturedAttachments, sameCapturedAttachments, type CapturedAttachments } from './local-packets';
 import { mailTarget, matchingCapturedPacket, matchingCapturedApplication, sameVacancy,
   type CapturedMailIntent, type MailReviewAction } from './captured-mail';
 
@@ -199,9 +199,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let uncertainTurn: { id: string; expectedRevision: number; resumed: boolean } | null = null;
   const mailDraft = view.mailDraft ?? { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' };
   view.mailDraft = mailDraft;
-  const captured: CapturedFlow | null = view.capturedMail ? { intent: structuredClone(view.capturedMail),
+  let captured: CapturedFlow | null = view.capturedMail ? { intent: structuredClone(view.capturedMail),
     target: mailTarget(view.capturedMail, goal.id), phase: 'waiting', message: 'Checking the saved session…', basis: null, busy: false } : null;
   delete view.capturedMail;
+  let localCapturedReturn: { current: () => Promise<boolean>; restore: (confirmed: boolean, waiting: boolean) => void } | null = null;
   const followupDrafts = new Map<string, { note: string; reminderOn: string }>();
   let sendStorageUnavailable = false;
 
@@ -314,14 +315,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const capturedControls = el('div', undefined, 'actions');
   const capturedForm = el('div');
   const returnHelp = el('p', undefined, 'supporting');
-  if (captured) {
-    returnHelp.id = 'agent-attachment-return-help';
-    returnHelp.hidden = true;
-    capturedForm.addEventListener('input', syncCapturedReturn);
-    capturedForm.addEventListener('change', syncCapturedReturn);
-    capturedArea.append(capturedIdentity, capturedStatus, capturedCurrent, capturedControls, returnHelp, capturedForm);
-    panel.append(capturedArea);
-  }
+  capturedArea.hidden = !captured;
+  returnHelp.id = 'agent-attachment-return-help';
+  returnHelp.hidden = true;
+  capturedForm.addEventListener('input', syncCapturedReturn);
+  capturedForm.addEventListener('change', syncCapturedReturn);
+  capturedArea.append(capturedIdentity, capturedStatus, capturedCurrent, capturedControls, returnHelp, capturedForm);
+  panel.append(capturedArea);
   const saved = section('Opportunities', 'agent-opportunities');
   saved.classList.add('agent-saved');
   const position = watchReadingPosition(doc);
@@ -586,6 +586,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function usable() {
     return !activePersonalPreparation() && sessionUsable();
   }
+  function capturedUsable() {
+    return sessionUsable() && (!activePersonalPreparation() || localCapturedReturn !== null);
+  }
   function canStopTurn(id: string) {
     return sessionUsable() && snapshot?.turns.some(turn => turn.id === id && turn.status === 'running') === true;
   }
@@ -818,12 +821,41 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (canLeave()) run();
   }
   function returnToCapturedDocuments() {
-    if (!captured || !canLeave()) return;
+    if (!captured) return;
+    if (localCapturedReturn) {
+      if (captured.busy || captured.phase === 'uncertain-use' || captured.phase === 'uncertain-review' ||
+          (dirtyMail() && mailDraft.binding === requestedMailBinding())) return;
+      void returnToLocalCapturedDocuments();
+      return;
+    }
+    if (!canLeave()) return;
     const packet = current && snapshot && captured.target && sameVacancy(selected(snapshot), captured.target) &&
       snapshot.packet?.vacancyId === captured.target.id ? structuredClone(snapshot.packet) : null;
     if (options.returnCapturedMail) options.returnCapturedMail(packet);
     else options.back();
   }
+  async function returnToLocalCapturedDocuments() {
+    const owner = localCapturedReturn;
+    const flow = captured;
+    if (!owner || !flow) return;
+    flow.busy = true;
+    const waiting = capturedArea.contains(doc.activeElement);
+    capturedNotice('Checking the saved documents before returning…');
+    draw();
+    const confirmed = await freshCaptured();
+    if (!alive || owner !== localCapturedReturn || captured !== flow) return;
+    const stayed = waiting && capturedArea.contains(doc.activeElement);
+    captured = null;
+    localCapturedReturn = null;
+    capturedArea.hidden = true;
+    capturedIdentity.replaceChildren();
+    capturedControls.replaceChildren();
+    capturedForm.replaceChildren();
+    capturedControlKey = capturedFormKey = '';
+    owner.restore(confirmed, stayed);
+    draw();
+  }
+
   function capturedBasis() {
     return current && snapshot ? JSON.stringify([snapshot.goalId, snapshot.revision, snapshot.context.selectedVacancyId,
       snapshot.context.selectedVacancy, snapshot.packet, snapshot.assessment]) : null;
@@ -873,15 +905,18 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   async function freshCaptured() {
     if (!captured) return false;
+    const flow = captured, owner = localCapturedReturn;
     try {
-      const fresh = await readCapturedAttachments(captured.intent.review.packet);
-      return alive && sameCapturedAttachments(captured.intent.review, fresh);
+      if (owner && !await owner.current()) return false;
+      const fresh = await readCapturedAttachments(flow.intent.review.packet);
+      return alive && captured === flow && localCapturedReturn === owner && sameCapturedAttachments(flow.intent.review, fresh);
     } catch { return false; }
   }
   async function sameCurrentCapturedBasis(basis: string | null) {
     if (!basis || reading || !alive) return false;
     const accepted = await refresh(false);
-    return accepted && alive && basis === capturedBasis();
+    const owner = localCapturedReturn;
+    return accepted && alive && (!owner || await owner.current()) && localCapturedReturn === owner && basis === capturedBasis();
   }
   function readyCaptured() {
     if (!captured) return;
@@ -891,7 +926,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     draw();
   }
   async function useCaptured(confirmed: boolean) {
-    if (!captured?.target || !snapshot || captured.phase !== 'offer' || captured.busy || !usable() ||
+    if (!captured?.target || !snapshot || captured.phase !== 'offer' || captured.busy || !capturedUsable() ||
       captured.basis !== capturedBasis() || captureConflict()) return;
     const basis = captured.basis, revision = snapshot.revision;
     const target = captured.target;
@@ -947,7 +982,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     draw();
   }
   async function reviewCaptured(action: MailReviewAction, account: AgentAccountChoice) {
-    if (!captured?.target || !snapshot || captured.busy || captured.phase !== 'ready' || !usable() || !exactCaptured()) return;
+    if (!captured?.target || !snapshot || captured.busy || captured.phase !== 'ready' || !capturedUsable() || !exactCaptured()) return;
     const basis = capturedBasis();
     const attempt = { action, account: structuredClone(account), existing: snapshot.applications.map(item => item.id), revision: snapshot.revision };
     captured.busy = true;
@@ -1592,7 +1627,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       body.append(editor);
       const scope = { goalId: goal.id, vacancyId: browserAssessmentId(retained) };
       const back = async () => {
-        if (!ownsInspection() || !inspection.preparation || checking) return;
+        if (!ownsInspection() || !inspection.preparation || checking || localCapturedReturn) return;
         checking = true;
         // Back is the editor's deliberate exit. Retire that editor before
         // checking whether its original inspection can be shown again.
@@ -1625,11 +1660,64 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           revealWorkspaceControl(origin);
         }
       };
+      async function continueToMail(pair: CapturedAttachments, stillHere?: () => boolean) {
+        const owner = doc.activeElement;
+        if (!(owner instanceof HTMLButtonElement) || !editor.contains(owner) || !stillHere?.() ||
+            !ownsInspection() || !inspection.preparation || checking || captured || !sameResult()) return;
+        if (pair.packet.operation.goalId !== scope.goalId || pair.packet.operation.vacancyId !== scope.vacancyId ||
+            !pair.packet.reviewed.source.browserObservation ||
+            !exactCapture(retained, pair.packet.reviewed.source.browserObservation)) return;
+        checking = true;
+        const top = owner.getBoundingClientRect().top;
+        const waiting = waitingHere();
+        update('Checking the linked listing and reviewed documents…');
+        const currentSource = async () => ownsInspection() && sameResult() &&
+          (await currentCapture()) === 'current' && ownsInspection() && sameResult();
+        let confirmed = false;
+        try {
+          if (await currentSource()) {
+            const fresh = await readCapturedAttachments(pair.packet);
+            confirmed = sameCapturedAttachments(pair, fresh) && await refresh(false) && await currentSource();
+          }
+        } catch { /* Leave the original comparison available for a deliberate fresh check. */ }
+        const stayed = waiting();
+        checking = false;
+        if (!ownsInspection() || !inspection.preparation || !stillHere?.() || !stayed || captured) return;
+        if (!confirmed || !sameResult()) {
+          update('Could not confirm the linked listing or its reviewed documents. Check the original before continuing.');
+          return;
+        }
+        const intent: CapturedMailIntent = { origin: 'goal', review: structuredClone(pair) };
+        const target = mailTarget(intent, goal.id);
+        if (!target) return;
+        localCapturedReturn = {
+          current: currentSource,
+          restore(confirmed, waiting) {
+            if (!ownsInspection() || !inspection.preparation) return;
+            editor.hidden = false;
+            update(confirmed ? 'Saved listing loaded.' :
+              'Could not confirm the original listing or reviewed documents. Check the saved documents before continuing.');
+            if (waiting && owner.isConnected && editor.contains(owner)) {
+              const viewport = doc.defaultView!;
+              const shift = owner.getBoundingClientRect().top - top;
+              if (Math.abs(shift) > 1) viewport.scrollTo({ top: viewport.scrollY + shift, behavior: 'instant' });
+              focusWithoutMovingReadingPosition(owner);
+              revealWorkspaceControl(owner);
+            }
+          },
+        };
+        captured = { intent, target, phase: 'waiting', message: 'Checking the saved session…', basis: null, busy: false };
+        editor.hidden = true;
+        capturedArea.hidden = false;
+        draw();
+        focusWorkspaceControl(capturedArea.querySelector<HTMLElement>('h2')!);
+        beginCaptured();
+      }
       try {
         inspection.preparation = kind === 'assessment'
           ? mountVacancyAssessment(editor, scope, back)
           : mountApplicationPacket(editor, scope, back, undefined, undefined,
-            { origin: 'goal', listing: retained, goalTitle: goal.title }, undefined, undefined, options.profile);
+            { origin: 'goal', listing: retained, goalTitle: goal.title }, (pair, stillHere) => void continueToMail(pair, stillHere), undefined, options.profile);
       } catch {
         editor.remove();
         refuse('changed', true);
@@ -2127,8 +2215,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return parent;
   }
 
-  function applicationAction(label: string, key: string, run: () => void, primary = false, eligible = true) {
-    const action = button(label, key, () => { if (eligible && usable()) run(); }, primary, !eligible || !usable());
+  function applicationAction(label: string, key: string, run: () => void, primary = false, eligible = true, permitted = usable) {
+    const action = button(label, key, () => { if (eligible && permitted()) run(); }, primary, !eligible || !permitted());
     // Temporary session locks can change independently of the reviewed
     // evidence. Never lift an account, packet or delivery restriction here.
     if (eligible) action.dataset.requiresSession = '';
@@ -2189,7 +2277,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           recipient: recipient.value, subject: subject.value, body: body.value });
         if (capturedReview) void reviewCaptured(action, selectedAccount);
         else change(action);
-      }, true), button('Clear application draft', 'clear-application-draft', () => {
+      }, true, true, capturedReview ? capturedUsable : usable), button('Clear application draft', 'clear-application-draft', () => {
         if (mutating || (capturedReview && captured?.busy)) return;
         clearMail();
         mailDraft.binding = binding;
@@ -2204,24 +2292,28 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const back = capturedControls.querySelector<HTMLButtonElement>('[data-agent-focus="return-captured-mail"]');
     if (!captured || !back) { returnHelp.hidden = true; return; }
     const editing = dirtyMail();
+    const unrelated = editing && mailDraft.binding !== requestedMailBinding();
+    const retainOther = unrelated && localCapturedReturn !== null;
     returnHelp.hidden = !editing;
     if (editing) {
       updateText(returnHelp, mailDraft.binding === requestedMailBinding()
         ? 'Read either file above without leaving your draft. Finish or clear the draft before returning to the document editor.'
-        : 'An unsent draft belongs to other materials. Resolve it in Applications before leaving this session.');
+        : retainOther ? 'An unsent draft for other materials will stay in this session when returning to the documents.'
+          : 'An unsent draft belongs to other materials. Resolve it in Applications before leaving this session.');
       back.setAttribute('aria-describedby', returnHelp.id);
     } else back.removeAttribute('aria-describedby');
-    block(back, editing || captured.busy || captured.phase === 'uncertain-use' || captured.phase === 'uncertain-review');
+    block(back, (editing && !retainOther) || captured.busy || captured.phase === 'uncertain-use' || captured.phase === 'uncertain-review');
   }
   let capturedControlKey = '';
   let capturedFormKey = '';
   function drawCapturedMail() {
-    if (!captured) return;
-    if (!capturedIdentity.hasChildNodes() && captured.target) {
-      const saved = captured.intent.review.packet;
+    const flow = captured;
+    if (!flow) return;
+    if (!capturedIdentity.hasChildNodes() && flow.target) {
+      const saved = flow.intent.review.packet;
       const observation = saved.reviewed.source.browserObservation!;
       capturedIdentity.append(facts([
-        ['Requested vacancy', captured.target.title], ['Employer', captured.target.employer ?? 'Unknown'],
+        ['Requested vacancy', flow.target.title], ['Employer', flow.target.employer ?? 'Unknown'],
         ['Reviewed version', String(saved.version)], ['Saved', saved.savedAt],
       ]));
       const receipt = el('details');
@@ -2233,7 +2325,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       capturedIdentity.append(el('h3', 'Word attachments'),
         el('p', 'Read the saved wording here. Word may lay out the pages differently.', 'supporting'));
       const words = saved.reviewed.documents;
-      for (const [index, file] of captured.intent.review.attachments.entries()) {
+      for (const [index, file] of flow.intent.review.attachments.entries()) {
         const document = el('details', undefined, 'agent-attachment');
         document.append(el('summary', file.name + ' · ' + file.bytes.toLocaleString() + ' bytes'));
         for (const paragraph of index === 0 ? words.cv : words.letter)
@@ -2243,33 +2335,33 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       }
       capturedIdentity.append(receipt);
     }
-    updateText(capturedStatus, captured.message);
+    updateText(capturedStatus, flow.message);
     const currentChoice = selected();
     const currentPacket = snapshot?.packet;
     const choiceDescription = currentChoice ? 'Current selection · ' + currentChoice.title + ' · ' +
       (currentChoice.employer ?? 'Unknown employer') + ' · ' + currentChoice.id +
       (currentPacket?.version ? ' · Reviewed version ' + currentPacket.version : '') : 'No vacancy selected.';
     updateText(capturedCurrent, choiceDescription);
-    const controlKey = JSON.stringify([captured.phase, captured.busy, dirtyMail() && mailDraft.binding === requestedMailBinding()]);
+    const controlKey = JSON.stringify([flow.phase, flow.busy, dirtyMail() && mailDraft.binding === requestedMailBinding()]);
     if (capturedControlKey !== controlKey) {
       capturedControlKey = controlKey;
       preserveFocus(capturedControls, () => {
         const controls: HTMLButtonElement[] = [];
-        if (captured.phase === 'offer') controls.push(button('Use these reviewed documents', 'use-captured-mail', () => void useCaptured(true), true, captured.busy),
-          button('Cancel', 'cancel-captured-mail', returnToCapturedDocuments, false, captured.busy));
+        if (flow.phase === 'offer') controls.push(button('Use these reviewed documents', 'use-captured-mail', () => void useCaptured(true), true, flow.busy),
+          button('Cancel', 'cancel-captured-mail', returnToCapturedDocuments, false, flow.busy));
         else {
-          if (captured.phase === 'uncertain-use' || captured.phase === 'uncertain-review')
-            controls.push(button('Check reviewed documents', 'check-captured-mail', () => void checkCaptured(), true, captured.busy));
-          controls.push(button('Return to saved documents', 'return-captured-mail', returnToCapturedDocuments, false, captured.busy));
+          if (flow.phase === 'uncertain-use' || flow.phase === 'uncertain-review')
+            controls.push(button('Check reviewed documents', 'check-captured-mail', () => void checkCaptured(), true, flow.busy));
+          controls.push(button('Return to saved documents', 'return-captured-mail', returnToCapturedDocuments, false, flow.busy));
         }
-        if (!captured.busy && (captured.phase === 'blocked' || captured.phase === 'reviewed' || captured.phase === 'uncertain-review') && dirtyMail() && mailDraft.binding === requestedMailBinding()) {
+        if (!flow.busy && (flow.phase === 'blocked' || flow.phase === 'reviewed' || flow.phase === 'uncertain-review') && dirtyMail() && mailDraft.binding === requestedMailBinding()) {
           controls.push(button('Clear held mail draft', 'clear-captured-draft', () => { clearMail(); draw(); }));
         }
         capturedControls.replaceChildren(...controls);
       }, capturedArea.querySelector<HTMLElement>('h2')!);
     }
     syncCapturedReturn();
-    const showForm = captured.phase === 'ready' && exactCaptured();
+    const showForm = flow.phase === 'ready' && exactCaptured();
     const held = (!showForm || !choices.accounts.length) && dirtyMail() && mailDraft.binding === requestedMailBinding();
     const formKey = JSON.stringify([showForm, accountRead, choices.accounts, held]);
     if (capturedFormKey !== formKey) {
@@ -2302,7 +2394,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         }
       }, capturedArea.querySelector<HTMLElement>('h2')!);
     }
-    for (const action of capturedForm.querySelectorAll<HTMLElement>('[data-requires-session]')) block(action, !usable());
+    for (const action of capturedForm.querySelectorAll<HTMLElement>('[data-requires-session]')) block(action, !capturedUsable());
   }
 
   function drawFollowup(parent: HTMLElement, item: AgentApplication) {
