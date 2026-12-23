@@ -96,6 +96,16 @@ class InstalledPrograms(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 first.private_tree(home, set(first.INITIAL))
 
+    def test_only_the_passive_reader_may_remain_in_its_service(self):
+        for members in ("99\n100\n", "100\n", "", "unexpected"):
+            with self.subTest(members=members), self.assertRaises((ValueError, RuntimeError)):
+                first.check_service("0::/system.slice/kareero-cv-aA0bB1cC2d.service\n", members, 99)
+        for group in ("0::/\n", "0::/system.slice/another.service\n",
+                      "0::/system.slice/kareero-cv-aA0bB1cC2d.service/../another\n"):
+            with self.subTest(group=group), self.assertRaises(RuntimeError):
+                first.check_service(group, "99\n", 99)
+        first.check_service("0::/system.slice/kareero-cv-aA0bB1cC2d.service\n", "99\n", 99)
+
     def test_bounded_summary_requires_private_success_and_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "result"
