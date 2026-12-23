@@ -1,5 +1,5 @@
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import type { RetainedSearchEntry } from './retained-search-entry';
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
@@ -49,12 +49,15 @@ const errorCopy = (code: string | null, until: number | null) =>
   (errors[code ?? ''] ?? 'Kareero could not confirm an outcome for this request.')
   + (until === null ? '' : ' Earliest next request: ' + new Date(until).toISOString() + '.');
 const labels = { search: 'Search with Panta', next_page: 'Read next page with Panta', detail: 'Read details with Panta' };
-type Observed = { lead: Vacancy; readId: string; receivedAt: string };
+type Observed = { lead: Vacancy; readId: string; receivedAt: string; firstReceivedAt?: string };
 type ObservedUnresolved = Observed & { reasons: UnresolvedReason[] };
 const unresolvedReasons: Record<UnresolvedReason, string> = {
   source_status: 'Source status is not confirmed', workplace: 'Workplace evidence is incomplete',
   region: 'Region evidence is incomplete', engagement: 'Engagement evidence is incomplete',
 };
+type FollowUp = Exclude<ReadRequest, { operation: 'search' }>;
+const followUpKey = (request: FollowUp) => JSON.stringify([request.operation, request.fromReadId,
+  request.operation === 'detail' ? request.listingId : null]);
 type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved' | 'pending';
 const emptyBrief = (): VacancyBrief => ({ terms: '', canton: null, location: null, internshipOnly: false });
 
@@ -72,6 +75,12 @@ export function mountVacancySearch(
   let brief = emptyBrief();
   let review: VacancyReview | null = null;
   let reviewLocation: SwissLocation | null = null;
+  let reviewOrigin: FollowUp | null = null;
+  let openBrief: VacancyBrief | null = null;
+  let searchFields: VacancyReview['fields'] | null = null;
+  let latestPage: VacancyResult | null = null;
+  const pageReads = new Set<string>();
+  const resultActions = new Map<string, HTMLButtonElement>();
   let lastSearchLocation: SwissLocation | null = null;
   let result: VacancyResult | null = null;
   let lastRequest: VacancyReview | null = null;
@@ -85,6 +94,7 @@ export function mountVacancySearch(
   let stored: SavedVacancy[] = [];
   const shelf = savedGroup(doc, 'Panta search references');
   const reads = savedSourceReads(shelf.group);
+  const reading = watchReadingPosition(doc);
   let loading = false;
   let busy = '';
   let note = '';
@@ -108,7 +118,9 @@ export function mountVacancySearch(
   function action(label: string, run: () => void, primary = false) {
     const button = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     button.type = 'button';
-    button.addEventListener('click', run);
+    button.addEventListener('click', () => {
+      if (alive && button.isConnected && !button.disabled && button.getAttribute('aria-disabled') !== 'true') run();
+    });
     return button;
   }
   function actions(...buttons: HTMLButtonElement[]) {
@@ -138,6 +150,8 @@ export function mountVacancySearch(
     waitTimer = null;
     if (review) void api.dismiss(review).catch(() => {});
     review = null;
+    reviewOrigin = null;
+    reviewLocation = null;
     busy = '';
   }
   function go(next: Screen, message = '') {
@@ -145,6 +159,21 @@ export function mountVacancySearch(
     screen = next;
     note = message;
     draw(true);
+  }
+  function returnToResults(origin: FollowUp, grant: VacancyReview | null) {
+    if (!alive || !result || reviewOrigin !== origin || review !== grant) return;
+    invalidate();
+    screen = 'result';
+    note = 'Request dismissed. No fields were sent.';
+    draw(true, origin);
+  }
+  function followUpAction(label: string, request: FollowUp, current: VacancyResult) {
+    const button = action(label, () => {
+      if (screen === 'result' && result === current && body.contains(button) &&
+        resultActions.get(followUpKey(request)) === button) void prepare(request);
+    });
+    resultActions.set(followUpKey(request), button);
+    return button;
   }
   function localHome(message = '') { go('home', message); void refreshShelf(); }
   async function refreshShelf(owner?: HTMLButtonElement) {
@@ -183,9 +212,12 @@ export function mountVacancySearch(
     if (busy) return;
     invalidate();
     const seq = epoch;
+    reviewOrigin = request.operation === 'search' ? null : request;
     busy = 'Preparing the request for review…';
     note = '';
     draw(true);
+    const preparingHeading = body.querySelector('h2');
+    const stillReading = reading.capture();
     try {
       const next = await api.prepare(request);
       if (!at(seq)) { void api.dismiss(next).catch(() => {}); return; }
@@ -193,7 +225,8 @@ export function mountVacancySearch(
         const offset = next.fields.find(field => field.name === 'offset');
         const matches = lastRequest && (request.operation === 'retry'
           ? lastRequest.operation === next.operation && sameFields(lastRequest.fields, next.fields)
-          : !!offset && /^[1-9]\d*$/u.test(offset.value) && sameFields(lastRequest.fields, next.fields.filter(field => field.name !== 'offset')));
+          : !!offset && /^[1-9]\d*$/u.test(offset.value) && searchFields &&
+            sameFields(searchFields, next.fields.filter(field => field.name !== 'offset')));
         if (!matches) {
           void api.dismiss(next).catch(() => {});
           throw new VacancyError('invalid_response');
@@ -209,28 +242,52 @@ export function mountVacancySearch(
       busy = '';
       note = failed(e);
     }
-    drawOwned();
+    const focused = doc.activeElement;
+    const follows = reviewOrigin;
+    const owned = focused === preparingHeading && stillReading() && doc.getSelection()?.isCollapsed !== false;
+    const backOwned = follows && focused === body.querySelector('[data-follow-up-back]');
+    if (!review) reviewOrigin = null;
+    draw(owned || !!backOwned, !review ? follows ?? undefined : undefined, !!backOwned && !!review);
   }
-  async function confirm() {
-    if (busy || !review) return;
-    const grant = review;
+  async function confirm(grant: VacancyReview) {
+    if (busy || review !== grant || screen !== 'review') return;
+    const location = reviewLocation;
     review = null;
+    reviewOrigin = null;
+    reviewLocation = null;
+    if (grant.operation === 'search' && !grant.retry) {
+      openBrief = { ...brief };
+      searchFields = grant.fields.map(field => ({ ...field }));
+      lastSearchLocation = location;
+      pageReads.clear();
+      latestPage = null;
+      result = null;
+      lastRequest = null;
+      returned = [];
+      unresolvedReturned = [];
+    }
     const seq = ++epoch;
     busy = 'Waiting for Panta…';
     draw(true);
+    const waitingHeading = body.querySelector('h2');
+    const stillReading = reading.capture();
     try {
       const next = await api.confirm(grant);
       if (!at(seq)) return;
       result = next;
       lastRequest = grant;
-      if (grant.operation === 'search') lastSearchLocation = reviewLocation;
       if (next.status !== 'failed') {
-        if (grant.operation === 'search') { returned = []; unresolvedReturned = []; }
+        if (grant.operation !== 'detail' && !pageReads.has(next.readId)) {
+          pageReads.add(next.readId);
+          latestPage = next;
+        }
         for (const lead of next.leads) {
           const existing = returned.findIndex(row => row.lead.listingId === lead.listingId);
           const item = { lead, receivedAt: next.receivedAt, readId: next.readId };
           if (existing < 0) returned.push(item);
-          else if (grant.operation === 'detail') returned.splice(existing, 1, item);
+          else if (grant.operation === 'detail') returned.splice(existing, 1, {
+            ...item, firstReceivedAt: returned[existing].firstReceivedAt ?? returned[existing].receivedAt,
+          });
         }
         for (const row of next.unresolvedLeads ?? []) {
           if (!unresolvedReturned.some(existing => existing.lead.listingId === row.lead.listingId)) {
@@ -246,7 +303,7 @@ export function mountVacancySearch(
       screen = result ? 'result' : 'brief';
     }
     busy = '';
-    drawOwned();
+    draw(doc.activeElement === waitingHeading && stillReading() && doc.getSelection()?.isCollapsed !== false);
   }
   async function keep(row: Observed) {
     if (busy) return;
@@ -400,6 +457,7 @@ export function mountVacancySearch(
     termProposals = mountRoleProposals(suggestions, goalId, terms);
     form.addEventListener('submit', event => {
       event.preventDefault();
+      if (!alive || !body.contains(form) || screen !== 'brief' || busy) return;
       brief = { ...currentValues(), terms: terms.value.trim() };
       const words = brief.terms.split(/\s+/u);
       if (!brief.terms || new TextEncoder().encode(brief.terms).length > 200 || words.length > 12) {
@@ -407,11 +465,20 @@ export function mountVacancySearch(
       }
       void prepare({ operation: 'search', goalId, ...brief });
     });
+    if (result) form.prepend(el('p', 'Review search prepares a fresh search. Saved criteria fill this form only.', 'supporting'));
     parent.append(form, suggestions);
   }
   function drawReview(parent: HTMLElement, current: VacancyReview) {
     parent.className = 'panta-review';
     parent.dataset.focusContext = '';
+    if (reviewOrigin && result) {
+      const listingId = current.operation === 'detail' ? current.fields.find(field => field.name === 'id')?.value : undefined;
+      const listing = returned.find(row => row.lead.listingId === listingId);
+      parent.append(el('p', current.operation === 'detail'
+        ? 'Check one listing in this open search: ' + (listing?.lead.title ?? listingId)
+        : current.operation === 'next_page' ? 'Read another page of the original search.'
+          : 'Retry the earlier search request.', 'supporting'));
+    }
     parent.append(el('p', 'Only the fields below will go to Panta. Your goal and career profile stay on this device. Panta can see ordinary connection details such as your IP address.'));
     parent.append(facts(current.fields.map(({ name, value }) => {
       const display = name === 'region' ? cantons[value] : undefined;
@@ -422,8 +489,18 @@ export function mountVacancySearch(
         + geography[reviewLocation] + ' (' + reviewLocation + '). Listings without sufficient workplace evidence remain unresolved.'));
     }
     const label = current.retry ? 'Retry with Panta' : labels[current.operation];
-    parent.append(actions(action(label, () => void confirm(), true), action('Edit search', () => go('brief')),
-      action('Keep working locally', () => localHome('Request dismissed. No fields were sent.'))));
+    const buttons = [action(label, () => void confirm(current), true)];
+    if (reviewOrigin) {
+      const origin = reviewOrigin;
+      parent.append(el('p', 'Your earlier results stay in this open search until you confirm another read.', 'supporting'));
+      const back = action('Back to search results', () => returnToResults(origin, current));
+      back.dataset.followUpBack = '';
+      buttons.push(back);
+    }
+    const owns = () => screen === 'review' && review === current && !busy;
+    buttons.push(action('Edit search', () => { if (owns()) go('brief'); }),
+      action('Keep working locally', () => { if (owns()) localHome('Request dismissed. No fields were sent.'); }));
+    parent.append(actions(...buttons));
   }
   function sourceActions(label: string, url: string, key: string | null, observation: SourceObservation) {
     const buttons: HTMLButtonElement[] = [];
@@ -521,21 +598,44 @@ export function mountVacancySearch(
           : 'Panta did not provide a recognized error code.';
       parent.append(el('p', description + (parameter === 'limit' ? ' Panta identified the result limit.' : ''), 'supporting'));
     }
-    parent.append(el('p', 'Received ' + current.receivedAt + (current.snapshotAt ? ' · Panta snapshot ' + current.snapshotAt : ' · Panta snapshot time unknown'), 'supporting'));
-    const counts = (['loaded','excluded','unresolved','duplicates'] as const)
-      .filter(field => current[field] !== null).map(field => current[field] + ' ' + field);
-    if (counts.length) parent.append(el('p', counts.join(' · '), 'supporting'));
+    if (openBrief) {
+      parent.append(facts([
+        ['Role terms', openBrief.terms], ['Canton', openBrief.canton ? cantons[openBrief.canton] : 'All cantons'],
+        ['Engagement', openBrief.internshipOnly ? 'Internships only' : 'Any engagement'],
+        ['Work location applied locally', openBrief.location ? geography[openBrief.location] : 'Any Swiss location'],
+      ]));
+    }
+    const coverage = el('div', undefined, 'panta-coverage');
+    coverage.append(el('h3', 'Open search coverage'), el('p',
+      pageReads.size + (pageReads.size === 1 ? ' page read' : ' pages read') + ' · ' +
+      returned.length + (returned.length === 1 ? ' matching lead kept in view' : ' matching leads kept in view') + ' · ' +
+      unresolvedReturned.length + ' unresolved sources kept in view'));
+    function observation(label: string, observation: VacancyResult) {
+      coverage.append(el('p', label + ' · Received ' + observation.receivedAt +
+        (observation.snapshotAt ? ' · Panta snapshot ' + observation.snapshotAt : ' · Panta snapshot time unknown'), 'supporting'));
+      const counts = (['loaded','excluded','unresolved','duplicates'] as const)
+        .filter(field => observation[field] !== null).map(field => observation[field] + ' ' + field);
+      if (counts.length) coverage.append(el('p', counts.join(' · '), 'supporting'));
+    }
+    if (latestPage) observation('Latest page (' + pageReads.size + ')', latestPage);
+    if (latestPage !== current) observation(current.status === 'failed' ? 'Latest unsuccessful read' : 'Latest listing detail', current);
+    parent.append(coverage);
+    if (current.canReadNext && current.canReadDetail && current.leads.length) {
+      parent.append(el('p', 'The next page and a listing detail share one remaining distinct operation in this open search.', 'supporting'));
+    }
     if (current.localUpdate === 'updated') parent.append(el('p', 'Your saved reference was updated on this device.', 'supporting'));
     if (current.localUpdate === 'unconfirmed') parent.append(el('p', 'Kareero could not confirm the update to your saved reference.', 'feedback'));
-    if (current.queryChanged) parent.append(el('p', 'Panta interpreted your terms as ' + (current.interpretedTerms.join(', ') || 'unknown') + '.', 'feedback'));
+    const interpretation = current.queryChanged ? current : latestPage?.queryChanged ? latestPage : null;
+    if (interpretation) parent.append(el('p', 'Panta interpreted your terms as ' + (interpretation.interpretedTerms.join(', ') || 'unknown') + '.', 'feedback'));
     if (current.status === 'failed' && returned.length) parent.append(el('h3', 'Previously received for this goal'));
     for (const row of returned) {
       const item = el('article', undefined, 'vacancy-item');
       item.append(el('h3', row.lead.title));
       drawLead(item, row.lead, row.receivedAt, { kind: 'read', readId: row.readId, listingId: row.lead.listingId });
+      if (row.firstReceivedAt) item.append(el('p', 'First received in this search ' + row.firstReceivedAt, 'supporting'));
       const buttons = [action('Save with this goal', () => void keep(row))];
       if (current.canReadDetail && current.leads.some(v => v.listingId === row.lead.listingId)) {
-        buttons.push(action('Review detail request', () => void prepare({ operation: 'detail', goalId, fromReadId: current.readId, listingId: row.lead.listingId })));
+        buttons.push(followUpAction('Review detail request', { operation: 'detail', goalId, fromReadId: current.readId, listingId: row.lead.listingId }, current));
       }
       const kept = keptFromRead.get(row.readId + ':' + row.lead.listingId);
       if (agent && kept) buttons.push(action('Use in agent session', () => agent.onUseSaved(kept)));
@@ -554,7 +654,7 @@ export function mountVacancySearch(
     }
     const buttons = [];
     if (current.canRetry) {
-      const retry = action('Review retry', () => void prepare({ operation: 'retry', goalId, fromReadId: current.readId }));
+      const retry = followUpAction('Review retry', { operation: 'retry', goalId, fromReadId: current.readId }, current);
       const until = current.retryAfterMs;
       if (until !== null) {
         const update = () => {
@@ -566,8 +666,10 @@ export function mountVacancySearch(
       }
       buttons.push(retry);
     }
-    if (current.canReadNext) buttons.push(action('Review next page', () => void prepare({ operation: 'next_page', goalId, fromReadId: current.readId })));
-    if (current.hasMore && !current.canReadNext) parent.append(el('p', 'Panta reported another page. The current request limit has been reached.', 'supporting'));
+    if (current.canReadNext) buttons.push(followUpAction('Review next page', { operation: 'next_page', goalId, fromReadId: current.readId }, current));
+    if ((current.hasMore || latestPage?.hasMore) && !current.canReadNext) {
+      parent.append(el('p', 'Panta reported another page. No further page is available in this open search.', 'supporting'));
+    }
     buttons.push(action('Edit search', () => go('brief')), action('Back to saved vacancies', () => localHome()));
     parent.append(actions(...buttons));
   }
@@ -575,7 +677,8 @@ export function mountVacancySearch(
     const focus = host.contains(doc.activeElement);
     draw(focus);
   }
-  function draw(focus: boolean) {
+  function draw(focus: boolean, returnTo?: FollowUp, reviewBack = false) {
+    resultActions.clear();
     if (waitTimer !== null) clearTimeout(waitTimer);
     waitTimer = null;
     const panel = el('section');
@@ -585,7 +688,17 @@ export function mountVacancySearch(
     let title: HTMLHeadingElement;
     if (busy) {
       title = heading(panel, busy);
-      panel.append(actions(action('Keep working locally', () => localHome()), action('Edit search', () => go('brief'))));
+      const preparingEpoch = epoch;
+      const owns = () => busy && at(preparingEpoch) && body.contains(panel);
+      const buttons = [action('Keep working locally', () => { if (owns()) localHome(); }),
+        action('Edit search', () => { if (owns()) go('brief'); })];
+      if (reviewOrigin) {
+        const origin = reviewOrigin;
+        const back = action('Back to search results', () => returnToResults(origin, null));
+        back.dataset.followUpBack = '';
+        buttons.unshift(back);
+      }
+      panel.append(actions(...buttons));
     } else if (screen === 'brief') {
       title = heading(panel, 'Find Swiss vacancies'); drawBrief(panel);
     } else if (screen === 'review' && review) {
@@ -648,7 +761,11 @@ export function mountVacancySearch(
       (references ?? panel).append(shelf.group);
     }
     body.replaceChildren(panel); status.textContent = note;
-    if (focus) focusWorkspaceControl(title);
+    if (focus) {
+      const target = returnTo ? resultActions.get(followUpKey(returnTo)) :
+        reviewBack ? panel.querySelector<HTMLElement>('[data-follow-up-back]') : undefined;
+      focusWorkspaceControl(target && !(target instanceof HTMLButtonElement && target.disabled) ? target : title);
+    }
   }
   draw(!!agent);
   void refreshShelf();
@@ -658,7 +775,7 @@ export function mountVacancySearch(
       const result = await entry.list();
       return alive ? result : null;
     },
-    dispose() { alive = false; reads.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
+    dispose() { alive = false; reads.dispose(); reading.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
   };
 }
 

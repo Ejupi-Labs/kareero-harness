@@ -73,3 +73,6 @@
 .saved-panta-criteria > .actions { margin-block-start: .75rem; align-items: flex-start; }
 .saved-panta-criteria .actions { min-width: 0; }
 .saved-panta-criteria .vacancy-facts dd { white-space: pre-wrap; }
+
+.panta-coverage { border-block: 1px solid var(--border); padding-block: .85rem; margin-block: 1.25rem; }
+.panta-coverage > p { margin-block: .45rem; max-width: 70ch; }
