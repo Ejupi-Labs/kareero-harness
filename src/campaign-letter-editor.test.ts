@@ -238,6 +238,14 @@ describe('writing preferences from the actual cover letter preparation', () => {
     expect(app.native.mock.calls.filter(([name]) => name === 'review_campaign_material')).toHaveLength(1);
   });
 
+  it('leaves the retained Panta preparation available without a writing action', async () => {
+    const api = writingPreferenceFixture();
+    const app = await setup('Agent', 'Panta', false, false, undefined, { writingPreferences: api.adapter });
+    expect(field<HTMLSelectElement>(app.host, 'kind').value).toBe('letter');
+    expect(visibleButton(app.host, 'Writing preferences')).toBeUndefined();
+    expect(api.open).not.toHaveBeenCalled();
+  });
+
   it('offers no letter preference action for CV even with an injected capability', async () => {
     const api = writingPreferenceFixture();
     api.open.mockResolvedValueOnce(availableVisit('withdrawn-visit', { ...initialDirection, state: 'withdrawn' }));
