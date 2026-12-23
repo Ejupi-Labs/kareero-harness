@@ -646,6 +646,57 @@ class FirefoxPopupControls(unittest.TestCase):
         with self.failure('firefox-file-picker-caption-changed'):
             session.wait_for_dismissal(PICKER, pinned)
 
+    def test_title_observed_before_a_complete_chooser_cannot_be_replaced(self):
+        def owned(title):
+            return (PICKER, (title,) if title else (), MAIN_ROW[4])
+
+        first, changed, untitled = owned(FILE_TITLE), owned('Open File'), owned('')
+        later = nested_picker(outer_role="dialog", outer_title='Open File', location=True)
+        for title_reads, trees in (
+                ([first, changed, changed], [later]),
+                ([None, first, changed, changed], [later]),
+                ([untitled, first, first, changed, changed],
+                 [firefox.PickerIncomplete('firefox-file-picker-incomplete'), later]),
+                ([untitled, first, first, changed, changed], [[], later]),
+                ([first, untitled, untitled], [picker_rows('Open File')])):
+            session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+            session.process, session.window = Mock(pid=PID), MAIN
+            session.picker_owner = Mock(side_effect=title_reads)
+            session.window_viewport = Mock(return_value=VIEW)
+            with self.subTest(presentation=title_reads), patch.object(firefox, 'firefox_tree', side_effect=trees), \
+                 patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox.time, 'sleep'), \
+                 patch.object(firefox, 'input_command') as input_call, self.failure('firefox-file-picker-caption-changed'):
+                session.load_file()
+            input_call.assert_not_called()
+
+    def test_retained_x_title_constraints_do_not_replace_fresh_titles(self):
+        def owned(title):
+            return (PICKER, (title,) if title else (), MAIN_ROW[4])
+
+        first, untitled = owned(FILE_TITLE), owned('')
+        for rows in (picker_rows(), nested_picker(outer_role="dialog", location=True)):
+            session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+            session.process, session.window = Mock(pid=PID), MAIN
+            session.picker_owner = Mock(side_effect=[first, untitled, untitled])
+            session.window_viewport = Mock(return_value=VIEW)
+            with patch.object(firefox, 'firefox_tree', return_value=rows), \
+                 patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox, 'input_command') as press, \
+                 self.failure('firefox-file-picker-caption-missing'):
+                session.load_file()
+            press.assert_not_called()
+
+        for presentation, observations in ((first, first), (untitled, first), (first, untitled), (untitled, untitled)):
+            session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+            session.process, session.window = Mock(pid=PID), MAIN
+            session.picker_owner = Mock(side_effect=[presentation, *([observations] * 6)])
+            session.window_viewport = Mock(return_value=VIEW)
+            session.wait_for_location = Mock()
+            session.wait_for_dismissal = Mock()
+            with patch.object(firefox, 'firefox_tree', return_value=picker_rows(FILE_TITLE)), \
+                 patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox, 'input_command') as press:
+                session.load_file()
+            self.assertEqual([call.args[1] for call in press.call_args_list], ['key', 'type', 'key'])
+
     def test_return_requires_same_title_until_the_original_browser_regains_focus(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
         session.process, session.window = Mock(pid=PID), MAIN
