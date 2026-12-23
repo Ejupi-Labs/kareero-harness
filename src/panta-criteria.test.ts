@@ -1,0 +1,243 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { mountApp } from './main';
+import { openPersonGoal, RetainedSearchEntry } from './retained-search-entry';
+import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
+import { createVacancyAdapter, type VacancyBrief } from './vacancy-reads';
+import { type Invoke } from './local-goals';
+
+const id = (n: number) => `123e4567-e89b-42d3-a456-${String(n).padStart(12, '0')}`;
+const goal = { id: id(1), title: 'Synthetic goal title', aim: 'Synthetic goal aim', createdAt: '2026-07-14T12:05:10.000Z' };
+const otherGoal = { ...goal, id: id(2), title: 'Different goal' };
+const direct = id(3), agent = id(4), search = id(5);
+const first: VacancyBrief = { terms: 'boulanger pâtissier', canton: 'VD', location: 'physical_ch', internshipOnly: false };
+const second: VacancyBrief = { terms: 'process operator', canton: null, location: 'remote_ch_eligible', internshipOnly: true };
+const blank: VacancyBrief = { terms: '', canton: null, location: null, internshipOnly: false };
+const initial = (goalId = goal.id) => ({ goalId, revision: 'initial', requestId: null, criteria: null });
+const saved = (criteria: VacancyBrief | null = first, goalId = goal.id, revision = id(6), requestId = id(7)) =>
+  ({ goalId, revision, requestId, criteria });
+const emptyAgent = (goalId = goal.id): AgentSnapshot => ({ goalId, revision: 0,
+  context: { note: '', selectedVacancyId: null, selectedVacancy: null }, plan: [], events: [], vacancies: [],
+  assessment: null, packet: null, applications: [], turns: [] });
+const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+const deferred = () => {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>(done => { resolve = done; });
+  return { promise, resolve };
+};
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const dispose of cleanups.splice(0)) dispose();
+  document.body.replaceChildren(); vi.useRealTimers();
+});
+function fixture() {
+  const records = new Map<string, ReturnType<typeof saved> | ReturnType<typeof initial>>();
+  let revision = 20;
+  const retained = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as { entry: string; id: string; goalId: string; expectedRevision: string; requestId: string; criteria: VacancyBrief | null };
+    switch (command) {
+      case 'open_saved_goal_entry': return { goal: input.id === goal.id ? goal : otherGoal, entry: direct };
+      case 'enter_person_agent': return { entry: agent, session: emptyAgent() };
+      case 'enter_agent_panta_search': return search;
+      case 'leave_saved_goal_entry': return null;
+      case 'read_panta_search_criteria': return records.get(input.goalId) ?? initial(input.goalId);
+      case 'change_panta_search_criteria': {
+        const before = records.get(input.goalId) ?? initial(input.goalId);
+        if (input.expectedRevision !== before.revision) throw 'stale';
+        const next = saved(input.criteria, input.goalId, id(revision++), input.requestId);
+        records.set(input.goalId, next);
+        return next;
+      }
+      default: throw Error('Unexpected retained command ' + command);
+    }
+  });
+  const provider = vi.fn<Invoke>(async (name, args) => {
+    if (name === 'list_goal_vacancies') return { vacancies: [] };
+    if (name === 'prepare_vacancy_read') {
+      const input = args?.input as VacancyBrief & { goalId: string };
+      return { goalId: input.goalId, reviewId: 'review:1', provider: 'Panta', operation: 'search', retry: false,
+        fields: [{ name: 'q', value: input.terms }, { name: 'limit', value: '5' },
+          ...(input.canton ? [{ name: 'region', value: input.canton }] : []),
+          ...(input.internshipOnly ? [{ name: 'engagement', value: 'internship' }] : [])] };
+    }
+    if (name === 'dismiss_vacancy_read') return true;
+    throw Error('Unexpected provider command ' + name);
+  });
+  return { records, retained, provider };
+}
+function mount(data: ReturnType<typeof fixture>, goalId = goal.id) {
+  const root = document.createElement('div'); document.body.append(root);
+  const current = goalId === goal.id ? goal : otherGoal;
+  const app = mountApp(root, { entrance: false, retainedInvoke: data.retained,
+    adapter: { today: async () => ({ ok: true, value: current }), get: async () => ({ ok: true, value: current }),
+      listSavedGoals: async () => ({ ok: true, value: { goals: [current], nextGoalId: null } }),
+      create: async () => { throw Error('Unexpected goal write'); } },
+    agentAdapter: createAgentAdapter(async () => emptyAgent(current.id)), readAgentChoices: async () => ({ models: [], accounts: [] }),
+    vacancyAdapter: createVacancyAdapter(data.provider) });
+  cleanups.push(app.dispose);
+  const button = (label: string) => {
+    const found = [...root.querySelectorAll('button')].find(item => item.textContent === label);
+    if (!found) throw Error('Missing button: ' + label);
+    return found;
+  };
+  const click = (label: string) => { const b = button(label); b.focus(); b.click(); };
+  const controls = () => ({ terms: root.querySelector<HTMLInputElement>('#vacancy-terms')!,
+    canton: root.querySelector<HTMLSelectElement>('#vacancy-canton')!, location: root.querySelector<HTMLSelectElement>('#vacancy-location')!,
+    internship: root.querySelector<HTMLInputElement>('.panta-fields .vacancy-check input')! });
+  const values = () => { const c = controls(); return { terms: c.terms.value, canton: c.canton.value || null,
+    location: c.location.value || null, internshipOnly: c.internship.checked }; };
+  function enter(values: VacancyBrief) {
+    const c = controls(); c.terms.value = values.terms; c.canton.value = values.canton ?? '';
+    c.location.value = values.location ?? ''; c.internship.checked = values.internshipOnly;
+    for (const control of Object.values(c)) control.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  async function open(path: 'direct' | 'agent' = 'direct') {
+    await flush(); root.querySelector<HTMLButtonElement>('[data-action=open-recent]')!.click(); await flush();
+    if (path === 'agent') {
+      root.querySelector<HTMLButtonElement>('[data-action=open-agent]')!.click(); await flush();
+      click('Choose a source');
+    }
+    click('Open Panta search'); await flush();
+  }
+  return { root, button, click, controls, values, enter, open, dispose: app.dispose };
+}
+const commands = (data: ReturnType<typeof fixture>, name: string) => data.retained.mock.calls.filter(([cmd]) => cmd === name);
+const providerOperations = (data: ReturnType<typeof fixture>) => data.provider.mock.calls.map(([cmd]) => cmd).filter(cmd => cmd !== 'list_goal_vacancies');
+
+it('keeps criteria private across independent Direct and person-operated Agent mounts, requires explicit use and allows removal', async () => {
+  const data = fixture();
+  const view = mount(data); await view.open();
+  expect(view.values()).toEqual(blank);
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(0);
+  view.enter(first); view.click('Saved criteria'); await flush();
+  expect(view.root.textContent).toContain('No saved criteria');
+  view.click('Save current criteria');
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+  view.click('Confirm save'); await flush();
+  expect(commands(data, 'change_panta_search_criteria')).toEqual([['change_panta_search_criteria', { input: {
+    entry: direct, goalId: goal.id, expectedRevision: 'initial', requestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/), criteria: first } }]]);
+  expect(view.values()).toEqual(first);
+  view.dispose(); await flush();
+  const agentView = mount(data); await agentView.open('agent');
+  const controls = agentView.controls(); const suggestions = agentView.root.querySelector('.panta-fields + div details');
+  expect(agentView.values()).toEqual(blank);
+  agentView.click('Saved criteria'); await flush();
+  expect(commands(data, 'read_panta_search_criteria').at(-1)).toEqual(['read_panta_search_criteria', { input: { entry: search, goalId: goal.id } }]);
+  expect(agentView.root.textContent).toContain(first.terms);
+  expect(agentView.root.textContent).toContain('Vaud');
+  expect(agentView.values()).toEqual(blank);
+  agentView.enter(second); agentView.click('Fill form');
+  expect(agentView.root.textContent).toContain(second.terms);
+  agentView.click('Cancel');
+  expect(agentView.values()).toEqual(second);
+  expect(document.activeElement).toBe(agentView.button('Fill form'));
+  agentView.click('Fill form'); agentView.click('Confirm fill'); await flush();
+  expect(agentView.values()).toEqual(first);
+  expect(agentView.controls().terms).toBe(controls.terms);
+  expect(agentView.root.querySelector('.panta-fields + div details')).toBe(suggestions);
+  expect(document.activeElement).toBe(controls.terms);
+  agentView.enter(second); agentView.click('Save current criteria');
+  expect(agentView.root.textContent).toContain(first.terms);
+  expect(agentView.root.textContent).toContain(second.terms);
+  agentView.click('Confirm save'); await flush();
+  expect(data.records.get(goal.id)?.criteria).toEqual(second);
+  expect(commands(data, 'change_panta_search_criteria').at(-1)?.[1]).toMatchObject({ input: { entry: search, goalId: goal.id, expectedRevision: id(20), criteria: second } });
+  expect(providerOperations(data)).toEqual([]);
+  agentView.dispose(); await flush();
+  const other = mount(data, otherGoal.id); await other.open(); other.click('Saved criteria'); await flush();
+  expect(other.root.textContent).toContain('No saved criteria'); expect(other.values()).toEqual(blank);
+  expect(other.root.textContent).not.toContain(second.terms);
+  other.dispose(); await flush();
+  const reopened = mount(data); await reopened.open(); reopened.click('Saved criteria'); await flush();
+  expect(reopened.root.textContent).toContain(second.terms);
+  reopened.click('Fill form'); await flush(); expect(reopened.values()).toEqual(second);
+  reopened.click('Remove saved criteria'); reopened.click('Cancel');
+  expect(data.records.get(goal.id)?.criteria).toEqual(second);
+  reopened.click('Remove saved criteria'); reopened.click('Confirm removal'); await flush();
+  expect(data.records.get(goal.id)?.criteria).toBeNull();
+  expect(reopened.values()).toEqual(second);
+  expect(providerOperations(data)).toEqual([]);
+  reopened.click('Review search'); await flush();
+  expect(providerOperations(data)).toEqual(['prepare_vacancy_read']);
+  expect(reopened.root.textContent).toContain('Review your Panta request');
+  expect(reopened.root.textContent).toContain('Remote from Switzerland');
+});
+
+it('preserves active typing and selection during reads and refuses a prepared fill after any intervening edit', async () => {
+  const data = fixture(); data.records.set(goal.id, saved());
+  const view = mount(data); await view.open(); view.enter(second);
+  const held = deferred(); data.retained.mockImplementationOnce(async () => held.promise);
+  view.click('Saved criteria'); await flush();
+  const terms = view.controls().terms; terms.focus(); terms.setSelectionRange(2, 6);
+  held.resolve(saved()); await flush();
+  expect(document.activeElement).toBe(terms); expect(terms.selectionStart).toBe(2); expect(terms.selectionEnd).toBe(6);
+  view.click('Fill form');
+  terms.value = 'warehouse supervisor'; terms.dispatchEvent(new Event('input', { bubbles: true }));
+  view.click('Confirm fill'); await flush();
+  expect(view.values().terms).toBe('warehouse supervisor');
+  view.click('Fill form');
+  const recheck = deferred(); data.retained.mockImplementationOnce(async () => recheck.promise);
+  view.click('Confirm fill'); await flush();
+  terms.focus(); terms.setSelectionRange(1, 4); terms.value = 'today only'; terms.setSelectionRange(1, 4);
+  terms.dispatchEvent(new Event('input', { bubbles: true }));
+  recheck.resolve(saved()); await flush();
+  expect(view.values().terms).toBe('today only'); expect(document.activeElement).toBe(terms);
+  expect(terms.selectionStart).toBe(1); expect(terms.selectionEnd).toBe(4);
+  expect(providerOperations(data)).toEqual([]);
+});
+
+it('checks an ambiguous mutation passively, never repeats it and leaves newer input in place', async () => {
+  const data = fixture(); const view = mount(data); await view.open(); view.enter(first);
+  view.click('Saved criteria'); await flush(); view.click('Save current criteria');
+  const mutation = deferred(); data.retained.mockImplementationOnce(async (_cmd, args) => {
+    const input = args?.input as { requestId: string; criteria: VacancyBrief };
+    data.records.set(goal.id, saved(input.criteria, goal.id, id(18), input.requestId));
+    await mutation.promise; throw 'unknown';
+  });
+  view.click('Confirm save'); await flush(); view.enter(second);
+  mutation.resolve(null); await flush();
+  expect(view.root.textContent).toMatch(/could not confirm|unconfirmed/i);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  view.click('Check saved criteria again'); await flush();
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  expect(view.root.textContent).toContain(first.terms);
+  expect(view.values()).toEqual(second);
+  expect(providerOperations(data)).toEqual([]);
+});
+
+it('rejects malformed, cross-goal and uncorrelated snapshots and retires a delayed entry', async () => {
+  const call = vi.fn<Invoke>();
+  const owner = new RetainedSearchEntry(call, goal.id, Promise.resolve(direct));
+  for (const value of [saved(first, otherGoal.id), { ...saved(), requestId: null }, { ...initial(), criteria: first },
+    { ...saved(), criteria: { ...first, canton: 'XX' } }, { ...saved(), criteria: { ...first, terms: ' lead' } },
+    { ...saved(), extra: true }, { ...saved(), criteria: { terms: 'lead', canton: null, location: null } }]) {
+    call.mockResolvedValueOnce(value);
+    await expect(owner.readPantaCriteria()).rejects.toBe('unavailable');
+  }
+  call.mockResolvedValueOnce(saved());
+  await expect(owner.readPantaCriteria()).resolves.toEqual(saved());
+  call.mockResolvedValueOnce(saved(first, goal.id, id(8), id(9)));
+  await expect(owner.changePantaCriteria(id(6), id(10), first)).rejects.toBe('unknown');
+  call.mockResolvedValueOnce(saved(second, goal.id, id(8), id(10)));
+  await expect(owner.changePantaCriteria(id(6), id(10), first)).rejects.toBe('unknown');
+  call.mockRejectedValueOnce('stale');
+  await expect(owner.changePantaCriteria(id(6), id(10), first)).rejects.toBe('stale');
+  const delayed = deferred(); call.mockImplementationOnce(async () => delayed.promise);
+  const reading = owner.readPantaCriteria(); await flush(); owner.close(); delayed.resolve(saved());
+  await expect(reading).rejects.toBe('unavailable');
+});
+
+it('does not use a person Agent parent, and bounds waiting for a missing handle without issuing a command later', async () => {
+  vi.useFakeTimers();
+  const data = fixture(); const parent = openPersonGoal(goal.id, data.retained).entry;
+  const session = parent.move('enter_person_agent')!;
+  await expect(session.readPantaCriteria()).rejects.toBe('unavailable');
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(0);
+  const handle = deferred(); const entry = new RetainedSearchEntry(data.retained, goal.id, handle.promise.then(String));
+  const reading = entry.readPantaCriteria();
+  const assertion = expect(reading).rejects.toBe('unavailable');
+  await vi.advanceTimersByTimeAsync(10_001);
+  await assertion;
+  handle.resolve(direct); await flush();
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(0);
+});
