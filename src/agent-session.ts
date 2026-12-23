@@ -1102,7 +1102,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       article.querySelector('h3')!.textContent = 'Listing details';
       const facts = article.querySelector('dl')!;
       facts.prepend(el('dt', 'Goal'), el('dd', goal.title));
-      facts.append(el('dt', 'Listing ID'), el('dd', original.source.listingId));
+      if (original.schemaVersion === 1) facts.append(el('dt', 'Listing ID'), el('dd', original.source.listingId));
       presentEvidence(inspection, article);
     } catch {
       presentEvidence(inspection, undefined, true);
@@ -1114,13 +1114,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return item.provider === 'Browser' || item.id.startsWith('browser:') ? 'From your browser' : item.provider;
   }
 
+  function browserReference(item: AgentVacancy) {
+    return item.id.startsWith('browser:') ? item.id.split(':')[1] : undefined;
+  }
+
   function savedResult(item: AgentVacancy, selected: boolean) {
     const record = el('article', undefined, 'agent-vacancy');
     record.dataset.focusContext = '';
     const listingId = manualListingId(item.id);
     const browser = item.provider === 'Browser' || item.id.startsWith('browser:');
     const source = vacancySource(item);
-    const reference = listingId ?? (browser ? item.id.split(':')[1] : item.id);
+    const reference = listingId ?? browserReference(item) ?? item.id;
     const heading = el('div', undefined, 'agent-vacancy-identity');
     const when = el('time', listingId || browser ? savedTime(item.observedAt) : item.observedAt);
     when.title = item.observedAt;
@@ -1466,6 +1470,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     identity.id = 'agent-assessment-identity';
     identity.append(el('strong', choice.title), el('p',
       [choice.employer, vacancySource(choice), savedTime(choice.observedAt)].filter(Boolean).join(' · '), 'saved-caption'));
+    const reference = browserReference(choice);
+    if (reference) identity.append(el('p', 'Reference ' + reference, 'saved-caption'));
     const assess = button('Check saved assessment', 'check-assessment',
       () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable());
     const open = button('Open listing assessment', 'open-assessment', () => options.assess(choice.id));
