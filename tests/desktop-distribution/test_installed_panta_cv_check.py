@@ -56,6 +56,14 @@ class PantaCheckControls(unittest.TestCase):
                     report.update(outcome='PASS', reason='complete')
                     self.assertIsNone(check.checked_result(report, self.pins, 0))
 
+    def test_comparison_refusals_are_fixed_and_do_not_qualify_the_saved_text(self):
+        report = self.progress(check.STEPS.index('agent-saved-text-compared'))
+        for category in ('activation', 'status', 'list', 'paragraph', 'attribution', 'sources', 'visible'):
+            failure = report | {'reason': 'panta-cv-compare-' + category}
+            self.assertEqual(check.checked_result(failure, self.pins, 0), failure)
+            self.assertIsNone(check.checked_result(failure | {'outcome': 'PASS'}, self.pins, 0))
+        self.assertIsNone(check.checked_result(report | {'reason': 'panta-cv-compare-private-text'}, self.pins, 0))
+
     def test_separate_native_digests_and_exact_closed_history_are_required(self):
         report = self.progress(len(check.STEPS))
         for change in ({'seedSha256': 'c' * 64}, {'confirmedSha256': 'x' * 64}, {'historySha256': 'd' * 64},
