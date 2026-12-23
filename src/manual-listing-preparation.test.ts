@@ -277,7 +277,18 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
     expect(check('I approve this motivation for the letter')).toBe(motivationApproval);
     expect(motivationApproval.checked).toBe(true);
     expect(button(packet, 'Review CV and cover letter')).toBe(review);
-    expect(facts.map(f => check('Include ' + f.contribution))).toEqual([first, second, third]);
+    [first, second, third].forEach((control, index) => {
+      expect(check('Include ' + facts[index].contribution)).toBe(control);
+    });
+
+    const secondGroup = groups()[2];
+    const move = button(secondGroup, 'Move fact earlier');
+    move.focus(); move.click();
+    expect(document.activeElement).toBe(move);
+    expect(order()).toEqual(facts.map((f, index) => `${index + 1}. ${f.contribution}`));
+    expect(groups()[0]).toBe(firstGroup);
+    expect(groups()[1]).toBe(secondGroup);
+    expect(groups()[2]).toBe(thirdGroup);
 
     // The following document controls stay in normal keyboard navigation order.
     const controls = [...packet.querySelectorAll('input, textarea, select, button')];
@@ -294,7 +305,7 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
         selection, baseVersion: 0, name: '', contact: '', narrative: motivation.value, narrativeApproved: true,
         facts: [
           { id: facts[0].id, revision: facts[0].revision, cv: cv.value, letter: letter.value, wordingApproved: true },
-          ...[facts[2], facts[1]].map(f => ({ id: f.id, revision: f.revision, cv: f.contribution,
+          ...[facts[1], facts[2]].map(f => ({ id: f.id, revision: f.revision, cv: f.contribution,
             letter: f.contribution, wordingApproved: false })),
         ],
       } }],

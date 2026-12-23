@@ -6,6 +6,7 @@ import {
   type PacketApi,
   type PacketContext,
   type PacketDraft,
+  type FactWording,
   type Operation,
   type Preview,
   type Saved,
@@ -157,6 +158,7 @@ export function mountApplicationPacket(
     preview = null;
   }
   function editor(panel: HTMLElement) {
+    const manual = scope.vacancyId.startsWith('manual:');
     if (context.postings.length > 1) {
       const label = el('label', 'Original posting');
       const choices = el('select');
@@ -222,7 +224,10 @@ export function mountApplicationPacket(
     for (const f of context.facts) {
       const pick = draft.facts.find((p) => p.id === f.id);
       const chooser = tick('Include ' + f.contribution, !!pick, (on) => {
-        if (on && !pick)
+        if (manual && (!alive || busy || !host.contains(panel))) return;
+        const current = manual ? draft.facts.find((p) => p.id === f.id) : pick;
+        if (manual && on === !!current) return;
+        if (on && !current)
           draft.facts.push({
             id: f.id,
             revision: f.revision,
@@ -231,17 +236,22 @@ export function mountApplicationPacket(
             wordingApproved: false,
           });
         else if (!on) draft.facts = draft.facts.filter((p) => p.id !== f.id);
-        draw();
-        panelFocus('fact-' + f.id);
+        if (manual) syncManualWordings();
+        else {
+          draw();
+          panelFocus('fact-' + f.id);
+        }
       });
       chooser.input.dataset.packetFocus = 'fact-' + f.id;
       panel.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
     }
-    draft.facts.forEach((p, index) => {
+    function wordingGroup(p: FactWording, index: number) {
       const f = context.facts.find((f) => f.id === p.id);
-      if (!f) return;
+      if (!f) return null;
+      const { contribution } = f;
       const group = el('fieldset');
-      group.append(el('legend', String(index + 1) + '. ' + f.contribution));
+      const legend = el('legend');
+      group.append(legend);
       const approve = tick('I confirm my revised wording matches this fact', p.wordingApproved, (v) => {
         p.wordingApproved = v;
       });
@@ -263,32 +273,74 @@ export function mountApplicationPacket(
         );
       }
       group.append(el('p', 'Leave either field empty to omit this fact from that document.'), approve.l);
-      if (index > 0)
-        group.append(
-          button('Move fact earlier', () => {
-            [draft.facts[index - 1], draft.facts[index]] = [p, draft.facts[index - 1]];
-            draw();
-          }),
-        );
-      panel.append(group);
-    });
-    panel.append(
-      button(
-        'Review CV and cover letter',
-        () =>
-          action(async () => {
-            const result = await api.preview(draft);
-            if (!alive) return;
-            if (result.questions.length) {
-              notice = result.questions.join(' ');
-            } else {
-              preview = result;
-              notice = '';
-            }
-          }),
-        true,
-      ),
+      const move = button('Move fact earlier', () => {
+        if (manual && (!alive || busy || !host.contains(panel))) return;
+        const from = manual ? draft.facts.indexOf(p) : index;
+        if (from < 1) return;
+        [draft.facts[from - 1], draft.facts[from]] = [p, draft.facts[from - 1]];
+        if (manual) {
+          const focused = doc.activeElement === move;
+          syncManualWordings();
+          if (focused) (move.isConnected ? move : group.querySelector('textarea'))?.focus();
+        } else draw();
+      });
+      function setPosition(position: number) {
+        const text = String(position + 1) + '. ' + contribution;
+        if (legend.textContent !== text) legend.textContent = text;
+        if (position === 0) move.remove();
+        else if (move.parentNode !== group) group.append(move);
+      }
+      setPosition(index);
+      return { group, setPosition };
+    }
+    const review = button(
+      'Review CV and cover letter',
+      () =>
+        action(async () => {
+          const result = await api.preview(draft);
+          if (!alive) return;
+          if (result.questions.length) {
+            notice = result.questions.join(' ');
+          } else {
+            preview = result;
+            notice = '';
+          }
+        }),
+      true,
     );
+    const wordingGroups = new Map<FactWording, NonNullable<ReturnType<typeof wordingGroup>>>();
+    function syncManualWordings() {
+      for (const [fact, item] of wordingGroups) {
+        if (draft.facts.includes(fact)) continue;
+        item.group.remove();
+        wordingGroups.delete(fact);
+      }
+      // Only remove, insert or move wording groups. The checkbox undergoing
+      // native activation and the rest of the editor keep their DOM identity.
+      let next: HTMLElement = review;
+      for (let index = draft.facts.length - 1; index >= 0; index--) {
+        const fact = draft.facts[index];
+        let item = wordingGroups.get(fact);
+        if (!item) {
+          const created = wordingGroup(fact, index);
+          if (!created) continue;
+          item = created;
+          wordingGroups.set(fact, item);
+        } else item.setPosition(index);
+        if (item.group.nextSibling !== next) panel.insertBefore(item.group, next);
+        next = item.group;
+      }
+    }
+    if (manual) {
+      panel.append(review);
+      syncManualWordings();
+    } else {
+      draft.facts.forEach((p, index) => {
+        const item = wordingGroup(p, index);
+        if (item) panel.append(item.group);
+      });
+      panel.append(review);
+    }
   }
   async function action(work: () => Promise<void>) {
     if (busy || !alive) return;
