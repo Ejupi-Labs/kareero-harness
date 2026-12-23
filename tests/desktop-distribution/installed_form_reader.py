@@ -14,10 +14,37 @@ import time
 MAX_REPLY = 1024 * 1024
 MAX_NODES = 2200
 MAX_TEXT = 14000
+MAX_DEPTH = 55
 STATES = {"FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED",
           "CHECKED", "EDITABLE", "SELECTED", "EXPANDED", "COLLAPSED"}
-FIELDS = {"name", "labelled_by", "role", "text", "states", "rect"}
+FIELDS = {"name", "labelled_by", "role", "text", "states", "rect", "id", "parent", "depth"}
 FORM_ROLES = ("entry", "text", "check box")
+KEYBOARD_STATES = {"FOCUSED", "FOCUSABLE", "EDITABLE"}
+
+
+def tree_index(rows):
+    """Validate the private identity graph independently of the row order."""
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_NODES:
+        raise ValueError("reader-tree")
+    index = {}
+    for row in rows:
+        if not isinstance(row, dict) or not {"id", "parent", "depth"} <= row.keys():
+            raise ValueError("reader-tree")
+        identity, parent, depth = row["id"], row["parent"], row["depth"]
+        if (type(identity) is not int or not 0 <= identity < MAX_NODES or identity in index
+                or parent is not None and (type(parent) is not int or not 0 <= parent < MAX_NODES)
+                or type(depth) is not int or not 0 <= depth <= MAX_DEPTH):
+            raise ValueError("reader-tree")
+        index[identity] = row
+    for row in rows:
+        parent = row["parent"]
+        if parent is None:
+            if row["depth"] != 0:
+                raise ValueError("reader-tree")
+        elif parent not in index or index[parent]["depth"] != row["depth"] - 1:
+            # Strictly decreasing depth on every parent link also excludes cycles.
+            raise ValueError("reader-tree")
+    return index
 
 
 def decode_rows(raw):
@@ -46,6 +73,7 @@ def decode_rows(raw):
                                  or any(type(value) is not int for value in rect)):
             raise ValueError("reader-rectangle")
         row["states"] = set(row["states"])
+    tree_index(rows)
     return rows
 
 
@@ -145,7 +173,8 @@ def read_form(pid, generation):
     original_process(pid, generation)
     records = []
     observed = {}
-    tree_nodes = []
+    tree_nodes = {}
+    links = []
     form_rows = []
     visited = 0
 
@@ -189,7 +218,7 @@ def read_form(pid, generation):
 
     def relation_text(node, control, seen, depth=0):
         check_node(node)
-        if node == control or node in seen or tree_nodes.count(node) != 1:
+        if node == control or node in seen or node not in tree_nodes:
             return ""
         seen.append(node)
         node.clear_cache()
@@ -226,22 +255,28 @@ def read_form(pid, generation):
             return ""
         return relation_text(targets[0], node, [])
 
-    def walk(node, depth):
+    def walk(node, parent, position, depth):
         nonlocal visited
         visited += 1
-        if visited > MAX_NODES or depth > 55:
+        if node is None or visited > MAX_NODES or depth > MAX_DEPTH:
             raise ValueError("reader-tree")
         check_node(node)
-        tree_nodes.append(node)
-        role = node.getRoleName()
-        if role in FORM_ROLES or role == "label":
-            # Even a new observer can see cached properties from a replaced editor.
-            # Refresh the owned object before independently reading its form evidence.
-            node.clear_cache()
-            role = node.getRoleName()
+        if node in tree_nodes:
+            raise ValueError("reader-tree")
+        # Even a new observer can see cached properties from a replaced editor.
+        # Refresh the owned object before reading focus, relationships or form evidence.
+        node.clear_cache()
+        native_parent = node.get_parent()
+        if (parent is not None and native_parent != parent
+                or parent is None and native_parent is not None and native_parent != desktop):
+            raise ValueError("reader-tree")
+        role = native_role = node.getRoleName()
         states = flags(node)
         name = normalize(node.name)
         form_field = form_control(role, states)
+        child_count = node.childCount
+        if not 0 <= child_count <= MAX_NODES:
+            raise ValueError("reader-tree")
         rect = None
         try:
             extents = node.queryComponent().getExtents(at.DESKTOP_COORDS)
@@ -249,32 +284,64 @@ def read_form(pid, generation):
         except errors:
             if form_field and "FOCUSED" in states:
                 raise
-        if role == "section" and node.childCount == 0:
+        if role == "section" and child_count == 0:
             role = "section-text"
-        record = dict(name=name, labelled_by="", role=role,
+        record = dict(id=len(records), parent=None if parent is None else tree_nodes[parent], depth=depth,
+                      name=name, labelled_by="", role=role,
                       text=text(node, required="EDITABLE" in states), states=states, rect=rect)
         records.append(record)
+        tree_nodes[node] = record["id"]
+        links.append((node, native_parent, parent, position, child_count, native_role, record))
         if form_field:
             form_rows.append((node, record))
-        for index in range(node.childCount):
-            walk(node.getChildAtIndex(index), depth + 1)
+        for index in range(child_count):
+            walk(node.getChildAtIndex(index), node, index, depth + 1)
 
     desktop = at.Registry.getDesktop(0)
-    for index in range(desktop.childCount):
-        root = desktop.getChildAtIndex(index)
-        try:
-            if not owned(root.get_process_id(), pid):
-                continue
-        except (OSError, ValueError, IndexError):
-            continue
-        walk(root, 0)
+    def owned_roots():
+        desktop.clear_cache()
+        roots = []
+        count = desktop.childCount
+        if not 0 <= count <= MAX_NODES:
+            raise ValueError("reader-tree")
+        for index in range(count):
+            root = desktop.getChildAtIndex(index)
+            if root is None:
+                raise ValueError("reader-tree")
+            if owned(root.get_process_id(), pid):
+                roots.append(root)
+        return roots
+
+    roots = owned_roots()
+    for index, root in enumerate(roots):
+        walk(root, None, index, 0)
     for node, record in form_rows:
         check_node(node)
         node.clear_cache()
-        if (tree_nodes.count(node) == 1 and node.getRoleName() == record["role"]
+        if (node.getRoleName() == record["role"]
                 and flags(node) == record["states"] and normalize(node.name) == record["name"]
                 and text(node, required="EDITABLE" in record["states"]) == record["text"]):
             record["labelled_by"] = label(node)
+    # Revalidate the actual objects and links without a second recursive tree
+    # traversal. Looking at every current focus state also detects a previously
+    # unfocused object acquiring the keyboard while the labels were read.
+    for node, native_parent, parent, position, child_count, native_role, record in links:
+        check_node(node)
+        node.clear_cache()
+        current_states = flags(node)
+        if (node.getRoleName() != native_role or node.get_parent() != native_parent
+                or node.childCount != child_count
+                or set(current_states) & KEYBOARD_STATES != set(record["states"]) & KEYBOARD_STATES
+                or parent is not None and parent.getChildAtIndex(position) != node):
+            raise ValueError("reader-tree")
+        if record["labelled_by"] and {"FOCUSED", "FOCUSABLE"} <= set(current_states):
+            if (current_states != record["states"] or normalize(node.name) != record["name"]
+                    or text(node, required="EDITABLE" in current_states) != record["text"]
+                    or label(node) != record["labelled_by"]):
+                raise ValueError("reader-tree")
+    if roots != owned_roots():
+        raise ValueError("reader-tree")
+    tree_index(records)
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
             raise ValueError("reader-owner")

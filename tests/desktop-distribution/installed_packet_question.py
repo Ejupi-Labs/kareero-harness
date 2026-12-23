@@ -2,9 +2,13 @@
 
 import time
 
+from installed_form_reader import tree_index
+
 
 QUESTION = "Why are you applying?"
 REQUIRED = {"VISIBLE", "SENSITIVE", "ENABLED", "EDITABLE"}
+KEYBOARD_FOCUS = {"FOCUSED", "FOCUSABLE"}
+FOCUSED_CONTAINERS = {"scroll pane", "document web"}
 UNRELATED_INCLUDES = {
     "Include the saved session note": "include-session-note",
     "Include the selected saved vacancy": "include-saved-vacancy",
@@ -40,9 +44,38 @@ def field_choices(rows, name, roles):
             and {"FOCUSABLE", "FOCUSED"} & node["states"]]
 
 
+def focused_control(rows):
+    """Return the unique keyboard control and whether navigation is unambiguous."""
+    try:
+        index = tree_index(rows)
+    except (ValueError, TypeError):
+        return None, False
+
+    def structural(row):
+        return row["role"] in FOCUSED_CONTAINERS and "EDITABLE" not in row["states"]
+
+    focused = [row for row in rows if KEYBOARD_FOCUS <= row["states"]]
+    if not focused:
+        return None, True
+    controls = [row for row in focused if not structural(row)]
+    if len(controls) > 1:
+        return None, False
+    # When a scroll pane or document alone owns focus, ordinary Tab is still
+    # possible. A structural focus chain is never a form-control target.
+    target = controls[0] if controls else max(focused, key=lambda row: row["depth"])
+    ancestors = set()
+    parent = target["parent"]
+    while parent is not None:
+        ancestors.add(parent)
+        parent = index[parent]["parent"]
+    if any(row is not target and (not structural(row) or row["id"] not in ancestors) for row in focused):
+        return None, False
+    return (target if controls else None), True
+
+
 def owns_keyboard(rows, target):
-    focused = [row for row in rows if {"FOCUSED", "FOCUSABLE"} <= row["states"]]
-    return len(focused) == 1 and focused[0] is target
+    current, unambiguous = focused_control(rows)
+    return unambiguous and target is not None and current is target
 
 
 def answers(rows, roles):
@@ -92,9 +125,7 @@ class ContributionObservation:
         self.include_details = set()
         self.next_control = None
 
-    def observe(self, rows, expected):
-        focus = [row for row in rows if {"FOCUSED", "FOCUSABLE"} <= row["states"]]
-        current = focus[0] if len(focus) == 1 else None
+    def observe(self, rows, expected, current):
         if self.after_approval and self.next_control is None:
             if current is None:
                 self.next_control = "next-unfocused"
@@ -147,10 +178,11 @@ def reach_field(window, name, roles, reason, require, return_from_fact=False):
     reverse = False
     for attempt in range(25):
         rows = window.snapshot()
+        current, unambiguous = focused_control(rows)
         if attempt == 0 and return_from_fact:
-            reverse = any(row["role"] == "check box" and row["name"].startswith("Include ")
-                          and row.get("labelled_by") == row["name"]
-                          and {"FOCUSED", "CHECKED"} <= row["states"] for row in rows)
+            reverse = bool(unambiguous and current and current["role"] == "check box"
+                           and current["name"].startswith("Include ") and current.get("labelled_by") == current["name"]
+                           and "CHECKED" in current["states"])
         require(len(field_candidates(rows, name)) <= 1, reason + "-duplicate")
         choices = field_choices(rows, name, roles)
         if choices and "FOCUSED" in choices[0]["states"]:
@@ -173,9 +205,10 @@ def reach_field(window, name, roles, reason, require, return_from_fact=False):
             elif name == actual and {"FOCUSABLE", "FOCUSED", "EDITABLE"} & row["states"]:
                 wrong_role = True
         if contribution:
-            contribution.observe(rows, name)
+            contribution.observe(rows, name, current)
         if conflict or wrong_role or attempt == (4 if reverse else 24):
             break
+        require(unambiguous, reason + "-focus")
         if time.monotonic() >= deadline:
             timed_out = True
             break
