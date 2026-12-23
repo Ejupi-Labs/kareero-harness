@@ -73,3 +73,38 @@ processes and incomplete cleanup. A passing pair establishes only these
 first launches. Keep ordinary distribution, rendered pages, the later
 Save and History workflow, existing profiles, spoken feedback and the
 rest of T007D separate.
+
+## Retire the account on every exit
+
+A failed command can end a shell function before an exit handler runs.
+Keep the authority for the one assigned unit, account, numeric owner
+and staging directory inside its dedicated subshell through the end
+of cleanup, including failures from external programs. Never recover
+missing state from an unrelated process or use a default value as
+evidence that cleanup has run.
+
+Require a fresh, unique completion record from that cleanup after all
+existing ownership, service, process, account and directory checks.
+The outer verifier must match the record to the same case and exit
+status. A missing, crossed, repeated or malformed record, a failed
+cleanup or an interrupted exit with no proof takes precedence over
+any apparent success. Stop before opening another account. Do not
+reuse a workspace left in doubt. Keep cleanup data private.
+
+When an ordinary visit fails before closing, reap its own launched
+process and bound the wait for its process group to disappear. Account
+retirement still requires no remaining processes. Forced cleanup
+must never establish that the person closed the window or reached
+Today. Distinguish application and window-manager retirement problems.
+Keep a primary failure visible when its exceptional cleanup actually
+completed. Only a separate, positive verification of full retirement
+permits the next isolated case. Never print diagnostic streams from
+the desktop or shell.
+
+Cover actual Bash control flow with disposable command substitutes.
+An external success, a nonzero external command after launch, an early
+failure, a missing or wrong completion record, a failed cleanup and a
+refused next case must all have distinct, verified consequences. Include
+a delayed process-group exit and a group that does not retire. Tests may
+not create system accounts or start desktop sessions. Only a new
+installed visit can establish a successful first launch.
