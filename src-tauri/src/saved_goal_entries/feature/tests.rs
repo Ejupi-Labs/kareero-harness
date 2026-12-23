@@ -469,8 +469,8 @@ fn one_current_materials_step_never_accepts_an_extra_navigation_request() {
     let handle = Uuid::new_v4();
     let input = json!({"entry":handle, "step":"open_history"});
     let read = |value| materials_step(&InvokeBody::Json(value));
-    let (actual,step)=read(json!({"input":input})).unwrap();
-    assert_eq!(actual,handle);
+    let (actual, step) = read(json!({"input":input})).unwrap();
+    assert_eq!(actual, handle);
     assert!(matches!(step, MaterialsStep::OpenHistory));
     for malformed in [
         json!({"input":input, "step":"open_documents"}),
