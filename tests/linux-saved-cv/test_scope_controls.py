@@ -166,6 +166,23 @@ class MountIsolationTests(unittest.TestCase):
                 require_private_mounts(damaged)
 
 
+class PrivateRouteTests(unittest.TestCase):
+    def test_idle_namespace_can_have_an_empty_or_header_only_table(self):
+        from native_scope import require_empty_route_table
+        header = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT"
+        for raw in ("", header, header + "    \n"):
+            with self.subTest(raw=raw):
+                require_empty_route_table(raw)
+
+    def test_a_single_route_without_a_heading_is_still_a_route(self):
+        from native_scope import require_empty_route_table
+        header = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT"
+        route = "lo 0000007F 00000000 0001 0 0 0 000000FF 0 0 0"
+        for raw in (route, "\n", "Iface", "not a header", header + "\n" + route, header + "\n" + header):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                require_empty_route_table(raw)
+
+
 class SetupReceiptTests(unittest.TestCase):
     def test_fixed_refusals_only(self):
         with tempfile.TemporaryDirectory() as directory:
