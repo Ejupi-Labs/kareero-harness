@@ -7,6 +7,21 @@ const reference = { predecessor, requestId };
 const presentation = { reviewId: 'adee71d0-77b7-4e16-ad8a-3050ddb5ea59', displayName: 'نور', workspaceCode: 'adee71-d077b7' };
 
 describe('native applicant review', () => {
+  it('binds writing storage to the exact new applicant proposal and withdraws that review only', async () => {
+    const call = vi.fn().mockResolvedValueOnce({ status: 'generation', generation: predecessor })
+      .mockResolvedValueOnce({ status: 'named_proposal', presentation }).mockResolvedValue({ status: 'withdrawn' });
+    const lifetime = new AbortController();
+    const review = createApplicantReview(call, () => requestId, 'profile_and_writing');
+    expect(await review(' نور ', lifetime.signal)).toEqual(presentation);
+    expect(call.mock.calls).toEqual([
+      ['review_local_applicant', { input: { action: 'read_generation' } }],
+      ['review_local_applicant', { input: { action: 'review_named_new_for_writing', request: reference, displayName: ' نور ' } }],
+    ]);
+    lifetime.abort();
+    expect(call.mock.calls[2]).toEqual(['review_local_applicant', { input: { action: 'withdraw', request: reference } }]);
+    expect(call).toHaveBeenCalledTimes(3);
+  });
+
   it('sends the entered name and withdraws the exact native proposal', async () => {
     const call = vi.fn().mockResolvedValueOnce({ status: 'generation', generation: predecessor })
       .mockResolvedValueOnce({ status: 'named_proposal', presentation }).mockResolvedValue({status:'withdrawn'});
