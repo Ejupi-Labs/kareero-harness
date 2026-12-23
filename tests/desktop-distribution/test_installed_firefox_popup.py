@@ -1199,6 +1199,17 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.capture_empty_notification_baseline()
                 send.assert_not_called()
 
+    def test_native_active_dialog_is_not_omitted_when_one_visibility_flag_is_missing(self):
+        for state in ("ACTIVE", "FOCUSED"):
+            for role in ("dialog", "frame"):
+                with self.subTest(state=state, role=role):
+                    transient = native_node(role, "Synthetic competing window", {"VISIBLE", state})
+                    desktop = self.permission_desktop(transient)
+                    with self.acquired_permissions(desktop):
+                        rows = firefox.firefox_tree(PID)
+                    self.assertTrue(any(item["role"] == role and state in item["states"] for item in rows))
+                    self.assertEqual(firefox.permission_offer(rows, VIEW, PID)[0], firefox.PERMISSION_OFFER_AMBIGUOUS)
+
     def test_no_question_requires_a_repeated_empty_notification_before_the_request_only(self):
         first = self.empty_notification()
         session = self.empty_notification_session(self.empty_notification())
@@ -1476,7 +1487,7 @@ class FirefoxPopupControls(unittest.TestCase):
         index = check.FIREFOX_VISIT.index("firefox-listing-reviewed") + 1
         receipt.update(observations=list(check.FIREFOX_VISIT[:index]),
                        viewports=[{"width": 960, "height": 700}] * 2)
-        for short in ("empty-unconfirmed", "empty-text-count", "empty-child-count-changed", "empty-read",
+        for short in ("empty-unconfirmed", "empty-text-count", "empty-child-count-changed", "empty-read", "empty-baseline",
                       "popup-identity", "popup-title", "popup-timestamp"):
             reason = "firefox-permission-before-" + short
             with self.subTest(short=short):
@@ -1489,6 +1500,15 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertIsNone(checked(dict(current, permissionReturn="retained")))
                 for end in (index - 1, index + 1):
                     self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:end]))))
+
+        baseline = check.FIREFOX_VISIT.index("firefox-fixture-opened") + 1
+        for reason in ("firefox-permission-preopen-baseline", "firefox-permission-preopen-action"):
+            current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))
+            self.assertEqual(checked(current), current)
+            self.assertFalse(check.accepted(current))
+            self.assertIsNone(checked(dict(current, reason=reason + " private data")))
+            self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:index]))))
+            self.assertIsNone(checked(dict(current, permissionReturn="retained")))
 
     def test_nonempty_silent_notification_and_partial_offer_do_not_permit_any_input(self):
         for item, reason in ((None, "empty-unconfirmed"),
@@ -1683,6 +1703,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.observations.extend(firefox.FIREFOX_STEPS[:2])
         session.navigate_fixture = Mock(side_effect=lambda: session.mark("firefox-fixture-opened"))
+        session.capture_empty_notification_baseline = Mock()
         session.open_popup = Mock()
         session.read = Mock(return_value=STAMP)
 
@@ -1699,6 +1720,16 @@ class FirefoxPopupControls(unittest.TestCase):
         root = row(firefox.POPUP, "document web", rect=VIEW)
         session.popup_rows = Mock(return_value=(root, decision()))
         return session
+
+    def test_preopen_refusal_cannot_open_or_read_the_extension(self):
+        session = self.send_session()
+        session.capture_empty_notification_baseline.side_effect = CheckFailure("firefox-permission-preopen-baseline")
+        with self.failure("firefox-permission-preopen-baseline"):
+            session.send_once()
+        session.open_popup.assert_not_called()
+        session.read.assert_not_called()
+        session.grant.assert_not_called()
+        session.key.assert_not_called()
 
     @staticmethod
     def absent_popup():
