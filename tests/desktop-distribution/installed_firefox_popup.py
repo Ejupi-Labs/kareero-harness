@@ -623,6 +623,7 @@ class FirefoxSession:
         self.send_started = False
         self.permission_return = None
         self.observations = []
+        self.presentation_title = None
 
     def mark(self, step):
         require(len(self.observations) < len(FIREFOX_STEPS) and FIREFOX_STEPS[len(self.observations)] == step,
@@ -815,9 +816,17 @@ class FirefoxSession:
         while time.monotonic() < deadline:
             owned = self.picker_owner(allow_pending=True)
             if owned:
+                self.observe_presentation_title(owned[1])
                 return owned[0]
             time.sleep(0.1)
         raise CheckFailure("firefox-file-picker-dialog")
+
+    def observe_presentation_title(self, captions):
+        title = x_caption(captions)
+        if title is not None:
+            require(self.presentation_title is None or self.presentation_title == title, CAPTION_CHANGED)
+            self.presentation_title = title
+        return title
 
     def observe_picker(self, target, identity=None, until=None):
         deadline = time.monotonic() + 15
@@ -825,6 +834,7 @@ class FirefoxSession:
             deadline = min(deadline, until)
         while True:
             before = self.picker_owner(target)
+            before_title = self.observe_presentation_title(before[1])
             viewport = self.window_viewport(target, PICKER_OWNER)
             failure = None
             try:
@@ -834,14 +844,17 @@ class FirefoxSession:
             finally:
                 after = self.picker_owner(target)
                 require(before[2] == after[2], PICKER_OWNER)
-            before_title, after_title = x_caption(before[1]), x_caption(after[1])
-            require(not (before_title and after_title) or before_title == after_title, CAPTION_CHANGED)
+                after_title = self.observe_presentation_title(after[1])
             if identity is not None:
                 require(all(not title or title == identity[1] for title in (before_title, after_title)), CAPTION_CHANGED)
             if failure is None:
                 chooser = accessible_picker(rows, (*before[1], *after[1]), viewport, identity)
-                if chooser is not None and dialog_browser(chooser[0], chooser[3]):
-                    require(before_title is not None and after_title is not None, CAPTION_MISSING)
+                if chooser is not None:
+                    # Remembered X evidence constrains the fresh complete
+                    # observation but never supplies a missing current caption.
+                    require(self.presentation_title is None or chooser[4] == self.presentation_title, CAPTION_CHANGED)
+                    if dialog_browser(chooser[0], chooser[3]):
+                        require(before_title is not None and after_title is not None, CAPTION_MISSING)
                 return chooser, viewport
             # No partial records can authorize an input. Reobserve under the
             # same transient ownership and keep any previously pinned shape.
@@ -896,6 +909,7 @@ class FirefoxSession:
 
     def load_file(self):
         stage = "presentation"
+        self.presentation_title = None
         try:
             target = self.wait_for_picker()
             stage = "dialog"
