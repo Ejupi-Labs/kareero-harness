@@ -18,10 +18,16 @@ pub use operations::*;
 
 // Library reader-state tests use the Unix profile ordering gate. The standalone
 // test target also loads these portable contracts on Windows.
-#[cfg(any(all(test, unix), all(target_os = "linux", feature = "cv-inspection-workspace")))]
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
 #[path = "contract/reading.rs"]
 mod reading;
-#[cfg(any(all(test, unix), all(target_os = "linux", feature = "cv-inspection-workspace")))]
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
 pub use reading::*;
 
 pub type Id = String;

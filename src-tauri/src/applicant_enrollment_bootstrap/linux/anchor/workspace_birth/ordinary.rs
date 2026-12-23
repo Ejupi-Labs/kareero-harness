@@ -1432,7 +1432,10 @@ fn operate_existing<T>(
         &origin_witness,
         &materials.evidence(),
     )?;
-    require(matches!(verified.lifecycle, ordinary_records::Lifecycle::Published | ordinary_records::Lifecycle::SetupSettled(..)))?;
+    require(matches!(
+        verified.lifecycle,
+        ordinary_records::Lifecycle::Published | ordinary_records::Lifecycle::SetupSettled(..)
+    ))?;
     let held = HeldRecords {
         objects,
         origin,

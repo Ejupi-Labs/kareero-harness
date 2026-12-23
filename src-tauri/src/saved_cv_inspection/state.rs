@@ -2,20 +2,18 @@
 use super::contract::*;
 #[cfg(test)]
 use super::ordered_content::VerifiedPageCoverage;
-use crate::store_file::directory_exists;
 #[cfg(test)]
 use crate::store_file::StoreFile;
+use crate::store_file::directory_exists;
 use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, sync::Arc};
+#[cfg(test)]
 use std::{
-    collections::HashSet,
-    fs,
-    io::ErrorKind,
-    path::PathBuf,
-    sync::Arc,
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::Path,
 };
 use uuid::Uuid;
-#[cfg(test)]
-use std::{fs::{File, OpenOptions}, io::{Read, Write}, path::Path};
 
 const VERSION: u32 = 2;
 const RECORD_FILE: &str = INSPECTION_SNAPSHOT_FILE;
@@ -1028,7 +1026,11 @@ impl InspectionStore {
     }
 
     #[cfg(not(test))]
-    fn bind_lock(&self, create_for: Option<&SavedBinding>, passive: bool) -> Result<Option<InspectionLock>> {
+    fn bind_lock(
+        &self,
+        create_for: Option<&SavedBinding>,
+        passive: bool,
+    ) -> Result<Option<InspectionLock>> {
         if create_for.is_none() && passive && self.lock_absent() {
             Ok(None)
         } else {

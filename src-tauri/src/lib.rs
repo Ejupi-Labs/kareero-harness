@@ -86,7 +86,10 @@ mod vacancy_store;
 
 // The native ordering tests exercise the same state engine as the isolated
 // inspection target, with the real profile custody and Materials writers.
-#[cfg(any(all(test, unix), all(target_os = "linux", feature = "cv-inspection-workspace")))]
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
 use saved_cv_inspection::contract;
 #[cfg(all(test, unix))]
 use saved_cv_inspection::plain_content;
@@ -96,7 +99,10 @@ mod fault_controls;
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/ordered_content.rs"]
 mod ordered_content;
-#[cfg(any(all(test, unix), all(target_os = "linux", feature = "cv-inspection-workspace")))]
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
 #[path = "saved_cv_inspection/state.rs"]
 mod state;
 
@@ -334,17 +340,20 @@ pub fn run() {
             applicant_reviews,
         )),
     );
-    #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
-    let builder = builder.manage(Arc::new(campaign_materials_commands::inspection::Offers::default()));
+    #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+    let builder = builder.manage(Arc::new(
+        campaign_materials_commands::inspection::Offers::default(),
+    ));
     builder
         .manage(Arc::new(saved_goal_entries::Entries::default()))
         .on_page_load(|view, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 view.state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(view.label());
-                #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
-                if view.label()=="main" {
-                    view.state::<Arc<campaign_materials_commands::inspection::Offers>>().retire();
+                #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+                if view.label() == "main" {
+                    view.state::<Arc<campaign_materials_commands::inspection::Offers>>()
+                        .retire();
                 }
             }
         })
@@ -353,9 +362,11 @@ pub fn run() {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
-                #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
-                if window.label()=="main" {
-                    window.state::<Arc<campaign_materials_commands::inspection::Offers>>().retire();
+                #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+                if window.label() == "main" {
+                    window
+                        .state::<Arc<campaign_materials_commands::inspection::Offers>>()
+                        .retire();
                 }
                 if window.label() == "main"
                     && let Some(reviews) =
@@ -383,10 +394,11 @@ pub fn run() {
                 app.path().app_local_data_dir()?,
             )));
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
-            #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
-            let main = main.initialization_script("Object.defineProperty(window,'__KAREERO_CV_INSPECTION_RECORDS__',{value:true});");
-            main
-                .title("Kareero")
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+            let main = main.initialization_script(
+                "Object.defineProperty(window,'__KAREERO_CV_INSPECTION_RECORDS__',{value:true});",
+            );
+            main.title("Kareero")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
                 .on_page_load(|window, page| {
@@ -457,9 +469,9 @@ pub fn run() {
             campaign_materials_commands::read_campaign_cv_draft,
             campaign_materials_commands::read_saved_campaign_cv_binding,
             campaign_materials_commands::compare_saved_campaign_cv_text,
-            #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
             campaign_materials_commands::inspection::check_saved_campaign_cv_inspection,
-            #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
             campaign_materials_commands::inspection::setup_saved_campaign_cv_inspection,
             campaign_materials_commands::take_over_campaign_cv_draft,
             campaign_materials_commands::read_campaign_cv_save_recovery,

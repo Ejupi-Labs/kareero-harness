@@ -3,6 +3,7 @@
 use super::contract::*;
 #[cfg(all(test, target_os = "linux"))]
 use crate::campaign_materials::historical_inspection::OriginalMaterials;
+use crate::store_file::Witness;
 #[cfg(test)]
 use crate::{
     campaign_materials::{
@@ -12,7 +13,6 @@ use crate::{
     career_document_db::{self, BoundDatabase, StoreKind},
     store_file::{ProfileLifecycle, StoreFile},
 };
-use crate::store_file::Witness;
 use rusqlite::Connection;
 #[cfg(test)]
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};

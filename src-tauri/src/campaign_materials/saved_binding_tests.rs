@@ -711,16 +711,23 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
         let payload = json!({"input":input});
         for (command, request) in [
             ("check_saved_campaign_cv_inspection", payload.clone()),
-            ("setup_saved_campaign_cv_inspection", json!({"input": {"action":"prepare","reference":input}})),
+            (
+                "setup_saved_campaign_cv_inspection",
+                json!({"input": {"action":"prepare","reference":input}}),
+            ),
         ] {
             assert!(invoke(command, &other, LOCAL, request.clone()).is_err());
             assert!(invoke(command, &main, "https://example.invalid", request.clone()).is_err());
-            assert_eq!(invoke(command, &main, LOCAL, request.clone()).unwrap(),
-                json!({"state":"unconfirmed","reason":"workspace_unavailable"}));
+            assert_eq!(
+                invoke(command, &main, LOCAL, request.clone()).unwrap(),
+                json!({"state":"unconfirmed","reason":"workspace_unavailable"})
+            );
             let mut forged = request;
             forged["directory"] = json!("elsewhere");
-            assert_eq!(invoke(command, &main, LOCAL, forged).unwrap(),
-                json!({"state":"unconfirmed","reason":"reference_unavailable"}));
+            assert_eq!(
+                invoke(command, &main, LOCAL, forged).unwrap(),
+                json!({"state":"unconfirmed","reason":"reference_unavailable"})
+            );
         }
         for command in [BINDING, COMPARE] {
             assert!(invoke(command, &other, LOCAL, payload.clone()).is_err());

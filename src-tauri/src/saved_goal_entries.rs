@@ -104,7 +104,7 @@ impl Default for Current {
 #[derive(Default)]
 pub(crate) struct Entries(Mutex<Current>);
 
-#[cfg(all(target_os="linux", any(test, feature="cv-inspection-workspace")))]
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 mod inspection_scope {
     use super::*;
 
@@ -118,17 +118,26 @@ mod inspection_scope {
     }
 
     impl Entries {
-        pub(crate) fn inspection_owner(&self, caller: &Caller, goal: Uuid) -> Option<InspectionOwner> {
+        pub(crate) fn inspection_owner(
+            &self,
+            caller: &Caller,
+            goal: Uuid,
+        ) -> Option<InspectionOwner> {
             let state = self.0.lock().ok()?;
             let entry = state.entry.as_ref()?;
-            if caller.window != "main" || &entry.caller != caller || entry.goal.id != goal
+            if caller.window != "main"
+                || &entry.caller != caller
+                || entry.goal.id != goal
                 || entry.window_instance != state.window_instance
                 || !matches!(entry.route, Route::Direct | Route::Agent { .. })
             {
                 return None;
             }
             Some(InspectionOwner {
-                caller: caller.clone(), handle: entry.handle, window_instance: entry.window_instance, goal
+                caller: caller.clone(),
+                handle: entry.handle,
+                window_instance: entry.window_instance,
+                goal,
             })
         }
     }
@@ -139,17 +148,23 @@ mod inspection_scope {
         }
 
         pub(crate) fn verified(&self, entries: &Entries) -> bool {
-            let Ok(entry) = entries.get(&self.caller, self.handle) else { return false; };
-            entry.goal.read(|| self.current(entries), |actual| {
-                (actual == entry.opened).then_some(()).ok_or(Unavailable)
-            }).is_ok() && self.current(entries)
+            let Ok(entry) = entries.get(&self.caller, self.handle) else {
+                return false;
+            };
+            entry
+                .goal
+                .read(
+                    || self.current(entries),
+                    |actual| (actual == entry.opened).then_some(()).ok_or(Unavailable),
+                )
+                .is_ok()
+                && self.current(entries)
         }
     }
 }
 
-#[cfg(all(target_os="linux", any(test, feature="cv-inspection-workspace")))]
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 pub(crate) use inspection_scope::InspectionOwner;
-
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

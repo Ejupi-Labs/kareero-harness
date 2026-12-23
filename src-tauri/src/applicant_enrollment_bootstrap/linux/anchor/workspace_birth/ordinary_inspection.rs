@@ -13,9 +13,16 @@ const PROVISION: &CStr = c"saved-cv-inspection-provision.json";
 const LEDGER: &CStr = c"saved-cv-inspection-custody.sqlite3";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Status { SetupAvailable, Uninspected }
+pub(crate) enum Status {
+    SetupAvailable,
+    Uninspected,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Failure { Workspace, OriginalSave, Inspection }
+pub(crate) enum Failure {
+    Workspace,
+    OriginalSave,
+    Inspection,
+}
 
 pub(crate) struct Record {
     pub binding: SavedBinding,
@@ -25,7 +32,10 @@ pub(crate) struct Record {
 
 pub(crate) trait Consent {
     fn current(&self) -> bool;
-    fn reserve(&self, write: &mut dyn FnMut() -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed>;
+    fn reserve(
+        &self,
+        write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+    ) -> Result<(), Unconfirmed>;
 }
 
 /// The child author can consume this grant only after both native reservation
@@ -38,11 +48,24 @@ pub(crate) struct ReservedInspectionChild<'a> {
     observe_settled: &'a dyn Fn(&File, &File, &File) -> Result<(), Unconfirmed>,
 }
 impl ReservedInspectionChild<'_> {
-    pub(crate) fn workspace(&self) -> &File { self.workspace }
-    pub(crate) fn original_path(&self) -> &Path { self.path }
-    pub(crate) fn generation(&self) -> Uuid { self.generation }
-    pub(crate) fn current(&self) -> bool { (self.current)() }
-    pub(crate) fn observe_settled(&self, directory: &File, provision: &File, ledger: &File) -> bool {
+    pub(crate) fn workspace(&self) -> &File {
+        self.workspace
+    }
+    pub(crate) fn original_path(&self) -> &Path {
+        self.path
+    }
+    pub(crate) fn generation(&self) -> Uuid {
+        self.generation
+    }
+    pub(crate) fn current(&self) -> bool {
+        (self.current)()
+    }
+    pub(crate) fn observe_settled(
+        &self,
+        directory: &File,
+        provision: &File,
+        ledger: &File,
+    ) -> bool {
         (self.observe_settled)(directory, provision, ledger).is_ok()
     }
 }
@@ -63,36 +86,62 @@ impl LogWrites {
         let chain = queue.watch(&objects.chain, mask)?;
         let terminal = queue.watch(&objects.terminal, mask)?;
         require(chain != terminal)?;
-        Ok(Self { queue: RefCell::new(queue), chain, terminal, active: Cell::new(None), lost: Cell::new(false) })
+        Ok(Self {
+            queue: RefCell::new(queue),
+            chain,
+            terminal,
+            active: Cell::new(None),
+            lost: Cell::new(false),
+        })
     }
     fn current(&self) -> Result<(), Unconfirmed> {
         require(!self.lost.get())?;
-        let result = self.queue.borrow_mut().drain_native(|wd, mask, cookie, name| {
-            let (expected, modified, closed) = self.active.get().ok_or(Unconfirmed)?;
-            require(wd == expected && cookie == 0 && name.is_empty() && !closed)?;
-            match mask {
-                libc::IN_MODIFY => self.active.set(Some((expected, true, false))),
-                libc::IN_CLOSE_WRITE if modified => self.active.set(Some((expected, true, true))),
-                _ => return Err(Unconfirmed),
-            }
-            Ok(())
-        });
-        if result.is_err() { self.lost.set(true); }
+        let result = self
+            .queue
+            .borrow_mut()
+            .drain_native(|wd, mask, cookie, name| {
+                let (expected, modified, closed) = self.active.get().ok_or(Unconfirmed)?;
+                require(wd == expected && cookie == 0 && name.is_empty() && !closed)?;
+                match mask {
+                    libc::IN_MODIFY => self.active.set(Some((expected, true, false))),
+                    libc::IN_CLOSE_WRITE if modified => {
+                        self.active.set(Some((expected, true, true)))
+                    }
+                    _ => return Err(Unconfirmed),
+                }
+                Ok(())
+            });
+        if result.is_err() {
+            self.lost.set(true);
+        }
         result
     }
     fn phase(&self, phase: &str) -> Result<(), Unconfirmed> {
         self.current()?;
         if phase.starts_with("before-") && !phase.ends_with("-sync") {
             require(self.active.get().is_none())?;
-            let watch = if phase.ends_with("-chain") { self.chain } else if phase.ends_with("-terminal") { self.terminal } else { return Err(Unconfirmed); };
+            let watch = if phase.ends_with("-chain") {
+                self.chain
+            } else if phase.ends_with("-terminal") {
+                self.terminal
+            } else {
+                return Err(Unconfirmed);
+            };
             self.active.set(Some((watch, false, false)));
         } else if phase.starts_with("after-") && !phase.ends_with("-sync") {
-            require(self.active.get().is_some_and(|(_, modified, closed)| modified && closed))?;
+            require(
+                self.active
+                    .get()
+                    .is_some_and(|(_, modified, closed)| modified && closed),
+            )?;
             self.active.set(None);
         }
         Ok(())
     }
-    fn settled(&self) -> Result<(), Unconfirmed> { self.current()?; require(self.active.get().is_none()) }
+    fn settled(&self) -> Result<(), Unconfirmed> {
+        self.current()?;
+        require(self.active.get().is_none())
+    }
 }
 
 struct Held {
@@ -126,14 +175,21 @@ impl Held {
             parents_held(&account, &configuration_lock, &data_lock)?;
             configuration.settled()
         };
-        let (objects, entries) = open_objects_mode(&account, false, write, &configuration, &before)?;
+        let (objects, entries) =
+            open_objects_mode(&account, false, write, &configuration, &before)?;
         exact_names(&objects.control, &[CHAIN, TERMINAL, ORIGIN])?;
         let origin = open_child(&objects.control, ORIGIN, libc::O_RDONLY)?;
         let origin_witness = ObjectWitness::original(&origin, false)?;
         parents.continuity.observe(&origin, true)?;
         let origin_bytes = read_bytes(&objects.control, ORIGIN, &origin_witness, MAX_ORIGIN)?;
-        let former = CString::new(Publication::recorded_preparation_name(&origin_bytes)?).map_err(|_| Unconfirmed)?;
-        data_names.relevant.borrow_mut().as_mut().ok_or(Unconfirmed)?.push(former.to_bytes().into());
+        let former = CString::new(Publication::recorded_preparation_name(&origin_bytes)?)
+            .map_err(|_| Unconfirmed)?;
+        data_names
+            .relevant
+            .borrow_mut()
+            .as_mut()
+            .ok_or(Unconfirmed)?
+            .push(former.to_bytes().into());
         data_names.settled()?;
         absent(data, &former)?;
         let workspace = open_child(data, WORKSPACE, DIRECTORY)?;
@@ -143,17 +199,50 @@ impl Held {
         let log_writes = LogWrites::open(&objects)?;
         let (chain, terminal) = logs(&objects)?;
         let materials = MaterialOriginals::read(&account, &workspace, false)?;
-        let verified = Publication::verify(&objects.identities(parents), &origin_bytes, &chain, &terminal,
-            &workspace_witness, &origin_witness, &materials.evidence())?;
-        let records = HeldRecords { objects, origin, workspace, binding: verified.binding.clone(), origin_bytes, chain, terminal };
-        let held = Self { account, configuration_lock, data_lock, records, configuration, data_names,
-            entries, child_names, child_entries: RefCell::new(None), log_writes, former, materials, verified };
+        let verified = Publication::verify(
+            &objects.identities(parents),
+            &origin_bytes,
+            &chain,
+            &terminal,
+            &workspace_witness,
+            &origin_witness,
+            &materials.evidence(),
+        )?;
+        let records = HeldRecords {
+            objects,
+            origin,
+            workspace,
+            binding: verified.binding.clone(),
+            origin_bytes,
+            chain,
+            terminal,
+        };
+        let held = Self {
+            account,
+            configuration_lock,
+            data_lock,
+            records,
+            configuration,
+            data_names,
+            entries,
+            child_names,
+            child_entries: RefCell::new(None),
+            log_writes,
+            former,
+            materials,
+            verified,
+        };
         held.current()?;
         Ok(held)
     }
 
     fn owner<'a>(&'a self, guard: &'a dyn Fn() -> Result<(), Unconfirmed>) -> MaterialsOwner<'a> {
-        self.records.owner(&self.account, Path::new(&self.account.parents.workspace_path), false, guard)
+        self.records.owner(
+            &self.account,
+            Path::new(&self.account.parents.workspace_path),
+            false,
+            guard,
+        )
     }
 
     // Used only across this owner's authorized append. Exact old/new log bytes
@@ -165,41 +254,83 @@ impl Held {
         self.entries.settled()?;
         self.child_names.current()?;
         self.log_writes.current()?;
-        if let Some(entries) = self.child_entries.borrow().as_ref() { entries.settled()?; }
+        if let Some(entries) = self.child_entries.borrow().as_ref() {
+            entries.settled()?;
+        }
         let data = self.account.parents.data.path.last();
         absent(data, &self.former)?;
         self.records.objects.current(&self.account.parents)?;
-        current_leaf(data, WORKSPACE, &self.records.workspace, &self.records.binding.workspace, true)?;
-        require(read_bytes(&self.records.objects.control, ORIGIN, &self.records.binding.origin, MAX_ORIGIN)? == self.records.origin_bytes)?;
-        require(MaterialOriginals::read(&self.account, &self.records.workspace, false)? == self.materials)
+        current_leaf(
+            data,
+            WORKSPACE,
+            &self.records.workspace,
+            &self.records.binding.workspace,
+            true,
+        )?;
+        require(
+            read_bytes(
+                &self.records.objects.control,
+                ORIGIN,
+                &self.records.binding.origin,
+                MAX_ORIGIN,
+            )? == self.records.origin_bytes,
+        )?;
+        require(
+            MaterialOriginals::read(&self.account, &self.records.workspace, false)?
+                == self.materials,
+        )
     }
 
     fn current(&self) -> Result<(), Unconfirmed> {
         self.originals()?;
         self.log_writes.settled()?;
-        self.records.current(&self.account, WORKSPACE, &self.entries)?;
+        self.records
+            .current(&self.account, WORKSPACE, &self.entries)?;
         let verified = self.records.read_full(&self.account, &self.materials)?;
-        require(verified.endpoint == self.verified.endpoint && verified.lifecycle == self.verified.lifecycle)
+        require(
+            verified.endpoint == self.verified.endpoint
+                && verified.lifecycle == self.verified.lifecycle,
+        )
     }
 
     fn read_source(&self, lookup: &Lookup) -> Result<OriginalObservation, Failure> {
         let guard = || self.current();
         let owner = self.owner(&guard);
-        original_export::check_ordinary_origin(&owner, ExportUse::Existing).map_err(|_| Failure::OriginalSave)?;
-        lookup.observe_original(&owner).map_err(|_| Failure::OriginalSave)
+        original_export::check_ordinary_origin(&owner, ExportUse::Existing)
+            .map_err(|_| Failure::OriginalSave)?;
+        lookup
+            .observe_original(&owner)
+            .map_err(|_| Failure::OriginalSave)
     }
 
-    fn source_current(&self, source: &OriginalObservation, complete: bool) -> Result<(), Unconfirmed> {
-        let guard = || if complete { self.current() } else { self.originals() };
+    fn source_current(
+        &self,
+        source: &OriginalObservation,
+        complete: bool,
+    ) -> Result<(), Unconfirmed> {
+        let guard = || {
+            if complete {
+                self.current()
+            } else {
+                self.originals()
+            }
+        };
         source.recheck(&self.owner(&guard)).map_err(|_| Unconfirmed)
     }
 
     fn source_physical(&self, source: &OriginalObservation) -> Result<(), Unconfirmed> {
         let guard = || self.current();
-        source.physical_current(&self.owner(&guard)).map_err(|_| Unconfirmed)
+        source
+            .physical_current(&self.owner(&guard))
+            .map_err(|_| Unconfirmed)
     }
 
-    fn observe_settled(&self, directory: &File, provision: &File, ledger: &File) -> Result<(), Unconfirmed> {
+    fn observe_settled(
+        &self,
+        directory: &File,
+        provision: &File,
+        ledger: &File,
+    ) -> Result<(), Unconfirmed> {
         self.current()?;
         self.account.parents.continuity.observe(directory, false)?;
         self.account.parents.continuity.observe(provision, true)?;
@@ -217,12 +348,24 @@ impl Held {
     }
 
     fn reconstruct(&self) -> Result<Publication, Unconfirmed> {
-        Publication::reconstruct(&self.records.objects.identities(&self.account.parents), &self.records.origin_bytes,
-            &self.records.chain, &self.records.terminal, &self.records.binding.workspace,
-            &self.records.binding.origin, &self.materials.evidence())
+        Publication::reconstruct(
+            &self.records.objects.identities(&self.account.parents),
+            &self.records.origin_bytes,
+            &self.records.chain,
+            &self.records.terminal,
+            &self.records.binding.workspace,
+            &self.records.binding.origin,
+            &self.materials.evidence(),
+        )
     }
 
-    fn append(&mut self, publication: Publication, source: &OriginalObservation, consent: &dyn Consent, name: &str) -> Result<(), Unconfirmed> {
+    fn append(
+        &mut self,
+        publication: Publication,
+        source: &OriginalObservation,
+        consent: &dyn Consent,
+        name: &str,
+    ) -> Result<(), Unconfirmed> {
         self.current()?;
         let phase = |name: &str| {
             require(consent.current())?;
@@ -230,7 +373,13 @@ impl Held {
             self.originals()?;
             self.source_current(source, false)
         };
-        append_pair(&self.records.objects, (&self.records.chain, &self.records.terminal), &publication, name, &phase)?;
+        append_pair(
+            &self.records.objects,
+            (&self.records.chain, &self.records.terminal),
+            &publication,
+            name,
+            &phase,
+        )?;
         self.records.chain = publication.chain;
         self.records.terminal = publication.terminal;
         self.verified = self.records.read_full(&self.account, &self.materials)?;
@@ -239,48 +388,121 @@ impl Held {
 
     fn release(self, source: OriginalObservation, status: Status) -> Result<Record, Failure> {
         self.current().map_err(|_| Failure::Workspace)?;
-        self.source_current(&source, true).map_err(|_| Failure::OriginalSave)?;
-        self.child_names.settled().map_err(|_| Failure::Inspection)?;
+        self.source_current(&source, true)
+            .map_err(|_| Failure::OriginalSave)?;
+        self.child_names
+            .settled()
+            .map_err(|_| Failure::Inspection)?;
         let binding = source.version().binding().clone();
-        let identity = SealIdentity { workspace: self.verified.binding.clone(), endpoint: self.verified.endpoint.clone(), lifecycle: self.verified.lifecycle.clone() };
-        let records = (self.records.origin_bytes.clone(), self.records.chain.clone(), self.records.terminal.clone());
+        let identity = SealIdentity {
+            workspace: self.verified.binding.clone(),
+            endpoint: self.verified.endpoint.clone(),
+            lifecycle: self.verified.lifecycle.clone(),
+        };
+        let records = (
+            self.records.origin_bytes.clone(),
+            self.records.chain.clone(),
+            self.records.terminal.clone(),
+        );
         // Watch immutable final log bytes after any authorized append. The
         // earlier physical/name watches remain active through final release.
-        self.account.parents.continuity.observe(&self.records.objects.chain, true).map_err(|_| Failure::Workspace)?;
-        self.account.parents.continuity.observe(&self.records.objects.terminal, true).map_err(|_| Failure::Workspace)?;
-        let actual = release(self.records, self.data_lock, self.configuration_lock, None).map_err(|_| Failure::Workspace)?;
-        if actual != identity.workspace { return Err(Failure::Workspace); }
-        let released = Released { account: self.account, configuration: self.configuration, data_names: self.data_names,
-            entries: self.entries, child_names: self.child_names, child_entries: self.child_entries, log_writes: self.log_writes, former: self.former, materials: self.materials,
-            verified: self.verified, records, source, lost: false };
-        let seal = ParentSeal { identity, binding: binding.clone(), released: Arc::new(Mutex::new(released)) };
-        if !seal.current() { return Err(Failure::Workspace); }
-        Ok(Record { binding, seal, state: status })
+        self.account
+            .parents
+            .continuity
+            .observe(&self.records.objects.chain, true)
+            .map_err(|_| Failure::Workspace)?;
+        self.account
+            .parents
+            .continuity
+            .observe(&self.records.objects.terminal, true)
+            .map_err(|_| Failure::Workspace)?;
+        let actual = release(self.records, self.data_lock, self.configuration_lock, None)
+            .map_err(|_| Failure::Workspace)?;
+        if actual != identity.workspace {
+            return Err(Failure::Workspace);
+        }
+        let released = Released {
+            account: self.account,
+            configuration: self.configuration,
+            data_names: self.data_names,
+            entries: self.entries,
+            child_names: self.child_names,
+            child_entries: self.child_entries,
+            log_writes: self.log_writes,
+            former: self.former,
+            materials: self.materials,
+            verified: self.verified,
+            records,
+            source,
+            lost: false,
+        };
+        let seal = ParentSeal {
+            identity,
+            binding: binding.clone(),
+            released: Arc::new(Mutex::new(released)),
+        };
+        if !seal.current() {
+            return Err(Failure::Workspace);
+        }
+        Ok(Record {
+            binding,
+            seal,
+            state: status,
+        })
     }
 }
 
 #[derive(Clone, Eq, PartialEq)]
-struct SealIdentity { workspace: MaterialsWorkspace, endpoint: Endpoint, lifecycle: Lifecycle }
+struct SealIdentity {
+    workspace: MaterialsWorkspace,
+    endpoint: Endpoint,
+    lifecycle: Lifecycle,
+}
 
 /// No cooperative lock or open SQLite store survives this seal. Its native
 /// continuity observers remain live across the pending result.
 #[derive(Clone)]
-pub(crate) struct ParentSeal { identity: SealIdentity, binding: SavedBinding, released: Arc<Mutex<Released>> }
-impl PartialEq for ParentSeal { fn eq(&self, other: &Self) -> bool { self.identity == other.identity } }
+pub(crate) struct ParentSeal {
+    identity: SealIdentity,
+    binding: SavedBinding,
+    released: Arc<Mutex<Released>>,
+}
+impl PartialEq for ParentSeal {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+}
 impl Eq for ParentSeal {}
 impl ParentSeal {
     pub(crate) fn current(&self) -> bool {
-        let Ok(mut released) = self.released.lock() else { return false; };
-        if released.lost { return false; }
-        if released.current().is_err() { released.lost = true; return false; }
+        let Ok(mut released) = self.released.lock() else {
+            return false;
+        };
+        if released.lost {
+            return false;
+        }
+        if released.current().is_err() {
+            released.lost = true;
+            return false;
+        }
         true
     }
 }
 
 struct Released {
-    account: Account, configuration: Names, data_names: Names, entries: Names, child_names: Names, child_entries: RefCell<Option<Names>>, log_writes: LogWrites,
-    former: CString, materials: MaterialOriginals, verified: VerifiedPublication,
-    records: (Vec<u8>, Vec<u8>, Vec<u8>), source: OriginalObservation, lost: bool,
+    account: Account,
+    configuration: Names,
+    data_names: Names,
+    entries: Names,
+    child_names: Names,
+    child_entries: RefCell<Option<Names>>,
+    log_writes: LogWrites,
+    former: CString,
+    materials: MaterialOriginals,
+    verified: VerifiedPublication,
+    records: (Vec<u8>, Vec<u8>, Vec<u8>),
+    source: OriginalObservation,
+    lost: bool,
 }
 impl Released {
     fn parent_current(&self) -> Result<(), Unconfirmed> {
@@ -289,22 +511,41 @@ impl Released {
         self.entries.settled()?;
         self.child_names.settled()?;
         self.log_writes.settled()?;
-        if let Some(entries) = self.child_entries.borrow().as_ref() { entries.settled()?; }
-        after_release(&self.account, &self.verified.binding, (&self.records.0, &self.records.1, &self.records.2),
-            &self.former, &self.materials, &self.verified)
+        if let Some(entries) = self.child_entries.borrow().as_ref() {
+            entries.settled()?;
+        }
+        after_release(
+            &self.account,
+            &self.verified.binding,
+            (&self.records.0, &self.records.1, &self.records.2),
+            &self.former,
+            &self.materials,
+            &self.verified,
+        )
     }
     fn current(&self) -> Result<(), Unconfirmed> {
         self.parent_current()?;
         let workspace = open_child(self.account.parents.data.path.last(), WORKSPACE, DIRECTORY)?;
         require(ObjectWitness::original(&workspace, true)? == self.verified.binding.workspace)?;
         let guard = || self.parent_current();
-        let owner = MaterialsOwner { workspace: Path::new(&self.account.parents.workspace_path), configuration: self.account.parents.config.path.last(),
-            directory: &workspace, binding: &self.verified.binding, continuity: &self.account.parents.continuity,
-            verify: &guard, writable: false, refused: Cell::new(false) };
+        let owner = MaterialsOwner {
+            workspace: Path::new(&self.account.parents.workspace_path),
+            configuration: self.account.parents.config.path.last(),
+            directory: &workspace,
+            binding: &self.verified.binding,
+            continuity: &self.account.parents.continuity,
+            verify: &guard,
+            writable: false,
+            refused: Cell::new(false),
+        };
         self.source.recheck(&owner).map_err(|_| Unconfirmed)?;
-        verify_child(&workspace, &self.verified.lifecycle, self.source.version(), owner.workspace(), &|| {
-            self.parent_current().is_ok() && self.source.physical_current(&owner).is_ok()
-        })?;
+        verify_child(
+            &workspace,
+            &self.verified.lifecycle,
+            self.source.version(),
+            owner.workspace(),
+            &|| self.parent_current().is_ok() && self.source.physical_current(&owner).is_ok(),
+        )?;
         self.source.recheck(&owner).map_err(|_| Unconfirmed)?;
         checked_close(workspace)?;
         self.parent_current()
@@ -312,16 +553,37 @@ impl Released {
 }
 
 fn child_witnesses(value: &Inspection) -> ChildWitnesses {
-    ChildWitnesses { child: value.child.clone(), provision: value.provision.clone(), ledger: value.ledger.clone() }
+    ChildWitnesses {
+        child: value.child.clone(),
+        provision: value.provision.clone(),
+        ledger: value.ledger.clone(),
+    }
 }
 
-fn verify_child(workspace: &File, lifecycle: &Lifecycle, saved: &crate::saved_cv_inspection::contract::VerifiedSavedVersion,
-    path: &Path, current: &dyn Fn() -> bool) -> Result<Status, Unconfirmed> {
+fn verify_child(
+    workspace: &File,
+    lifecycle: &Lifecycle,
+    saved: &crate::saved_cv_inspection::contract::VerifiedSavedVersion,
+    path: &Path,
+    current: &dyn Fn() -> bool,
+) -> Result<Status, Unconfirmed> {
     require(current())?;
     match lifecycle {
-        Lifecycle::Published => { absent(workspace, CHILD)?; require(current())?; Ok(Status::SetupAvailable) }
+        Lifecycle::Published => {
+            absent(workspace, CHILD)?;
+            require(current())?;
+            Ok(Status::SetupAvailable)
+        }
         Lifecycle::SetupSettled(setup, inspection) => {
-            check_settled_child(workspace, path, setup.generation, &child_witnesses(inspection), saved, current).map_err(|_| Unconfirmed)?;
+            check_settled_child(
+                workspace,
+                path,
+                setup.generation,
+                &child_witnesses(inspection),
+                saved,
+                current,
+            )
+            .map_err(|_| Unconfirmed)?;
             require(current())?;
             Ok(Status::Uninspected)
         }
@@ -330,13 +592,17 @@ fn verify_child(workspace: &File, lifecycle: &Lifecycle, saved: &crate::saved_cv
 }
 
 fn observe_child(held: &Held) -> Result<(), Unconfirmed> {
-    let Lifecycle::SetupSettled(_, inspection) = &held.verified.lifecycle else { return Ok(()); };
+    let Lifecycle::SetupSettled(_, inspection) = &held.verified.lifecycle else {
+        return Ok(());
+    };
     let child = open_child(&held.records.workspace, CHILD, DIRECTORY)?;
     require(ObjectWitness::original(&child, true)? == inspection.child)?;
     let provision = open_child(&child, PROVISION, libc::O_PATH)?;
     let ledger = open_child(&child, LEDGER, libc::O_PATH)?;
-    require(ObjectWitness::original(&provision, false)? == inspection.provision
-        && ObjectWitness::original(&ledger, false)? == inspection.ledger)?;
+    require(
+        ObjectWitness::original(&provision, false)? == inspection.provision
+            && ObjectWitness::original(&ledger, false)? == inspection.ledger,
+    )?;
     held.observe_settled(&child, &provision, &ledger)?;
     checked_close(ledger)?;
     checked_close(provision)?;
@@ -344,61 +610,132 @@ fn observe_child(held: &Held) -> Result<(), Unconfirmed> {
     held.current()
 }
 
-pub(crate) fn check(root: &Path, lookup: &Lookup, live: &dyn Fn() -> bool) -> Result<Record, Failure> {
-    if !live() { return Err(Failure::Workspace); }
+pub(crate) fn check(
+    root: &Path,
+    lookup: &Lookup,
+    live: &dyn Fn() -> bool,
+) -> Result<Record, Failure> {
+    if !live() {
+        return Err(Failure::Workspace);
+    }
     let held = Held::open(root, false).map_err(|_| Failure::Workspace)?;
     let source = held.read_source(lookup)?;
     observe_child(&held).map_err(|_| Failure::Inspection)?;
-    let status = verify_child(&held.records.workspace, &held.verified.lifecycle, source.version(), root,
-        &|| live() && held.source_physical(&source).is_ok()).map_err(|_| Failure::Inspection)?;
-    held.source_current(&source, true).map_err(|_| Failure::OriginalSave)?;
+    let status = verify_child(
+        &held.records.workspace,
+        &held.verified.lifecycle,
+        source.version(),
+        root,
+        &|| live() && held.source_physical(&source).is_ok(),
+    )
+    .map_err(|_| Failure::Inspection)?;
+    held.source_current(&source, true)
+        .map_err(|_| Failure::OriginalSave)?;
     let record = held.release(source, status)?;
-    if !live() { return Err(Failure::Workspace); }
+    if !live() {
+        return Err(Failure::Workspace);
+    }
     Ok(record)
 }
 
-pub(crate) fn setup(root: &Path, lookup: &Lookup, expected: &ParentSeal, binding: &SavedBinding,
-    consent: &dyn Consent) -> Result<Record, Failure> {
-    if !consent.current() || !expected.current() { return Err(Failure::Workspace); }
-    if &expected.binding != binding { return Err(Failure::OriginalSave); }
+pub(crate) fn setup(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &ParentSeal,
+    binding: &SavedBinding,
+    consent: &dyn Consent,
+) -> Result<Record, Failure> {
+    if !consent.current() || !expected.current() {
+        return Err(Failure::Workspace);
+    }
+    if &expected.binding != binding {
+        return Err(Failure::OriginalSave);
+    }
     let mut held = Held::open(root, true).map_err(|_| Failure::Workspace)?;
-    if held.verified.binding != expected.identity.workspace || held.verified.endpoint != expected.identity.endpoint
-        || held.verified.lifecycle != Lifecycle::Published { return Err(Failure::Inspection); }
+    if held.verified.binding != expected.identity.workspace
+        || held.verified.endpoint != expected.identity.endpoint
+        || held.verified.lifecycle != Lifecycle::Published
+    {
+        return Err(Failure::Inspection);
+    }
     let source = held.read_source(lookup)?;
-    if source.version().binding() != binding { return Err(Failure::OriginalSave); }
+    if source.version().binding() != binding {
+        return Err(Failure::OriginalSave);
+    }
     held.child_absent().map_err(|_| Failure::Inspection)?;
     let generation = Uuid::new_v4();
     let operation = Uuid::new_v4();
     let binding_digest = sha256(&serde_json::to_vec(binding).map_err(|_| Failure::OriginalSave)?);
     let mut publication = held.reconstruct().map_err(|_| Failure::Workspace)?;
-    publication.reserve_setup(Setup { operation_id: operation, generation, binding_digest }).map_err(|_| Failure::Inspection)?;
+    publication
+        .reserve_setup(Setup {
+            operation_id: operation,
+            generation,
+            binding_digest,
+        })
+        .map_err(|_| Failure::Inspection)?;
     // The consent guard is responsible for making cancellation and the first
     // durable parent reservation mutually exclusive.
     let mut publication = Some(publication);
-    consent.reserve(&mut || {
-        require(consent.current())?;
-        held.child_absent()?;
-        held.source_current(&source, true)?;
-        held.append(publication.take().ok_or(Unconfirmed)?, &source, consent, "setup-reserved")
-    }).map_err(|_| Failure::Inspection)?;
+    consent
+        .reserve(&mut || {
+            require(consent.current())?;
+            held.child_absent()?;
+            held.source_current(&source, true)?;
+            held.append(
+                publication.take().ok_or(Unconfirmed)?,
+                &source,
+                consent,
+                "setup-reserved",
+            )
+        })
+        .map_err(|_| Failure::Inspection)?;
     require(matches!(&held.verified.lifecycle, Lifecycle::SetupReserved(value) if value.generation == generation && value.operation_id == operation)).map_err(|_| Failure::Inspection)?;
     held.child_absent().map_err(|_| Failure::Inspection)?;
-    held.child_names.allow(libc::IN_CREATE | libc::IN_ISDIR, CHILD).map_err(|_| Failure::Inspection)?;
-    let current = || consent.current() && held.source_physical(&source).is_ok();
-    let observe_settled = |directory: &File, provision: &File, ledger: &File| held.observe_settled(directory, provision, ledger);
-    let witness = create_reserved_child(ReservedInspectionChild { workspace: &held.records.workspace, path: root,
-        generation, current: &current, observe_settled: &observe_settled }).map_err(|_| Failure::Inspection)?;
-    held.source_current(&source, true).map_err(|_| Failure::OriginalSave)?;
-    held.child_names.settled().map_err(|_| Failure::Inspection)?;
-    let mut publication = held.reconstruct().map_err(|_| Failure::Workspace)?;
-    publication.settle_setup(Inspection { child: witness.child, provision: witness.provision, ledger: witness.ledger })
+    held.child_names
+        .allow(libc::IN_CREATE | libc::IN_ISDIR, CHILD)
         .map_err(|_| Failure::Inspection)?;
-    held.append(publication, &source, consent, "setup-settled").map_err(|_| Failure::Inspection)?;
+    let current = || consent.current() && held.source_physical(&source).is_ok();
+    let observe_settled = |directory: &File, provision: &File, ledger: &File| {
+        held.observe_settled(directory, provision, ledger)
+    };
+    let witness = create_reserved_child(ReservedInspectionChild {
+        workspace: &held.records.workspace,
+        path: root,
+        generation,
+        current: &current,
+        observe_settled: &observe_settled,
+    })
+    .map_err(|_| Failure::Inspection)?;
+    held.source_current(&source, true)
+        .map_err(|_| Failure::OriginalSave)?;
+    held.child_names
+        .settled()
+        .map_err(|_| Failure::Inspection)?;
+    let mut publication = held.reconstruct().map_err(|_| Failure::Workspace)?;
+    publication
+        .settle_setup(Inspection {
+            child: witness.child,
+            provision: witness.provision,
+            ledger: witness.ledger,
+        })
+        .map_err(|_| Failure::Inspection)?;
+    held.append(publication, &source, consent, "setup-settled")
+        .map_err(|_| Failure::Inspection)?;
     observe_child(&held).map_err(|_| Failure::Inspection)?;
-    verify_child(&held.records.workspace, &held.verified.lifecycle, source.version(), root,
-        &|| consent.current() && held.source_physical(&source).is_ok()).map_err(|_| Failure::Inspection)?;
-    held.source_current(&source, true).map_err(|_| Failure::OriginalSave)?;
+    verify_child(
+        &held.records.workspace,
+        &held.verified.lifecycle,
+        source.version(),
+        root,
+        &|| consent.current() && held.source_physical(&source).is_ok(),
+    )
+    .map_err(|_| Failure::Inspection)?;
+    held.source_current(&source, true)
+        .map_err(|_| Failure::OriginalSave)?;
     let record = held.release(source, Status::Uninspected)?;
-    if !consent.current() { return Err(Failure::Workspace); }
+    if !consent.current() {
+        return Err(Failure::Workspace);
+    }
     Ok(record)
 }

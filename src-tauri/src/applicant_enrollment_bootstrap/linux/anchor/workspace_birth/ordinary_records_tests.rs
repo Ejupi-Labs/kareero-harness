@@ -850,21 +850,56 @@ fn a_cold_verified_publication_can_append_one_setup_without_changing_materials_i
     let originals = originals(&w);
     let mut created = Publication::reserve(&originals, id(1)).unwrap();
     created.prepare(&originals, &w[5], &w[6]).unwrap();
-    let binding = Publication::verify_prepared(&originals, &created.origin, &created.chain,
-        &created.terminal, &w[5], &w[6]).unwrap();
+    let binding = Publication::verify_prepared(
+        &originals,
+        &created.origin,
+        &created.chain,
+        &created.terminal,
+        &w[5],
+        &w[6],
+    )
+    .unwrap();
     let (reserved, settled) = materials_records(&binding, &w[7], &w[8], &w[9], &w[10], id(2));
-    let evidence = MaterialsEvidence { control: &w[7], reserved_file: &w[8], settled_file: &w[9],
-        store: &w[10], reserved: &reserved, settled: &settled };
+    let evidence = MaterialsEvidence {
+        control: &w[7],
+        reserved_file: &w[8],
+        settled_file: &w[9],
+        store: &w[10],
+        reserved: &reserved,
+        settled: &settled,
+    };
     created.publish(&evidence).unwrap();
-    let mut cold = Publication::reconstruct(&originals, &created.origin, &created.chain,
-        &created.terminal, &w[5], &w[6], &evidence).unwrap();
+    let mut cold = Publication::reconstruct(
+        &originals,
+        &created.origin,
+        &created.chain,
+        &created.terminal,
+        &w[5],
+        &w[6],
+        &evidence,
+    )
+    .unwrap();
     let before = cold.verified().unwrap();
-    let setup = Setup { operation_id: id(3), generation: id(4), binding_digest: "a".repeat(64) };
+    let setup = Setup {
+        operation_id: id(3),
+        generation: id(4),
+        binding_digest: "a".repeat(64),
+    };
     cold.reserve_setup(setup.clone()).unwrap();
     let reserved = cold.verified().unwrap();
     assert_eq!(reserved.binding, before.binding);
     assert_ne!(reserved.endpoint, before.endpoint);
     assert!(cold.reserve_setup(setup).is_err());
-    assert!(Publication::reconstruct(&originals, &cold.origin, &cold.chain,
-        &created.terminal, &w[5], &w[6], &evidence).is_err());
+    assert!(
+        Publication::reconstruct(
+            &originals,
+            &cold.origin,
+            &cold.chain,
+            &created.terminal,
+            &w[5],
+            &w[6],
+            &evidence
+        )
+        .is_err()
+    );
 }
