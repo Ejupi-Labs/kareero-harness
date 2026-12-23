@@ -29,7 +29,7 @@ class PublicationReceiptTests(unittest.TestCase):
         self.complete = {
             **self.original, "schema": "linux-saved-cv-v2", "ordinaryCases": 59,
             "ordinaryActors": 122, "ordinaryColdReads": 59, "ordinaryInterruptions": 42,
-            "ordinaryColdConfirmed": 9, "ordinaryMoves": 3, "ordinarySyncBoundaries": 8,
+            "ordinaryColdConfirmed": 9, "ordinaryMoves": 21, "ordinarySyncBoundaries": 269,
         }
 
     def publish(self, observed, status=0):
