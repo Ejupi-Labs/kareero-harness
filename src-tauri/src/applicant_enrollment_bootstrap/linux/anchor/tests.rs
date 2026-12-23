@@ -653,7 +653,8 @@ fn a_live_review_lends_only_its_completed_original_inactive_pair_to_passive_sqli
             .unwrap();
         let diagnostics = String::from_utf8_lossy(&output.stderr);
         assert!(
-            output.status.success() && diagnostics.lines().filter(|line| *line == COMPLETE).count() == 1,
+            output.status.success()
+                && diagnostics.lines().filter(|line| *line == COMPLETE).count() == 1,
             "The isolated registry assertions did not complete: {diagnostics}"
         );
         return;
