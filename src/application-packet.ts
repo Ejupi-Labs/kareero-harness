@@ -467,7 +467,8 @@ export function mountApplicationPacket(
       step.className = 'application-fact-visit';
       const origin = el('p', evidence.goalTitle + ' · ' + evidence.listingTitle);
       const place = el('div');
-      step.append(origin, place);
+      const notice = el('p', 'Your application stays open. Confirming a fact saves it to Career profile only.');
+      step.append(origin, notice, place);
       retireLaunch();
       retry.hidden = true;
       profileSlot.append(step);
@@ -514,7 +515,7 @@ export function mountApplicationPacket(
           profileSlot.hidden = true;
         };
         closeFact = endVisit;
-        report('Your application stays open. Confirming a fact saves it to Career profile only.');
+        report('Career profile open.');
       } catch {
         step.remove();
         profileSlot.hidden = true;
