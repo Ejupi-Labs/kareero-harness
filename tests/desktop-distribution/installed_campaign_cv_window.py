@@ -13,6 +13,8 @@ CHECKBOXES = ('check box', 'checkbox')
 AVAILABLE = {'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSABLE'}
 STRUCTURAL = {'application', 'frame', 'window', 'scroll pane', 'document web', 'document frame'}
 FILENAME = 'CV variant.docx'
+LANGUAGE = 'Document language (language code, for example en or fr-CH)'
+MATERIAL_FORM = 'Choose what to include'
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require separate checks.'
 
@@ -94,6 +96,34 @@ def named_buttons(tree, name):
               and 'VISIBLE' in row['states']]
     require(len(result) <= 1, 'campaign-control')
     return result
+
+
+def form_context(tree, control, title):
+    """The refreshed control must occupy the same identified form position."""
+    reason = 'campaign-input'
+    index = index_nodes(tree)
+    heading = leaf_projection(tree, title, reason, {'heading'})
+    owner = heading['parent']
+    require(owner is not None and owner in ancestors(index, control), reason)
+    for label in control['label_ids']:
+        require(label in index and owner in ancestors(index, index[label]), reason)
+    def path(row):
+        return tuple((index[key]['role'], index[key]['position']) for key in reversed([row['id'], *ancestors(index, row)]))
+    # Native handles can be replaced by a deliberate form change. The exact
+    # form heading, its forward path and the chosen control's position still
+    # have to match the fresh tree and independently related label.
+    return path(heading), path(control)
+
+
+def selected_values(tree, row):
+    options = [item for item in children(tree, row) if 'SELECTED' in item['states']]
+    return row.get('selection', set()) | {value for option in options for value in values(option)}
+
+
+def observed_option(tree, row, expected):
+    reported = selected_values(tree, row)
+    require(not reported or reported == {expected}, 'campaign-input')
+    return row['text'] == expected or reported == {expected}
 
 
 def nearest_item(tree, row):
@@ -252,29 +282,50 @@ class Journey:
         self.wait(lambda tree, view: any(row['id'] == chosen['id'] and row['text'] == value and
                   'FOCUSED' in row['states'] and in_view(row, view) for row in selector(tree)), 'campaign-input')
 
-    def select_last(self, label, expected):
+    def form_control(self, selector, heading):
+        reason = 'campaign-input'
+        focused = self.focus(selector, reason)
+        tree, view = self.snapshot()
+        current = unique(selector(tree), reason)
+        leaf = focus_leaf(tree)
+        require(leaf is not None and focused['id'] == current['id'] == leaf['id'] and
+                AVAILABLE <= current['states'] and in_view(current, view), reason)
+        return tree, current, form_context(tree, current, heading)
+
+    def refreshed_form_control(self, tree, view, selector, heading, context):
+        reason = 'campaign-input'
+        current = unique(selector(tree), reason)
+        require(form_context(tree, current, heading) == context, reason)
+        leaf = focus_leaf(tree)
+        if leaf is None or leaf['id'] != current['id'] or not in_view(current, view):
+            return None
+        require(AVAILABLE <= current['states'], reason)
+        return current
+
+    def select_last(self, label, expected, *, heading):
         selector = lambda tree: named_input(tree, label, SELECTS)
-        row = self.focus(selector, 'campaign-input')
+        tree, row, context = self.form_control(selector, heading)
+        before = selected_values(tree, row)
+        require(expected not in before and row['text'] != expected, 'campaign-input')
         self.key('End')
 
         def selected(tree, view):
-            current = unique(selector(tree), 'campaign-input')
-            focused = focus_leaf(tree)
-            require(focused is not None and current['id'] == row['id'] == focused['id'], 'campaign-input')
-            options = [item for item in children(tree, current) if 'SELECTED' in item['states']]
-            reported = current.get('selection', set()) | {value for option in options for value in values(option)}
-            require(not reported or reported == {expected}, 'campaign-input')
-            return (current['text'] == expected or reported == {expected}) and in_view(current, view)
+            current = self.refreshed_form_control(tree, view, selector, heading, context)
+            return current is not None and observed_option(tree, current, expected)
 
         self.wait(selected, 'campaign-input')
 
     def check_fact(self, name):
         selector = lambda tree: named_input(tree, name, CHECKBOXES)
-        row = self.focus(selector, 'campaign-input')
+        _, row, context = self.form_control(selector, MATERIAL_FORM)
         require('CHECKED' not in row['states'], 'campaign-input')
         self.key('space')
-        self.wait(lambda tree, view: any('CHECKED' in item['states'] and item['id'] == row['id'] and
-                  focus_leaf(tree)['id'] == row['id'] and in_view(item, view) for item in selector(tree)), 'campaign-input')
+
+        def checked(tree, view):
+            current = self.refreshed_form_control(tree, view, selector, MATERIAL_FORM, context)
+            return current is not None and 'CHECKED' in current['states']
+
+        self.wait(checked, 'campaign-input')
 
     def scan(self, groups, reason):
         initial = self.wait(lambda tree, view: groups(tree), reason)
@@ -313,9 +364,11 @@ def create_inputs(journey):
     journey.read('Goal saved on this device')
     journey.activate('Back to Today')
     journey.activate('Career profile')
-    for words, source in FACTS:
+    # Confirm the last intended passage first. The ordinary profile presents
+    # the latest confirmation first, which is the material request's order.
+    for words, source in reversed(FACTS):
         journey.activate('Add a fact')
-        journey.select_last('Type', 'Employment')
+        journey.select_last('Type', 'Employment', heading='Add a fact')
         journey.text('What did you do?', words)
         journey.text('Source reference', source)
         journey.activate('Review fact')
@@ -379,14 +432,32 @@ def choose_publication(journey, scope):
 def review_material(journey, inputs):
     reason = 'campaign-draft'
     journey.read('Prepare a document', roles={'heading'}, reason=reason)
-    journey.select_last('Document type', 'CV variant')
+    journey.text(LANGUAGE, 'en')
+    journey.select_last('Document type', 'CV variant', heading=MATERIAL_FORM)
     for fact in inputs.facts:
         journey.check_fact(f"{fact['contribution']} · Source: {fact['source']}")
-    journey.activate('Review draft text', reason)
+
+    def selected_form(tree):
+        language = unique(named_input(tree, LANGUAGE, ENTRIES), reason)
+        kind = unique(named_input(tree, 'Document type', SELECTS), reason)
+        for control in (language, kind):
+            form_context(tree, control, MATERIAL_FORM)
+        require(language['text'] == 'en' and observed_option(tree, kind, 'CV variant'), reason)
+        required = []
+        for fact in inputs.facts:
+            checkbox = unique(named_input(tree, f"{fact['contribution']} · Source: {fact['source']}", CHECKBOXES), reason)
+            form_context(tree, checkbox, MATERIAL_FORM)
+            require('CHECKED' in checkbox['states'], reason)
+            required.append(checkbox)
+        require([tree.index(row) for row in required] == sorted(tree.index(row) for row in required), reason)
+        return named_buttons(tree, 'Review draft text')
+
+    journey.wait(lambda tree, view: bool(selected_form(tree)), reason)
+    journey.activate('Review draft text', reason, selector=selected_form)
 
     def groups(tree):
         heading, rows = scoped_after(tree, 'Review draft text', reason)
-        expected = [f'{ROLE} · greenhouse / synthetic / 42', 'Verified opportunity']
+        expected = [f'{ROLE} · greenhouse / synthetic / 42', 'Document language: en. Selected text is not translated.', 'Verified opportunity']
         for fact in inputs.facts:
             expected.extend([fact['contribution'], f"Confirmed fact · {fact['source']} · Revision {fact['revision']}"])
         return [[heading], *[[leaf_projection(tree, item, reason, within=rows)] for item in expected]]
