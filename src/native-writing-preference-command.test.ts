@@ -41,6 +41,10 @@ const composedWords = {
   it: ['Presento la mia candidatura per Warehouse role.', 'Offro questo contributo.', 'Aggiungo questa testimonianza.'],
   'fr-CH': ['Je présente ma candidature au poste Warehouse role.', 'Je présente cette contribution.', 'Je joins ce témoignage.'],
 };
+const finishedWords = {
+  it: ['Gentili Signore e Signori,', 'Porgo cordiali saluti.'],
+  'fr-CH': ['Madame, Monsieur,', 'Veuillez agréer mes salutations distinguées.'],
+};
 
 const flush = async () => { for (let turn = 0; turn < 30; turn++) await Promise.resolve(); };
 const mounted: Array<() => void> = [];
@@ -61,8 +65,9 @@ type Origin = 'settings' | 'letter';
 type Host = { desktop: boolean; availability?: unknown };
 
 function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?: Invoke,
-  pendingFacts?: Promise<{ facts: typeof fact[] }>, host?: Host, localLetter?: 'allow' | 'deny') {
+  pendingFacts?: Promise<{ facts: typeof fact[] }>, host?: Host, localLetter?: 'allow' | 'deny', writerVersion: 'v1' | 'v2' = 'v1') {
   if (peer) peers.add(peer);
+  const nativeExpectation = { ...localExpectation, intent: { ...localExpectation.intent, version: writerVersion } };
   const unrelated = document.body.appendChild(document.createElement('button'));
   unrelated.textContent = 'Read elsewhere';
   const root = document.body.appendChild(document.createElement('main'));
@@ -94,7 +99,7 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
       const request = (local ? input?.request : input) as MaterialRequest;
       if (local) {
         expect(localLetter).toBeDefined();
-        expect(input).toEqual({ action, request, ...(action === 'check_local_letter' ? {} : { intent: localExpectation.intent }) });
+        expect(input).toEqual({ action, request, ...(action === 'check_local_letter' ? {} : { intent: nativeExpectation.intent }) });
         expect(request.kind).toBe('letter');
         expect(['it', 'fr-CH']).toContain(request.language);
         expect(request.narrative).toEqual(narrative);
@@ -104,7 +109,7 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
       expect(request.selection).toEqual(selection);
       expect(request.facts).toEqual([{ id: fact.id, revision: fact.revision, wording: fact.contribution }]);
       if (local && localLetter === 'deny') throw new Error('Review unavailable');
-      if (action === 'check_local_letter') return localExpectation;
+      if (action === 'check_local_letter') return nativeExpectation;
       const paragraphs: MaterialReview['draft']['paragraphs'] = [
         { text: material.draft.source.listingTitle, provenance: { kind: 'opportunity' } },
         ...(request.narrative?.excerpt.split('\n').map(text => ({ text, provenance: {
@@ -118,13 +123,16 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
       if (action === 'prepare_local_letter' || action === 'recover_local_letter') {
         const language = request.language as keyof typeof composedWords;
         const [application, intro, excerpt] = composedWords[language];
-        projection = { direction: localExpectation.direction, letter: {
-          version: 'v1', language, style: 'short_sentences', applicability: 'applied', role: material.draft.source.listingTitle,
-          passages: [{ slot: 'application', segments: [{ kind: 'generated', text: application }] },
+        const [greeting, closing] = finishedWords[language];
+        projection = { direction: nativeExpectation.direction, letter: {
+          version: writerVersion, language, style: 'short_sentences', applicability: 'applied', role: material.draft.source.listingTitle,
+          passages: [{ slot: 'application', segments: [...(writerVersion === 'v2' ? [{ kind: 'generated' as const, text: greeting }] : []),
+            { kind: 'generated', text: application }] },
             { slot: 'evidence', segments: [{ kind: 'generated', text: intro },
               { kind: 'fact', id: fact.id, revision: fact.revision, factKind: fact.kind, source: fact.source, text: fact.contribution },
               { kind: 'generated', text: excerpt }, { kind: 'narrative', text: narrative.excerpt,
-                fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest }] }],
+                fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest },
+              ...(writerVersion === 'v2' ? [{ kind: 'generated' as const, text: closing }] : [])] }],
         } };
       }
       const review = { operation: { operationId: request.operationId!, reviewDigest: 'e'.repeat(64) },
@@ -387,9 +395,10 @@ describe('default local letter preparation through the registered desktop', () =
       { name: 'source_confirmed', reply: reply => ({ ...reply, revision }) });
     if (compareCurrent) wire.queue({ name: 'current', reply: reply => ({ ...reply, snapshot }) });
   }
-  it.each([{ entry: 'shortlist', language: 'it' }, { entry: 'agent', language: 'fr-CH' }] as const)(
-    'offers default local preparation on $entry in $language and retains the original source', async ({ entry, language }) => {
-      const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost, 'allow');
+  it.each([{ entry: 'shortlist', language: 'it', writerVersion: 'v1' }, { entry: 'agent', language: 'fr-CH', writerVersion: 'v1' },
+    { entry: 'shortlist', language: 'it', writerVersion: 'v2' }, { entry: 'agent', language: 'fr-CH', writerVersion: 'v2' }] as const)(
+    'offers default $writerVersion local preparation on $entry in $language and retains the original source', async ({ entry, language, writerVersion }) => {
+      const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost, 'allow', writerVersion);
       await app.parent('letter', false, entry);
       const calls = () => app.native.mock.calls.filter(([name]) => name === 'review_campaign_material');
       app.setField('language', language);
@@ -419,11 +428,13 @@ describe('default local letter preparation through the registered desktop', () =
       await vi.waitFor(() => expect(app.field('review-heading').textContent).toBe('Review draft text'));
       expect(calls()).toEqual([
         ['review_campaign_material', { input }],
-        ['review_campaign_material', { input: { action: 'prepare_local_letter', request: input.request, intent: localExpectation.intent } }],
+        ['review_campaign_material', { input: { action: 'prepare_local_letter', request: input.request, intent: { ...localExpectation.intent, version: writerVersion } } }],
       ]);
       const review = app.field('review-heading').parentElement!;
       expect([...review.querySelectorAll('.local-letter-passage')].map(node => node.textContent)).toEqual([
+        ...(writerVersion === 'v2' ? [finishedWords[language][0]] : []),
         composedWords[language][0], composedWords[language][1], fact.contribution, composedWords[language][2], narrative.excerpt,
+        ...(writerVersion === 'v2' ? [finishedWords[language][1]] : []),
       ]);
       expect(review.textContent).toContain('Local composition');
       expect(review.textContent).toContain(fact.source);
@@ -480,6 +491,35 @@ describe('default local letter preparation through the registered desktop', () =
       expect(wire.requests).toEqual([]);
       wire.clean();
     });
+
+  it('uses the closed passive V2 recovery command before an explicit same-intent retry', async () => {
+    const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost, 'allow', 'v2');
+    await app.parent('letter');
+    app.setField('language', 'it');
+    await app.clickField(`fact-${fact.id}`); await app.clickField(`narrative-${narrative.fileVersionId}`);
+    await vi.waitFor(() => expect(app.field<HTMLTextAreaElement>('excerpt').value).toBe(narrative.excerpt));
+    await app.clickField('check-local-letter');
+    await vi.waitFor(() => expect(visibleButton(app.root, 'Prepare local letter')).toBeDefined());
+    const requests = () => app.native.mock.calls.filter(([name]) => name === 'review_campaign_material')
+      .map(([, args]) => args!.input as { action: string; request: MaterialRequest });
+    app.native.mockRejectedValueOnce('store_unavailable');
+    await app.clickField('prepare-local-letter');
+    await vi.waitFor(() => expect(visibleButton(app.root, 'Check this local letter')).toBeDefined());
+    const [checked, prepared] = requests();
+    expect(prepared).toEqual({ action: 'prepare_local_letter', request: checked.request, intent: { ...localExpectation.intent, version: 'v2' } });
+    app.native.mockResolvedValueOnce({ status: 'absent' });
+    await app.clickField('check-review');
+    await vi.waitFor(() => expect(visibleButton(app.root, 'Retry this local preparation')).toBeDefined());
+    const recovery = { ...prepared, action: 'recover_local_letter' };
+    expect(requests()).toEqual([checked, prepared, recovery]);
+    await app.clickField('retry-local-letter');
+    await vi.waitFor(() => expect(app.field('review-heading').textContent).toBe('Review draft text'));
+    expect(requests()).toEqual([checked, prepared, recovery, prepared]);
+    expect(visibleButton(app.root, 'Save this document')).toBeUndefined();
+    expect(visibleButton(app.root, 'Review this letter before saving')).toBeDefined();
+    expect(wire.requests).toEqual([]);
+    wire.clean();
+  });
 
   it('keeps the original source-only review available when the protected local check refuses', async () => {
     const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost, 'deny');

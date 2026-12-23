@@ -1291,6 +1291,26 @@ describe('deliberate local Campaign letter preparation', () => {
     } finally { app.view.dispose(); }
   });
 
+  it('refuses unknown native writer versions and cannot revive an earlier V2 direction check after a language change', async () => {
+    const app = await localSetup(context, 'v2');
+    try {
+      app.check.mockResolvedValueOnce({ outcome: 'available', value: { ...expected, intent: { ...intent, version: 'v3' } } } as never);
+      app.control('check-local-letter').click(); await flush();
+      expect(app.control('prepare-local-letter')).toBeNull();
+      let finish!: (reply: Awaited<ReturnType<typeof app.check>>) => void;
+      app.check.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      app.control('check-local-letter').click(); await flush();
+      const field = app.control<HTMLInputElement>('language'); field.value = 'fr-CH'; field.dispatchEvent(new Event('input'));
+      finish({ outcome: 'available', value: { ...expected, intent: { ...intent, version: 'v2' } } }); await flush();
+      expect(app.control('prepare-local-letter')).toBeNull();
+      expect(app.prepare).not.toHaveBeenCalled();
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      expect(app.prepare.mock.calls[0][0].language).toBe('fr-CH');
+      expect(app.root.querySelector('.local-letter-passage')?.textContent).toBe('Madame, Monsieur,');
+    } finally { app.view.dispose(); }
+  });
+
   it.each(['it', 'fr-CH'])('validates the complete V2 %s structure and rejects crossed sources, counts and versions', language => {
     const facts: Fact[] = [fact, { ...fact, id: id(89), revision: id(90), contribution: 'Second contribution.\n\nAnother exact line.' },
       { ...fact, id: id(91), revision: id(92), kind: 'project', contribution: 'A project contribution.' }];
@@ -1520,6 +1540,27 @@ describe('deliberate local Campaign letter preparation', () => {
       expect(app.root.textContent).toContain(app.original.document!.fileVersionId);
       expect(app.control('save')).toBeNull();
       expect(read).toHaveBeenCalledTimes(1);
+    } finally { app.view.dispose(); }
+  });
+
+  it('reopens the retained V2 original only when the protected presentation matches its version and exact body', async () => {
+    const request = retainedLocalLetter().draft.request;
+    const original: MaterialReview = { ...finishedLocalValue(request) as MaterialReview,
+      state: 'saved', document: { ...saved, duplicateOf: null } };
+    const otherVersion: MaterialReview = { ...retainedLocalLetter(), document: original.document };
+    const read = vi.fn<LetterRead>().mockResolvedValueOnce({ status: 'held', original: otherVersion })
+      .mockResolvedValueOnce({ status: 'held', original });
+    const app = await localHistory(read, original);
+    try {
+      app.open().click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+      expect(app.open().parentElement?.textContent).toContain('could not be verified');
+      app.open().click(); await flush();
+      expect([...app.root.querySelectorAll('.local-letter-passage')].map(node => node.textContent)).toEqual([
+        'Gentili Signore e Signori,', 'Presento la mia candidatura.', 'Evidence 1', fact.contribution, 'Porgo cordiali saluti.',
+      ]);
+      expect(app.control('save')).toBeNull();
+      expect(app.service.present).not.toHaveBeenCalled();
     } finally { app.view.dispose(); }
   });
 
@@ -1848,6 +1889,27 @@ describe('deliberate local Campaign letter preparation', () => {
       app.view.unmount(); app.view.mount(app.root); await flush();
       expect(app.control('retry-local-letter')).toBeNull();
       expect(app.prepare).toHaveBeenCalledTimes(1);
+    } finally { app.view.dispose(); }
+  });
+
+  it('keeps the operation checkable after an explicit retry gives an uncertain stale outcome', async () => {
+    const app = await localSetup(context, 'v2');
+    try {
+      app.prepare.mockImplementationOnce(async () => ({ outcome: 'unavailable' } as never));
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      app.recover.mockResolvedValueOnce({ status: 'absent' });
+      app.control('check-review').click(); await flush();
+      app.prepare.mockImplementationOnce(async () => ({ outcome: 'stale' } as never));
+      app.control('retry-local-letter').click(); await flush();
+      expect(app.control('retry-local-letter')).toBeNull();
+      expect(app.control('check-review')).toBeTruthy();
+      expect(app.root.textContent).toContain(app.prepare.mock.calls[0][0].operationId!);
+      app.control('check-review').click(); await flush();
+      expect(app.prepare).toHaveBeenCalledTimes(2);
+      expect(app.recover.mock.calls[1]).toEqual(app.prepare.mock.calls[0]);
+      expect(app.control('present-local-letter')).toBeTruthy();
+      expect(app.control('save')).toBeNull();
     } finally { app.view.dispose(); }
   });
 
