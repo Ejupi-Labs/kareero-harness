@@ -35,7 +35,8 @@ run_route() (
     /usr/bin/false
 )
 set +e
-run_route
+# The actual route redirects its output for the whole call.
+run_route 2>&1
 """
                 result = subprocess.run(['/usr/bin/bash', '--noprofile', '--norc', '-c', probe],
                                         env={}, capture_output=True, text=True, timeout=5)
