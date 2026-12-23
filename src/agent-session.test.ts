@@ -1890,6 +1890,70 @@ describe('inspecting local saved vacancies from the current session', () => {
     } finally { install.mockRestore(); }
   });
 
+  it('carries early typing, preparation and History through the real same-goal main route', async () => {
+    const initial = deferred();
+    const state = { ...withApplication('review', 3), vacancies: [browser, manualVacancy] };
+    const native = vi.fn<Call>(async (name, args) => {
+      if (name === 'get_goal_agent_session') return state;
+      if (name === 'update_goal_agent_session') return { ...state, revision: 4 };
+      throw new Error('Unexpected session command: ' + name + JSON.stringify(args));
+    });
+    native.mockImplementationOnce(async () => initial.promise);
+    const forGoal = vi.fn(async (id: string) => id === goalId ? [listing] : []);
+    const pending = vi.fn(async () => null), assign = vi.fn();
+    const history = vi.fn(async () => ({ reviews: [], nextBefore: null }));
+    const view = setup(native, offline, { inboxAdapter: { forGoal, pending, assign }, careerDocumentsInvoke: history });
+    let returnFromPacket!: () => void;
+    const retire = vi.fn();
+    const packet = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, scope, back) => {
+      expect(scope).toEqual({ goalId, vacancyId: browser.id });
+      const input = document.createElement('input'); host.append(input); input.focus();
+      returnFromPacket = back;
+      return { dispose: retire };
+    });
+    try {
+      await flush(); view.action('toggle-earlier-goals').click(); await flush();
+      view.action('open-earlier-goal').click(); await flush();
+      view.action('open-saved-search').click(); await flush();
+      const query = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+      expect(document.activeElement).toBe(query);
+      edit(view.root, query.id, 'coastal team');
+      initial.resolve(state); await flush();
+      expect(query.value).toBe('coastal team');
+      expect(document.activeElement).toBe(query);
+      expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(0);
+      view.button('Search saved vacancies').click(); await flush();
+      expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);
+      const result = view.button('View browser listing');
+      result.click(); await flush();
+      const prepare = view.button('Prepare or reopen CV and letter');
+      prepare.click(); await flush();
+      returnFromPacket(); await flush();
+      expect(document.activeElement).toBe(prepare);
+      view.button('Back to saved results').click();
+      expect(document.activeElement).toBe(result);
+      expect(query.value).toBe('coastal team');
+      view.button('Back to goal').click(); await flush(); await flush();
+      expect(document.activeElement).toBe(view.action('open-saved-search'));
+      view.action('open-material-history').click(); await flush();
+      expect(history).toHaveBeenCalledWith('list_campaign_materials', { input: { goalId, before: null } });
+      view.button('Back to goal').click(); await flush(); await flush();
+      expect(document.activeElement).toBe(view.action('open-material-history'));
+      view.action('open-saved-search').click(); await flush();
+      expect(document.activeElement?.id).toBe('agent-saved-terms');
+      expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);
+      view.button('Back to goal').click(); await flush(); await flush();
+      view.button('Back to Today').click(); await flush();
+      view.action('open-recent').click(); await flush();
+      view.action('open-material-history').click(); await flush();
+      expect(history).toHaveBeenCalledWith('list_campaign_materials', { input: { goalId: laterId, before: null } });
+      expect(packet).toHaveBeenCalledTimes(1);
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(pending).not.toHaveBeenCalled();
+      expect(assign).not.toHaveBeenCalled();
+    } finally { packet.mockRestore(); }
+  });
+
   it.each(['missing', 'digest', 'receipt', 'operation', 'duplicate', 'time', 'employer', 'title', 'failed'] as const)(
     'withholds unconfirmed browser detail on %s and returns to its own row', async reason => {
       const view = await opened();
