@@ -91,3 +91,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] T004b Add failing cases for the first keyboard destination after Save, Check and History in Direct and Agent. Cover parent identity, late replies, selection, return to results, repeated entry, original controls and read-only expansion.
 - [ ] T004c Keep the entry-specific return beside the confirmed outcome. Group supporting detail without losing evidence, earlier pending requests, wording, origin or the user's place. Check controls by keyboard and pointer.
 - [ ] T005b Compare real compact and regular views, doubled text and both themes. Reopen the original after a lost response and compare exact action counts. Verify installed status and spoken feedback separately.
+
+## Saved decisions in a person-operated session
+
+- [ ] T004d Exercise the ordinary session from a saved goal, through its source choices into saved history and back. Cover a reopened session, a second same-title goal, loss of access, pending work, an unavailable or empty reader and a late reply. Check the real entry boundary and exact command scope.
+- [ ] T004e Reuse the current reader and return to the same session and history control. Preserve the existing direct route and source order around the opening list.
+- [ ] T005c Verify the complete path by keyboard on the running renderer, including compact view. Record the separate installed, native restart and spoken results.
