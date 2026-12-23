@@ -18,14 +18,14 @@ use std::{
 pub(crate) mod observation;
 pub(crate) mod ordinary;
 #[cfg(test)]
+mod ordinary_inspection_actor;
+#[cfg(test)]
 mod ordinary_preparation_tests;
 mod ordinary_records;
 #[cfg(test)]
 mod ordinary_records_tests;
 #[cfg(test)]
 mod ordinary_tests;
-#[cfg(test)]
-mod ordinary_inspection_actor;
 mod records;
 #[cfg(test)]
 mod tests;
