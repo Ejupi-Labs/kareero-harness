@@ -675,9 +675,9 @@ it.each(['Direct', 'Agent'] as const)('confirms the first career fact in a %s Br
   assertFirstCapturedAnswers(first);
   expect(peer.confirmedFact()).toBeNull();
   expect(peer.requestsBy('confirm_profile_fact')).toEqual([]);
-  expect(document.activeElement).toBe(button(first.panel(), 'Add a career fact'));
+  expect(document.activeElement).toBe(button(first.panel(), 'Resume career fact'));
 
-  await press(button(first.panel(), 'Add a career fact'));
+  await press(button(first.panel(), 'Resume career fact'));
   expect(field(first.root, 'What did you do?').value).toBe(project.contribution);
   setText(first.root, 'Source reference', project.source);
   await press(button(first.root, 'Review fact'));
