@@ -67,10 +67,7 @@ impl Child<'_> {
                     libc::IN_CREATE if !self.journal_open.get() => self.journal_open.set(true),
                     libc::IN_DELETE if self.journal_open.get() => self.journal_open.set(false),
                     libc::IN_MODIFY | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB
-                        if self.journal_open.get() =>
-                    {
-                        ()
-                    }
+                        if self.journal_open.get() => {}
                     _ => return false,
                 }
                 true
