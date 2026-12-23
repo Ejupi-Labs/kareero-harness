@@ -103,11 +103,30 @@ def account_home():
     return home
 
 
+def service_path(group):
+    match = re.fullmatch(r"0::(/system\.slice/kareero-cv-[a-zA-Z0-9]{10}\.service)\n", group)
+    check(match, "Unknown verification service.")
+    return Path("/sys/fs/cgroup") / match[1].lstrip("/")
+
+
+def check_service(group, members, pid):
+    service_path(group)
+    check(members.splitlines() == [str(pid)], "A background process remains.")
+
+
+def only_verifier():
+    group = Path("/proc/self/cgroup").read_text()
+    members = (service_path(group) / "cgroup.procs").read_text()
+    check_service(group, members, os.getpid())
+    check(Path("/proc/self/cgroup").read_text() == group, "Verification service changed.")
+
+
 def command(args):
     # Only the verified installer, status and passive diagnostics run here.
     result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
     check(result.returncode == 0 and result.stderr == b"" and len(result.stdout) <= MAX_OUTPUT,
           "Unexpected command result.")
+    only_verifier()
     return result.stdout
 
 
@@ -130,6 +149,7 @@ def inspect(home, revision, data, status, raw):
 
 def run(archive, receipt, revision, tree, pin, progress):
     home = account_home()
+    only_verifier()
     private_tree(home, set(INITIAL))
     progress["phase"] = "archive"
     for path in (archive, receipt):
@@ -159,6 +179,7 @@ def run(archive, receipt, revision, tree, pin, progress):
     diagnose(home, revision, lambda: inspect(home, revision, selected, status, raw))
     progress["phase"] = "final-identity"
     check(archive_reader.archive_identity(archive) == measured, "Changed archive.")
+    only_verifier()
     return {"schema": SCHEMA, "outcome": "PASS", "sourceRevision": revision, "tree": tree,
             "archiveSha256": pin, "observations": list(OBSERVATIONS)}
 
