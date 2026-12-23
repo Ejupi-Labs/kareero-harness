@@ -224,10 +224,47 @@ fn open_guarded(
         }
         _ => return Err(VacancyError::store()),
     }
+    connect_bound(
+        root, leaf, writable, create, guard,
+        #[cfg(all(test, target_os = "linux"))]
+        None,
+    ).map(Some)
+}
+
+/// Use the ordinary pager on a file the controlled owner still holds after
+/// exclusive creation. This path cannot create, recover or adopt a database.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn connect_new_materials(
+    root: &Path,
+    leaf: &'static str,
+    original: &std::fs::File,
+) -> Result<BoundDatabase, VacancyError> {
+    let guard = MATERIALS_LOCK.try_lock().map_err(|_| VacancyError::store())?;
+    connect_bound(root, leaf, true, true, guard, Some(original))
+}
+
+fn connect_bound(
+    root: &Path,
+    leaf: &'static str,
+    writable: bool,
+    allow_empty: bool,
+    guard: MutexGuard<'static, ()>,
+    #[cfg(all(test, target_os = "linux"))] original: Option<&std::fs::File>,
+) -> Result<BoundDatabase, VacancyError> {
+    let path = root.join(leaf);
     let witness = StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(first) = original {
+        check_read_snapshot(&witness, root, leaf)?;
+        if !witness.matches_handle(first).map_err(|_| VacancyError::store())?
+            || first.metadata().map_err(|_| VacancyError::store())?.len() != 0
+        {
+            return Err(VacancyError::store());
+        }
+    }
     #[cfg(not(unix))]
     witness
-        .rollback_header(create)
+        .rollback_header(allow_empty)
         .map_err(|_| VacancyError::store())?;
     let flags = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -237,7 +274,7 @@ fn open_guarded(
     let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     #[cfg(unix)]
     witness
-        .rollback_header(&db, create)
+        .rollback_header(&db, allow_empty)
         .map_err(|_| VacancyError::store())?;
     witness.recheck().map_err(|_| VacancyError::store())?;
     db.busy_timeout(std::time::Duration::from_millis(500))?;
@@ -257,13 +294,13 @@ fn open_guarded(
     } else {
         db.pragma_update(None, "query_only", "ON")?;
     }
-    Ok(Some(BoundDatabase {
+    Ok(BoundDatabase {
         db,
         witness,
         root: root.to_owned(),
         leaf,
         _lock: guard,
-    }))
+    })
 }
 
 #[cfg(all(test, unix))]

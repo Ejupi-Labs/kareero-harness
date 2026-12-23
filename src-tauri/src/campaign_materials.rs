@@ -581,12 +581,7 @@ fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
         .map_err(|_| Error::StoreUnavailable)?;
     let (app, version, count) = schema_version(&tx)?;
     if write && (app, version, count) == (0, 0, 0) {
-        tx.execute(SCHEMA, [])
-            .map_err(|_| Error::StoreUnavailable)?;
-        tx.pragma_update(None, "application_id", APP)
-            .map_err(|_| Error::StoreUnavailable)?;
-        tx.pragma_update(None, "user_version", 1)
-            .map_err(|_| Error::StoreUnavailable)?;
+        initialize_materials(&tx)?;
     } else {
         storage_schema::recognize_with_header(&tx, (app, version, count))?;
     }
@@ -595,6 +590,16 @@ fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
     tx.commit().map_err(|_| Error::StoreUnavailable)?;
     bound.recheck().map_err(|_| Error::StoreUnavailable)?;
     Ok(Some(bound))
+}
+
+fn initialize_materials(tx: &rusqlite::Transaction<'_>) -> Result<(), Error> {
+    tx.execute(SCHEMA, [])
+        .map_err(|_| Error::StoreUnavailable)?;
+    tx.pragma_update(None, "application_id", APP)
+        .map_err(|_| Error::StoreUnavailable)?;
+    tx.pragma_update(None, "user_version", 1)
+        .map_err(|_| Error::StoreUnavailable)?;
+    Ok(())
 }
 
 fn schema_version(db: &rusqlite::Connection) -> Result<(i64, i64, i64), Error> {

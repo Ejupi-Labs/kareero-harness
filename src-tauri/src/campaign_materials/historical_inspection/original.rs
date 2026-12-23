@@ -134,7 +134,7 @@ impl OriginalMaterials {
     }
 }
 
-fn original_handle(db: &Connection) -> bool {
+pub(in crate::campaign_materials) fn original_handle(db: &Connection) -> bool {
     let mut moved: std::ffi::c_int = -1;
     // SQLite owns the main file for this entire borrow. The control writes one int.
     let rc = unsafe {
@@ -151,7 +151,7 @@ fn original_handle(db: &Connection) -> bool {
 /// SQLite's Unix VFS owns a process lock on the byte following PENDING_BYTE.
 /// The device printed for a lock can differ from a subvolume's file device.
 /// Ask the kernel about the exact file directly, without acquiring a lock.
-fn reserved_byte_held(identity: (u64, u64)) -> bool {
+pub(in crate::campaign_materials) fn reserved_byte_held(identity: (u64, u64)) -> bool {
     const RESERVED_BYTE: libc::off_t = 0x4000_0001;
     // The descriptor number is observed, never borrowed as a Rust file or closed.
     // A descriptor disappearing or changing files during a check invalidates that check.
