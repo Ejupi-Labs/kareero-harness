@@ -307,6 +307,56 @@ describe('The remembered packet save', () => {
     expect(f.inputs('save_application_packet')).toEqual([]);
   });
 
+  it.each<[string, (value: PacketContext) => void]>([
+    ['missing the recovered row', value => { value.history.shift(); }],
+    ['changing its saved time', value => { value.history[0].savedAt = latest.savedAt; }],
+    ['changing its operation', value => { value.history[0].operationId = uuid(99); }],
+    ['changing its version', value => { value.history[0].version = 4; }],
+    ['changing a fact under the same confirmed revision', value => { value.facts[0].contribution = 'Substituted confirmed wording.'; }],
+  ])('keeps the cold recovered copy when a deliberate revision reads history %s', async (_label, damage) => {
+    localStorage.setItem(marker, JSON.stringify(next.operation));
+    const f = fixture(); f.check(() => structuredClone(next));
+    f.mount(); await wait(); await f.click('Check this save');
+    expect(localStorage.getItem(marker)).toBeNull();
+    expect(f.inputs('get_packet_context')).toEqual([]);
+    const returned = structuredClone({ ...history, history: [row(next), ...history.history] });
+    damage(returned);
+    f.context(() => returned);
+    await f.click('Revise this version');
+    expect(f.inputs('get_packet_context')).toEqual([scope]);
+    expect(f.host.textContent).toContain(next.reviewed.documents.cv[0].text);
+    expect(f.host.textContent).toContain(next.reviewed.documents.letter[0].text);
+    expect(f.host.textContent).not.toContain('Substituted confirmed wording.');
+    expect(f.fields('Why are you applying?')).toHaveLength(0);
+    expect(f.button('Export Word documents')).toBeDefined();
+    expect(f.used).not.toHaveBeenCalled();
+    expect(f.inputs('preview_application_packet')).toEqual([]);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+  });
+
+  it('revises the cold recovered historical version against a consistent newer history without inheriting the newer wording', async () => {
+    const subsequent = version(4);
+    localStorage.setItem(marker, JSON.stringify(next.operation));
+    const f = fixture(); f.check(() => structuredClone(next));
+    f.mount(); await wait(); await f.click('Check this save');
+    f.context(() => structuredClone({ ...history, history: [row(subsequent), row(next), ...history.history] }));
+    await f.click('Revise this version');
+    expect(f.inputs('get_packet_context')).toEqual([scope]);
+    expect(f.fields('Why are you applying?')[0].value).toBe(next.reviewed.draft.narrative);
+    expect(f.fields('I approve this motivation for the letter')[0]).toHaveProperty('checked', true);
+    for (const [index, pick] of next.reviewed.draft.facts.entries()) {
+      expect(f.fields('CV wording')[index].value).toBe(pick.cv);
+      expect(f.fields('Cover letter wording')[index].value).toBe(pick.letter);
+      expect(f.fields('I confirm my revised wording matches this fact')[index]).toHaveProperty('checked', true);
+    }
+    expect(f.inputs('preview_application_packet')).toEqual([]);
+    expect(f.inputs('get_application_packet')).toEqual([]);
+    await f.click('Review CV and cover letter');
+    expect(f.inputs('preview_application_packet')).toEqual([{ ...next.reviewed.draft, baseVersion: subsequent.version }]);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+    expect(f.used).not.toHaveBeenCalled();
+  });
+
   it.each<[string, () => unknown]>([
     ['an unavailable Check', () => { throw new Error('unavailable'); }],
     ['an unresolved packet conflict', () => { throw { code: 'packet_conflict' }; }],
@@ -436,6 +486,38 @@ describe('The remembered packet save', () => {
 });
 
 describe('Visit ownership while a captured packet is loading', () => {
+  it('retains the active Include toggle and other authored wording when an earlier Preview finishes', async () => {
+    const f = fixture(); f.mount(); await wait(); await f.openVersion(2); await f.click('Revise this version');
+    const delayed = deferred(); f.preview(() => delayed.promise);
+    const retainedCv = f.fields('CV wording')[0];
+    retainedCv.value = 'My retained wording for the stream network.';
+    retainedCv.dispatchEvent(new Event('input', { bubbles: true }));
+    f.fields('I confirm my revised wording matches this fact')[0].click();
+    await f.click('Review CV and cover letter');
+    const sent = f.inputs('preview_application_packet')[0] as PacketDraft;
+    expect(sent.facts).toHaveLength(2);
+    const includeLabel = 'Include ' + indexed.contribution;
+    const include = f.fields(includeLabel)[0] as HTMLInputElement;
+    expect(include.disabled).toBe(false);
+    expect(include.checked).toBe(true);
+    include.focus(); include.click();
+    expect(f.fields(includeLabel)[0]).toHaveProperty('checked', false);
+    expect(document.activeElement).toBe(f.fields(includeLabel)[0]);
+    delayed.resolve({ reviewed: review(sent, current, history.facts), operation: next.operation, questions: [] });
+    await wait();
+    expect(f.fields(includeLabel)[0]).toHaveProperty('checked', false);
+    expect(document.activeElement).toBe(f.fields(includeLabel)[0]);
+    expect(f.fields('CV wording')).toHaveLength(1);
+    expect(f.fields('CV wording')[0].value).toBe(retainedCv.value);
+    expect(f.fields('Cover letter wording')[0].value).toBe(sent.facts[0].letter);
+    expect(f.fields('Why are you applying?')[0].value).toBe(sent.narrative);
+    expect(f.button('Save reviewed version')).toBeUndefined();
+    f.preview(draft => ({ reviewed: review(draft, current, history.facts), operation: next.operation, questions: [] }));
+    await f.click('Review CV and cover letter');
+    expect(f.inputs('preview_application_packet')).toEqual([sent, { ...sent, facts: [sent.facts[0]] }]);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+  });
+
   it('keeps the selected words and earlier view when a delayed history lookup settles during reading', async () => {
     const f = fixture(); f.mount(); await wait(); await f.openVersion(1);
     const delayed = deferred(); f.read(() => delayed.promise);
