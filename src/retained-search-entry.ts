@@ -222,13 +222,15 @@ export class RetainedSearchEntry {
     const input = { entry, goalId: this.goalId, expectedRevision, requestId, criteria: exactCriteria };
     try {
       const value = await waitForNativeResponse(this.call('change_panta_search_criteria', { input }), agentReadTimeoutMs);
-      if (!this.ownsPantaCriteria()) throw 'unavailable';
+      if (!this.ownsPantaCriteria()) throw 'unknown';
       if (!isPantaCriteriaSnapshot(value, this.goalId) || value.revision === expectedRevision
         || value.requestId !== requestId || !samePantaCriteria(value.criteria, exactCriteria)) throw 'unknown';
       return value;
     } catch (error) {
-      if (!this.ownsPantaCriteria() || error === 'unavailable') throw 'unavailable';
-      if (error === 'stale' || error === 'validation') throw error;
+      // Once issued, even unavailable can mean native publication completed
+      // before the final entry or storage check failed. Only the explicit
+      // validation and revision rejections establish a refused change.
+      if (this.ownsPantaCriteria() && (error === 'stale' || error === 'validation')) throw error;
       throw 'unknown';
     }
   }

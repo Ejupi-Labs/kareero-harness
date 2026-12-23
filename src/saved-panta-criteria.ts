@@ -77,6 +77,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     focusWorkspaceControl(target ?? title);
   }
   function idle(focus?: string) {
+    cancel.textContent = inFlight || unconfirmed ? 'Close' : 'Cancel';
     const shouldFocus = !!focus && ownsFocus();
     resetComparison();
     if (snapshot) {
@@ -96,7 +97,9 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   function startBusy(operation: BusyOperation, message: string) {
     // Keep an owned focus target connected across the asynchronous comparison.
     if (body.contains(doc.activeElement) || actions.contains(doc.activeElement)) title.focus();
-    resetComparison(); busy = operation; report(message);
+    resetComparison(); busy = operation;
+    cancel.textContent = operation === 'change' || inFlight || unconfirmed ? 'Close' : 'Cancel';
+    report(message);
     return ++token;
   }
   function close(restore = ownsFocus()) {
@@ -121,7 +124,8 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   async function check() {
     if (busy) return;
     prepared = null; snapshot = null;
-    const sequence = startBusy('read', 'Checking saved criteria on this device…');
+    const waiting = 'The earlier change can still finish after closing. Check saved criteria again before making another change.';
+    const sequence = startBusy('read', inFlight ? 'Checking saved criteria on this device… ' + waiting : 'Checking saved criteria on this device…');
     try {
       const latest = await read();
       if (!active(sequence)) return;
@@ -129,14 +133,15 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       if (unconfirmed) {
         const matched = latest.revision !== unconfirmed.expectedRevision && latest.requestId === unconfirmed.requestId
           && samePantaCriteria(latest.criteria, unconfirmed.criteria);
-        report(matched ? 'The earlier change is confirmed on this device.'
-          : 'The earlier change is unconfirmed. The latest saved criteria are shown.');
+        const message = matched ? 'The earlier change is confirmed on this device.'
+          : 'The earlier change is unconfirmed. The latest saved criteria are shown.';
+        report(inFlight ? message + (matched ? ' Check saved criteria again before making another change.' : ' ' + waiting) : message);
         if (matched && !inFlight) unconfirmed = null;
-      } else report('Saved criteria checked on this device.');
-      if (inFlight) report('An earlier change is still being checked. Check saved criteria again before making another change.');
+      } else report(inFlight ? waiting : 'Saved criteria checked on this device.');
     } catch {
       if (!active(sequence)) return;
-      report(unconfirmed ? 'The earlier change is unconfirmed. Saved criteria could not be checked.' : 'Saved criteria could not be checked.');
+      const message = unconfirmed ? 'The earlier change is unconfirmed. Saved criteria could not be checked.' : 'Saved criteria could not be checked.';
+      report(inFlight ? message + ' ' + waiting : message);
     }
     if (!active(sequence)) return;
     busy = null; idle();
@@ -158,7 +163,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       void fill(comparison); return;
     }
     const shouldFocus = ownsFocus();
-    prepared = comparison; resetComparison(); report('');
+    prepared = comparison; resetComparison(); cancel.textContent = 'Cancel'; report('');
     if (operation === 'fill') body.append(el('p', 'Fill the form with the saved criteria? This will replace your current terms and filters.'));
     if (operation === 'save') body.append(el('p', snapshot.criteria ? 'Replace the saved criteria with the current form?' : 'Save these criteria on this device for this goal?'));
     if (operation === 'remove') body.append(el('p', 'Remove the saved criteria for this goal? The current form stays as it is.'));
@@ -214,7 +219,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     let requestId: string;
     try { requestId = newGoalId(); }
     catch { report('Saved criteria could not be changed.'); idle(actionLabels[comparison.operation]); return; }
-    const sequence = startBusy('change', 'Checking the local change…');
+    const sequence = startBusy('change', 'Checking the local change… The change can still finish after closing.');
     inFlight = true; unconfirmed = { requestId, expectedRevision: comparison.snapshot.revision, criteria };
     try {
       if (!entry) throw 'unavailable';
@@ -225,16 +230,19 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       report(criteria === null ? 'Saved criteria removed from this goal.' : 'Criteria saved on this device for this goal.');
     } catch (error) {
       inFlight = false;
+      // Dismissal retires the UI work. A definite refusal can release its
+      // correlation, while an issued ambiguous result remains checkable.
+      if (error === 'validation' || error === 'stale' || error === 'unavailable') unconfirmed = null;
       if (!active(sequence)) return;
       if (error === 'validation') {
-        unconfirmed = null; report('These terms or filters could not be saved. Check the current form.');
+        report('These terms or filters could not be saved. Check the current form.');
       } else {
         snapshot = null;
         if (error === 'stale') {
-          unconfirmed = null; report('The saved criteria changed. Check saved criteria again before making a change.');
+          report('The saved criteria changed. Check saved criteria again before making a change.');
         } else if (error === 'unavailable') {
-          unconfirmed = null; report('Saved criteria are unavailable. Check saved criteria again.');
-        } else report('Kareero could not confirm the change. Check saved criteria again.');
+          report('Saved criteria are unavailable. Check saved criteria again.');
+        } else report('Kareero could not confirm the change. It may have completed or could still finish. Check saved criteria again.');
       }
     }
     if (!active(sequence)) return;
