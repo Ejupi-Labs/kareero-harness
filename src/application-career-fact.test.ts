@@ -310,10 +310,95 @@ describe.each([false, true])('First career fact while preparing a local applicat
     expect(v.command.mock.calls.map(args => args[0])).toEqual(Array(3).fill('get_packet_context'));
   });
 
+  it('keeps the original experience group and answer parents through both returns with one empty-return focus', async () => {
+    const v = await setup(browser);
+    v.answers();
+    const group = v.host.querySelector<HTMLElement>('section[aria-label="Application experience and answers"]')!;
+    expect(group).not.toBeNull();
+    const question = [...group.querySelectorAll('h3')].find(node => node.textContent === 'What experience supports this application?')!;
+    const guidance = [...group.querySelectorAll('p')].find(node => node.textContent?.startsWith('Both documents need'))!;
+    const status = group.querySelector<HTMLElement>('[role="status"]')!;
+    expect(question && guidance && status).toBeTruthy();
+    const parents = [question.parentElement, guidance.parentElement, status.parentElement];
+    const labels = ['Name (optional)', 'Contact details (optional)', 'Why are you applying?', 'I approve this motivation for the letter'];
+    const answers = labels.map(label => v.field(label));
+    const answerParents = answers.map(answer => [answer.parentElement, answer.parentElement?.parentElement]);
+    function sameGroup() {
+      expect(v.host.querySelector('section[aria-label="Application experience and answers"]')).toBe(group);
+      expect([question, guidance, status].map(node => node.parentElement)).toEqual(parents);
+      expect([question, guidance, status].every(node => node.isConnected && group.contains(node))).toBe(true);
+      expect(labels.map(label => v.field(label))).toEqual(answers);
+      expect(answers.map(answer => [answer.parentElement, answer.parentElement?.parentElement])).toEqual(answerParents);
+      expect(group.querySelector('[role="status"]')).toBe(status);
+    }
+    const add = v.button('Add a career fact');
+    const firstProject = v.field('What did you do?');
+    const firstVisit = firstProject.closest('.application-fact-visit')!;
+    sameGroup();
+    expect(group.contains(firstVisit)).toBe(true);
+    expect(add.isConnected).toBe(false);
+    type(firstProject, description);
+
+    let returnContext!: (value: PacketContext) => void;
+    v.context.mockReturnValueOnce(new Promise(resolve => { returnContext = resolve; }));
+    const focused: HTMLElement[] = [];
+    const originalFocus = HTMLElement.prototype.focus;
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+      focused.push(this);
+      originalFocus.call(this, options);
+    });
+    try {
+      const oldBack = v.button('Back to application');
+      const resume = document.activeElement as HTMLButtonElement;
+      expect(resume.textContent).toBe('Resume career fact');
+      expect(firstVisit.isConnected || firstProject.isConnected || oldBack.isConnected).toBe(false);
+      sameGroup();
+      returnContext(v.original);
+      await flush();
+      expect(document.activeElement).toBe(resume);
+      expect(focused.filter(node => node === resume)).toHaveLength(1);
+      expect(status.textContent).toBe('Your answers are here. Resume your unfinished fact when you are ready.');
+      expect(group.textContent).toContain('Your unfinished fact is kept while this app is open.');
+      v.unchanged();
+      sameGroup();
+
+      v.button('Resume career fact');
+      const secondProject = v.field('What did you do?');
+      expect(secondProject.value).toBe(description);
+      expect(secondProject.closest('.application-fact-visit')).not.toBe(firstVisit);
+      expect(resume.isConnected).toBe(false);
+      oldBack.click();
+      expect(secondProject.isConnected).toBe(true);
+      sameGroup();
+      type(v.field('Source reference'), source);
+      v.button('Review fact');
+      v.button('Confirm and save');
+      await flush();
+      v.button('Back to application');
+      await flush();
+      const include = v.field('Include ' + description) as HTMLInputElement;
+      sameGroup();
+      expect(group.contains(include)).toBe(true);
+      expect(answers[3].compareDocumentPosition(include) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(include.checked).toBe(false);
+      expect(document.activeElement).toBe(include);
+      expect(focused.filter(node => node === include)).toHaveLength(1);
+      expect(status.textContent).toBe('Your answers are here. Choose which confirmed facts to include.');
+      expect(group.textContent).not.toContain('Resume career fact');
+      expect(v.host.querySelector('.application-fact-visit')).toBeNull();
+      v.unchanged();
+      expect(v.confirm).toHaveBeenCalledTimes(1);
+    } finally { focus.mockRestore(); }
+  });
+
   it('re-enables the same questions on a failed profile open and ignores the retired Add action', async () => {
     const v = await setup(browser);
     v.answers();
     const before = v.field('Why are you applying?');
+    const group = v.host.querySelector<HTMLElement>('section[aria-label="Application experience and answers"]')!;
+    expect(group).not.toBeNull();
+    const status = group.querySelector('[role="status"]');
+    const parent = before.parentElement;
     const oldAdd = [...v.host.querySelectorAll('button')].find(button => button.textContent === 'Add a career fact')!;
     const open = vi.spyOn(v.profile, 'openFact').mockImplementationOnce(() => { throw new Error('Unavailable'); });
     try {
@@ -321,6 +406,10 @@ describe.each([false, true])('First career fact while preparing a local applicat
       const after = v.field('Why are you applying?');
       expect(after === before).toBe(true);
       expect(after.disabled).toBe(false);
+      expect(after.parentElement).toBe(parent);
+      expect(v.host.querySelector('section[aria-label="Application experience and answers"]')).toBe(group);
+      expect(group.querySelector('[role="status"]')).toBe(status);
+      expect(status?.textContent).toBe('Career profile could not open. Your answers are still here.');
       v.unchanged();
       expect(v.host.textContent).toContain('Career profile could not open. Your answers are still here.');
       expect(document.activeElement?.textContent).toBe('Add a career fact');
