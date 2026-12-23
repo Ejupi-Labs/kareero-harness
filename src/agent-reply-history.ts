@@ -134,6 +134,10 @@ export function createReplyHistory(host: HTMLElement, options: Options) {
 
   return {
     open,
+    mountedPanel(item: AgentApplication) {
+      const entry = entries.get(identity(goalId, item));
+      return entry && mounted(entry) ? entry.panel.element : null;
+    },
     render(state: AgentSnapshot) {
       for (const [key, entry] of entries) if (mounted(entry)) paint(entry, key, state);
     },

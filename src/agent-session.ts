@@ -19,6 +19,7 @@ import { isManualListing, type ManualListing } from './local-manual-listings';
 import { manualListingEvidence } from './manual-listings';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 import { createReplyHistory } from './agent-reply-history';
+import { acceptedCaption, describeApplicationChoice, showAcceptedApplication } from './accepted-application-navigation';
 import { receiptFor, sameReceipt, type Acceptance, type ReplyRequest } from './employer-reply';
 import { readCapturedAttachments, sameCapturedAttachments, type CapturedAttachments } from './local-packets';
 import { mailTarget, matchingCapturedPacket, matchingCapturedApplication, sameVacancy,
@@ -1631,6 +1632,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     let pendingReading: ReturnType<typeof observeListingReading> | null = null;
     let active: { receipt: Acceptance; origin: HTMLButtonElement; top: number } | null = null;
     let returnControl: HTMLButtonElement | null = null;
+    let destination: ReturnType<typeof showAcceptedApplication> | null = null;
 
     const owns = () => alive && listingInspection === inspection && container.isConnected && !container.hidden && !inspection.preparation;
     const sourceCurrent = () => {
@@ -1677,6 +1679,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     function end() {
       cancelRead();
       active = null;
+      destination?.dispose();
+      destination = null;
       returnControl?.remove();
       returnControl = null;
     }
@@ -1707,9 +1711,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         preserveFocus(choices, () => {
           choices.replaceChildren(...displayed.map(item => {
             const receipt = receiptFor(item)!;
-            const label = [item.review.recipient, item.review.accountLabel, item.review.subject,
-              'Reviewed version ' + item.review.packetVersion, receipt.settledAt, receipt.providerRef].join(' · ');
-            const choice = button(label, 'listing-application-' + item.id, () => void enter(choice, receipt));
+            const choice = button('', 'listing-application-' + item.id, () => void enter(choice, receipt));
+            describeApplicationChoice(choice, acceptedCaption(item, receipt, displayed));
             return choice;
           }));
         }, open);
@@ -1721,13 +1724,30 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (!target && inspection.message.textContent !== 'The earlier application could not be confirmed. Return to the saved listing.') {
         note('The earlier application could not be confirmed. Return to the saved listing.');
       }
-      const parent = target?.parentElement ?? applicationList.parentElement;
-      if (!returnControl?.isConnected || returnControl.parentElement !== parent) {
-        returnControl?.remove();
-        returnControl = button(expanded ? 'Back to listing history' : 'Back to listing', 'return-listing-application', () => void back());
-        if (target) target.after(returnControl);
-        else applicationList.before(returnControl);
+      const visit = active;
+      const replies = accepted ? replyHistory.mountedPanel(accepted) : null;
+      if (destination && destination.heading === target && destination.replies === replies && returnControl?.isConnected) return;
+      destination?.dispose();
+      destination = null;
+      if (!target && returnControl?.isConnected && returnControl.nextElementSibling === applicationList) return;
+      returnControl?.remove();
+      const exit = button(expanded ? 'Back to listing history' : 'Back to listing', 'return-listing-application', () => {
+        if (visit === active && returnControl === exit) void back();
+      });
+      returnControl = exit;
+      if (!target || !accepted) {
+        applicationList.before(exit);
+        return;
       }
+      destination = showAcceptedApplication({
+        heading: target, caption: acceptedCaption(accepted, visit.receipt, items), receipt: visit.receipt, replies, back: exit, button,
+        current() {
+          if (!owns() || active !== visit || pendingReading || inspection.cancelPreparationRead ||
+              reading || mutating || returnControl !== exit) return false;
+          const item = match(visit.receipt);
+          return !!item && target === heading(item) && replyHistory.mountedPanel(item) === replies;
+        },
+      });
     }
 
     async function enter(origin: HTMLButtonElement, requested?: Acceptance) {
@@ -1779,7 +1799,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (!target || !acceptance) { note('The earlier application could not be confirmed.'); return; }
       active = { receipt: acceptance, origin, top };
       render();
-      focusWorkspaceControl(target);
+      destination?.focusCard();
     }
 
     async function back() {

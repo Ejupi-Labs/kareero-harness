@@ -126,7 +126,20 @@
 .agent-detail-actions .agent-detail-back { background: transparent; border-color: transparent; color: var(--action); }
 .agent-detail-actions .agent-detail-back:hover { background: var(--soft); }
 .agent-listing-applications { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
-.agent-listing-applications .button { min-width: 0; max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+.agent-listing-applications .button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .15rem;
+  min-width: 0;
+  max-width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.agent-listing-applications .button > span { font-weight: 400; }
+.agent-acceptance-evidence { color: var(--muted); font-size: .9375rem; }
+.agent-accepted-visit { margin-block: .6rem 1rem; overflow-wrap: anywhere; }
+.agent-accepted-visit .actions { margin-top: .55rem; }
+.agent-employer-replies > h4[tabindex]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 .agent-listing-detail .detail-body { margin-block: 1.1rem 0; }
 .agent-listing-detail :is(dd, p) { overflow-wrap: anywhere; white-space: pre-wrap; }
 .agent-listing-detail .browser-observation > p { max-width: 70ch; margin-block: .75rem; }
