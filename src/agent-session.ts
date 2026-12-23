@@ -1337,7 +1337,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const content = JSON.stringify(snapshot?.turns ?? []);
     if (content === conversationContent) {
       for (const control of history.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="stop-"]')) {
-        block(control, !usable());
+        const turnId = control.dataset.agentFocus!.slice('stop-'.length);
+        block(control, !canStopTurn(turnId));
       }
       for (const control of history.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="resume-"]')) {
         block(control, !canResumeTurn());
