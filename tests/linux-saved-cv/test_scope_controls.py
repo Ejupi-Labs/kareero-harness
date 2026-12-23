@@ -21,6 +21,15 @@ def shell_helper(code, *arguments, data=None):
 
 
 class RuntimeLayoutTests(unittest.TestCase):
+    def test_complete_visit_is_bounded_separately_from_individual_actors(self):
+        wrapper = HELPERS.with_name("qualify.sh").read_text().splitlines()
+        supervisors = [line.split()[:7] for line in wrapper if line.startswith("timeout ")]
+        self.assertEqual(supervisors, [
+            ["timeout", "--signal=TERM", "--kill-after=5s", "18m", "sudo", "-n", "/usr/bin/unshare"]
+        ])
+        self.assertIn("deadline = time.monotonic() + 180\n", HELPERS.with_name("observe.py").read_text())
+        self.assertIn("self.deadline = time.monotonic() + 120\n", HELPERS.with_name("ordinary_publication.py").read_text())
+
     def test_merged_runtime_aliases_are_compared_by_canonical_target(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
