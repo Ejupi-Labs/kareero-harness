@@ -1,0 +1,148 @@
+"""Synthetic controls for the closed Browser application record and Word pair."""
+
+import sqlite3
+import unittest
+
+from installed_capture_records import CONTRIBUTION, MOTIVATION, SOURCE, confirm_export, snapshot
+from installed_inbox_receipts import SEARCH, VerificationError, encoded, sha
+from test_installed_inbox_receipts import (ASSESSMENT_ID, CHECK, FIRST, GOAL_ID, OTHER_ID, SECOND,
+                                          TIME, assessment, vacancy)
+import test_installed_inbox_receipts as inbox_fixture
+from test_installed_packet_records import Fixture as WordFixture, database, identifier
+
+
+FACT, PACKET, SEARCH_ID, CHOICE_ID, SEARCH_EVENT, CHOICE_EVENT = map(identifier, range(1, 7))
+
+
+class CaptureControls(unittest.TestCase):
+    def setUp(self):
+        fixture = inbox_fixture.ColdStoreControls()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.root = fixture.root
+        (self.root / 'goal-agent.sqlite3').unlink()
+        fact = {'id': FACT, 'kind': 'project', 'contribution': CONTRIBUTION, 'source': SOURCE,
+                'revision': FACT, 'confirmedAt': TIME}
+        payload = b'kareero-profile-fact-v1\0' + b''.join(len(field.encode()).to_bytes(8, 'big') + field.encode()
+                                                          for field in ('project', CONTRIBUTION, SOURCE))
+        database(self.root / 'career-profile.sqlite3', 0, 1, [
+            ('CREATE TABLE profile_facts(id,kind,contribution,source,revision,confirmed_at)', ()),
+            ('CREATE TABLE profile_receipts(request_id,fact_id,base_revision,result_revision,confirmed_at,payload_digest)', ()),
+            ('INSERT INTO profile_facts VALUES(?,?,?,?,?,?)', tuple(fact.values())),
+            ('INSERT INTO profile_receipts VALUES(?,?,?,?,?,?)', (FACT, FACT, None, FACT, TIME, bytes.fromhex(sha(payload)))),
+        ])
+        reviewed_assessment = assessment()
+        self.documents = {
+            'cv': [{'style': style, 'text': text} for style, text in (
+                ('title', 'Curriculum vitae'), ('heading', SECOND.title), ('heading', 'Project'), ('body', CONTRIBUTION))],
+            'letter': [{'style': 'title', 'text': 'Application for ' + SECOND.title}] + [
+                {'style': 'body', 'text': text} for text in ('Dear hiring team,', MOTIVATION, CONTRIBUTION,
+                                                           'Thank you for considering my application.')],
+        }
+        reviewed = {'draft': {'selection': reviewed_assessment['request']['draft']['selection'], 'baseVersion': 0,
+                             'name': '', 'contact': '', 'narrative': MOTIVATION, 'narrativeApproved': True,
+                             'facts': [{'id': FACT, 'revision': FACT, 'cv': CONTRIBUTION, 'letter': CONTRIBUTION,
+                                        'wordingApproved': True}]}, 'source': reviewed_assessment['preview']['source'],
+                    'facts': [fact], 'reviewedAt': TIME, 'documents': self.documents}
+        self.packet = {'operation': {'goalId': GOAL_ID, 'vacancyId': SECOND.vacancy_id, 'operationId': PACKET,
+                                     'digest': sha(encoded(reviewed))}, 'version': 1, 'savedAt': TIME, 'reviewed': reviewed}
+        database(self.root / 'application-packets.sqlite3', 0x4B504B54, 1, [
+            ('CREATE TABLE packet_versions(operation,goal,vacancy,version,record)', ()),
+            ('INSERT INTO packet_versions VALUES(?,?,?,?,?)', (PACKET, GOAL_ID, SECOND.vacancy_id, 1, encoded(self.packet).decode())),
+        ])
+
+    def change(self, name, query, values=()):
+        with sqlite3.connect(self.root / name) as db:
+            db.execute(query, values)
+
+    def initial(self):
+        return snapshot(self.root, FIRST, SECOND, checks=(CHECK,), assessment_saved_at=TIME, packet_saved_at=TIME)
+
+    def finish(self, original):
+        confirm_export(self.root, FIRST, SECOND, original, checks=(CHECK,), assessment_saved_at=TIME, packet_saved_at=TIME)
+
+    def agent(self, selected=SECOND):
+        events = [{'id': event, 'kind': kind, 'detail': detail, 'createdAt': TIME} for event, kind, detail in (
+            (SEARCH_EVENT, 'vacancies_searched', 'The search covered saved vacancies for this goal.'),
+            (CHOICE_EVENT, 'vacancy_selected', 'Kareero joined a saved vacancy and its source to this goal.'))]
+        state = {'goalId': GOAL_ID, 'revision': 2, 'context': {'note': '', 'selectedVacancyId': selected.vacancy_id,
+                 'selectedVacancy': vacancy(selected)}, 'plan': [], 'events': events,
+                 'vacancies': [vacancy(FIRST), vacancy(SECOND)], 'assessment': None, 'packet': None,
+                 'applications': [], 'batches': [], 'turns': []}
+        database(self.root / 'goal-agent.sqlite3', 0x4b474153, 1, [
+            ('CREATE TABLE sessions(goal_id,revision,state)', ()), ('CREATE TABLE requests(id,goal_id,digest)', ()),
+            ('CREATE TABLE delivery_claims(delivery_key,attempt_id,goal_id)', ()),
+            ('INSERT INTO sessions VALUES(?,?,?)', (GOAL_ID, 2, encoded(state).decode())),
+        ])
+        for number, request, action in ((0, SEARCH_ID, {'kind': 'search_saved_vacancies', 'terms': SEARCH}),
+                                         (1, CHOICE_ID, {'kind': 'record_vacancy_search', 'vacancyId': selected.vacancy_id})):
+            value = {'goalId': GOAL_ID, 'requestId': request, 'expectedRevision': number, 'action': action}
+            self.change('goal-agent.sqlite3', 'INSERT INTO requests VALUES(?,?,?)',
+                        (request, GOAL_ID, bytes.fromhex(sha(encoded(['update', value])))))
+
+    def exports(self, swap=False):
+        parent = self.root / 'application-exports' / 'packet-synthetic' / 'Version 1'
+        parent.mkdir(parents=True, mode=0o700)
+        for kind, filename in (('cv', 'CV.docx'), ('letter', 'Cover letter.docx')):
+            selected = ('letter' if kind == 'cv' else 'cv') if swap else kind
+            WordFixture.word(parent / filename, self.documents[selected])
+        return parent
+
+    def test_exact_capture_and_restarted_word_pair(self):
+        before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+        original = self.initial()
+        self.assertEqual(original.assessment_operation, ASSESSMENT_ID)
+        self.assertEqual(original.packet_operation, PACKET)
+        self.assertEqual(original.packet_version, 1)
+        self.assertEqual(original.selected_vacancy, SECOND.vacancy_id)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+        self.agent()
+        self.exports()
+        self.finish(original)
+
+    def test_recomputed_packet_for_changed_source_or_wording_is_refused(self):
+        self.packet['reviewed']['source']['browserObservation']['payload'] = FIRST.posting.payload
+        self.packet['operation']['digest'] = sha(encoded(self.packet['reviewed']))
+        self.change('application-packets.sqlite3', 'UPDATE packet_versions SET record=?', (encoded(self.packet).decode(),))
+        with self.assertRaises(VerificationError):
+            self.initial()
+
+    def test_second_save_or_other_goal_is_refused(self):
+        self.change('application-packets.sqlite3', 'INSERT INTO packet_versions VALUES(?,?,?,?,?)',
+                    (identifier(7), OTHER_ID, FIRST.vacancy_id, 1, encoded(self.packet).decode()))
+        with self.assertRaises(VerificationError):
+            self.initial()
+
+    def test_agent_choice_cannot_cross_same_title(self):
+        original = self.initial()
+        self.agent(FIRST)
+        self.exports()
+        with self.assertRaises(VerificationError):
+            self.finish(original)
+
+    def test_wrong_document_and_missing_export_are_refused(self):
+        original = self.initial()
+        self.agent()
+        with self.assertRaises(VerificationError):
+            self.finish(original)
+        self.exports(swap=True)
+        with self.assertRaises(VerificationError):
+            self.finish(original)
+
+    def test_changed_operation_after_restart_is_refused(self):
+        original = self.initial()
+        self.packet['operation']['operationId'] = identifier(8)
+        self.change('application-packets.sqlite3', 'UPDATE packet_versions SET record=?,operation=?',
+                    (encoded(self.packet).decode(), identifier(8)))
+        self.agent()
+        self.exports()
+        with self.assertRaises(VerificationError):
+            self.finish(original)
+
+    def test_recorded_dates_must_match_visible_result(self):
+        with self.assertRaises(VerificationError):
+            snapshot(self.root, FIRST, SECOND, checks=(CHECK,), packet_saved_at='2026-04-20T08:32:45Z')
+
+
+if __name__ == '__main__':
+    unittest.main()
