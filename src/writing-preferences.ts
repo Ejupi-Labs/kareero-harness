@@ -28,7 +28,7 @@ function dateLabel(value: string) {
 }
 const actionLabel = (action: DirectionChange['action']) => action === 'create' ? 'Save direction' : action === 'revise' ? 'Revise direction' : 'Withdraw direction';
 const scope = 'Saved for this applicant across goals. Kareero does not apply this direction to letters yet. Reviewed letters and career facts stay unchanged.';
-const beforeSave = 'When you save a direction, it stays with this applicant across goals. Kareero does not apply directions to letters yet. Reviewed letters and career facts stay unchanged.';
+const beforeSave = 'When you save a direction, it stays with this applicant across goals. Kareero does not apply this direction to letters yet. Reviewed letters and career facts stay unchanged.';
 const withdrawnConflict = 'The saved direction is already withdrawn. Your requested withdrawal conflicted with that change.';
 let nextView = 0;
 
@@ -158,7 +158,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
       description.append(make('p', 'Withdraws this saved direction for the current applicant across goals. Kareero does not apply this direction to letters yet. Reviewed letters and career facts stay unchanged.'),
         make('p', 'The withdrawn direction stays in the original history.'));
     } else {
-      description.append(make('p', scope));
+      description.append(make('p', beforeSave));
       const current = state?.current;
       if (value.action === 'revise' && current?.state === 'withdrawn' && current.id === value.base) {
         description.append(make('p', 'Confirming this direction will save a new current direction for this applicant. The withdrawn version stays in history.'));
