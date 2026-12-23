@@ -518,6 +518,14 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
 
     owner::withdraw(&applicant, &original, Uuid::new_v4()).unwrap();
     let reopened = Reviews::default();
+    // Start the retry after its first empty lookup. The other caller has now
+    // finished and the direction has been withdrawn before this admission.
+    let stable = material_and_document_bytes(root);
+    let winner = prepare_after_miss(&reopened, config, root, &request, &initial.intent).unwrap();
+    assert_eq!(json!(winner), snapshot);
+    assert!(prepare_after_miss(&reopened, config, root, &earlier, &next.intent).is_err());
+    assert!(save(&reopened, config, root, operation).is_err());
+    assert!(material_and_document_bytes(root) == stable);
     active_document::recover_original(root, config, &request, &initial.intent, &snapshot);
     let recovered = prepare(&reopened, config, root, &request, &initial.intent).unwrap();
     assert_eq!(serde_json::to_value(&recovered).unwrap(), snapshot);
