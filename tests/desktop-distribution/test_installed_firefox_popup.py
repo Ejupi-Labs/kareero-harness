@@ -15,7 +15,7 @@ def load_popup():
     driver = types.ModuleType("installed_desktop_window")
     driver.BUTTONS = ("push button", "button")
     for name in ("belongs", "descendants_gone", "force_group", "get_text", "group_gone",
-                 "input_command", "normalize", "owned_descendants", "process_start"):
+                 "input_command", "normalize", "owned_descendants", "process_start", "relations"):
         setattr(driver, name, Mock())
     driver.ACCESS_ERRORS = (RuntimeError, ValueError, OSError)
 
@@ -41,6 +41,17 @@ POPUP = (("frame", "Mozilla Firefox"), ("document web", firefox.POPUP))
 NOTIFICATION = (("frame", "Mozilla Firefox"), ("notification", ""))
 STAMP = "2026-04-20T08:31:45.123Z"
 DESTINATION = "To Browser inbox on this device. No application will be sent."
+FILE_TITLE = "Select Manifest File or Package (.xpi)"
+MAIN = "0x01000001"
+PICKER = "0x01000002"
+PID = 900
+MAIN_ROW = [MAIN, "0", str(PID), "local", "Debugging — Mozilla Firefox"]
+PICKER_ROW = [PICKER, "0", str(PID), "local", ""]
+PICKER_PROPERTIES = ("_NET_WM_PID(CARDINAL) = 900\n"
+                     "_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_DIALOG\n"
+                     "WM_TRANSIENT_FOR(WINDOW): window id # 0x1000001\n"
+                     "_NET_WM_NAME(UTF8_STRING) = \"Select Manifest File or Package (.xpi)\"\n"
+                     "WM_NAME(STRING) = \"Select Manifest File or Package (.xpi)\"\n")
 
 
 def row(name, role="paragraph", *, text="", description="", ancestors=POPUP, visible=True,
@@ -79,6 +90,16 @@ def decision():
             row("No application will be sent.", "section", ancestors=parents, rect=(10, 128, 350, 20))]
 
 
+def picker_rows(name="", role="file chooser", field_name="Location:", raw="/verified/listing.xpi"):
+    ancestry = (("application", "Firefox"),)
+    parents = (*ancestry, (role, name))
+    # AT-SPI may report a decorated outer frame larger than its X client viewport.
+    root = dict(row(name, role, ancestors=ancestry, rect=(-5, -24, 410, 629)), path=(1, 0))
+    field = dict(row(field_name, "entry", ancestors=parents, focused=True, rect=(20, 40, 350, 30)),
+                 path=(1, 0, 0), raw_text=raw, labelled_by="")
+    return [root, field]
+
+
 class FirefoxPopupControls(unittest.TestCase):
     def failure(self, reason):
         return self.assertRaisesRegex(CheckFailure, "^" + reason + "$")
@@ -107,6 +128,112 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual(firefox.popup([page_text]), (None, []))
         with self.failure("firefox-accessibility"):
             firefox.popup([root, dict(root)])
+
+    def test_all_owned_window_rows_count_even_when_their_caption_is_empty(self):
+        output = f"{MAIN} 0 {PID} local Debugging — Mozilla Firefox\n{PICKER} 0 {PID} local\n"
+        with patch.object(firefox, "input_command", return_value=output):
+            self.assertEqual(firefox.window_rows(), [MAIN_ROW, PICKER_ROW])
+        self.assertIsNone(firefox.picker_window_row([MAIN_ROW], MAIN))
+        self.assertEqual(firefox.picker_window_row([MAIN_ROW, PICKER_ROW], MAIN), PICKER_ROW)
+        for rows in ([PICKER_ROW], [MAIN_ROW, PICKER_ROW, ["0x01000003", "0", str(PID), "local", ""]],
+                     [MAIN_ROW, MAIN_ROW]):
+            with self.failure("firefox-file-picker-owner"):
+                firefox.picker_window_row(rows, MAIN)
+
+    def test_native_transient_and_both_owner_sources_are_required(self):
+        self.assertEqual(firefox.picker_properties(PICKER_PROPERTIES, str(PID), PID, MAIN), (FILE_TITLE, FILE_TITLE))
+        for changed in (PICKER_PROPERTIES.replace("0x1000001", "0x1000003"),
+                        PICKER_PROPERTIES.replace("900", "901"),
+                        PICKER_PROPERTIES.replace("_NET_WM_WINDOW_TYPE_DIALOG", "_NET_WM_WINDOW_TYPE_NORMAL"),
+                        PICKER_PROPERTIES.replace("WM_TRANSIENT_FOR(WINDOW): window id # 0x1000001", "WM_TRANSIENT_FOR: not found.")):
+            with self.failure("firefox-file-picker-owner"):
+                firefox.picker_properties(changed, str(PID), PID, MAIN)
+        with self.failure("firefox-file-picker-owner"):
+            firefox.picker_properties(PICKER_PROPERTIES, "901", PID, MAIN)
+
+    def test_chooser_caption_may_be_on_either_surface_and_outer_bounds_may_be_larger(self):
+        for caption, rows in (((FILE_TITLE,), picker_rows()), ((), picker_rows(FILE_TITLE)),
+                              ((FILE_TITLE,), picker_rows(FILE_TITLE))):
+            chosen = firefox.accessible_picker(rows, caption, VIEW)
+            self.assertIsNotNone(chosen)
+            self.assertEqual(firefox.picker_location(chosen, VIEW), rows[1])
+        for caption, rows in ((("Unexpected window",), picker_rows(FILE_TITLE)),
+                              ((FILE_TITLE,), picker_rows("Open File")),
+                              ((), picker_rows()), ((FILE_TITLE,), picker_rows("Other window"))):
+            with self.failure("firefox-file-picker-accessible"):
+                firefox.accessible_picker(rows, caption, VIEW)
+        named = picker_rows(FILE_TITLE, "dialog")
+        self.assertIsNone(firefox.accessible_picker(named, (FILE_TITLE,), VIEW))
+        parents = named[1]["ancestors"]
+        named.extend([dict(row("Open", "button", ancestors=parents), path=(1, 0, 2)),
+                      dict(row("Cancel", "button", ancestors=parents), path=(1, 0, 3)),
+                      dict(row("", "tree table", ancestors=parents), path=(1, 0, 4))])
+        self.assertIsNotNone(firefox.accessible_picker(named, (FILE_TITLE,), VIEW))
+
+    def test_location_must_remain_in_the_native_chooser_and_cannot_be_a_search_field(self):
+        stable = picker_rows(field_name="")
+        for changed in (dict(stable[1], name="Search"), dict(stable[1], labelled_by="Search files"),
+                        dict(stable[1], rect=(20, 590, 350, 30)),
+                        dict(stable[1], states={"SHOWING", "VISIBLE", "FOCUSED"})):
+            chosen = firefox.accessible_picker([stable[0], changed], (FILE_TITLE,), VIEW)
+            self.assertIsNone(firefox.picker_location(chosen, VIEW))
+        web = dict(stable[1], ancestors=POPUP, path=(2, 0, 0))
+        self.assertIsNone(firefox.accessible_picker([stable[0], web], (FILE_TITLE,), VIEW))
+        duplicate = dict(stable[1], path=(1, 0, 1))
+        with self.failure("firefox-file-picker-accessible"):
+            firefox.accessible_picker([*stable, duplicate], (FILE_TITLE,), VIEW)
+        self.assertEqual(firefox.picker_location(firefox.accessible_picker(stable, (FILE_TITLE,), VIEW), VIEW), stable[1])
+
+    def test_readback_is_complete_raw_text_and_never_uses_normalized_text(self):
+        node = Mock()
+        iface = node.queryText.return_value
+        iface.characterCount = 8
+        iface.getText.return_value = "a  b\n c "
+        self.assertEqual(firefox.raw_field_text(node), "a  b\n c ")
+        iface.getText.assert_called_once_with(0, 8)
+        iface.characterCount = 9
+        self.assertIsNone(firefox.raw_field_text(node))
+        iface.characterCount = 14001
+        self.assertIsNone(firefox.raw_field_text(node))
+
+    def test_chooser_typing_and_return_each_require_a_fresh_owned_observation(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.wait_for_picker = Mock(return_value=PICKER)
+        events = []
+        session.observe_picker = Mock(side_effect=lambda *args: events.append("observe") or
+            (firefox.accessible_picker(picker_rows(), (FILE_TITLE,), VIEW), VIEW))
+        session.wait_for_location = Mock(side_effect=lambda *args: events.append("wait-location"))
+        session.wait_for_dismissal = Mock(side_effect=lambda *args: events.append("dismiss"))
+        with patch.object(firefox, "input_command", side_effect=lambda *args, **kwargs: events.append(args[1])):
+            session.load_file()
+        self.assertEqual(events, ["observe", "key", "wait-location", "observe", "type", "wait-location",
+                                  "observe", "key", "dismiss"])
+        changed = picker_rows(raw="/verified/listing.xpi ")
+        good = firefox.accessible_picker(picker_rows(), (FILE_TITLE,), VIEW)
+        bad = firefox.accessible_picker(changed, (FILE_TITLE,), VIEW)
+        session.observe_picker = Mock(side_effect=[(good, VIEW), (good, VIEW), (bad, VIEW)])
+        with patch.object(firefox, "input_command") as input_call:
+            with self.failure("firefox-file-picker-readback"):
+                session.load_file()
+        self.assertEqual([call.args[1] for call in input_call.call_args_list], ["key", "type"])
+
+        session.observe_picker = Mock(side_effect=[(good, VIEW), CheckFailure("firefox-file-picker-owner")])
+        with patch.object(firefox, "input_command") as input_call:
+            with self.failure("firefox-file-picker-owner"):
+                session.load_file()
+        self.assertEqual([call.args[1] for call in input_call.call_args_list], ["key"])
+
+    def test_delayed_native_window_presentation_is_passive_until_owned(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.picker_owner = Mock(side_effect=[None, None, (PICKER, (FILE_TITLE,))])
+        with patch.object(firefox.time, "monotonic", side_effect=[0, 0, 1, 2]), \
+             patch.object(firefox.time, "sleep"):
+            self.assertEqual(session.wait_for_picker(), PICKER)
+        session.picker_owner = Mock(return_value=None)
+        with patch.object(firefox.time, "monotonic", side_effect=[0, 0, 30]), \
+             patch.object(firefox.time, "sleep"):
+            with self.failure("firefox-file-picker-dialog"):
+                session.wait_for_picker()
 
     def test_grant_requires_the_native_prompt_with_all_permissions_and_both_choices(self):
         choices = prompt()
