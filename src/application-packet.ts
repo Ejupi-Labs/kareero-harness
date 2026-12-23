@@ -53,7 +53,7 @@ export function mountApplicationPacket(
   api: PacketApi = packetAdapter(),
   useInSession?: (item: Saved) => void,
   entry?: CapturedPacketEntry,
-  continueToGmail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
+  continueToGmail?: (review: CapturedAttachments, stillHere?: () => boolean, origin?: HTMLButtonElement) => void,
   resume?: Saved,
   profile?: ApplicationProfile,
 ) {
@@ -210,7 +210,7 @@ export function mountApplicationPacket(
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
-      if (here() && host.contains(b) && (!busy || run === leaveListing)) run();
+      if (here() && host.contains(b) && !b.closest('[hidden], [inert]') && (!busy || run === leaveListing)) run();
     };
     return b;
   }
@@ -1128,7 +1128,7 @@ export function mountApplicationPacket(
         const sequence = ++continuationSequence;
         const stillHere = () => alive && host.isConnected && host.contains(next) && continuationSequence === sequence &&
           attachmentReview === review && !!saved && !pending && sameCapturedVersion(saved, value) && currentCapturedVersion(context, saved);
-        if (stillHere()) continueToGmail(structuredClone(review), stillHere);
+        if (stillHere()) continueToGmail(structuredClone(review), stillHere, next);
       }, true);
       actions.append(next);
     }

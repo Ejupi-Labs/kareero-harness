@@ -849,6 +849,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     localCapturedReturn = null;
     capturedArea.hidden = true;
     capturedIdentity.replaceChildren();
+    capturedStatus.replaceChildren();
+    capturedCurrent.replaceChildren();
     capturedControls.replaceChildren();
     capturedForm.replaceChildren();
     capturedControlKey = capturedFormKey = '';
@@ -1549,6 +1551,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       return matches.length === 1 && sameSummary(matches[0], inspection.item);
     };
     let checking = false;
+    let invitation = 0;
 
     function update(message: string) {
       inspection.message.textContent = message;
@@ -1629,6 +1632,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const back = async () => {
         if (!ownsInspection() || !inspection.preparation || checking || localCapturedReturn) return;
         checking = true;
+        invitation++;
+        inspection.cancelPreparationRead?.();
         // Back is the editor's deliberate exit. Retire that editor before
         // checking whether its original inspection can be shown again.
         const ownFocus = editor.contains(doc.activeElement);
@@ -1660,14 +1665,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           revealWorkspaceControl(origin);
         }
       };
-      async function continueToMail(pair: CapturedAttachments, stillHere?: () => boolean) {
-        const owner = doc.activeElement;
-        if (!(owner instanceof HTMLButtonElement) || !editor.contains(owner) || !stillHere?.() ||
+      async function continueToMail(pair: CapturedAttachments, stillHere?: () => boolean, owner?: HTMLButtonElement) {
+        if (!owner || !editor.contains(owner) || editor.hidden || !stillHere?.() ||
             !ownsInspection() || !inspection.preparation || checking || captured || !sameResult()) return;
         if (pair.packet.operation.goalId !== scope.goalId || pair.packet.operation.vacancyId !== scope.vacancyId ||
             !pair.packet.reviewed.source.browserObservation ||
             !exactCapture(retained, pair.packet.reviewed.source.browserObservation)) return;
-        checking = true;
+        const attempt = ++invitation;
+        inspection.cancelPreparationRead?.();
         const top = owner.getBoundingClientRect().top;
         const waiting = waitingHere();
         update('Checking the linked listing and reviewed documents…');
@@ -1681,8 +1686,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           }
         } catch { /* Leave the original comparison available for a deliberate fresh check. */ }
         const stayed = waiting();
-        checking = false;
-        if (!ownsInspection() || !inspection.preparation || !stillHere?.() || !stayed || captured) return;
+        if (attempt !== invitation || !ownsInspection() || !inspection.preparation || !stillHere?.() || !stayed || captured) return;
         if (!confirmed || !sameResult()) {
           update('Could not confirm the linked listing or its reviewed documents. Check the original before continuing.');
           return;
@@ -1695,6 +1699,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           restore(confirmed, waiting) {
             if (!ownsInspection() || !inspection.preparation) return;
             editor.hidden = false;
+            editor.inert = false;
             update(confirmed ? 'Saved listing loaded.' :
               'Could not confirm the original listing or reviewed documents. Check the saved documents before continuing.');
             if (waiting && owner.isConnected && editor.contains(owner)) {
@@ -1708,6 +1713,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         };
         captured = { intent, target, phase: 'waiting', message: 'Checking the saved session…', basis: null, busy: false };
         editor.hidden = true;
+        editor.inert = true;
         capturedArea.hidden = false;
         draw();
         focusWorkspaceControl(capturedArea.querySelector<HTMLElement>('h2')!);
@@ -1717,7 +1723,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         inspection.preparation = kind === 'assessment'
           ? mountVacancyAssessment(editor, scope, back)
           : mountApplicationPacket(editor, scope, back, undefined, undefined,
-            { origin: 'goal', listing: retained, goalTitle: goal.title }, (pair, stillHere) => void continueToMail(pair, stillHere), undefined, options.profile);
+            { origin: 'goal', listing: retained, goalTitle: goal.title }, (pair, stillHere, owner) => void continueToMail(pair, stillHere, owner), undefined, options.profile);
       } catch {
         editor.remove();
         refuse('changed', true);
