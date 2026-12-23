@@ -208,7 +208,7 @@ def private_environment(root):
         raise ProducerFailure(reason) from None
 
 
-def parse_output(raw):
+def _parse_output(raw, schema, checker):
     reason = 'sourced-cv-producer-output'
     try:
         require(type(raw) is bytes and 0 < len(raw) <= MAX_OUTPUT, reason)
@@ -220,14 +220,18 @@ def parse_output(raw):
         receipts = [line for line in middle if line.startswith('{')]
         require(len(receipts) == 1, reason)
         receipt = decode(receipts[0])
-        require(type(receipt) is dict and receipt.get('schema') == SCHEMA, reason)
+        require(type(receipt) is dict and receipt.get('schema') == schema, reason)
         status = [line.strip() for line in middle if line != receipts[0]]
         expected = 'test ' + TEST_NAME + ' ...'
         require(status in ([expected + ' ok'], [expected, 'ok']), reason)
-        checked_seed_receipt(receipt)
+        checker(receipt)
         return receipt
     except (RecordsFailure, UnicodeError, KeyError, TypeError, ValueError, RecursionError):
         raise ProducerFailure(reason) from None
+
+
+def parse_output(raw):
+    return _parse_output(raw, SCHEMA, checked_seed_receipt)
 
 
 def generation(pid):
@@ -336,7 +340,7 @@ def read_process(process, observed):
     return bytes(buffers['stdout'])
 
 
-def produce(executable: Path, expected_digest: str, root: Path) -> dict:
+def _produce(executable: Path, expected_digest: str, root: Path, environment, parse) -> dict:
     """Generate and retire one test-only seed in the already isolated ordinary account."""
     reason = 'sourced-cv-producer-run'
     process = None
@@ -349,14 +353,14 @@ def produce(executable: Path, expected_digest: str, root: Path) -> dict:
         identity = file_identity(executable.lstat())
         require(re.fullmatch(r'[a-f0-9]{64}', expected_digest) is not None
                 and image_digest(executable, staged=True) == expected_digest, 'sourced-cv-producer-artifact')
-        env = private_environment(root)
+        env = environment(root)
         process = subprocess.Popen([executable, '--exact', TEST_NAME, '--nocapture', '--test-threads=1'],
                                    env=env, cwd=env['HOME'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, start_new_session=True)
         raw = read_process(process, observed)
         require(identity == file_identity(executable.lstat()) and image_digest(executable, staged=True) == expected_digest,
                 'sourced-cv-producer-artifact')
-        return parse_output(raw)
+        return parse(raw)
     except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
         raise ProducerFailure(reason) from None
     finally:
@@ -369,6 +373,10 @@ def produce(executable: Path, expected_digest: str, root: Path) -> dict:
             finally:
                 process.stdout.close()
                 process.stderr.close()
+
+
+def produce(executable: Path, expected_digest: str, root: Path) -> dict:
+    return _produce(executable, expected_digest, root, private_environment, parse_output)
 
 
 def main(argv):
