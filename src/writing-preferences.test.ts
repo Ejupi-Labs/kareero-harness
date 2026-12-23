@@ -138,6 +138,12 @@ function expectScope(control: HTMLElement, wording: string, names: string[]) {
   expect(details).toContain('Kareero does not apply this direction to letters yet.');
   expect(details).toMatch(/(applicant|profile).*(goals)|goals.*(applicant|profile)/i);
 }
+function expectUnconfirmedProposal(view: View, button: HTMLElement) {
+  for (const passage of [view.panel.textContent, description(button)]) {
+    expect(passage).not.toContain('Saved for this applicant across goals.');
+    expect(passage).toContain('When you save a direction, it stays with this applicant across goals.');
+  }
+}
 async function fillDirection(view: View) {
   await flush(); view.click('Add a writing preference');
   view.enter('  \n ');
@@ -205,6 +211,7 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
     const save = view.button('Save direction'); expect(document.activeElement).toBe(save);
     expectScope(save, text, ['Italian', 'Swiss French']);
     expect(description(save)).toContain('Example applicant');
+    expectUnconfirmedProposal(view, save);
     expect(view.panel.textContent).toContain(text);
     expect(api.commit).not.toHaveBeenCalled();
     view.click('Back to edit');
@@ -650,6 +657,7 @@ it.each(['same visit', 'reconstructed visit'] as const)('checks the exact unsett
   const check = view.button('Check this change');
   expectScope(check, text, ['Italian', 'Swiss French']);
   expect(description(check)).toMatch(/save|create/i);
+  expectUnconfirmedProposal(view, check);
   api.check.mockResolvedValueOnce(result('visit-one', original, first, latest));
   check.click(); await flush();
   expect(api.check).toHaveBeenCalledExactlyOnceWith('visit-one', original);
@@ -689,11 +697,15 @@ it('retains the competing proposal and requires another review and a fresh opera
   api.commit.mockResolvedValueOnce({ kind: 'conflict', visit: 'visit-one', change: attempted });
   view.click('Save direction'); await flush();
   expect(api.current).not.toHaveBeenCalled(); expect(api.commit).toHaveBeenCalledTimes(1);
+  expectUnconfirmedProposal(view, view.button('Compare with saved direction'));
   const competitor = { ...first, id: 'competitor', text: 'Keep the greeting formal.' };
   api.current.mockResolvedValueOnce({ kind: 'available', visit: 'visit-one', snapshot: snapshot(competitor, [first]) });
   view.click('Compare with saved direction'); await flush();
   expect(view.panel.textContent).toContain(competitor.text);
   expect(view.panel.textContent).toContain(changed);
+  const intent = view.panel.querySelector('.writing-preferences-review');
+  expect(intent?.textContent).toContain('Your intended change');
+  expect(intent?.textContent).not.toContain('Saved for this applicant across goals.');
   view.click('Review against saved direction'); expect(api.commit).toHaveBeenCalledTimes(1);
   const retry: DirectionChange = { ...attempted, operation: 'operation-2', base: competitor.id };
   api.commit.mockResolvedValueOnce(result('visit-one', retry, revised));
