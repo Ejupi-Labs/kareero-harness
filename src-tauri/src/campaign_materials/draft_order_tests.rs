@@ -2959,7 +2959,9 @@ fn sourced_cv_publication(
     assert_eq!(observation["title"], "Synthetic warehouse role");
     assert_eq!(
         observation["sourceUrl"],
-        json!(format!("https://boards.greenhouse.io/synthetic/jobs/{posting}"))
+        json!(format!(
+            "https://boards.greenhouse.io/synthetic/jobs/{posting}"
+        ))
     );
 
     let mut statement = db
@@ -2972,7 +2974,11 @@ fn sourced_cv_publication(
         .unwrap();
     let records = statement
         .query_map(
-            params![goal_id.to_string(), campaign_id.to_string(), adoption.assessment.to_string()],
+            params![
+                goal_id.to_string(),
+                campaign_id.to_string(),
+                adoption.assessment.to_string()
+            ],
             |row| row.get::<_, String>(0),
         )
         .unwrap()
@@ -2994,7 +3000,9 @@ fn sourced_cv_publication(
     );
     assert_eq!(adoption_review["reviewDigest"], adopted["reviewDigest"]);
     let assessment_expires = assessment_scope["expiresAt"].as_i64().unwrap();
-    let adoption_expires = adopted["adoptAssessmentOnly"]["expiresAt"].as_i64().unwrap();
+    let adoption_expires = adopted["adoptAssessmentOnly"]["expiresAt"]
+        .as_i64()
+        .unwrap();
     json!({
         "campaignId": campaign_id,
         "assessmentId": adoption.assessment,
@@ -3052,7 +3060,11 @@ fn seed_disposable_sourced_cv(root: &Path) {
             (super::super::APP, 2, 7)
         );
         assert_eq!(
-            materials.db.query_row("SELECT count(*) FROM cv_order_saves", [], |row| row.get::<_, i64>(0)).unwrap(),
+            materials
+                .db
+                .query_row("SELECT count(*) FROM cv_order_saves", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
             0
         );
         drop(materials);
@@ -3078,19 +3090,22 @@ fn seed_disposable_sourced_cv(root: &Path) {
             .min()
             .unwrap();
         assert!(valid_until > now && valid_until <= now + 600);
-        println!("{}", json!({
-            "schema": SOURCED_CV_SEED_SCHEMA,
-            "goalId": goal_id,
-            "goalTitle": "Synthetic warehouse goal",
-            "chosen": chosen,
-            "namesake": namesake,
-            "validUntil": valid_until,
-            "binding": view.binding,
-            "root": view.root,
-            "rootContentDigest": view.review.content_digest,
-            "facts": view.review.draft.facts,
-            "letter": {"operation": letter.operation, "file": letter_file},
-        }));
+        println!(
+            "{}",
+            json!({
+                "schema": SOURCED_CV_SEED_SCHEMA,
+                "goalId": goal_id,
+                "goalTitle": "Synthetic warehouse goal",
+                "chosen": chosen,
+                "namesake": namesake,
+                "validUntil": valid_until,
+                "binding": view.binding,
+                "root": view.root,
+                "rootContentDigest": view.review.content_digest,
+                "facts": view.review.draft.facts,
+                "letter": {"operation": letter.operation, "file": letter_file},
+            })
+        );
     });
 }
 
@@ -3114,18 +3129,38 @@ fn installed_sourced_cv_seed_has_one_unedited_draft_and_two_bound_publications()
     let binding: DraftBinding = serde_json::from_value(seed["binding"].clone()).unwrap();
     let goal_id = Uuid::parse_str(seed["goalId"].as_str().unwrap()).unwrap();
     assert_eq!(binding.scope.context.selection.goal_id, goal_id.to_string());
-    assert_eq!(json!(binding.scope.context.assessment_id), seed["chosen"]["assessmentId"]);
-    assert_eq!(json!(binding.scope.context.selection), seed["chosen"]["selection"]);
-    assert_eq!(json!(binding.scope.publication), seed["chosen"]["observation"]);
+    assert_eq!(
+        json!(binding.scope.context.assessment_id),
+        seed["chosen"]["assessmentId"]
+    );
+    assert_eq!(
+        json!(binding.scope.context.selection),
+        seed["chosen"]["selection"]
+    );
+    assert_eq!(
+        json!(binding.scope.publication),
+        seed["chosen"]["observation"]
+    );
     assert_ne!(seed["chosen"]["campaignId"], seed["namesake"]["campaignId"]);
     assert_ne!(seed["chosen"]["selection"], seed["namesake"]["selection"]);
-    assert_eq!(seed["chosen"]["observation"]["title"], seed["namesake"]["observation"]["title"]);
+    assert_eq!(
+        seed["chosen"]["observation"]["title"],
+        seed["namesake"]["observation"]["title"]
+    );
 
     let campaign_file = root.join("campaigns.sqlite3");
     let before = fs::read(&campaign_file).unwrap();
-    let db = Connection::open_with_flags(&campaign_file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let db =
+        Connection::open_with_flags(&campaign_file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
     let receipt = |id: &serde_json::Value| -> serde_json::Value {
-        let raw: String = db.query_row("SELECT receipt FROM requests WHERE id=?1", [id.as_str().unwrap()], |row| row.get(0)).unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT receipt FROM requests WHERE id=?1",
+                [id.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
         serde_json::from_str(&raw).unwrap()
     };
     let mut expiries = Vec::new();
@@ -3133,28 +3168,57 @@ fn installed_sourced_cv_seed_has_one_unedited_draft_and_two_bound_publications()
         let published = &seed[name];
         assert_eq!(published["observation"]["identity"]["tenant"], "synthetic");
         assert_eq!(published["observation"]["identity"]["postingId"], posting);
-        assert_eq!(published["observation"]["sourceUrl"], json!(format!("https://boards.greenhouse.io/synthetic/jobs/{posting}")));
-        assert_eq!(receipt(&published["assessmentId"])["assessmentOnlyReviewId"], published["assessmentReviewId"]);
+        assert_eq!(
+            published["observation"]["sourceUrl"],
+            json!(format!(
+                "https://boards.greenhouse.io/synthetic/jobs/{posting}"
+            ))
+        );
+        assert_eq!(
+            receipt(&published["assessmentId"])["assessmentOnlyReviewId"],
+            published["assessmentReviewId"]
+        );
         let assessment_review = receipt(&published["assessmentReviewId"]);
         let adoption = receipt(&published["adoptionId"]);
         let adoption_review = receipt(&published["adoptionReviewId"]);
         assert_eq!(adoption["reviewId"], published["adoptionReviewId"]);
         assert_eq!(adoption["selection"], published["selection"]);
         assert_eq!(assessment_review["observation"], published["observation"]);
-        assert_eq!(adoption_review["adoptAssessmentOnly"], adoption["adoptAssessmentOnly"]);
-        assert_eq!(assessment_review["assessmentOnly"]["expiresAt"], published["assessmentExpiresAt"]);
-        assert_eq!(adoption["adoptAssessmentOnly"]["expiresAt"], published["adoptionExpiresAt"]);
+        assert_eq!(
+            adoption_review["adoptAssessmentOnly"],
+            adoption["adoptAssessmentOnly"]
+        );
+        assert_eq!(
+            assessment_review["assessmentOnly"]["expiresAt"],
+            published["assessmentExpiresAt"]
+        );
+        assert_eq!(
+            adoption["adoptAssessmentOnly"]["expiresAt"],
+            published["adoptionExpiresAt"]
+        );
         for key in ["assessmentExpiresAt", "adoptionExpiresAt"] {
             let expiry = published[key].as_i64().unwrap();
             assert!(expiry > campaign::now() && expiry <= campaign::now() + 600);
             expiries.push(expiry);
         }
     }
-    assert_eq!(seed["validUntil"].as_i64().unwrap(), *expiries.iter().min().unwrap());
+    assert_eq!(
+        seed["validUntil"].as_i64().unwrap(),
+        *expiries.iter().min().unwrap()
+    );
     drop(db);
     assert_eq!(fs::read(&campaign_file).unwrap(), before);
 
-    let view = read_draft(&root, ReadInput { context: binding.scope.context.clone(), draft_id: Some(binding.draft_id), review: None }).unwrap().unwrap();
+    let view = read_draft(
+        &root,
+        ReadInput {
+            context: binding.scope.context.clone(),
+            draft_id: Some(binding.draft_id),
+            review: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(view.binding, binding);
     assert_eq!(json!(view.root), seed["root"]);
     assert_eq!(view.head.ordinal, 1);
@@ -3174,18 +3238,39 @@ fn installed_sourced_cv_seed_has_one_unedited_draft_and_two_bound_publications()
         assert_eq!(fact.contribution, expected_contribution);
         assert_eq!(fact.kind, "employment");
         assert!(ProfileFactStore::new(&root).list().unwrap().contains(fact));
-        let paragraphs: Vec<_> = view.review.draft.paragraphs.iter().filter(|paragraph|
-            matches!(&paragraph.provenance, super::super::Provenance::Fact { id, revision }
-                if id == &fact.id && revision == &fact.revision)).map(|paragraph| paragraph.text.as_str()).collect();
+        let paragraphs: Vec<_> = view
+            .review
+            .draft
+            .paragraphs
+            .iter()
+            .filter(|paragraph| {
+                matches!(&paragraph.provenance, super::super::Provenance::Fact { id, revision }
+                if id == &fact.id && revision == &fact.revision)
+            })
+            .map(|paragraph| paragraph.text.as_str())
+            .collect();
         assert_eq!(paragraphs, [SOURCED_CV_SENTENCE, SOURCED_CV_SENTENCE]);
     }
     assert_eq!(material_counts(&root), (2, 1, 0));
     let materials = store(&root, false).unwrap().unwrap();
-    assert_eq!(schema_version(&materials.db).unwrap(), (super::super::APP, 2, 7));
-    assert_eq!(materials.db.query_row("SELECT count(*) FROM cv_order_saves", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(
+        schema_version(&materials.db).unwrap(),
+        (super::super::APP, 2, 7)
+    );
+    assert_eq!(
+        materials
+            .db
+            .query_row("SELECT count(*) FROM cv_order_saves", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     drop(materials);
     let letter: Operation = serde_json::from_value(seed["letter"]["operation"].clone()).unwrap();
-    assert_eq!(json!(Reviews::default().check(&root, &letter).unwrap().unwrap()), seed["letter"]["file"]);
+    assert_eq!(
+        json!(Reviews::default().check(&root, &letter).unwrap().unwrap()),
+        seed["letter"]["file"]
+    );
     assert_ne!(letter, view.root);
 }
 
