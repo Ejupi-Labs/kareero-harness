@@ -395,7 +395,7 @@ export function mountApplicationPacket(
       notice = 'Current evidence could not be read. Return to this listing and try again.';
     }
   }
-  async function action(work: () => Promise<void>) {
+  async function action(work: () => Promise<void>, opening = false) {
     if (busy || !alive) return;
     busy = true;
     host.setAttribute('aria-busy', 'true');
@@ -403,7 +403,10 @@ export function mountApplicationPacket(
       (b as HTMLButtonElement).disabled = true;
     // The disappearing launch button or a disabled submitter is not a new
     // destination. Track changes after this view has assumed focus.
-    if (recovery) visit = followPacketVisit(host);
+    if (recovery) {
+      if (opening && !context) draw(true);
+      visit = followPacketVisit(host);
+    }
     try {
       await work();
     } catch (e) {
@@ -677,13 +680,12 @@ export function mountApplicationPacket(
   }
   function load() {
     void action(async () => {
-      if (recovery && !context) draw(true);
       const current = await api.context(scope);
       if (!alive) return;
       context = current;
       draft = blank(current);
       notice = '';
-    });
+    }, true);
   }
   host.textContent = 'Loading packet…';
   open();
