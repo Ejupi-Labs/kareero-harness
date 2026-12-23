@@ -166,6 +166,59 @@ class Observations(unittest.TestCase):
             enter()
             self.assertEqual(write.call_count, 3)
 
+    def test_select_one_visible_fact_with_space_and_confirm_the_same_control(self):
+        name = "Include " + window.CONTRIBUTION
+        driver = object.__new__(window.Window)
+        field = record(name, "check box", states=ENABLED | {"FOCUSED"})
+        rows = [field]
+        driver.client = Mock(return_value=VIEW)
+        driver.snapshot = Mock(return_value=rows)
+        driver.key = Mock()
+
+        def wait(predicate, reason, seconds=15):
+            if predicate(rows):
+                return rows
+            raise CheckFailure(reason)
+
+        def select():
+            driver.toggle(name, "packet-fact-selection")
+
+        driver.wait = wait
+        with patch.object(window.time, "sleep"):
+            field["name"] = "Include another fact"
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-control$"):
+                select()
+            field["name"] = name
+            rows.append(dict(field))
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-control$"):
+                select()
+            rows.pop()
+            field["rect"] = (100, 689, 16, 16)
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-clipped$"):
+                select()
+            driver.key.assert_not_called()
+            field["rect"] = (100, 300, 16, 16)
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-readback$"):
+                select()
+            driver.key.assert_called_once_with("space", "packet-fact-key")
+            driver.key.reset_mock()
+
+            def change(key, reason):
+                self.assertEqual((key, reason), ("space", "packet-fact-key"))
+                field["states"].add("CHECKED")
+                field["states"].discard("FOCUSED")
+
+            driver.key.side_effect = change
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-readback$"):
+                select()
+            driver.key.assert_called_once()
+            field["states"].add("FOCUSED")
+            field["states"].remove("CHECKED")
+            driver.key.reset_mock()
+            driver.key.side_effect = lambda key, reason: field["states"].add("CHECKED")
+            select()
+            driver.key.assert_called_once_with("space", "packet-fact-key")
+
     def test_packet_editor_preserves_the_explicit_actions_and_their_reasons(self):
         driver = object.__new__(window.Window)
         driver.observations = []
