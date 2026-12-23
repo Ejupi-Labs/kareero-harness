@@ -739,3 +739,7 @@ pub(crate) fn setup(
     }
     Ok(record)
 }
+
+#[cfg(test)]
+#[path = "ordinary_inspection_access_tests.rs"]
+mod access_tests;
