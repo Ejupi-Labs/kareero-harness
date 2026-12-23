@@ -121,15 +121,26 @@ function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
     expect(group).not.toBeNull();
     group!.open = true;
     const rows = [...group!.querySelectorAll<HTMLElement>('.browser-observation')];
-    const row = rows.find(item => item.textContent?.includes(capture.commitReceiptId));
-    expect(row, `Linked Browser row ${capture.commitReceiptId}`).toBeDefined();
-    return row!;
+    const matches = rows.filter(item => [...item.querySelectorAll('.vacancy-facts dd')].some(detail => detail.textContent === capture.payload.source.originalUrl));
+    expect(matches, `Linked Browser row ${capture.commitReceiptId}`).toHaveLength(1);
+    const row = matches[0];
+    expect(row.querySelector('h3')?.textContent).toBe(capture.payload.title);
+    if (rows.some(peer => peer !== row && peer.querySelector('h3')?.textContent === capture.payload.title)) {
+      expect(row.textContent).toContain('Reference ' + capture.commitReceiptId);
+    }
+    return row;
   }
   function agentRow(capture: BrowserListing) {
     const rows = [...root.querySelectorAll<HTMLElement>('.agent-vacancy')];
-    const row = rows.find(item => item.textContent?.includes(capture.commitReceiptId));
-    expect(row, `Saved Agent row ${capture.commitReceiptId}`).toBeDefined();
-    return row!;
+    const matches = rows.filter(item => [...item.querySelectorAll<HTMLButtonElement>('button')].some(control =>
+      control.dataset.agentFocus === 'saved-listing-' + browserAssessmentId(capture)));
+    expect(matches, `Saved Agent row ${capture.commitReceiptId}`).toHaveLength(1);
+    const row = matches[0];
+    expect(row.querySelector('h4')?.textContent).toBe(capture.payload.title);
+    if (rows.some(peer => peer !== row && peer.querySelector('h4')?.textContent === capture.payload.title)) {
+      expect(row.textContent).toContain('Reference ' + capture.commitReceiptId);
+    }
+    return row;
   }
   function materials() {
     const heading = root.querySelector<HTMLElement>('#agent-materials');
