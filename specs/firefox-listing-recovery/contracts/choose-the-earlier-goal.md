@@ -379,3 +379,30 @@ remnants, continuous absence with at most one reopen, and both independently
 verified allowed returns. Require no second request or click and no Send on
 any unresolved path. Only the complete installed journey can establish the
 actual permission and delivery outcomes.
+
+### Identify a blocked permission choice
+
+If the native prompt cannot be used, determine which step kept the listing
+local. Keep the existing observation sequence and the same request, one-click
+limit, foreground and post-permission conditions. A previously unresolved
+presentation cannot become a positive permission observation through this
+diagnostic.
+
+Before the extension requests a permission, distinguish a residual inactive
+notification from a current or incomplete chooser. During the bounded wait
+for the requested offer, distinguish an inactive subtree, a non-showing
+notification with a complete visible choice, missing or hidden permission
+wording, a missing or hidden button, clipping, a disabled choice and a
+single complete observation without a consecutive match. Preserve priority
+for ownership, competing offers, contradictory controls and changed
+identity. Partial presentation may settle within the original deadline.
+Distinguish a prompt that is still active after the one physical click from
+a fully inactive remnant. No action may rely on the diagnostic alone.
+
+Keep the public result to one fixed failure category without raw labels,
+native coordinates, paths, credentials, permissions data or images.
+Recheck the closed reason vocabulary at the caller. Use the same observer
+for synthetic missing, hidden, blocked and delayed controls. Exercise
+recovery to a verified complete offer, no input on refusals and unchanged
+successful delivery and repeat prevention. Verify the installed extension
+and desktop together with the original synthetic listing and two goals.
