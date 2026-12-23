@@ -7,9 +7,10 @@ use crate::{
     goals::validate_id,
     vacancies::{GetInput, VacancyError, stamp},
     vacancy_assessment::is_manual_source,
-    vacancy_store::open_private_database,
+    career_document_db::open_bound_initialized_read,
+    store_file::{StoreFile, Witness, directory_exists},
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
@@ -23,50 +24,96 @@ const SCHEMA: &str = "CREATE TABLE packet_versions(operation TEXT PRIMARY KEY NO
 static OPENING: Mutex<()> = Mutex::new(());
 
 mod closure;
+mod publication;
+use publication::{Stage, absent, bind, interrupt, settled_files, witness};
+const FILE: &str = "application-packets.sqlite3";
 
 pub struct PacketStore(PathBuf);
 impl PacketStore {
     pub fn new(dir: &Path) -> Self {
-        Self(dir.join("application-packets.sqlite3"))
+        Self(dir.join(FILE))
     }
-    fn connection(&self, write: bool) -> Result<Option<Connection>, VacancyError> {
-        let _opening = OPENING.lock().map_err(|_| VacancyError::store())?;
-        let Some(mut db) = open_private_database(&self.0, write)? else {
-            return Ok(None);
-        };
-        let tx = db.transaction_with_behavior(if write {
-            TransactionBehavior::Immediate
-        } else {
-            TransactionBehavior::Deferred
-        })?;
-        let (app, version): (i64, i64) = tx.query_row(
+    fn validate_schema(db: &Connection) -> Result<(), VacancyError> {
+        let (app, version): (i64, i64) = db.query_row(
             "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM sqlite_schema WHERE sql IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )?;
-        if write && (app, version, count) == (0, 0, 0) {
-            tx.execute(SCHEMA, [])?;
-            tx.pragma_update(None, "application_id", APP)?;
-            tx.pragma_update(None, "user_version", 1)?;
-        } else {
-            let schema: Option<String> = tx
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name='packet_versions'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if (app, version, count) != (APP, 1, 1) || schema.as_deref() != Some(SCHEMA) {
+        let count: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE sql IS NOT NULL", [], |r| r.get(0))?;
+        let schema: Option<String> = db.query_row("SELECT sql FROM sqlite_schema WHERE name='packet_versions'", [], |r| r.get(0)).optional()?;
+        if (app, version, count) != (APP, 1, 1) || schema.as_deref() != Some(SCHEMA) {
+            return Err(VacancyError::store());
+        }
+        Ok(())
+    }
+
+    fn initialize(root: &Path) -> Result<Option<Witness>, VacancyError> {
+        let stage = Stage::new(root, ".application-packets-init-")?;
+        interrupt("packet-created");
+        let mut db = Connection::open_with_flags(root.join(stage.leaf()), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        db.pragma_update(None, "synchronous", "EXTRA")?;
+        let synchronous: i64 = db.pragma_query_value(None, "synchronous", |r| r.get(0))?;
+        if synchronous != 3 { return Err(VacancyError::store()); }
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(SCHEMA, [])?;
+        tx.pragma_update(None, "application_id", APP)?;
+        tx.pragma_update(None, "user_version", 1)?;
+        interrupt("packet-journal");
+        tx.commit()?;
+        db.close().map_err(|_| VacancyError::store())?;
+        stage.verify(root)?;
+        let staged = bind(root, stage.leaf())?;
+        let db = open_bound_initialized_read(&staged, root, stage.leaf())?;
+        Self::validate_schema(&db)?;
+        let integrity: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        let count: i64 = db.query_row("SELECT count(*) FROM packet_versions", [], |r| r.get(0))?;
+        if integrity != "ok" || count != 0 { return Err(VacancyError::store()); }
+        db.close().map_err(|_| VacancyError::store())?;
+        staged.recheck().map_err(|_| VacancyError::store())?;
+        drop(staged);
+        interrupt("packet-before-publication");
+        let published = stage.publish(root, FILE, None)?;
+        if published.is_some() {
+            interrupt("packet-published");
+        }
+        Ok(published)
+    }
+
+    fn connection(&self, write: bool) -> Result<Option<(Connection, StoreFile)>, VacancyError> {
+        let _opening = OPENING.lock().map_err(|_| VacancyError::store())?;
+        let root = self.0.parent().ok_or_else(VacancyError::store)?;
+        let mut published = None;
+        if absent(&self.0)? {
+            // Refuse an orphan ordinary sidecar, while tolerating a legitimate
+            // winner which published concurrently with our absence check.
+            if settled_files(root, FILE).is_err() && absent(&self.0)? {
                 return Err(VacancyError::store());
             }
+            if absent(&self.0)? {
+                if !write { return Ok(None); }
+                if !directory_exists(root).map_err(|_| VacancyError::store())? {
+                    return Err(VacancyError::store());
+                }
+                published = Self::initialize(root)?;
+            }
         }
+        let original = bind(root, FILE)?;
+        if published.is_some_and(|expected| witness(&original).ok() != Some(expected)) {
+            return Err(VacancyError::store());
+        }
+        #[cfg(not(unix))]
+        original.rollback_header(false).map_err(|_| VacancyError::store())?;
+        let mut db = Connection::open_with_flags(&self.0, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        #[cfg(unix)]
+        original.rollback_header(&db, false).map_err(|_| VacancyError::store())?;
+        db.busy_timeout(std::time::Duration::from_millis(500))?;
+        let mode: String = db.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("delete") { return Err(VacancyError::store()); }
+        db.pragma_update(None, "synchronous", "EXTRA")?;
+        let tx = db.transaction_with_behavior(if write { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred })?;
+        Self::validate_schema(&tx)?;
         tx.commit()?;
-        Ok(Some(db))
+        original.recheck().map_err(|_| VacancyError::store())?;
+        Ok(Some((db, original)))
     }
     fn validate_manual(
         &self,
@@ -138,12 +185,16 @@ impl PacketStore {
     }
     pub fn get(&self, id: &VersionId) -> Result<Option<PacketVersion>, VacancyError> {
         match self.connection(false)? {
-            Some(db) => self.lookup(&db, id),
+            Some((db, original)) => {
+                let result = self.lookup(&db, id)?;
+                original.recheck().map_err(|_| VacancyError::store())?;
+                Ok(result)
+            },
             None => Ok(None),
         }
     }
     pub fn history(&self, goal: &str, vacancy: &str) -> Result<Vec<VersionSummary>, VacancyError> {
-        let Some(mut db) = self.connection(false)? else {
+        let Some((mut db, _original)) = self.connection(false)? else {
             return Ok(Vec::new());
         };
         let tx = db.transaction()?;
@@ -200,11 +251,12 @@ impl PacketStore {
     ) -> Result<ClosePacketSave, VacancyError> {
         // An existing empty or malformed database is not absence. Only a genuinely
         // missing database may enter the ordinary first-creation path.
-        let mut db = match self.connection(false)? {
-            Some(db) => db,
+        let (mut db, original) = match self.connection(false)? {
+            Some(bound) => bound,
             None => self.connection(true)?.ok_or_else(VacancyError::store)?,
         };
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        original.recheck().map_err(|_| VacancyError::store())?;
         let integrity: String = tx.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
         if integrity != "ok" {
             return Err(VacancyError::store());
@@ -230,9 +282,10 @@ impl PacketStore {
             // Both the last manual Save guard and this publication run while the
             // ordinary packet writer holds BEGIN IMMEDIATE. Closure commits and
             // closes its own database before we release that common writer.
-            closure::record(directory, &operation)?;
+            closure::record(directory, &operation, &original)?;
             ClosePacketSave::Closed { operation }
         };
+        original.recheck().map_err(|_| VacancyError::store())?;
         tx.commit()?;
         Ok(result)
     }
@@ -242,8 +295,9 @@ impl PacketStore {
         operation: PacketOperation,
         reviewed: ReviewedPacket,
     ) -> Result<PacketVersion, VacancyError> {
-        let mut db = self.connection(true)?.ok_or_else(VacancyError::store)?;
+        let (mut db, original) = self.connection(true)?.ok_or_else(VacancyError::store)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        original.recheck().map_err(|_| VacancyError::store())?;
         let id = VersionId {
             goal_id: operation.goal_id.clone(),
             vacancy_id: operation.vacancy_id.clone(),
@@ -273,6 +327,7 @@ impl PacketStore {
             if closure::contains(directory, &operation)? {
                 return Err(VacancyError::new("packet_save_closed"));
             }
+            original.recheck().map_err(|_| VacancyError::store())?;
         }
         let base: u32 = tx.query_row(
             "SELECT COALESCE(MAX(version),0) FROM packet_versions WHERE goal=? AND vacancy=?",
@@ -299,6 +354,7 @@ impl PacketStore {
                 record
             ],
         )?;
+        original.recheck().map_err(|_| VacancyError::store())?;
         tx.commit()
             .map_err(|_| VacancyError::new("packet_save_uncertain"))?;
         Ok(v)

@@ -654,7 +654,7 @@ fn interrupt_close(dir: &Path, operation: &PacketOperation, stage: &str) {
     let (send, receive) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if line == "packet publication interruption reached" {
+            if line.contains("packet publication interruption reached") {
                 let _ = send.send(());
                 break;
             }
@@ -667,6 +667,16 @@ fn interrupt_close(dir: &Path, operation: &PacketOperation, stage: &str) {
     assert!(reached.is_ok(), "child did not reach {stage}");
     killed.unwrap();
     assert!(!exit.success());
+}
+
+fn abandoned_publication_bytes(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with(".application-packet").then(|| (name, std::fs::read(entry.path()).unwrap()))
+        }).collect::<Vec<_>>();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
 }
 
 fn closed_rows(dir: &Path) -> Vec<(String, String, String, String)> {
@@ -689,6 +699,8 @@ fn interrupted_first_packet_and_closure_publications_leave_other_manual_saves_av
         let (reviews, preview) = entered_review(dir);
         let operation = preview.operation.unwrap();
         interrupt_close(dir, &operation, stage);
+        let abandoned = abandoned_publication_bytes(dir);
+        assert_eq!(abandoned.is_empty(), stage.ends_with("published"));
         let published = stage == "closure-published";
         let expected = if published { vec![(operation.operation_id.clone(), operation.goal_id.clone(), operation.vacancy_id.clone(), operation.digest.clone())] } else { Vec::new() };
         assert_eq!(closed_rows(dir), expected, "{stage}");
@@ -702,6 +714,7 @@ fn interrupted_first_packet_and_closure_publications_leave_other_manual_saves_av
         let (unrelated, new) = entered_review(dir);
         assert_eq!(unrelated.save(dir, new.operation.unwrap()).unwrap().version, 1);
         assert_eq!(closed_rows(dir), expected);
+        assert_eq!(abandoned_publication_bytes(dir), abandoned);
     }
 }
 
@@ -715,9 +728,15 @@ fn interrupted_closure_replacement_keeps_the_complete_previous_or_successor_set(
         close_unfinished_save(dir, old.clone()).unwrap();
         let before = closed_rows(dir);
         let saved = entered_version(dir);
+        let version = VersionId { goal_id: saved.operation.goal_id.clone(), vacancy_id: saved.operation.vacancy_id.clone(), operation_id: saved.operation.operation_id.clone() };
+        let exported = crate::packet_export::export(dir, &version).unwrap();
+        let earlier_cv = std::fs::read(&exported.cv).unwrap();
+        let earlier_letter = std::fs::read(&exported.letter).unwrap();
         let (reviews, pending) = entered_review(dir);
         let pending = pending.operation.unwrap();
         interrupt_close(dir, &pending, stage);
+        let abandoned = abandoned_publication_bytes(dir);
+        assert_eq!(abandoned.is_empty(), stage.ends_with("published"));
         let mut expected = before;
         if stage == "closure-published" {
             expected.push((pending.operation_id.clone(), pending.goal_id.clone(), pending.vacancy_id.clone(), pending.digest.clone()));
@@ -730,7 +749,34 @@ fn interrupted_closure_replacement_keeps_the_complete_previous_or_successor_set(
         assert_eq!(closed_rows(dir), expected, "{stage}");
         assert_eq!(earlier.save(dir, old).unwrap_err().code, "packet_save_closed");
         assert_eq!(check(dir, &saved.operation).unwrap(), Some(saved));
+        assert_eq!(std::fs::read(&exported.cv).unwrap(), earlier_cv);
+        assert_eq!(std::fs::read(&exported.letter).unwrap(), earlier_letter);
         assert_eq!(entered_version(dir).version, 1);
         assert_eq!(closed_rows(dir), expected);
+        assert_eq!(abandoned_publication_bytes(dir), abandoned);
     }
+}
+
+#[test]
+fn independent_closure_writers_preserve_both_distinct_tuples() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let (_, first) = entered_review(dir);
+    let (_, second) = entered_review(dir);
+    let first = first.operation.unwrap();
+    let second = second.operation.unwrap();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            cold_close(dir, &first, &ClosePacketSave::Closed {operation: first.clone()});
+        });
+        scope.spawn(|| {
+            start.wait();
+            cold_close(dir, &second, &ClosePacketSave::Closed {operation: second.clone()});
+        });
+    });
+    let mut expected = [first, second].map(|op| (op.operation_id, op.goal_id, op.vacancy_id, op.digest)).to_vec();
+    expected.sort();
+    assert_eq!(closed_rows(dir), expected);
 }
