@@ -564,7 +564,17 @@ pub(crate) fn prepare(
     if let Some(operation) = existing(root, request)? {
         return replay(config, root, &operation, request, intent);
     }
-    let (operation, created) = preparation::with_current(config, root, |guard| {
+    prepare_after_miss(reviews, config, root, request, intent)
+}
+
+fn prepare_after_miss(
+    reviews: &Reviews,
+    config: &Path,
+    root: &Path,
+    request: &Request,
+    intent: &Intent,
+) -> Result<Review, Error> {
+    let claim_result = preparation::with_current(config, root, |guard| {
         with_sources(root, request, |draft, expires_at| {
             let proof = guard.admit(intent, inputs(&draft))?;
             let frozen = Frozen {
@@ -574,7 +584,19 @@ pub(crate) fn prepare(
             };
             claim(root, guard, &frozen, expires_at)
         })
-    })?;
+    });
+    let (operation, created) = match claim_result {
+        Ok(result) => result,
+        Err(error) => {
+            // Another Prepare may have finished while this caller waited
+            // for the original applicant. Recheck only after releasing the
+            // current guard. A replay never grants permission to save.
+            let Some(winner) = existing(root, request)? else {
+                return Err(error);
+            };
+            return replay(config, root, &winner, request, intent);
+        }
+    };
     let review = replay(config, root, &operation, request, intent)?;
     if created && matches!(review.state, State::Reviewed) {
         reviews.remember(root, &operation)?;
