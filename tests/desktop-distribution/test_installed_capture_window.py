@@ -272,6 +272,13 @@ class CapturedAttachmentControls(unittest.TestCase):
             driver.click.assert_not_called()
             mark.assert_not_called()
 
+    def test_requires_the_connections_action_in_the_document_review(self):
+        from unittest.mock import Mock
+        window = Mock()
+        window.snapshot.return_value = [record("Open Connections"), record("Go to Connections")]
+        capture.verify_no_account(window)
+        window.expect.assert_called_once_with("Go to Connections", reason="attachment-no-account")
+
     def test_no_account_rejects_any_visible_compose_controls_even_if_disabled(self):
         base = [record("Open Connections"), record("Return to saved documents")]
         self.assertTrue(capture.no_mail_form(base))

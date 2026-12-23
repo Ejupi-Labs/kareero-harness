@@ -54,6 +54,30 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             del changed['observations'][index]
             self.assertIsNone(check.checked_result(changed, self.pins, 0, documents=True))
 
+    def test_attachment_comparison_requires_three_verified_visits_on_the_same_package(self):
+        route = check.new_receipt(self.pins, attachments=True)
+        route.update(outcome='PASS', reason='complete', observations=list(check.ATTACHMENT_STEPS),
+                     viewports=[{'width': 960, 'height': 700}] * 3, recordsSha256='b' * 64)
+        self.assertEqual(route['observations'][:len(check.DOCUMENT_STEPS) - 1], list(check.DOCUMENT_STEPS[:-1]))
+        self.assertEqual(route['observations'][-4:], ['attachment-no-account', 'third-window-closed',
+                                                     'original-selection-and-files-verified', 'scope-retired'])
+        self.assertTrue(check.accepted(check.checked_result(route, self.pins, 0, attachments=True)))
+        self.assertIsNone(check.checked_result(route, self.pins, 0, documents=True))
+        self.assertIsNone(check.checked_result(route, self.pins, 0))
+        self.assertIsNone(check.checked_result(route, self.pins, 1, attachments=True))
+        for index in range(len(route['observations'])):
+            changed = copy.deepcopy(route)
+            del changed['observations'][index]
+            self.assertIsNone(check.checked_result(changed, self.pins, 0, attachments=True))
+        for key, value in (('viewports', route['viewports'][:2]), ('schema', check.DOCUMENT_SCHEMA),
+                           ('savedFiles', 'other'), ('observations', list(check.DOCUMENT_STEPS))):
+            self.assertIsNone(check.checked_result({**route, key: value}, self.pins, 0, attachments=True))
+        route.update(outcome='FAIL', reason='attachment-file-digest')
+        del route['observations'][route['observations'].index('attachment-word-pair-matched'):]
+        self.assertEqual(check.checked_result(route, self.pins, 0, attachments=True), route)
+        route['reason'] = 'attachment-file-digest with private metadata'
+        self.assertIsNone(check.checked_result(route, self.pins, 0, attachments=True))
+
     def test_capture_halt_must_report_a_known_boundary_without_local_data(self):
         halted = check.new_receipt(self.pins, documents=True)
         steps = check.DOCUMENT_STEPS

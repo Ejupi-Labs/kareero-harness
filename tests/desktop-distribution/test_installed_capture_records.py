@@ -181,6 +181,35 @@ class CaptureControls(unittest.TestCase):
         with self.assertRaises(VerificationError):
             self.finish(original)
 
+    def test_original_exports_must_be_the_same_files_in_the_same_directory(self):
+        from installed_capture_records import verified_exports
+        original = self.initial()
+        self.agent()
+        parent = self.exports()
+        self.finish(original)
+        receipts, identity = verified_exports(self.root, original)
+        self.select_packet()
+
+        def confirm():
+            confirm_selection(self.root, FIRST, SECOND, original, receipts, export_identity=identity,
+                              checks=(CHECK,), assessment_saved_at=TIME, packet_saved_at=TIME)
+
+        confirm()
+        old = parent.parent
+        replacement = old.with_name('packet-same-contents')
+        old.rename(replacement)
+        self.assertEqual(export_receipts(self.root, original), receipts)
+        with self.assertRaises(VerificationError):
+            confirm()
+        replacement.rename(old)
+        other = self.root / 'another-copy'
+        other.write_bytes((parent / 'CV.docx').read_bytes())
+        other.chmod(0o600)
+        other.replace(parent / 'CV.docx')
+        self.assertEqual(export_receipts(self.root, original), receipts)
+        with self.assertRaises(VerificationError):
+            confirm()
+
     def test_wrong_packet_selection_is_refused(self):
         original = self.initial()
         self.agent()
