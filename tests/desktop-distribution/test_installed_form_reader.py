@@ -319,6 +319,50 @@ class FormReaderTests(unittest.TestCase):
         rows = read_cached_fields(field)
         self.assertFalse(question.field_choices(rows, expected, ('entry', 'text')))
 
+    def test_empty_profile_source_is_not_confused_with_whitespace_or_normalized_answers(self):
+        expected = 'Source reference'
+        label = CachedNode('label', expected, text=expected)
+        field = CachedNode('entry', expected, states=choice()['states'] | {'EDITABLE'}, labels=[label])
+        for answer in ('', ' ', '  Practice contact  ', 'two  words'):
+            with self.subTest(answer=answer):
+                field.actual_text = answer
+                rows = read_cached_fields(field)
+                self.assertEqual(rows[1]['text'], answer)
+                self.assertEqual(rows[1]['labelled_by'], expected)
+
+    def test_first_fact_return_requires_original_live_fields_checked_approval_and_unchecked_initial_focus(self):
+        from installed_first_fact import require_initial_include, verify_application_values
+        include = choice('Include synthetic contribution')
+        approval = choice('I approve this motivation for the letter')
+        approval['states'] = (approval['states'] - {'FOCUSED'}) | {'CHECKED'}
+        fields = []
+        for name, value in (('Name (optional)', 'Synthetic Applicant'),
+                            ('Contact details (optional)', 'Practice contact'), ('Why are you applying?', 'Motivation')):
+            row = choice(name, role='entry', text=value)
+            row['states'] = (row['states'] - {'FOCUSED'}) | {'EDITABLE'}
+            fields.append(row)
+        rows = [include, approval, *fields]
+        verify_application_values(rows, 'Motivation', require)
+        self.assertIs(require_initial_include(rows, 'synthetic contribution', (0, 0, 960, 700), require), include)
+        for field in fields:
+            with self.subTest(field=field['name']):
+                original = field['text']
+                field['text'] = ''
+                with self.assertRaises(ValueError):
+                    verify_application_values(rows, 'Motivation', require)
+                field['text'] = original
+        approval['states'].remove('CHECKED')
+        with self.assertRaises(ValueError):
+            verify_application_values(rows, 'Motivation', require)
+        approval['states'].add('CHECKED')
+        include['states'].add('CHECKED')
+        with self.assertRaises(ValueError):
+            require_initial_include(rows, 'synthetic contribution', (0, 0, 960, 700), require)
+        include['states'].remove('CHECKED')
+        include['states'].remove('FOCUSED')
+        with self.assertRaises(ValueError):
+            require_initial_include(rows, 'synthetic contribution', (0, 0, 960, 700), require)
+
     def test_cache_refresh_failure_refuses_the_snapshot(self):
         field = CachedNode('check box', 'Include a confirmed fact')
         with patch.object(field, 'clear_cache', side_effect=RuntimeError('cache unavailable')), self.assertRaises(RuntimeError):

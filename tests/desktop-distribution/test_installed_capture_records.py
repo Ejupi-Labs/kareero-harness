@@ -5,7 +5,7 @@ from contextlib import closing
 import unittest
 
 from installed_capture_records import (CONTRIBUTION, MOTIVATION, SOURCE, confirm_export, confirm_selection,
-                                       export_receipts, snapshot)
+                                       export_receipts, snapshot, verified_exports)
 from installed_inbox_receipts import SEARCH, VerificationError, decode, encoded, sha
 from test_installed_inbox_receipts import (ASSESSMENT_ID, CHECK, FIRST, GOAL_ID, OTHER_ID, SECOND,
                                           TIME, assessment, vacancy)
@@ -108,6 +108,34 @@ class CaptureControls(unittest.TestCase):
             selected = ('letter' if kind == 'cv' else 'cv') if swap else kind
             WordFixture.word(parent / filename, self.documents[selected])
         return parent
+
+    def test_first_fact_capture_binds_original_agent_requests_and_new_documents_across_cold_returns(self):
+        with self.assertRaises(VerificationError):
+            snapshot(self.root, FIRST, SECOND, checks=(CHECK,), first_fact=True)
+        reviewed = self.packet['reviewed']
+        reviewed['draft'].update(name='Synthetic Applicant', contact='Practice contact')
+        self.documents['cv'][:1] = [{'style': 'title', 'text': 'Synthetic Applicant'},
+                                   {'style': 'body', 'text': 'Practice contact'}]
+        self.documents['letter'] += [{'style': 'body', 'text': value} for value in ('Synthetic Applicant', 'Practice contact')]
+        self.packet['operation']['digest'] = sha(encoded(reviewed))
+        self.change('application-packets.sqlite3', 'UPDATE packet_versions SET record=?', (encoded(self.packet).decode(),))
+        self.agent()
+        original = snapshot(self.root, FIRST, SECOND, checks=(CHECK,), first_fact=True)
+        self.assertEqual(original.cv[:2], (('title', 'Synthetic Applicant'), ('body', 'Practice contact')))
+        self.assertEqual(original.letter[-2:], (('body', 'Synthetic Applicant'), ('body', 'Practice contact')))
+        self.exports()
+        confirm_export(self.root, FIRST, SECOND, original, checks=(CHECK,), first_fact=True)
+        receipts, identity = verified_exports(self.root, original)
+        self.select_packet()
+        confirm_selection(self.root, FIRST, SECOND, original, receipts, checks=(CHECK,), export_identity=identity,
+                          first_fact=True)
+        replacement = identifier(99)
+        request = {'goalId': GOAL_ID, 'requestId': replacement, 'expectedRevision': 0,
+                   'action': {'kind': 'search_saved_vacancies', 'terms': SEARCH}}
+        self.change('goal-agent.sqlite3', 'UPDATE requests SET id=?,digest=? WHERE id=?',
+                    (replacement, bytes.fromhex(sha(encoded(['update', request]))), SEARCH_ID))
+        with self.assertRaises(VerificationError):
+            confirm_selection(self.root, FIRST, SECOND, original, receipts, checks=(CHECK,), first_fact=True)
 
     def test_exact_capture_and_restarted_word_pair(self):
         before = {p.name: p.read_bytes() for p in self.root.iterdir()}

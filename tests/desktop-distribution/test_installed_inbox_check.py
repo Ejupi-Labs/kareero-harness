@@ -34,6 +34,27 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             self.assertIsNone(check.checked_result(self.passed, self.pins, status))
 
 
+    def test_first_fact_attachment_mode_requires_the_same_three_distinct_windows_and_order(self):
+        options = dict(first_fact_attachments=True)
+        route = check.new_receipt(self.pins, **options)
+        _, steps, _ = check.contract(False, False, **options)
+        route.update(outcome='PASS', reason='complete', observations=list(steps),
+                     viewports=[{'width': 960, 'height': 700}] * 3, recordsSha256='b' * 64)
+        self.assertEqual(route['schema'], 'installed-browser-first-fact-attachments-v1')
+        self.assertLess(steps.index('agent-listing-selected'), steps.index('packet-opened'))
+        self.assertLess(steps.index('application-returned-unchecked'), steps.index('fact-explicitly-included'))
+        start = steps.index('direct-original-packet-reopened')
+        self.assertEqual(steps[start:start + 7], ('direct-original-packet-reopened', 'word-export-confirmed',
+            'direct-packet-returned', 'agent-listing-retained', 'original-assessment-reopened',
+            'original-packet-reopened', 'packet-returned-to-agent'))
+        self.assertEqual(check.checked_result(route, self.pins, 0, **options), route)
+        self.assertIsNone(check.checked_result(route, self.pins, 0, attachments=True))
+        self.assertIsNone(check.checked_result({**route, 'schema': check.ATTACHMENT_SCHEMA}, self.pins, 0, **options))
+        for index in range(len(steps)):
+            broken = copy.deepcopy(route)
+            del broken['observations'][index]
+            self.assertIsNone(check.checked_result(broken, self.pins, 0, **options))
+
     def test_document_visit_is_distinct_from_an_assessment_and_needs_both_word_files(self):
         route = check.new_receipt(self.pins, documents=True)
         route.update(outcome='PASS', reason='complete', observations=list(check.DOCUMENT_STEPS),

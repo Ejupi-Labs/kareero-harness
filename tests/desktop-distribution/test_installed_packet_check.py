@@ -53,6 +53,24 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                            viewports=[{"width": 960, "height": 700}, {"width": 960, "height": 700}],
                            recordsSha256="b" * 64)
 
+    def test_first_fact_receipt_has_a_distinct_exact_order_and_cannot_reuse_baseline(self):
+        first = check.new_receipt(self.pins, first_fact=True)
+        first.update(outcome="PASS", reason="complete", observations=list(check.FIRST_FACT_STEPS),
+                     viewports=self.passed['viewports'], recordsSha256='b' * 64)
+        self.assertEqual(first['schema'], 'installed-local-first-fact-packet-v1')
+        start = first['observations'].index('packet-opened-without-fact')
+        self.assertEqual(first['observations'][start:start + 9], [
+            'packet-opened-without-fact', 'application-answers-approved', 'fact-draft-entered',
+            'application-returned-empty', 'fact-draft-resumed', 'fact-reviewed', 'fact-confirmed',
+            'application-returned-unchecked', 'fact-explicitly-included'])
+        self.assertEqual(check.checked_result(first, self.pins, 0, first_fact=True), first)
+        self.assertIsNone(check.checked_result(first, self.pins, 0))
+        self.assertIsNone(check.checked_result(self.passed, self.pins, 0, first_fact=True))
+        for index in range(len(first['observations'])):
+            broken = copy.deepcopy(first)
+            del broken['observations'][index]
+            self.assertIsNone(check.checked_result(broken, self.pins, 0, first_fact=True))
+
     def test_require_the_installed_release_and_both_complete_visits(self):
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
         for key in self.pins:
