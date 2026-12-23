@@ -1,3 +1,5 @@
+import { enteredPacketRecovery } from './entered-packet-recovery';
+import { manualPreparationEvidence } from './manual-preparation-evidence';
 import { mountApplicationSend } from './application-send';
 import {
   packetAdapter,
@@ -5,6 +7,7 @@ import {
   type PacketApi,
   type PacketContext,
   type PacketDraft,
+  type FactWording,
   type Operation,
   type Preview,
   type Saved,
@@ -20,6 +23,8 @@ import {
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
+
+let nextManualPacketLabel = 0;
 
 export function mountApplicationPacket(
   host: HTMLElement,
@@ -47,16 +52,62 @@ export function mountApplicationPacket(
   function warnPersistence() {
     storageWarning = 'This device could not keep the save reference. Check the saved versions before starting again.';
   }
-  try {
-    marker = doc.defaultView?.localStorage.getItem(key) ?? null;
-    const prior: unknown = JSON.parse(marker ?? 'null');
-    if (isPacketOperation(prior, scope)) pending = prior;
-    else if (marker) warnPersistence();
-  } catch {
-    warnPersistence();
+  const manual = scope.vacancyId.startsWith('manual:');
+  const recovery = manual ? enteredPacketRecovery(doc, scope, key) : null;
+  let unreadable = false;
+  function open() {
+    if (recovery) {
+      const current = recovery.read();
+      checkedAbsent = false;
+      if (current === 'unreadable' || (current === null && pending)) {
+        unreadable = true;
+        notice = 'Kareero could not read the previous save for this listing. Try again before preparing a new version.';
+        draw(true);
+        return;
+      }
+      unreadable = false;
+      if (current && pending && !recovery.matches(pending)) {
+        preview = null;
+        conflict = null;
+      }
+      pending = current;
+      if (pending) {
+        notice = 'Check the previous save to find out whether your documents were saved.';
+        draw(true);
+        return;
+      }
+    } else {
+      try {
+        marker = doc.defaultView?.localStorage.getItem(key) ?? null;
+        const prior: unknown = JSON.parse(marker ?? 'null');
+        if (isPacketOperation(prior, scope)) pending = prior;
+        else if (marker) warnPersistence();
+      } catch {
+        warnPersistence();
+      }
+    }
+    draw();
+    load();
   }
+
+  function stillCurrent(op: Operation) {
+    if (!alive) return false;
+    if (!recovery || recovery.matches(op)) return true;
+    unreadable = true;
+    checkedAbsent = false;
+    notice = 'The saved request has changed or cannot be read. Read the save status again for this listing.';
+    return false;
+  }
+
   function remember(op: Operation | null) {
     // A previous visit must never erase the marker of another pending save.
+    if (recovery) {
+      if (op || !pending || !recovery.clear(pending)) return false;
+      pending = null;
+      checkedAbsent = false;
+      conflict = null;
+      return true;
+    }
     try {
       const storage = doc.defaultView?.localStorage;
       if (storage && storage.getItem(key) !== marker) return false;
@@ -101,13 +152,25 @@ export function mountApplicationPacket(
     narrativeApproved: false,
     facts: [],
   });
+  function labelText(label: HTMLLabelElement, input: HTMLInputElement | HTMLTextAreaElement, text: string) {
+    if (!scope.vacancyId.startsWith('manual:')) return doc.createTextNode(text);
+    // The accessible name refers only to the visible question, independently
+    // of the current text value, and focus can reveal the whole question.
+    const caption = el('span', text);
+    caption.id = 'manual-packet-label-' + ++nextManualPacketLabel;
+    input.id = caption.id + '-control';
+    input.setAttribute('aria-labelledby', caption.id);
+    label.htmlFor = input.id;
+    label.dataset.focusContext = '';
+    return caption;
+  }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
-    const l = el('label', label);
+    const l = el('label');
     const input = multi ? el('textarea') : el('input');
     input.value = value;
     input.maxLength = max;
     input.oninput = () => { edited(); set(input.value); };
-    l.append(input);
+    l.append(labelText(l, input, label), input);
     return l;
   }
   function tick(label: string, value: boolean, set: (b: boolean) => void) {
@@ -117,10 +180,11 @@ export function mountApplicationPacket(
     input.type = 'checkbox';
     input.checked = value;
     input.onchange = () => { edited(); set(input.checked); };
-    l.append(input, doc.createTextNode(label));
+    l.append(input, labelText(l, input, label));
     return { l, input };
   }
   function source(s: EvidenceSource) {
+    if (s.manualObservation) return manualPreparationEvidence(doc, s);
     const part = el('section');
     part.append(
       el('h3', s.listingTitle),
@@ -190,6 +254,7 @@ export function mountApplicationPacket(
         choices.append(opt);
       }
       choices.onchange = () => {
+        edited();
         draft.selection = context.postings[Number(choices.value)].selection;
         draw();
       };
@@ -242,7 +307,10 @@ export function mountApplicationPacket(
     for (const f of context.facts) {
       const pick = draft.facts.find((p) => p.id === f.id);
       const chooser = tick('Include ' + f.contribution, !!pick, (on) => {
-        if (on && !pick)
+        if (manual && (!alive || busy || !host.contains(panel))) return;
+        const current = manual ? draft.facts.find((p) => p.id === f.id) : pick;
+        if (manual && on === !!current) return;
+        if (on && !current)
           draft.facts.push({
             id: f.id,
             revision: f.revision,
@@ -251,17 +319,22 @@ export function mountApplicationPacket(
             wordingApproved: false,
           });
         else if (!on) draft.facts = draft.facts.filter((p) => p.id !== f.id);
-        draw();
-        panelFocus('fact-' + f.id);
+        if (manual) syncManualWordings();
+        else {
+          draw();
+          panelFocus('fact-' + f.id);
+        }
       });
       chooser.input.dataset.packetFocus = 'fact-' + f.id;
       panel.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
     }
-    draft.facts.forEach((p, index) => {
+    function wordingGroup(p: FactWording, index: number) {
       const f = context.facts.find((f) => f.id === p.id);
-      if (!f) return;
+      if (!f) return null;
+      const { contribution } = f;
       const group = el('fieldset');
-      group.append(el('legend', String(index + 1) + '. ' + f.contribution));
+      const legend = el('legend');
+      group.append(legend);
       const approve = tick('I confirm my revised wording matches this fact', p.wordingApproved, (v) => {
         p.wordingApproved = v;
       });
@@ -283,31 +356,73 @@ export function mountApplicationPacket(
         );
       }
       group.append(el('p', 'Leave either field empty to omit this fact from that document.'), approve.l);
-      if (index > 0)
-        group.append(
-          button('Move fact earlier', () => {
-            edited();
-            [draft.facts[index - 1], draft.facts[index]] = [p, draft.facts[index - 1]];
-            draw();
-          }),
-        );
-      panel.append(group);
-    });
-    panel.append(
-      button('Review CV and cover letter', () => {
-        const input = structuredClone(draft);
-        void action('review', () => api.preview(input), result => {
-          if (captured) validateCapturedPreview(context, result);
-          if (result.questions.length) {
-            announce(result.questions.join(' '));
-            return;
-          }
-          preview = result;
-          notice = '';
-          draw(true);
-        });
-      }, true),
-    );
+      const move = button('Move fact earlier', () => {
+        if (manual && (!alive || busy || !host.contains(panel))) return;
+        const from = manual ? draft.facts.indexOf(p) : index;
+        if (from < 1) return;
+        edited();
+        [draft.facts[from - 1], draft.facts[from]] = [p, draft.facts[from - 1]];
+        if (manual) {
+          const focused = doc.activeElement === move;
+          syncManualWordings();
+          if (focused) (move.isConnected ? move : group.querySelector('textarea'))?.focus();
+        } else draw();
+      });
+      function setPosition(position: number) {
+        const text = String(position + 1) + '. ' + contribution;
+        if (legend.textContent !== text) legend.textContent = text;
+        if (position === 0) move.remove();
+        else if (move.parentNode !== group) group.append(move);
+      }
+      setPosition(index);
+      return { group, setPosition };
+    }
+    const review = button('Review CV and cover letter', () => {
+      const input = structuredClone(draft);
+      void action('review', () => api.preview(input), result => {
+        if (captured) validateCapturedPreview(context, result);
+        if (result.questions.length) {
+          announce(result.questions.join(' '));
+          return;
+        }
+        preview = result;
+        notice = '';
+        draw(true);
+      });
+    }, true);
+    const wordingGroups = new Map<FactWording, NonNullable<ReturnType<typeof wordingGroup>>>();
+    function syncManualWordings() {
+      for (const [fact, item] of wordingGroups) {
+        if (draft.facts.includes(fact)) continue;
+        item.group.remove();
+        wordingGroups.delete(fact);
+      }
+      // Only remove, insert or move wording groups. The checkbox undergoing
+      // native activation and the rest of the editor keep their DOM identity.
+      let next: HTMLElement = review;
+      for (let index = draft.facts.length - 1; index >= 0; index--) {
+        const fact = draft.facts[index];
+        let item = wordingGroups.get(fact);
+        if (!item) {
+          const created = wordingGroup(fact, index);
+          if (!created) continue;
+          item = created;
+          wordingGroups.set(fact, item);
+        } else item.setPosition(index);
+        if (item.group.nextSibling !== next) panel.insertBefore(item.group, next);
+        next = item.group;
+      }
+    }
+    if (manual) {
+      panel.append(review);
+      syncManualWordings();
+    } else {
+      draft.facts.forEach((p, index) => {
+        const item = wordingGroup(p, index);
+        if (item) panel.append(item.group);
+      });
+      panel.append(review);
+    }
   }
   function edited() {
     changed = true;
@@ -327,6 +442,7 @@ export function mountApplicationPacket(
     kind: keyof typeof progress,
     read: () => Promise<T>,
     finish: (value: T) => void,
+    retry = false,
   ) {
     if (busy || !alive) return;
     busy = true;
@@ -345,15 +461,22 @@ export function mountApplicationPacket(
       if (!alive) return;
       const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : '';
       const refused = ['stale_fact', 'stale_evidence', 'packet_review_expired'].includes(code);
+      if (pending && recovery && (kind === 'save' || kind === 'check') && !stillCurrent(pending)) {
+        draw(true);
+        return;
+      }
       if (kind === 'save' && code === 'packet_conflict' && pending && captured) conflict = pending.operationId;
-      if (kind === 'save' && (refused || (!captured && code === 'packet_conflict')) && visit.current() && remember(null)) {
+      if (kind === 'save' && !retry && (refused || (!recovery && !captured && code === 'packet_conflict')) &&
+          visit.current() && remember(null)) {
         const retained = preview?.reviewed.draft;
         preview = null;
-        choosing = !retained && !!context.history.length;
+        choosing = !retained && !!context?.history.length;
         notice = 'The reviewed version can no longer be saved. Check the current listing and facts, then review again.';
         if (retained) correct(retained);
         draw(true);
         if (retained) offerRefresh();
+      } else if (kind === 'save' && retry && code === 'packet_review_expired') {
+        announce('The review expired. The earlier save may still finish. Check it again before making another version.');
       } else if (pending && kind !== 'load') {
         announce('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
@@ -398,41 +521,78 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  function showVersion(value: Saved) {
+  function showVersion(value: Saved, message = '') {
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
     choosing = changed = false;
     preview = null;
-    notice = '';
+    notice = message;
     draw(true);
   }
   function accept(value: Saved, operation: Operation) {
+    if (!stillCurrent(operation)) {
+      draw(true);
+      return;
+    }
     if (captured) validateCapturedVersion(context, value, { operation, preview });
     if (!remember(null)) {
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
-    const row = { version: value.version, savedAt: value.savedAt, operationId: value.operation.operationId };
-    const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
-      .sort((a, b) => b.version - a.version);
-    context = { ...context, history };
-    showVersion(value);
+    if (context) {
+      const row = { version: value.version, savedAt: value.savedAt, operationId: value.operation.operationId };
+      const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
+        .sort((a, b) => b.version - a.version);
+      context = { ...context, history };
+    }
+    showVersion(value, 'Version ' + value.version + ' saved on this device.');
   }
-  function save(op: Operation) {
-    if (!remember(op)) {
+  function save(op: Operation, retry = false) {
+    if (recovery) {
+      if (retry) {
+        if (!checkedAbsent || !stillCurrent(op)) {
+          draw(true);
+          return;
+        }
+      } else {
+        const reservation = recovery.reserve(op);
+        if (reservation === 'unavailable') {
+          announce('Kareero could not store the recovery details. Your documents were not saved. Your review is still here.');
+          return;
+        }
+        if (reservation !== 'ready') {
+          pending = reservation;
+          preview = null;
+          checkedAbsent = false;
+          notice = 'Another save for this listing needs a check first. No new save was started.';
+          draw(true);
+          return;
+        }
+      }
+      pending = op;
+      checkedAbsent = false;
+    } else if (!remember(op)) {
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
     draw(true);
-    void action('save', () => api.save(op), value => accept(value, op));
+    void action('save', () => api.save(op), value => accept(value, op), retry);
   }
   function check(op: Operation) {
     checkedAbsent = false;
     host.querySelector('.retry-packet')?.remove();
+    if (!stillCurrent(op)) {
+      draw(true);
+      return;
+    }
     void action('check', () => api.check(op), value => {
+      if (!stillCurrent(op)) {
+        draw(true);
+        return;
+      }
       if (value) accept(value, op);
-      else if (captured && context.history.some(row => row.operationId === op.operationId)) {
+      else if (captured && context?.history.some(row => row.operationId === op.operationId)) {
         announce('Saved history and the receipt disagree. Check this save again before continuing.');
       } else {
         checkedAbsent = true;
@@ -553,14 +713,14 @@ export function mountApplicationPacket(
     return part;
   }
   function savedView(panel: HTMLElement, value: Saved) {
-    const current = !captured || currentCapturedVersion(context, value);
+    const current = !manual && (!captured || currentCapturedVersion(context, value));
     const version = 'Version ' + value.version;
-    const label = value.version === context.history[0]?.version ? 'Latest saved' : 'Earlier copy';
+    const label = value.version === context?.history[0]?.version ? 'Latest saved' : 'Earlier copy';
     panel.append(
       el('h3', captured ? 'CV and letter · ' + version + ' · ' + label : version),
       el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt),
     );
-    if (!current) {
+    if (captured && !current) {
       const old = value.reviewed.source.goalTitle;
       if (old !== context.postings[0].source.goalTitle)
         panel.append(el('p', 'Previous goal title · ' + old));
@@ -602,8 +762,18 @@ export function mountApplicationPacket(
     const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
-    if (!context) {
+    if ((unreadable || pending) && recovery) {
+      const entry = api.enteredJob;
+      if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
+        panel.append(el('h3', entry.listing.title));
+        if (entry.goalTitle) panel.append(el('p', entry.goalTitle));
+        panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
+      }
+    }
+    if (!context && (!recovery || (!pending && !unreadable))) {
       panel.append(button('Load packet', load));
+    } else if (unreadable) {
+      panel.append(button('Read save status again', open, true));
     } else if (pending) {
       const op = pending;
       panel.append(
@@ -613,7 +783,7 @@ export function mountApplicationPacket(
       if (checkedAbsent) {
         const actions = el('div');
         actions.className = 'retry-packet';
-        actions.append(button('Retry the same save', () => save(op)));
+        actions.append(button('Retry the same save', () => save(op, true)));
         const retained = preview;
         if (conflict === op.operationId && retained?.operation?.operationId === conflict) {
           actions.append(
@@ -639,7 +809,7 @@ export function mountApplicationPacket(
         }),
       );
     } else if (!choosing) editor(panel);
-    if (context && !pending && context.history.length) panel.append(historyPanel());
+    if (context && !pending && !unreadable && context.history.length) panel.append(historyPanel());
     panel.append(button('Back to listing', back));
     host.replaceChildren(panel);
     if (focus) heading.focus();
@@ -653,8 +823,7 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  draw();
-  load();
+  open();
   return {
     dispose() {
       alive = false;

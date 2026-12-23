@@ -153,7 +153,7 @@ fn validate_fields(
     Ok(())
 }
 impl ManualListing {
-    fn valid(&self) -> Result<()> {
+    pub(crate) fn valid(&self) -> Result<()> {
         id(&self.listing_id)?;
         if let Some(goal) = &self.goal_id {
             id(goal)?;

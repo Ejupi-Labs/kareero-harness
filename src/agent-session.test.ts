@@ -3031,6 +3031,8 @@ describe('saved manual listings in goal search', () => {
       expect(detail.textContent).toContain('Source unverified');
       expect(detail.querySelector('time')?.dateTime).toBe(at);
       expect(detail.querySelector('button,a,form')).toBeNull();
+      expect(view.button('Assess for this goal')).toBeTruthy();
+      expect(view.button('Prepare application packet')).toBeTruthy();
       view.button('Back to saved results').click();
       expect(document.activeElement).toBe(view.button('View saved listing'));
       expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('coastal');
