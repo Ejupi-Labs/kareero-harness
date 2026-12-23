@@ -689,3 +689,59 @@ pub(super) fn recover(owner: &MaterialsOwner<'_>, receipts: &[ExportReceipt]) {
         "cold recovery and refusals may not change workspace files or import anything"
     );
 }
+
+/// The ordinary published account calls the same Save entry as the main window,
+/// without passing a controlled owner or a provenance trace to the Save caller.
+pub(super) fn issue_published(root: &Path, panta: bool) -> Vec<ExportReceipt> {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
+    let (reviews, initial) = with_published_materials(root, true, |owner| initial(owner, panta))
+        .expect("open the independently published original");
+    let before = snapshot(root);
+    assert!(matches!(save_file_with_published_owner(&Reviews::default(), root, export(&initial)), Err(Error::ReviewUnavailable)));
+    assert!(snapshot(root) == before);
+    let save = |view: &DraftView| {
+        let input = present(root, &reviews, view);
+        let receipt = save_file_with_published_owner(&reviews, root, input.clone())
+            .expect("ordinary eligible Save");
+        assert_receipt(&input, view, &receipt);
+        checked(root, &receipt);
+        let before = snapshot(root);
+        let replay = save_file_with_published_owner(&Reviews::default(), root, input)
+            .expect("ordinary Save replay");
+        assert!(encode(&replay).unwrap() == encode(&receipt).unwrap());
+        assert!(snapshot(root) == before);
+        with_published_materials(root, false, |owner| {
+            assert!(original_export::verify(owner, SavedCvEntry::Receipt(&receipt)).is_ok());
+        }).expect("verify qualified receipt from the original publication");
+        receipt
+    };
+    let original = save(&initial);
+    let reversed = next_revision(root, &initial, initial.head.order.iter().rev().cloned().collect(), None);
+    let changed = save(&reversed);
+    let restored = next_revision(root, &reversed, initial.head.order.clone(), Some(&initial.head.operation));
+    let equal = save(&restored);
+    assert!(original.document.content_digest == equal.document.content_digest
+        && original.document.file_version_id != equal.document.file_version_id);
+    assert!(changed.document.content_digest != original.document.content_digest);
+    vec![original, changed, equal]
+}
+
+/// Invoke in a distinct native process with the persisted exact receipts.
+pub(super) fn recover_published(root: &Path, receipts: &[ExportReceipt]) {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
+    let before = snapshot(root);
+    assert_eq!(receipts.len(), 3);
+    with_published_materials(root, false, |owner| {
+        for receipt in receipts {
+            checked(root, receipt);
+            let anchor = anchor_for(receipt);
+            let history = Reviews::default().list_goal(root, anchor.goal_id, None, Some(anchor.review.operation_id)).unwrap();
+            let [review] = history.reviews.as_slice() else { panic!("one exact historical review") };
+            let document = review.document.as_ref().unwrap();
+            assert_eq!(document, &receipt.document);
+            assert!(original_export::verify(owner, SavedCvEntry::Receipt(receipt)).is_ok());
+            assert!(original_export::verify(owner, SavedCvEntry::History { anchor: &anchor, document }).is_ok());
+        }
+    }).expect("cold original account read");
+    assert!(snapshot(root) == before);
+}
