@@ -435,3 +435,17 @@ fn published_save_actor() {
     writeln!(output, "PUBLISHED_MATERIALS_CASE_COMPLETE").unwrap();
     output.flush().unwrap();
 }
+
+#[test]
+#[ignore = "requires an independently admitted ordinary saved original and external reservation supervisor"]
+fn published_reservation_writer_actor() {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account;
+    require_disposable_publication_account().unwrap();
+    let root = dirs::data_local_dir().unwrap().join("com.ejupilabs.kareero");
+    let receipts: Vec<ExportReceipt> = get(&root, RECEIPTS);
+    assert_eq!(receipts.len(), 4);
+    let route = std::env::var("KAREERO_INSPECTION_WRITER_CASE").unwrap();
+    let order = std::env::var("KAREERO_INSPECTION_WRITER_ORDER").unwrap();
+    journeys::qualify_writer(&root, &receipts, &route, &order);
+    println!("RESERVATION WRITER COMPLETE");
+}

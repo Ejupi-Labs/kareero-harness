@@ -760,3 +760,66 @@ pub(super) fn issue_published(root: &Path, panta: bool) -> Vec<ExportReceipt> {
     .expect("ordinary claim leaves the original owner readable");
     vec![original, changed, equal, ordinary]
 }
+
+/// Separate current writer process on the same positively published original.
+/// Preparation is completed before announcing readiness to the supervisor.
+pub(super) fn qualify_writer(root: &Path, receipts: &[ExportReceipt], route: &str, order: &str) {
+    use super::{reservation_writer_arm, reservation_writer_finish, reservation_writer_ready};
+    let receipt = receipts.last().unwrap();
+    let current = read_draft(root, ReadInput {
+        context: receipt.binding.scope.context.clone(),
+        draft_id: Some(receipt.binding.draft_id),
+        review: None,
+    }).unwrap().unwrap();
+    let reviews = Reviews::default();
+    let mut generic = current.review.draft.request.clone();
+    generic.operation_id = Some(Uuid::new_v4());
+    let action: Box<dyn FnOnce() -> Result<(), Error>> = match route {
+        "review" => Box::new(|| reviews.review(root, generic).map(|_| ())),
+        "legacy-file" => {
+            let reviewed = reviews.review(root, generic).unwrap();
+            reviews.present(root, &reviewed.operation).unwrap();
+            Box::new(move || reviews.save(root, &reviewed.operation).map(|_| ()))
+        }
+        "draft-stage" => {
+            let input = request(&current, current.head.order.iter().rev().cloned().collect());
+            Box::new(move || stage(root, input).map(|_| ()))
+        }
+        "draft-save" => {
+            let input = request(&current, current.head.order.iter().rev().cloned().collect());
+            let staged = stage(root, input).unwrap();
+            Box::new(move || settle(root, &staged).map(|result| {
+                assert!(matches!(result.outcome, SaveOutcome::Committed { .. }));
+            }))
+        }
+        "draft-file" | "published-file" => {
+            let next = next_revision(root, &current, current.head.order.iter().rev().cloned().collect(), None);
+            let input = export(&next);
+            let file = check_file(root, input.clone()).unwrap();
+            assert!(file.document.is_none());
+            present_file(&reviews, root, input.clone()).unwrap();
+            Box::new(move || {
+                if route == "published-file" { save_file_with_published_owner(&reviews, root, input) }
+                else { save_file(&reviews, root, input) }
+            }.map(|_| ()))
+        }
+        _ => panic!("unknown reservation writer route"),
+    };
+    let material = root.join(super::super::super::FILE);
+    // No raw main-file descriptor is retained when the actual domain operation starts.
+    let before = fs::read(&material).unwrap();
+    reservation_writer_ready();
+    reservation_writer_arm(root, order == "writer-first");
+    let result = action();
+    let boundaries = reservation_writer_finish();
+    assert!(boundaries.0 > 0, "current writer never reached an observed reservation boundary");
+    let after = fs::read(&material).unwrap();
+    if order == "guard-first" {
+        assert!(result.is_err() && boundaries.1 == 0 && before == after,
+            "held original must exclude the actual writer without changing Materials");
+    } else {
+        assert!(matches!(order, "baseline" | "writer-first"));
+        assert!(result.is_ok() && boundaries.1 > 0 && before != after,
+            "the same native writer must really commit after release");
+    }
+}

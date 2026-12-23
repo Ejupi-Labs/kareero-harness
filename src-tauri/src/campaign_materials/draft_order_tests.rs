@@ -4115,3 +4115,48 @@ mod section_restore;
 
 #[path = "section_drag_baseline_tests.rs"]
 mod section_drag_baseline;
+
+#[cfg(target_os = "linux")]
+struct ReservationWriter {
+    root: std::path::PathBuf,
+    pause_first: bool,
+    before: usize,
+    acquired: usize,
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static RESERVATION_WRITER: std::cell::RefCell<Option<ReservationWriter>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_ready() {
+    reservation_writer_pause("WRITER PREPARED");
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_pause(message: &str) {
+    use std::io::{BufRead, Write};
+    println!("{message}");
+    std::io::stdout().flush().unwrap();
+    let mut reply = String::new();
+    std::io::stdin().lock().take(18).read_line(&mut reply).unwrap();
+    assert_eq!(reply, "continue\n");
+    crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_arm(root: &Path, pause_first: bool) {
+    RESERVATION_WRITER.with(|writer| {
+        assert!(writer.borrow().is_none());
+        *writer.borrow_mut() = Some(ReservationWriter {root: root.to_owned(), pause_first, before: 0, acquired: 0});
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_finish() -> (usize, usize) {
+    RESERVATION_WRITER.with(|writer| {
+        let writer = writer.borrow_mut().take().unwrap();
+        (writer.before, writer.acquired)
+    })
+}
