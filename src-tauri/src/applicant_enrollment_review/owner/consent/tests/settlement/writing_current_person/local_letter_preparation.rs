@@ -422,6 +422,12 @@ pub(crate) mod local_letter_test_owner {
         pub(super) receipt: EnrollmentReceipt,
     }
 
+    impl Fixture {
+        pub(crate) fn applicant_id(&self) -> Uuid {
+            self.receipt.applicant_id
+        }
+    }
+
     pub(crate) fn initialized() -> Option<Fixture> {
         let (root, config, receipt) = initialized_command_applicant()?;
         eprintln!("LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED");

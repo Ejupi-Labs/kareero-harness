@@ -26,11 +26,8 @@ mod cv_wording;
 pub(crate) mod draft_order;
 pub(crate) mod historical_inspection;
 pub(crate) mod letter_draft;
-#[cfg(test)]
 pub(crate) mod local_letter;
-#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod local_letter_preparation;
-#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod prepared_letter;
 // The dedicated Cover letter entry will expose this after native verification.
 #[allow(dead_code)]
@@ -178,7 +175,6 @@ pub(crate) struct Review {
     pub document: Option<StoredDocument>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub letter_file_custody: Option<standalone_letter::LetterFileCustody>,
-    #[cfg(all(test, target_os = "linux"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_letter: Option<Box<prepared_letter::Projection>>,
 }
@@ -223,6 +219,15 @@ pub(crate) fn document_origin(
     file_version_id: &str,
     content_digest: &str,
 ) -> Result<Origin, Error> {
+    document_origin_with_applicant(None, root, file_version_id, content_digest)
+}
+
+pub(crate) fn document_origin_with_applicant(
+    config: Option<&Path>,
+    root: &Path,
+    file_version_id: &str,
+    content_digest: &str,
+) -> Result<Origin, Error> {
     let (operation, origin) = DocumentStore::new(root)
         .document_operation(file_version_id, content_digest)
         .map_err(|_| Error::ReviewUnavailable)?;
@@ -238,16 +243,18 @@ pub(crate) fn document_origin(
         operation_id: Uuid::parse_str(&operation).map_err(|_| Error::StoreUnavailable)?,
         review_digest,
     };
-    let stored = lookup(root, &key)?.ok_or(Error::StoreUnavailable)?;
-    if stored.digest != content_digest {
-        return Err(Error::StoreUnavailable);
-    }
-    let review = project(root, key, stored)?;
-    if review.document.as_ref().map(|d| d.file_version_id.as_str()) != Some(file_version_id) {
-        return Err(Error::StoreUnavailable);
-    }
-    Ok(Origin::Generated {
-        review: Box::new(review),
+    prepared_letter::with_original(config, root, &key, |access| {
+        let stored = access.lookup(root, &key)?.ok_or(Error::StoreUnavailable)?;
+        if stored.digest != content_digest {
+            return Err(Error::StoreUnavailable);
+        }
+        let review = project(root, key.clone(), stored)?;
+        if review.document.as_ref().map(|d| d.file_version_id.as_str()) != Some(file_version_id) {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(Origin::Generated {
+            review: Box::new(review),
+        })
     })
 }
 
@@ -622,7 +629,6 @@ struct Stored {
     bytes: Vec<u8>,
     digest: String,
     save_attempted: bool,
-    #[cfg(all(test, target_os = "linux"))]
     local_letter: Option<Box<prepared_letter::Projection>>,
 }
 
@@ -731,7 +737,6 @@ fn review_state(operation: Operation, stored: Stored, document: Option<StoredDoc
         },
         document,
         letter_file_custody: None,
-        #[cfg(all(test, target_os = "linux"))]
         local_letter: stored.local_letter,
     }
 }
@@ -851,7 +856,6 @@ fn lookup_review_row(
         bytes,
         digest: inspected.metadata().content_digest.clone(),
         save_attempted: save_attempted == 1,
-        #[cfg(all(test, target_os = "linux"))]
         local_letter: None,
     }))
 }
@@ -881,6 +885,15 @@ fn operation_in_goal(
 
 /// A lost reply can be inspected without access to the current campaign or facts.
 fn recorded_review(root: &Path, goal: Uuid, id: Uuid) -> Result<Option<Review>, Error> {
+    recorded_review_with_applicant(None, root, goal, id)
+}
+
+fn recorded_review_with_applicant(
+    config: Option<&Path>,
+    root: &Path,
+    goal: Uuid,
+    id: Uuid,
+) -> Result<Option<Review>, Error> {
     if !valid_id(goal) || !valid_id(id) {
         return Err(Error::ReviewUnavailable);
     }
@@ -893,11 +906,13 @@ fn recorded_review(root: &Path, goal: Uuid, id: Uuid) -> Result<Option<Review>, 
     let Some(operation) = operation else {
         return Ok(None);
     };
-    let stored = lookup(root, &operation)?.ok_or(Error::StoreUnavailable)?;
-    if stored.draft.request.selection.goal_id != goal.to_string() {
-        return Err(Error::StoreUnavailable);
-    }
-    Ok(Some(history_view(root, operation, stored)))
+    prepared_letter::with_original(config, root, &operation, |access| {
+        let stored = access.lookup(root, &operation)?.ok_or(Error::StoreUnavailable)?;
+        if stored.draft.request.selection.goal_id != goal.to_string() {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(Some(history_view(root, operation.clone(), stored)))
+    })
 }
 
 impl Reviews {
@@ -1050,8 +1065,20 @@ impl Reviews {
         })
     }
     /// Goal-scoped discovery only; this never grants a save or changes custody.
+    #[cfg(test)]
     pub(crate) fn list_goal(
         &self,
+        root: &Path,
+        goal: Uuid,
+        before: Option<Uuid>,
+        operation_id: Option<Uuid>,
+    ) -> Result<ReviewPage, Error> {
+        self.list_goal_with_applicant(None, root, goal, before, operation_id)
+    }
+
+    pub(crate) fn list_goal_with_applicant(
+        &self,
+        config: Option<&Path>,
         root: &Path,
         goal: Uuid,
         before: Option<Uuid>,
@@ -1062,11 +1089,11 @@ impl Reviews {
                 return Err(Error::ReviewUnavailable);
             }
             return Ok(ReviewPage {
-                reviews: recorded_review(root, goal, id)?.into_iter().collect(),
+                reviews: recorded_review_with_applicant(config, root, goal, id)?.into_iter().collect(),
                 next_before: None,
             });
         }
-        self.catalogue(root, goal, before)?.complete()
+        self.catalogue_with_applicant(config, root, goal, before)?.complete()
     }
     /// Read-only recovery; absence is not proof that no save is in flight.
     pub(crate) fn check(

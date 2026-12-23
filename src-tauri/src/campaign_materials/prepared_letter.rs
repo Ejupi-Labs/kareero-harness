@@ -243,6 +243,18 @@ pub(crate) fn with_original<T>(
     )
 }
 
+/// Choose the appropriate explicit presentation or save path. Both readers
+/// validate the exact operation again before using the underlying material.
+pub(crate) fn is_local_original(root: &Path, operation: &Operation) -> Result<bool, Error> {
+    validate_operation(operation)?;
+    let Some(bound) = store(root, false)? else {
+        return Ok(false);
+    };
+    let local = is_local(&bound.db, operation)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(local)
+}
+
 /// The marker is only a routing hint. A selected record still needs its exact
 /// shape, typed digest, original operation and protected proof verified.
 pub(super) fn is_local(db: &Connection, operation: &Operation) -> Result<bool, Error> {

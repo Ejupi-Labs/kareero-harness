@@ -21,6 +21,7 @@ pub(crate) enum Direction<'a> {
         instruction: &'a str,
         languages: &'a [Language],
     },
+    #[cfg(test)]
     Unconfirmed,
 }
 
@@ -143,6 +144,7 @@ impl Direction<'_> {
         match self {
             Self::VerifiedEmpty => Ok(Applicability::VerifiedEmpty),
             Self::Withdrawn => Ok(Applicability::Withdrawn),
+            #[cfg(test)]
             Self::Unconfirmed => Err(Error::ReviewUnavailable),
             Self::Confirmed {
                 instruction,
