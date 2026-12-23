@@ -1,3 +1,4 @@
+import { followPacketVisit } from './application-packet-visit';
 import { enteredPacketRecovery } from './entered-packet-recovery';
 import { manualPreparationEvidence } from './manual-preparation-evidence';
 import { mountApplicationSend } from './application-send';
@@ -38,6 +39,8 @@ export function mountApplicationPacket(
   let checkedAbsent = false;
   const recovery = scope.vacancyId.startsWith('manual:') ? enteredPacketRecovery(doc, scope, key) : null;
   let unreadable = false;
+  let needsFreshReview = false;
+  let visit: ReturnType<typeof followPacketVisit> | undefined;
   function open() {
     if (recovery) {
       const current = recovery.read();
@@ -398,6 +401,9 @@ export function mountApplicationPacket(
     host.setAttribute('aria-busy', 'true');
     for (const b of host.querySelectorAll('button,input,textarea,select'))
       (b as HTMLButtonElement).disabled = true;
+    // The disappearing launch button or a disabled submitter is not a new
+    // destination. Track changes after this view has assumed focus.
+    if (recovery) visit = followPacketVisit(host);
     try {
       await work();
     } catch (e) {
@@ -411,10 +417,13 @@ export function mountApplicationPacket(
           ? 'Kareero could not confirm this save. Check the same save before starting another.'
           : 'Kareero could not complete this action. You can try again.';
     } finally {
+      const restore = !visit || visit.current();
+      visit?.stop();
+      visit = undefined;
       if (alive) {
         busy = false;
         host.removeAttribute('aria-busy');
-        draw(true);
+        draw(restore);
       }
     }
   }
@@ -485,6 +494,48 @@ export function mountApplicationPacket(
       }
     });
   }
+  async function reopenAfterClosure() {
+    if (!recovery) return;
+    const result = 'Unfinished save closed. No new version was saved.';
+    try {
+      const current = await api.context(scope);
+      if (!alive) return;
+      if (recovery.read() !== null) {
+        unreadable = true;
+        notice = result + ' Read the current save status before continuing.';
+        return;
+      }
+      context = current;
+      needsFreshReview = false;
+      notice = 'Review the documents again before saving.';
+      if (draft) correct(draft);
+      else draft = blank(current);
+      notice = result + ' ' + notice;
+    } catch {
+      notice = result + ' The listing and facts could not be loaded. Try loading them again.';
+    }
+  }
+  function closeUnfinished(op: Operation) {
+    return action(async () => {
+      if (!recovery || !checkedAbsent || !stillCurrent(op)) return;
+      checkedAbsent = false;
+      const winner = await api.closeUnfinished(op);
+      if (!stillCurrent(op)) return;
+      if (winner) {
+        accept(winner);
+        return;
+      }
+      if (!recovery.clear(op)) {
+        notice = 'The unfinished save was closed. Check again to clear its recovery details.';
+        return;
+      }
+      pending = null;
+      preview = null;
+      saved = null;
+      needsFreshReview = true;
+      await reopenAfterClosure();
+    });
+  }
   function panelFocus(key: string) {
     [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
       .find((el) => el.dataset.packetFocus === key)
@@ -508,7 +559,9 @@ export function mountApplicationPacket(
         panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
       }
     }
-    if (!recovery && !context) {
+    if (recovery && busy && !context && !pending) {
+      message.textContent = 'Loading application packet…';
+    } else if (!recovery && !context) {
       panel.append(button('Load packet', load));
     } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
@@ -533,12 +586,17 @@ export function mountApplicationPacket(
           true,
         ),
       );
-      if (checkedAbsent)
-        panel.append(
-          button('Retry the same save', () => {
-            void save(pending!, true);
-          }),
-        );
+      if (checkedAbsent) {
+        const op = pending;
+        panel.append(button('Retry the same save', () => void save(op, true)));
+        if (recovery) {
+          const explanation = el('p', 'If this version was already saved, Kareero will open it. Otherwise, closing stops this save and you’ll need to review the documents again. Earlier versions are kept.');
+          explanation.id = 'unfinished-save-' + ++nextManualPacketLabel;
+          const close = button('Close unfinished save', () => void closeUnfinished(op));
+          close.setAttribute('aria-describedby', explanation.id);
+          panel.append(explanation, close);
+        }
+      }
     } else if (saved) {
       panel.append(
         el('h3', 'Version ' + saved.version),
@@ -576,6 +634,8 @@ export function mountApplicationPacket(
           }),
         ),
       );
+    } else if (needsFreshReview) {
+      panel.append(button('Load packet', () => void action(reopenAfterClosure)));
     } else if (!context) {
       panel.append(button('Load packet', load));
     } else if (preview?.operation) {
@@ -597,7 +657,7 @@ export function mountApplicationPacket(
         }),
       );
     } else editor(panel);
-    if (context && !pending && context.history.length) {
+    if (context && !pending && !needsFreshReview && !unreadable && context.history.length) {
       const history = el('section');
       history.append(el('h3', 'Saved versions'));
       for (const item of context.history)
@@ -617,6 +677,7 @@ export function mountApplicationPacket(
   }
   function load() {
     void action(async () => {
+      if (recovery && !context) draw(true);
       const current = await api.context(scope);
       if (!alive) return;
       context = current;
@@ -629,6 +690,7 @@ export function mountApplicationPacket(
   return {
     dispose() {
       alive = false;
+      visit?.stop();
       closeApplication?.();
     },
   };
