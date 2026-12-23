@@ -1210,6 +1210,36 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertTrue(any(item["role"] == role and state in item["states"] for item in rows))
                     self.assertEqual(firefox.permission_offer(rows, VIEW, PID)[0], firefox.PERMISSION_OFFER_AMBIGUOUS)
 
+    def test_exact_native_permission_fragment_outside_the_notification_blocks_every_phase(self):
+        ancestors = native_permission()[2]["ancestors"]
+        for value in (*firefox.PERMISSION_LABELS, "Deny", "Allow"):
+            for field in ("name", "text"):
+                with self.subTest(value=value, field=field):
+                    fragment = dict(row("", "button" if value in ("Deny", "Allow") else "label", ancestors=ancestors),
+                                    path=(0, 0, 9), native_path="/outside", owner=PID)
+                    fragment[field] = value
+                    absent = [*native_permission()[:2], fragment]
+                    empty = [*self.empty_notification(), fragment]
+                    live = [*native_permission(), fragment]
+                    with patch.object(firefox, "input_command") as send:
+                        for surface in (absent, empty, live):
+                            self.assertEqual(firefox.permission_offer(surface, VIEW, PID)[0],
+                                             firefox.PERMISSION_OFFER_AMBIGUOUS)
+                        session = self.empty_notification_session(absent)
+                        with self.failure("firefox-permission-preopen-baseline"):
+                            session.capture_empty_notification_baseline()
+                        session = self.empty_notification_session(empty)
+                        with self.failure(firefox.PERMISSION_OFFER_AMBIGUOUS):
+                            session.require_no_permission_offer(empty)
+                        session = self.completed_native_click(empty)
+                        with self.failure(firefox.PERMISSION_OFFER_AMBIGUOUS):
+                            session.permission_clear(empty)
+                        send.assert_not_called()
+
+                    web = dict(fragment, ancestors=(*ancestors, ("document web", "Synthetic fixture")))
+                    self.assertEqual(firefox.permission_offer([*native_permission()[:2], web], VIEW, PID)[0], "absent")
+                    self.assertEqual(firefox.permission_offer([*native_permission(), web], VIEW, PID)[0], "live")
+
     def test_no_question_requires_a_repeated_empty_notification_before_the_request_only(self):
         first = self.empty_notification()
         session = self.empty_notification_session(self.empty_notification())
