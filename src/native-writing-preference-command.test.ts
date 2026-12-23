@@ -412,7 +412,7 @@ describe('default local letter preparation through the registered desktop', () =
       queueOriginalDirection(wire, true);
       await app.click('View original direction');
       await vi.waitFor(() => expect(app.root.textContent).toContain(supportedDirection));
-      expect(actionList(wire)).toEqual(['document', 'open', 'source', 'current']);
+      expect(actionList(wire)).toEqual(['document', 'open', 'source', 'current', 'retire_visit']);
       expect(calls()).toHaveLength(1);
       await app.clickField('prepare-local-letter');
       await vi.waitFor(() => expect(app.field('review-heading').textContent).toBe('Review draft text'));
@@ -431,7 +431,7 @@ describe('default local letter preparation through the registered desktop', () =
       queueOriginalDirection(wire, false);
       await app.click('View original direction');
       await vi.waitFor(() => expect(review.textContent).toContain(supportedDirection));
-      expect(actionList(wire)).toEqual(['document', 'open', 'source', 'current', 'retire_visit', 'document', 'open', 'source']);
+      expect(actionList(wire)).toEqual(['document', 'open', 'source', 'current', 'retire_visit', 'document', 'open', 'source', 'retire_visit']);
       app.dispose(); await flush(); wire.clean();
     });
 

@@ -1245,6 +1245,68 @@ describe('deliberate local Campaign letter preparation', () => {
     } finally { app.view.dispose(); }
   });
 
+  it.each(['prepare', 'save', 'check'] as const)(
+    'holds a late local %s across remount until the applicant deliberately checks the same operation', async step => {
+      const app = await localSetup();
+      try {
+        let resume!: () => void;
+        const waiting = new Promise<void>(resolve => { resume = resolve; });
+        await flush();
+        app.control('check-local-letter').click(); await flush();
+        if (step === 'prepare') app.prepare.mockImplementationOnce(async input => {
+          await waiting;
+          return { outcome: 'available', value: localValue(input) };
+        });
+        app.control('prepare-local-letter').click(); await flush();
+        expect(app.prepare).toHaveBeenCalledOnce();
+        const original = app.prepare.mock.calls[0];
+        if (step !== 'prepare') {
+          if (step === 'save') {
+            vi.mocked(app.service.save).mockImplementationOnce(async () => {
+              await waiting;
+              return { outcome: 'available', value: { operation, document: saved } };
+            });
+          } else {
+            vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'unavailable' });
+            vi.mocked(app.service.check).mockImplementationOnce(async () => {
+              await waiting;
+              return { outcome: 'saved', operation, document: saved };
+            });
+          }
+          app.control('save').click(); await flush();
+          expect(app.service.save).toHaveBeenCalledExactlyOnceWith(operation);
+          if (step === 'check') {
+            app.control('check').click(); await flush();
+            expect(app.service.check).toHaveBeenCalledExactlyOnceWith(operation);
+          }
+        }
+        app.view.unmount();
+        app.view.mount(app.root);
+        resume(); await flush();
+        expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+        expect(app.root.textContent).not.toContain('Vi sottopongo la mia candidatura.');
+        expect(app.root.textContent).not.toContain('Document saved on this device.');
+        expect(app.prepare).toHaveBeenCalledOnce();
+        expect(app.service.save).toHaveBeenCalledTimes(step === 'prepare' ? 0 : 1);
+        expect(app.service.check).toHaveBeenCalledTimes(step === 'check' ? 1 : 0);
+        const recover = app.control<HTMLButtonElement>(step === 'prepare' ? 'check-review' : 'check');
+        expect(recover.disabled).toBe(false);
+        expect(recover.getAttribute('aria-disabled')).not.toBe('true');
+        vi.mocked(app.service.check).mockResolvedValueOnce({ outcome: 'saved', operation, document: saved });
+        recover.click(); await flush();
+        if (step === 'prepare') {
+          expect(app.prepare).toHaveBeenCalledTimes(2);
+          expect(app.prepare.mock.calls[1]).toEqual(original);
+          expect(app.service.save).not.toHaveBeenCalled();
+        } else {
+          expect(app.service.check).toHaveBeenLastCalledWith(operation);
+          expect(app.service.save).toHaveBeenCalledTimes(1);
+          expect(app.root.textContent).toContain('Document saved on this device.');
+        }
+        expect(app.root.textContent).toContain('Vi sottopongo la mia candidatura.');
+      } finally { app.view.dispose(); }
+    });
+
   function retainedLocalLetter() {
     const original = localValue({ ...context, operationId: operation.operationId, kind: 'letter', language: 'it',
       facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null }) as MaterialReview;
