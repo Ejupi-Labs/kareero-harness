@@ -745,8 +745,59 @@ describe('continuing from the personal saved-search packet into the local attach
     expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
     expect(peer.session().context.selectedVacancyId).toBe(browserAssessmentId(publicNeighbor));
     await press(button(area, 'Return to saved documents'));
+    expect(packet.isConnected).toBe(false);
+    expect(view.root.textContent).not.toContain('Latest saved');
+    expect(buttons(view.root, 'Continue to Gmail in Agent')).toHaveLength(0);
+    const detail = view.root.querySelector<HTMLElement>('.agent-listing-detail')!;
+    expect(document.activeElement).toBe(button(detail, resume));
+    expect(detail.textContent).toContain('Reopen the saved version to check the files again.');
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+  });
+
+  it.each(['account', 'subject'])('keeps the form and focus if the person edits the %s during a slow return', async kind => {
+    const peer = publicApplicationPeer(false, true, 'exact');
+    installPeer(peer);
+    const { view, next, packet } = await openPair(peer, () => {});
+    await press(next);
+    const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    let resolve!: (rows: BrowserListing[]) => void;
+    const pending = new Promise<BrowserListing[]>(done => { resolve = done; });
+    peer.linkedWith(() => pending);
+    await press(button(area, 'Return to saved documents'));
+    const control = kind === 'account' ? area.querySelector<HTMLSelectElement>('#agent-account')! : field(area, 'Subject');
+    control.focus();
+    const value = kind === 'account' ? 'current-account' : 'Keep this personal application';
+    control.value = value;
+    control.dispatchEvent(new Event(kind === 'account' ? 'change' : 'input', { bubbles: true }));
+    resolve([publicNeighbor, publicOriginal]);
+    await settle();
+    expect(area.isConnected).toBe(true);
+    expect(document.activeElement).toBe(control);
+    expect(control.value).toBe(value);
+    expect(button(area, 'Return to saved documents').getAttribute('aria-disabled')).toBe('true');
+    expect(area.textContent).toContain('Finish or clear the draft');
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    await press(button(area, 'Clear application draft'));
+    await press(button(area, 'Return to saved documents'));
     expect(view.panel()).toBe(packet);
     expect(document.activeElement).toBe(next);
+  });
+
+  it('discards a stale invitation when the linked source disappears during Cancel', async () => {
+    const peer = publicApplicationPeer(false, true, 'other');
+    installPeer(peer);
+    const { view, next, packet, detail } = await openPair(peer);
+    await press(next);
+    const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    peer.linkedWith(() => [publicNeighbor]);
+    await press(button(area, 'Cancel'));
+    expect(packet.isConnected).toBe(false);
+    expect(buttons(view.root, 'Continue to Gmail in Agent')).toHaveLength(0);
+    expect(view.root.textContent).not.toContain('Latest saved');
+    expect(document.activeElement).toBe(button(detail, 'Back to saved results'));
+    expect(buttons(detail, resume)).toHaveLength(0);
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(peer.session().context.selectedVacancyId).toBe(browserAssessmentId(publicNeighbor));
   });
 
   it('can return from a refused invitation while preserving a competing email draft', async () => {
@@ -860,7 +911,10 @@ describe('continuing from the personal saved-search packet into the local attach
     const { view, next, packet } = await openPair(peer);
     peer.linkedWith(() => [publicNeighbor]);
     await press(next);
-    expect(view.panel()).toBe(packet);
+    expect(packet.isConnected).toBe(false);
+    expect(document.activeElement).toBe(button(view.root, 'Back to saved results'));
+    expect(view.root.textContent).not.toContain('Latest saved');
+    expect(buttons(view.root, 'Continue to Gmail in Agent')).toHaveLength(0);
     expect(buttons(view.root, 'Use these reviewed documents')).toHaveLength(0);
     expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
     expect(peer.session().context.selectedVacancyId).toBe(browserAssessmentId(publicNeighbor));
