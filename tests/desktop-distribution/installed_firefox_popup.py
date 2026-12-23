@@ -36,7 +36,10 @@ STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", 
 BUTTON_ROLES = BUTTONS + ("toggle button",)
 VISIBLE = {"VISIBLE", "SHOWING"}
 ENABLED = {"VISIBLE", "ENABLED", "SENSITIVE"}
-FILE_TITLES = ("Select Manifest File or Package (.xpi)", "Open File", "Open")
+# about:debugging passes about-debugging-tmp-extension-install-message
+# directly to the native picker. Keep exact title agreement across surfaces.
+FILE_TITLES = ("Select manifest.json file or .xpi/.zip archive",
+               "Select Manifest File or Package (.xpi)", "Open File", "Open")
 PICKER_OWNER = "firefox-file-picker-owner"
 PICKER_ACCESSIBLE = "firefox-file-picker-accessible"
 PICKER_SHAPE = "firefox-file-picker-shape"
