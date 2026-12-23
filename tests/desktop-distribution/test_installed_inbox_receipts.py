@@ -106,6 +106,44 @@ class ProtocolControls(unittest.TestCase):
                         receiver.check(FIRST, 'EMPTY')
 
 
+    def test_lost_submit_reply_can_only_recover_the_admitted_operation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            env = {'HOME': str(home), 'XDG_DATA_HOME': str(home / 'data'),
+                   'XDG_CONFIG_HOME': str(home / 'config')}
+            receiver = Receiver(home / 'kareero-listing-host', env)
+            def capability(request):
+                return {'version': 1, 'kind': 'LISTING_SUPPORT_RESULT', 'exchangeId': request['exchangeId'],
+                        'schemaVersion': 2, 'sourceKind': 'lever-posting'}
+            with patch.object(receiver, '_exchange', side_effect=capability):
+                receiver.probe()
+            attempt = receiver.begin(B)
+            with patch.object(receiver, '_exchange', side_effect=VerificationError('host-response-unconfirmed')) as wire:
+                with self.assertRaises(VerificationError):
+                    receiver.submit(attempt)
+                original = wire.call_args.args[0]
+                self.assertEqual(original['payload'], B.payload)
+                with self.assertRaises(VerificationError):
+                    receiver.submit(attempt)
+                self.assertEqual(wire.call_count, 1)
+            def recorded(request):
+                self.assertEqual(set(request), {'version', 'kind', 'operationId', 'exchangeId', 'payloadSha256'})
+                self.assertEqual(request['operationId'], original['operationId'])
+                self.assertEqual(request['payloadSha256'], original['payloadSha256'])
+                self.assertNotEqual(request['exchangeId'], original['exchangeId'])
+                return {'version': 1, 'kind': 'STATUS_RESULT', 'exchangeId': request['exchangeId'],
+                        'operationId': request['operationId'], 'payloadSha256': request['payloadSha256'],
+                        'outcome': 'RECORDED_FOR_THIS_SEND', 'commitReceiptId': SECOND.receipt_id,
+                        'committedExchangeId': original['exchangeId'],
+                        'currentSlot': {'state': 'MATCHING_CURRENT', 'checkedAt': TIME}}
+            with patch.object(receiver, '_exchange', side_effect=recorded):
+                recovered = receiver.recover(attempt, 'MATCHING_CURRENT')
+            self.assertEqual(recovered.operation_id, original['operationId'])
+            self.assertEqual(recovered.exchange_id, original['exchangeId'])
+            self.assertEqual(recovered.receipt_id, SECOND.receipt_id)
+            self.assertEqual(len(receiver.checks), 1)
+
+
 class ColdStoreControls(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
