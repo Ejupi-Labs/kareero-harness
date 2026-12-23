@@ -68,6 +68,13 @@ pub(super) struct Publication {
     pub terminal: Vec<u8>,
 }
 
+pub(super) struct VerifiedBirth {
+    pub operation_id: Uuid,
+    pub birth_digest: String,
+    pub chain_digest: String,
+    pub terminal_digest: String,
+}
+
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -258,7 +265,7 @@ impl Publication {
         terminal: &[u8],
         workspace: &ObjectWitness,
         origin_file: &ObjectWitness,
-    ) -> Result<(), Unconfirmed> {
+    ) -> Result<VerifiedBirth, Unconfirmed> {
         let origin: Origin = decode(origin_bytes)?;
         let _: (Chain, Chain) = pair(chain)?;
         let (_, settled): (Terminal, Terminal) = pair(terminal)?;
@@ -276,7 +283,12 @@ impl Publication {
         {
             return Err(Unconfirmed);
         }
-        Ok(())
+        Ok(VerifiedBirth {
+            operation_id: origin.operation_id,
+            birth_digest: origin.birth_digest,
+            chain_digest: digest(chain),
+            terminal_digest: digest(terminal),
+        })
     }
 }
 

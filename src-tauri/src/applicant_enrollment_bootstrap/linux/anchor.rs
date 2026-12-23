@@ -1097,4 +1097,4 @@ impl AccountControlOwner {
 mod tests;
 
 #[cfg(test)]
-mod workspace_birth;
+pub(crate) mod workspace_birth;

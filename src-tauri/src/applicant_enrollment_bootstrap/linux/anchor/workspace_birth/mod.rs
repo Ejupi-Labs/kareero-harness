@@ -2,7 +2,11 @@
 //! No application command, inspection generation or applicant grant is issued.
 use super::*;
 use std::{
+    cell::{Cell, RefCell},
+    io::BufRead,
     os::fd::IntoRawFd,
+    process::{ChildStdout, Command, Output, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -16,6 +20,8 @@ const ORIGIN: &CStr = c"workspace-origin.json";
 const PENDING: &CStr = c"workspace-origin.pending";
 const CHAIN: &CStr = c"workspace-chain.log";
 const TERMINAL: &CStr = c"workspace-terminal.log";
+const MATERIALS_CONTROL: &CStr = c"saved-cv-materials";
+const MATERIALS_DATABASE: &CStr = c"campaign-reviewed-materials.sqlite3";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +78,41 @@ impl ImageIdentity {
             device: meta.dev(),
             inode: meta.ino(),
         })
+    }
+}
+
+/// A controlled reader or creator remains a child of the same compiled native
+/// test image under the same effective account throughout an operation.
+struct ProcessBoundary {
+    account_uid: u32,
+    actor_pid: u32,
+    issuer_pid: u32,
+    image: ImageIdentity,
+}
+impl ProcessBoundary {
+    fn open() -> Result<Self, Unconfirmed> {
+        let boundary = Self {
+            account_uid: unsafe { libc::geteuid() },
+            actor_pid: std::process::id(),
+            issuer_pid: unsafe { libc::getppid() } as u32,
+            image: ImageIdentity::current()?,
+        };
+        boundary.current()?;
+        Ok(boundary)
+    }
+
+    fn current(&self) -> Result<(), Unconfirmed> {
+        if self.account_uid == 0
+            || self.account_uid != unsafe { libc::geteuid() }
+            || self.actor_pid != std::process::id()
+            || self.issuer_pid != unsafe { libc::getppid() } as u32
+            || self.issuer_pid == self.actor_pid
+            || self.image != ImageIdentity::current()?
+            || self.image != ImageIdentity::process(self.issuer_pid)?
+        {
+            return Err(Unconfirmed);
+        }
+        Ok(())
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -530,22 +571,59 @@ impl Objects {
     }
 }
 
-struct SettledWitnesses {
+/// Opaque exact binding obtained only after both independently published
+/// workspace logs, their origin and the actual physical originals agree.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MaterialsWorkspace {
+    account_uid: u32,
+    operation_id: Uuid,
+    scope: Uuid,
+    config_parent: ObjectWitness,
+    data_parent: ObjectWitness,
     control: ObjectWitness,
     chain: ObjectWitness,
     terminal: ObjectWitness,
     origin: ObjectWitness,
     workspace: ObjectWitness,
+    birth_digest: String,
+    chain_digest: String,
+    terminal_digest: String,
 }
-impl SettledWitnesses {
-    fn capture(objects: &Objects, origin: &ObjectWitness, workspace: &ObjectWitness) -> Self {
-        Self {
+impl MaterialsWorkspace {
+    fn verify(
+        parents: &Parents,
+        objects: &Objects,
+        origin: &ObjectWitness,
+        workspace: &ObjectWitness,
+        origin_bytes: &[u8],
+        chain: &[u8],
+        terminal: &[u8],
+    ) -> Result<Self, Unconfirmed> {
+        let originals = objects.identities(parents);
+        let verified = Publication::verify(
+            &originals,
+            origin_bytes,
+            chain,
+            terminal,
+            workspace,
+            origin,
+        )?;
+        Ok(Self {
+            account_uid: originals.account_uid,
+            operation_id: verified.operation_id,
+            scope: parents.scope,
+            config_parent: originals.config.clone(),
+            data_parent: originals.data.clone(),
             control: objects.control_witness.clone(),
             chain: objects.chain_witness.clone(),
             terminal: objects.terminal_witness.clone(),
             origin: origin.clone(),
             workspace: workspace.clone(),
-        }
+            birth_digest: verified.birth_digest,
+            chain_digest: verified.chain_digest,
+            terminal_digest: verified.terminal_digest,
+        })
     }
     fn after_release(
         &self,
@@ -555,6 +633,13 @@ impl SettledWitnesses {
         terminal: &[u8],
     ) -> Result<(), Unconfirmed> {
         parents.current()?;
+        if self.account_uid != unsafe { libc::geteuid() }
+            || self.scope != parents.scope
+            || self.config_parent != parents.config.original
+            || self.data_parent != parents.data.original
+        {
+            return Err(Unconfirmed);
+        }
         let control = open_child(parents.config.path.last(), CONTROL, DIRECTORY)?;
         if ObjectWitness::original(&control, true)? != self.control {
             return Err(Unconfirmed);
@@ -590,10 +675,60 @@ impl SettledWitnesses {
     }
 }
 
+/// A process-local, single-use grant from the actual successful workspace
+/// creator. Nothing reopened from disk can reconstruct this grant.
+pub(crate) struct FreshWorkspace {
+    binding: MaterialsWorkspace,
+    parents: Parents,
+    boundary: ProcessBoundary,
+    workspace_events: continuity::EventQueue,
+    configuration_events: continuity::EventQueue,
+}
+impl FreshWorkspace {
+    pub(crate) fn verify(mut self, owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed> {
+        self.boundary.current()?;
+        self.parents.current()?;
+        owner.recheck()?;
+        if !owner.writable() || owner.binding() != &self.binding {
+            return Err(Unconfirmed);
+        }
+        absent(owner.configuration(), MATERIALS_CONTROL)?;
+        for leaf in [
+            MATERIALS_DATABASE,
+            c"campaign-reviewed-materials.sqlite3-journal",
+            c"campaign-reviewed-materials.sqlite3-wal",
+            c"campaign-reviewed-materials.sqlite3-shm",
+        ] {
+            absent(owner.directory(), leaf)?;
+        }
+        // Legitimate unrelated stores may be added after birth. Any observed
+        // change to the original Materials name or its evidence before first
+        // use withdraws this grant even if apparent absence was restored.
+        self.workspace_events.drain(|_, name| {
+            if name.starts_with(MATERIALS_DATABASE.to_bytes()) {
+                Err(Unconfirmed)
+            } else {
+                Ok(())
+            }
+        })?;
+        self.configuration_events.drain(|_, name| {
+            if name == MATERIALS_CONTROL.to_bytes() {
+                Err(Unconfirmed)
+            } else {
+                Ok(())
+            }
+        })?;
+        self.parents.current()?;
+        self.boundary.current()?;
+        owner.recheck()
+    }
+}
+
 fn create(
     lease: &mut CreationLease,
     mut observe: impl FnMut(Step, &mut CreationLease) -> Result<(), Unconfirmed>,
-) -> Result<ObjectWitness, Unconfirmed> {
+) -> Result<FreshWorkspace, Unconfirmed> {
+    let boundary = ProcessBoundary::open()?;
     let parents = Parents::open(lease.admission.scope)?;
     lease.begin(&parents)?;
     let config_lock = lock_parent(&parents.config, true)?;
@@ -609,6 +744,11 @@ fn create(
     let mut absence = continuity::EventQueue::open()?;
     absence.watch(
         data,
+        libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO,
+    )?;
+    let mut configuration_events = continuity::EventQueue::open()?;
+    configuration_events.watch(
+        parents.config.path.last(),
         libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO,
     )?;
     exact_names(data, &[])?;
@@ -787,13 +927,14 @@ fn create(
     terminal.extend(next_terminal);
     objects.endpoints(&chain, &terminal)?;
     exact_names(&objects.control, &[CHAIN, TERMINAL, ORIGIN])?;
-    Publication::verify(
-        &objects.identities(&parents),
+    let binding = MaterialsWorkspace::verify(
+        &parents,
+        &objects,
+        &origin_witness,
+        &original,
         &origin_bytes,
         &chain,
         &terminal,
-        &original,
-        &origin_witness,
     )?;
     lease.current(&parents)?;
     objects.current(&parents)?;
@@ -803,12 +944,11 @@ fn create(
     }
     parents.continuity.observe(&objects.chain, true)?;
     parents.continuity.observe(&objects.terminal, true)?;
-    let settled = SettledWitnesses::capture(&objects, &origin_witness, &original);
     checked_close(origin)?;
     objects.close()?;
     checked_close(data_lock)?;
     checked_close(config_lock)?;
-    settled.after_release(&parents, &origin_bytes, &chain, &terminal)?;
+    binding.after_release(&parents, &origin_bytes, &chain, &terminal)?;
     lease.current(&parents)?;
     verify_workspace(&mut workspace_events)?;
     creation.confirm()?;
@@ -816,66 +956,462 @@ fn create(
     workspace_events.drain(|_, _| Err(Unconfirmed))?;
     creation.confirm()?;
     lease.current(&parents)?;
-    Ok(original)
+    boundary.current()?;
+    configuration_events.drain(|_, name| {
+        if name == MATERIALS_CONTROL.to_bytes() {
+            Err(Unconfirmed)
+        } else {
+            Ok(())
+        }
+    })?;
+    Ok(FreshWorkspace {
+        binding,
+        parents,
+        boundary,
+        workspace_events,
+        configuration_events,
+    })
 }
 
-fn verify_existing(scope: Uuid, observe: impl FnOnce()) -> Result<ObjectWitness, Unconfirmed> {
+struct HeldSettlement {
+    workspace: File,
+    origin: File,
+    objects: Objects,
+    control_events: RefCell<continuity::EventQueue>,
+    binding: MaterialsWorkspace,
+    origin_bytes: Vec<u8>,
+    chain: Vec<u8>,
+    terminal: Vec<u8>,
+}
+impl HeldSettlement {
+    fn open(parents: &Parents, exclusive: bool) -> Result<Self, Unconfirmed> {
+        let objects = Objects::open(parents, exclusive, None, |_, _| Ok(()))?;
+        // This is the birth control's complete inventory. A separate Materials
+        // control may exist beside it in the original configuration parent.
+        let control_events = continuity::EventQueue::open()?;
+        control_events.watch(
+            &objects.control,
+            libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO,
+        )?;
+        exact_names(&objects.control, &[CHAIN, TERMINAL, ORIGIN])?;
+        let origin = open_child(&objects.control, ORIGIN, libc::O_RDONLY)?;
+        let origin_witness = ObjectWitness::original(&origin, false)?;
+        parents.continuity.observe(&origin, true)?;
+        let workspace = open_child(parents.data.path.last(), WORKSPACE, DIRECTORY)?;
+        let original = ObjectWitness::original(&workspace, true)?;
+        parents.continuity.observe(&workspace, false)?;
+        let origin_bytes = read_bytes(&objects.control, ORIGIN, &origin_witness, MAX_ORIGIN)?;
+        let chain = read_bytes(&objects.control, CHAIN, &objects.chain_witness, MAX_LOG)?;
+        let terminal = read_bytes(
+            &objects.control,
+            TERMINAL,
+            &objects.terminal_witness,
+            MAX_LOG,
+        )?;
+        let binding = MaterialsWorkspace::verify(
+            parents,
+            &objects,
+            &origin_witness,
+            &original,
+            &origin_bytes,
+            &chain,
+            &terminal,
+        )?;
+        let held = Self {
+            workspace,
+            origin,
+            objects,
+            control_events: RefCell::new(control_events),
+            binding,
+            origin_bytes,
+            chain,
+            terminal,
+        };
+        held.current(parents)?;
+        Ok(held)
+    }
+
+    fn current(&self, parents: &Parents) -> Result<(), Unconfirmed> {
+        self.control_events
+            .borrow_mut()
+            .drain(|_, _| Err(Unconfirmed))?;
+        self.objects.current(parents)?;
+        exact_names(&self.objects.control, &[CHAIN, TERMINAL, ORIGIN])?;
+        current_leaf(
+            &self.objects.control,
+            ORIGIN,
+            &self.origin,
+            &self.binding.origin,
+            false,
+        )?;
+        current_leaf(
+            parents.data.path.last(),
+            WORKSPACE,
+            &self.workspace,
+            &self.binding.workspace,
+            true,
+        )?;
+        self.objects.endpoints(&self.chain, &self.terminal)?;
+        if read_bytes(&self.objects.control, ORIGIN, &self.binding.origin, MAX_ORIGIN)?
+            != self.origin_bytes
+        {
+            return Err(Unconfirmed);
+        }
+        self.control_events
+            .borrow_mut()
+            .drain(|_, _| Err(Unconfirmed))?;
+        parents.current()
+    }
+}
+
+/// A borrowed native workspace owner for one synchronous controlled Materials
+/// operation. The birth controls remain private to the original verifier.
+pub(crate) struct MaterialsOwner<'a> {
+    parents: &'a Parents,
+    boundary: &'a ProcessBoundary,
+    held: &'a HeldSettlement,
+    config_lock: &'a File,
+    data_lock: &'a File,
+    writable: bool,
+    refused: Cell<bool>,
+}
+
+/// Join an exclusively created control directory to the exact observed native
+/// mkdir event, using the same absence-to-open guard as workspace birth.
+pub(crate) struct MaterialsDirectoryCreation(ExpectedDirectoryCreation);
+impl MaterialsDirectoryCreation {
+    pub(crate) fn observe(parent: &File, name: &CStr) -> Result<Self, Unconfirmed> {
+        Ok(Self(ExpectedDirectoryCreation::observe(parent, name)?))
+    }
+
+    pub(crate) fn confirm(&mut self) -> Result<(), Unconfirmed> {
+        self.0.confirm()
+    }
+}
+
+impl MaterialsOwner<'_> {
+    pub(crate) fn workspace(&self) -> &Path {
+        Path::new(&self.parents.workspace_path)
+    }
+
+    pub(crate) fn configuration(&self) -> &File {
+        self.parents.config.path.last()
+    }
+
+    pub(crate) fn directory(&self) -> &File {
+        &self.held.workspace
+    }
+
+    pub(crate) fn binding(&self) -> &MaterialsWorkspace {
+        &self.held.binding
+    }
+
+    pub(crate) fn writable(&self) -> bool {
+        self.writable
+    }
+
+    pub(crate) fn observe_materials_original(
+        &self,
+        original: &File,
+        immutable: bool,
+    ) -> Result<(), Unconfirmed> {
+        self.recheck()?;
+        if self.parents.continuity.observe(original, immutable).is_err() {
+            self.refused.set(true);
+            return Err(Unconfirmed);
+        }
+        self.recheck()
+    }
+
+    pub(crate) fn recheck(&self) -> Result<(), Unconfirmed> {
+        if self.refused.get() {
+            return Err(Unconfirmed);
+        }
+        let current = (|| {
+            self.boundary.current()?;
+            if ObjectWitness::original(self.config_lock, true)? != self.parents.config.original
+                || ObjectWitness::original(self.data_lock, true)? != self.parents.data.original
+            {
+                return Err(Unconfirmed);
+            }
+            self.held.current(self.parents)?;
+            self.boundary.current()
+        })();
+        if current.is_err() {
+            self.refused.set(true);
+        }
+        current
+    }
+}
+
+fn operate_existing<T>(
+    scope: Uuid,
+    writable: bool,
+    action: impl FnOnce(&MaterialsOwner<'_>) -> Result<T, Unconfirmed>,
+    observe: impl FnOnce(),
+) -> Result<T, Unconfirmed> {
     let parents = Parents::open(scope)?;
-    // A cold reader must be a distinct controlled test image invocation, but
-    // carries no creator-issued expected object, generation or lease.
-    if ImageIdentity::process(unsafe { libc::getppid() } as u32)? != ImageIdentity::current()? {
-        return Err(Unconfirmed);
-    }
-    let config_lock = lock_parent(&parents.config, false)?;
+    // Both cold readers and controlled writers are genuine native test actors.
+    // They discover the publication independently, without a creator's binding.
+    let boundary = ProcessBoundary::open()?;
+    let config_lock = lock_parent(&parents.config, writable)?;
     parents.current()?;
-    let data_lock = lock_parent(&parents.data, false)?;
+    boundary.current()?;
+    let data_lock = lock_parent(&parents.data, writable)?;
     parents.current()?;
-    let objects = Objects::open(&parents, false, None, |_, _| Ok(()))?;
-    exact_names(&objects.control, &[CHAIN, TERMINAL, ORIGIN])?;
-    let origin = open_child(&objects.control, ORIGIN, libc::O_RDONLY)?;
-    let origin_witness = ObjectWitness::original(&origin, false)?;
-    parents.continuity.observe(&origin, true)?;
-    let workspace = open_child(parents.data.path.last(), WORKSPACE, DIRECTORY)?;
-    let original = ObjectWitness::original(&workspace, true)?;
-    parents.continuity.observe(&workspace, false)?;
-    let origin_bytes = read_bytes(&objects.control, ORIGIN, &origin_witness, MAX_ORIGIN)?;
-    let chain = read_bytes(&objects.control, CHAIN, &objects.chain_witness, MAX_LOG)?;
-    let terminal = read_bytes(
-        &objects.control,
-        TERMINAL,
-        &objects.terminal_witness,
-        MAX_LOG,
-    )?;
-    Publication::verify(
-        &objects.identities(&parents),
-        &origin_bytes,
-        &chain,
-        &terminal,
-        &original,
-        &origin_witness,
-    )?;
-    objects.current(&parents)?;
-    current_leaf(&objects.control, ORIGIN, &origin, &origin_witness, false)?;
-    current_leaf(
-        parents.data.path.last(),
-        WORKSPACE,
-        &workspace,
-        &original,
-        true,
-    )?;
-    objects.endpoints(&chain, &terminal)?;
-    if read_bytes(&objects.control, ORIGIN, &origin_witness, MAX_ORIGIN)? != origin_bytes {
-        return Err(Unconfirmed);
-    }
-    let settled = SettledWitnesses::capture(&objects, &origin_witness, &original);
-    checked_close(workspace)?;
-    checked_close(origin)?;
-    objects.close()?;
-    checked_close(data_lock)?;
-    checked_close(config_lock)?;
+    boundary.current()?;
+    let held = HeldSettlement::open(&parents, writable)?;
+    let outcome = {
+        let owner = MaterialsOwner {
+            parents: &parents,
+            boundary: &boundary,
+            held: &held,
+            config_lock: &config_lock,
+            data_lock: &data_lock,
+            writable,
+            refused: Cell::new(false),
+        };
+        owner.recheck()?;
+        let result = action(&owner);
+        owner.recheck().and(result)
+    };
+    let HeldSettlement {
+        workspace,
+        origin,
+        objects,
+        control_events,
+        binding,
+        origin_bytes,
+        chain,
+        terminal,
+    } = held;
+    let workspace_closed = checked_close(workspace);
+    let origin_closed = checked_close(origin);
+    let objects_closed = objects.close();
+    let data_closed = checked_close(data_lock);
+    let config_closed = checked_close(config_lock);
+    workspace_closed
+        .and(origin_closed)
+        .and(objects_closed)
+        .and(data_closed)
+        .and(config_closed)?;
     // The test can pause final disclosure with only passive original watches.
     // No cooperative lock or writable descriptor is retained across that pause.
     observe();
-    settled.after_release(&parents, &origin_bytes, &chain, &terminal)?;
-    Ok(original)
+    binding.after_release(&parents, &origin_bytes, &chain, &terminal)?;
+    control_events.into_inner().drain(|_, _| Err(Unconfirmed))?;
+    boundary.current()?;
+    outcome
+}
+
+pub(crate) fn with_materials<T>(
+    scope: Uuid,
+    writable: bool,
+    action: impl FnOnce(&MaterialsOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    operate_existing(scope, writable, action, || {})
+}
+
+fn verify_existing(scope: Uuid, observe: impl FnOnce()) -> Result<ObjectWitness, Unconfirmed> {
+    operate_existing(
+        scope,
+        false,
+        |owner| Ok(owner.binding().workspace.clone()),
+        observe,
+    )
+}
+
+const MATERIALS_ADMISSION_READY: &str = "MATERIALS_WORKSPACE_ADMISSION_READY";
+
+/// Called once in the admitted, actual creator process. Use the same native
+/// lease and independent owner handshake as the prospective birth actor.
+pub(crate) fn create_for_materials(scope: Uuid) -> Result<FreshWorkspace, Unconfirmed> {
+    static USED: AtomicBool = AtomicBool::new(false);
+    if USED.swap(true, Ordering::AcqRel) {
+        return Err(Unconfirmed);
+    }
+    ProcessBoundary::open()?;
+    let mut input = io::stdin().lock();
+    let mut line = String::new();
+    (&mut input).take(16_385).read_line(&mut line)?;
+    if line.len() > 16_384 || !line.ends_with('\n') {
+        return Err(Unconfirmed);
+    }
+    let admission: Admission = serde_json::from_str(&line).map_err(|_| Unconfirmed)?;
+    if admission.scope != scope {
+        return Err(Unconfirmed);
+    }
+    let mut lease = CreationLease::admit(admission)?;
+    let operation = lease.admission.operation_id;
+    {
+        let mut output = io::stdout().lock();
+        writeln!(output, "{MATERIALS_ADMISSION_READY} {operation}")?;
+        output.flush()?;
+    }
+    let mut permit = String::new();
+    (&mut input).take(80).read_line(&mut permit)?;
+    if permit != format!("admit {operation}\n") {
+        lease.withdraw();
+        return Err(Unconfirmed);
+    }
+    drop(input);
+    create(&mut lease, |_, _| Ok(()))
+}
+
+fn prepare_scope(scope: Uuid) -> Result<Parents, Unconfirmed> {
+    let home = system_home()?;
+    if scope.get_version_num() != 4
+        || home.to_str().is_none()
+        || std::fs::canonicalize(&home)? != home
+    {
+        return Err(Unconfirmed);
+    }
+    let account = HeldPath::account_home(&home)?;
+    let root = scope_root(&home, scope);
+    let name = CString::new(root.file_name().ok_or(Unconfirmed)?.as_bytes())
+        .map_err(|_| Unconfirmed)?;
+    account.recheck()?;
+    let directory = mkdir(account.last(), &name)?;
+    let root_witness = ObjectWitness::original(&directory, true)?;
+    let configuration = mkdir(&directory, c"configuration")?;
+    let config_witness = ObjectWitness::original(&configuration, true)?;
+    let data = mkdir(&directory, c"data")?;
+    let data_witness = ObjectWitness::original(&data, true)?;
+    configuration.sync_all()?;
+    data.sync_all()?;
+    directory.sync_all()?;
+    account.last().sync_all()?;
+    let parents = Parents::open(scope)?;
+    if parents.config.original != config_witness || parents.data.original != data_witness {
+        return Err(Unconfirmed);
+    }
+    account.recheck()?;
+    current_leaf(account.last(), &name, &directory, &root_witness, true)?;
+    exact_names(&configuration, &[])?;
+    exact_names(&data, &[])?;
+    checked_close(data)?;
+    checked_close(configuration)?;
+    checked_close(directory)?;
+    parents.current()?;
+    Ok(parents)
+}
+
+fn read_materials_admission_ready(
+    output: &mut ChildStdout,
+    operation: Uuid,
+) -> Result<Vec<u8>, Unconfirmed> {
+    let expected = format!("{MATERIALS_ADMISSION_READY} {operation}\n");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut transcript = Vec::new();
+    let mut line_start = 0;
+    while transcript.len() < 16_384 {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(Unconfirmed)?;
+        let mut descriptor = libc::pollfd {
+            fd: output.as_raw_fd(),
+            events: libc::POLLIN | libc::POLLHUP,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut descriptor, 1, remaining.as_millis() as i32) };
+        if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if ready <= 0 || descriptor.revents & (libc::POLLIN | libc::POLLHUP) == 0 {
+            return Err(Unconfirmed);
+        }
+        // Consume only the handshake, not any buffered bytes from the child's
+        // later test results which are returned to the calling fixture owner.
+        let mut byte = [0];
+        if output.read(&mut byte)? != 1 {
+            return Err(Unconfirmed);
+        }
+        transcript.push(byte[0]);
+        if byte[0] == b'\n' {
+            if transcript[line_start..].ends_with(expected.as_bytes()) {
+                return Ok(transcript);
+            }
+            line_start = transcript.len();
+        }
+    }
+    Err(Unconfirmed)
+}
+
+/// Fixture-owner counterpart of create_for_materials. The calling controlled
+/// test supplies the independent disposable account and excluded writer set.
+/// This prepares the fixed fresh parents, admits only a matching compiled test
+/// child, and keeps the original parent watches until that child has exited.
+pub(crate) fn run_materials_creator(
+    scope: Uuid,
+    command: &mut Command,
+) -> Result<Output, Unconfirmed> {
+    let image = ImageIdentity::current()?;
+    let program = Path::new(command.get_program());
+    let meta = std::fs::metadata(program)?;
+    if !program.is_absolute()
+        || !meta.is_file()
+        || meta.dev() != image.device
+        || meta.ino() != image.inode
+    {
+        return Err(Unconfirmed);
+    }
+    let parents = prepare_scope(scope)?;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let admitted = (|| {
+        parents.current()?;
+        if ImageIdentity::process(child.id())? != image || child.id() == std::process::id() {
+            return Err(Unconfirmed);
+        }
+        let operation = Uuid::new_v4();
+        let admission = Admission {
+            scope,
+            issuer_pid: std::process::id(),
+            actor_pid: child.id(),
+            account_uid: unsafe { libc::geteuid() },
+            operation_id: operation,
+            config_parent: parents.config.original.clone(),
+            data_parent: parents.data.original.clone(),
+            image,
+            confirmation: true,
+            writer_boundary: WriterBoundary::ControlledCooperators,
+        };
+        let mut input = child.stdin.take().ok_or(Unconfirmed)?;
+        let mut output = child.stdout.take().ok_or(Unconfirmed)?;
+        writeln!(
+            input,
+            "{}",
+            serde_json::to_string(&admission).map_err(|_| Unconfirmed)?
+        )?;
+        input.flush()?;
+        let transcript = read_materials_admission_ready(&mut output, operation)?;
+        parents.current()?;
+        if ImageIdentity::process(child.id())? != admission.image {
+            return Err(Unconfirmed);
+        }
+        writeln!(input, "admit {operation}")?;
+        input.flush()?;
+        drop(input);
+        child.stdout = Some(output);
+        Ok(transcript)
+    })();
+    let mut transcript = match admitted {
+        Ok(transcript) => transcript,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    let output = child.wait_with_output()?;
+    parents.current()?;
+    transcript.extend(output.stdout);
+    Ok(Output {
+        status: output.status,
+        stdout: transcript,
+        stderr: output.stderr,
+    })
 }

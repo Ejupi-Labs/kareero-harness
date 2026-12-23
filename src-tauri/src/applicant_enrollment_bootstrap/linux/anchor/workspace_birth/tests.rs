@@ -22,6 +22,12 @@ enum Request {
         scope: Uuid,
         pause: bool,
     },
+    Materials {
+        scope: Uuid,
+        writable: bool,
+        pause: bool,
+        create_sibling: bool,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -34,6 +40,7 @@ enum Reply {
         step: Step,
     },
     VerificationReady,
+    MaterialsHeld,
     Result {
         verified: bool,
         witness: Option<ObjectWitness>,
@@ -96,7 +103,7 @@ fn controlled_actor() {
             if repeat_same_lease {
                 assert!(create(&mut lease, |_, _| Ok(())).is_err());
             }
-            result
+            result.map(|fresh| fresh.binding.workspace)
         }
         Request::Verify { scope, pause } => verify_existing(scope, || {
             if pause {
@@ -105,6 +112,42 @@ fn controlled_actor() {
                 input.read_line(&mut resume).unwrap();
                 assert_eq!(resume.trim(), "resume");
             }
+        }),
+        Request::Materials {
+            scope,
+            writable,
+            pause,
+            create_sibling,
+        } => with_materials(scope, writable, |owner| {
+            assert_eq!(owner.writable(), writable);
+            let expected = scope_root(&system_home()?, scope)
+                .join("data")
+                .join(WORKSPACE.to_str().unwrap());
+            assert_eq!(owner.workspace(), expected.as_path());
+            owner.recheck()?;
+            if pause {
+                report(Reply::MaterialsHeld);
+                let mut resume = String::new();
+                input.read_line(&mut resume).unwrap();
+                assert_eq!(resume.trim(), "resume");
+            }
+            if create_sibling {
+                assert!(writable);
+                let mut creation = MaterialsDirectoryCreation::observe(owner.configuration(), MATERIALS_CONTROL)?;
+                let control = mkdir(owner.configuration(), MATERIALS_CONTROL)?;
+                creation.confirm()?;
+                owner.observe_materials_original(&control, false)?;
+                control.sync_all()?;
+                owner.configuration().sync_all()?;
+                checked_close(control)?;
+                creation.confirm()?;
+            }
+            owner.recheck()?;
+            assert_eq!(
+                ObjectWitness::original(owner.directory(), true)?,
+                owner.binding().workspace
+            );
+            Ok(owner.binding().workspace.clone())
         }),
     };
     report(Reply::Result {
@@ -251,7 +294,7 @@ impl Actor {
                 assert_eq!(admission.image, issuer_image);
                 (admission.scope, Some(admission.operation_id))
             }
-            Request::Verify { scope, .. } => (*scope, None),
+            Request::Verify { scope, .. } | Request::Materials { scope, .. } => (*scope, None),
         };
         println!(
             "WORKSPACE_BIRTH_NATIVE_ACTORS {}",
@@ -270,7 +313,7 @@ impl Actor {
                 expire,
                 ..
             } => (*stop).or(*fault).or(*expire),
-            Request::Verify { .. } => None,
+            Request::Verify { .. } | Request::Materials { .. } => None,
         };
         let creating = matches!(&request, Request::Create { .. });
         let request = serde_json::to_string(&request).unwrap();
@@ -400,20 +443,8 @@ impl Fixture {
     fn new() -> Self {
         let scope = Uuid::new_v4();
         let home = system_home().expect("actual nonroot disposable account");
-        let account = HeldPath::account_home(&home).expect("ordinary private account home");
         let root = scope_root(&home, scope);
-        let name = CString::new(root.file_name().unwrap().as_bytes()).unwrap();
-        let directory = mkdir(account.last(), &name).expect("fresh owner-only fixture");
-        let configuration = mkdir(&directory, c"configuration").unwrap();
-        let data = mkdir(&directory, c"data").unwrap();
-        configuration.sync_all().unwrap();
-        data.sync_all().unwrap();
-        directory.sync_all().unwrap();
-        account.last().sync_all().unwrap();
-        checked_close(data).unwrap();
-        checked_close(configuration).unwrap();
-        checked_close(directory).unwrap();
-        let parents = Parents::open(scope)
+        let parents = prepare_scope(scope)
             .expect("authentic native original witnesses, no emulated fallback");
         let config = parents.config.original.clone();
         let data = parents.data.original.clone();
@@ -1323,4 +1354,164 @@ fn unsafe_leaf_and_permissions_never_become_authority() {
     let retained = fixture.snapshot();
     assert!(fixture.verify().is_none());
     assert_eq!(fixture.snapshot(), retained);
+}
+
+#[test]
+#[ignore = "requires independent controlled nonroot fixture admission and native handle filesystem"]
+fn materials_callback_requires_complete_birth_and_unchanged_control_inventory() {
+    for stop in [None, Some(Step::Reserved), Some(Step::ChainSettled)] {
+        let fixture = Fixture::new();
+        if let Some(step) = stop {
+            assert!(fixture.creator(true, true, Some(step), None, None).result().is_none());
+        }
+        let before = fixture.snapshot();
+        for writable in [false, true] {
+            // If the callback is entered despite the missing settlement the
+            // unexpected MaterialsHeld event makes the assertion below fail.
+            assert!(Actor::start(|_| Request::Materials {
+                scope: fixture.scope,
+                writable,
+                pause: true,
+                create_sibling: false,
+            }).result().is_none());
+        }
+        assert_eq!(fixture.snapshot(), before);
+    }
+
+    let fixture = Fixture::new();
+    let born = fixture.creator(true, true, None, None, None).result().unwrap();
+    assert_eq!(Actor::start(|_| Request::Materials {
+        scope: fixture.scope,
+        writable: true,
+        pause: false,
+        create_sibling: true,
+    }).result(), Some(born.clone()));
+    let configuration = File::open(fixture.root.join("configuration")).unwrap();
+    exact_names(&configuration, &[CONTROL, c"saved-cv-materials"]).unwrap();
+    let control = File::open(fixture.control()).unwrap();
+    exact_names(&control, &[CHAIN, TERMINAL, ORIGIN]).unwrap();
+    assert_eq!(fixture.verify(), Some(born.clone()));
+    assert_eq!(Actor::start(|_| Request::Materials {
+        scope: fixture.scope,
+        writable: false,
+        pause: false,
+        create_sibling: false,
+    }).result(), Some(born));
+
+    checked_close(mkdir(&control, c"saved-cv-materials").unwrap()).unwrap();
+    let before = fixture.snapshot();
+    assert!(fixture.verify().is_none());
+    assert!(Actor::start(|_| Request::Materials {
+        scope: fixture.scope,
+        writable: true,
+        pause: true,
+        create_sibling: false,
+    }).result().is_none());
+    assert_eq!(fixture.snapshot(), before);
+}
+
+#[test]
+#[ignore = "requires independent controlled nonroot fixture admission and native handle filesystem"]
+fn materials_callback_holds_both_parents_and_refuses_observed_loss() {
+    let fixture = Fixture::new();
+    let born = fixture.creator(true, true, None, None, None).result().unwrap();
+    let actor = |writable, pause| Actor::start(|_| Request::Materials {
+        scope: fixture.scope,
+        writable,
+        pause,
+        create_sibling: false,
+    });
+    let mut reader = actor(false, true);
+    assert!(matches!(reader.event(), Reply::MaterialsHeld));
+    assert!(lock_parent(&fixture.owner.config, true).is_err());
+    assert!(lock_parent(&fixture.owner.data, true).is_err());
+    assert_eq!(actor(false, false).result(), Some(born.clone()));
+    assert!(actor(true, false).result().is_none());
+    reader.resume();
+    assert_eq!(reader.result(), Some(born.clone()));
+
+    let mut writer = actor(true, true);
+    assert!(matches!(writer.event(), Reply::MaterialsHeld));
+    assert!(lock_parent(&fixture.owner.config, false).is_err());
+    assert!(lock_parent(&fixture.owner.data, false).is_err());
+    assert!(actor(false, false).result().is_none());
+    assert!(actor(true, false).result().is_none());
+    let before = fixture.snapshot();
+    let moved = fixture.root.join("temporarily-moved-original");
+    std::fs::rename(fixture.workspace(), &moved).unwrap();
+    std::fs::rename(&moved, fixture.workspace()).unwrap();
+    writer.resume();
+    assert!(writer.result().is_none());
+    assert_eq!(fixture.snapshot(), before);
+    let mut reader = actor(false, true);
+    assert!(matches!(reader.event(), Reply::MaterialsHeld));
+    let unexpected = fixture.control().join("temporarily-unexpected-entry");
+    let control = File::open(fixture.control()).unwrap();
+    checked_close(mkdir(&control, c"temporarily-unexpected-entry").unwrap()).unwrap();
+    std::fs::remove_dir(unexpected).unwrap();
+    reader.resume();
+    assert!(reader.result().is_none());
+    assert_eq!(fixture.snapshot(), before);
+    // The failed held operation never regains authority. An independent cold
+    // invocation can still establish the restored and unchanged original.
+    assert_eq!(actor(false, false).result(), Some(born));
+}
+
+#[test]
+#[ignore = "controlled creator subprocess only"]
+fn materials_creator_actor() {
+    let scope = Uuid::parse_str(&std::env::var("KAREERO_MATERIALS_CREATOR_TEST_SCOPE").unwrap()).unwrap();
+    let mode = std::env::var("KAREERO_MATERIALS_CREATOR_TEST_MODE").unwrap();
+    let writable = mode != "reader";
+    let fresh = create_for_materials(scope).unwrap();
+    let verified = with_materials(scope, writable, |owner| {
+        match mode.as_str() {
+            "lost_database" | "lost_sidecar" | "unrelated_file" => {
+                let name = match mode.as_str() {
+                    "lost_database" => MATERIALS_DATABASE,
+                    "lost_sidecar" => c"campaign-reviewed-materials.sqlite3-wal",
+                    _ => c"unrelated-store.sqlite3",
+                };
+                checked_close(open_child(owner.directory(), name, NEW_FILE)?)?;
+                if unsafe { libc::unlinkat(owner.directory().as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                    return Err(Unconfirmed);
+                }
+            }
+            "lost_control" => {
+                checked_close(mkdir(owner.configuration(), MATERIALS_CONTROL)?)?;
+                if unsafe {
+                    libc::unlinkat(owner.configuration().as_raw_fd(), MATERIALS_CONTROL.as_ptr(), libc::AT_REMOVEDIR)
+                } != 0 {
+                    return Err(Unconfirmed);
+                }
+            }
+            "writer" | "reader" => {}
+            _ => panic!("unknown controlled case"),
+        }
+        fresh.verify(owner)
+    }).is_ok();
+    assert_eq!(verified, matches!(mode.as_str(), "writer" | "unrelated_file"));
+    // The consumed native fixture lease never yields a second capability.
+    assert!(create_for_materials(scope).is_err());
+    println!("MATERIALS_CREATOR_TEST_COMPLETE");
+}
+
+#[test]
+#[ignore = "requires independent controlled nonroot fixture admission and native handle filesystem"]
+fn fresh_workspace_authority_is_issued_to_the_creator_and_requires_a_writer() {
+    for mode in ["writer", "reader", "lost_database", "lost_sidecar", "lost_control", "unrelated_file"] {
+        let scope = Uuid::new_v4();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--ignored",
+            "--exact",
+            "applicant_enrollment_bootstrap::linux::anchor::workspace_birth::tests::materials_creator_actor",
+            "--nocapture",
+        ]).env("KAREERO_MATERIALS_CREATOR_TEST_SCOPE", scope.to_string())
+            .env("KAREERO_MATERIALS_CREATOR_TEST_MODE", mode);
+        let output = run_materials_creator(scope, &mut command).unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("MATERIALS_CREATOR_TEST_COMPLETE"));
+        assert!(Actor::start(|_| Request::Verify { scope, pause: false }).result().is_some());
+    }
 }
