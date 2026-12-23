@@ -447,9 +447,9 @@ pub(super) fn load(
         match record.outcome {
             OperationOutcome::Pending => {}
             OperationOutcome::Settled(revision) => {
-                if !ledger
+                if ledger
                     .revision(revision)
-                    .is_some_and(|source| source.operation == record.intent.operation)
+                    .is_none_or(|source| source.operation != record.intent.operation)
                 {
                     return Err(PrivateStoreUnavailable);
                 }
