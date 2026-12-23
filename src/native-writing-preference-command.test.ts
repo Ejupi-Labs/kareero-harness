@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isTauri } from '@tauri-apps/api/core';
 import { mountApp } from './main';
 import { createAgentAdapter } from './local-agent-session';
 import { createProfileAdapter } from './local-profile-facts';
@@ -10,7 +11,7 @@ import { draftFixture, fixtureId as id } from './campaign-cv-draft.test-fixture'
 import { activateWritingControl, visibleButton } from './writing-preference-parent.test-fixture';
 import { deferred, literal, writingWire, type WireReply } from './writing-command-wire.test-fixture';
 
-const goal: Goal = { id: id(1), title: 'Find a warehouse position', aim: null, createdAt: '2026-12-01T10:20:30Z' };
+const goal: Goal = { id: id(1), title: 'Find a warehouse position', aim: null, createdAt: '2026-12-01T10:20:30.000Z' };
 const selection = { goalId: goal.id, vacancyId: '4'.repeat(64), revision: '5'.repeat(64), postingIndex: 2 };
 const campaignId = id(3), assessmentId = id(2);
 const identity = { authority: 'greenhouse', tenant: 'sample', postingId: '42' };
@@ -42,12 +43,15 @@ afterEach(async () => {
   document.getSelection()?.removeAllRanges();
   document.body.replaceChildren();
   document.documentElement.scrollLeft = document.documentElement.scrollTop = 0;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const peer of finished) peer.verifyNoViolations();
 });
 type Origin = 'settings' | 'letter';
+type Host = { desktop: boolean; availability?: unknown };
 
-function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?: Invoke, pendingFacts?: Promise<{ facts: typeof fact[] }>) {
+function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?: Invoke,
+  pendingFacts?: Promise<{ facts: typeof fact[] }>, host?: Host) {
   if (peer) peers.add(peer);
   const unrelated = document.body.appendChild(document.createElement('button'));
   unrelated.textContent = 'Read elsewhere';
@@ -110,7 +114,27 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
     })),
     readAgentChoices: async () => ({ models: [], accounts: [] }),
   };
-  const app = mountApp(root, options);
+  const hostInvoke = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'get_today') return { recentGoal: goal };
+    if (command === 'open_saved_goal_entry') {
+      expect(args).toEqual({ input: { id: goal.id } });
+      return { goal, entry: null };
+    }
+    if (command === 'list_goal_campaign_shortlist') return shortlist;
+    if (command === 'return_to_goal_search') return { goalId: goal.id, checkpoint: null, attempts: [] };
+    if (command === 'manage_writing_preference' && peer) return peer.invoke(command, args);
+    if (applicantCall && ['check_local_applicant', 'review_local_applicant', 'confirm_local_applicant'].includes(command)) {
+      return applicantCall(command, args);
+    }
+    return native(command, args);
+  });
+  if (host) {
+    vi.stubGlobal('isTauri', host.desktop);
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: hostInvoke });
+    if ('availability' in host) vi.stubGlobal('__KAREERO_WRITING_PREFERENCES__', host.availability);
+    expect(isTauri()).toBe(host.desktop);
+  }
+  const app = host ? mountApp(root) : mountApp(root, options);
   let live = true;
   const dispose = () => { if (live) { live = false; app.dispose(); root.remove(); unrelated.remove(); } };
   mounted.push(dispose);
@@ -214,7 +238,7 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
       if (input.checked !== languages.includes(input.value)) input.click();
   }
   function actualHeading(text: string) { return [...page().querySelectorAll('h2,h3')].some(heading => heading.textContent === text); }
-  return { root, unrelated, native, dispose, page, field, click, clickField, setField, setKind, prepareMaterial, parent, open, back, button, activate, setProposal, actualHeading };
+  return { root, unrelated, native, hostInvoke, dispose, page, field, click, clickField, setField, setKind, prepareMaterial, parent, open, back, button, activate, setProposal, actualHeading };
 }
 type App = ReturnType<typeof start>;
 
@@ -245,6 +269,71 @@ async function compose(app: App, action: 'Add a writing preference' | 'Edit dire
 }
 const actionList = (peer: ReturnType<typeof writingWire>) => peer.requests.map(request => request.target.action);
 function count(peer: ReturnType<typeof writingWire>, action: string) { return actionList(peer).filter(value => value===action).length; }
+const desktopHost: Host = { desktop: true, availability: 1 };
+
+describe('ordinary startup writing availability', () => {
+  it.each([
+    { name: 'absent', host: { desktop: true } },
+    { name: 'another version', host: { desktop: true, availability: 2 } },
+    { name: 'a string', host: { desktop: true, availability: '1' } },
+    { name: 'a boolean', host: { desktop: true, availability: true } },
+    { name: 'a non-desktop runtime', host: { desktop: false, availability: 1 } },
+  ])('does not expose writing preferences with $name', async ({ host }) => {
+    const wire = writingWire(), app = start(wire, undefined, undefined, host);
+    await app.parent('settings');
+    expect(visibleButton(app.root, 'Writing preferences')).toBeUndefined();
+    await app.click('Back');
+    await app.parent('letter');
+    expect(visibleButton(app.root, 'Writing preferences')).toBeUndefined();
+    expect(wire.requests).toEqual([]);
+    expect(app.hostInvoke.mock.calls.filter(([name]) => name === 'manage_writing_preference')).toEqual([]);
+    wire.clean();
+  });
+
+  it.each(['settings', 'letter'] as const)('opens the actual %s entry only on explicit request', async origin => {
+    const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost);
+    await flush();
+    expect(app.hostInvoke.mock.calls.map(([name]) => name)).toEqual(['get_today']);
+    await app.parent(origin);
+    expect(wire.requests).toEqual([]);
+    expect(app.hostInvoke.mock.calls.filter(([name]) => name === 'manage_writing_preference')).toEqual([]);
+    let assertPreparation = () => {};
+    if (origin === 'letter') {
+      await app.setKind('cv');
+      expect(visibleButton(app.root, 'Writing preferences')).toBeUndefined();
+      await app.setKind('letter');
+      await app.clickField(`fact-${fact.id}`); await app.clickField(`narrative-${narrative.fileVersionId}`);
+      const language = app.setField('language', ' fr- ');
+      const factBox = app.field<HTMLInputElement>(`fact-${fact.id}`), excerpt = app.field<HTMLTextAreaElement>('excerpt');
+      expect(factBox.checked).toBe(true); expect(excerpt.value).toBe(narrative.excerpt);
+      const preparation = app.root.querySelector('.material-preparation');
+      const kind = app.field<HTMLSelectElement>('kind');
+      language.setSelectionRange(1, 4, 'backward'); excerpt.setSelectionRange(2, 8, 'forward');
+      assertPreparation = () => {
+        expect(app.root.querySelector('.material-preparation')).toBe(preparation);
+        expect(app.field('kind')).toBe(kind); expect(kind.value).toBe('letter');
+        expect(app.field('language')).toBe(language); expect(language.value).toBe(' fr- ');
+        expect([language.selectionStart, language.selectionEnd, language.selectionDirection]).toEqual([1, 4, 'backward']);
+        expect(app.field(`fact-${fact.id}`)).toBe(factBox); expect(factBox.checked).toBe(true);
+        expect(app.field('excerpt')).toBe(excerpt); expect(excerpt.value).toBe(narrative.excerpt);
+        expect([excerpt.selectionStart, excerpt.selectionEnd, excerpt.selectionDirection]).toEqual([2, 8, 'forward']);
+      };
+    }
+    expect(wire.requests).toEqual([]);
+    const before = app.hostInvoke.mock.calls.slice();
+    wire.queue('document', 'open_genesis');
+    const opener = await app.open(origin);
+    expect(actionList(wire)).toEqual(['document', 'open']);
+    expect(app.page().textContent).toContain('No saved preferences');
+    expect(app.page().textContent).toContain('Synthetic applicant');
+    await app.back(origin);
+    expect(actionList(wire)).toEqual(['document', 'open', 'retire_visit']);
+    expect(document.activeElement).toBe(origin === 'letter' ? opener : visibleButton(app.root, 'Writing preferences'));
+    assertPreparation();
+    expect(app.hostInvoke.mock.calls.filter(([name]) => name !== 'manage_writing_preference')).toEqual(before);
+    wire.clean();
+  });
+});
 
 describe.each(['settings','letter'] as const)('ordinary application access from %s', origin => {
   it('keeps the ordinary parent available without a writing preferences command', async () => {
@@ -984,6 +1073,8 @@ describe('reviewing the applicant from the current writing preferences entry', (
   const confirmed = { status: 'confirmed', reviewId: proposed.reviewId, presentation: proposed, receipt, restartVerified: true, writingPrepared: true };
   function applicantFixture() {
     const confirm = vi.fn<Invoke>().mockResolvedValue(confirmed);
+    const firstUse = vi.fn<() => Promise<unknown>>().mockResolvedValue({ status: 'ready' });
+    const check = vi.fn<Invoke>().mockResolvedValue(confirmed);
     const call = vi.fn<Invoke>(async (command, args) => {
       const input = args?.input as Record<string, unknown>;
       if (command === 'check_local_applicant') {
@@ -994,7 +1085,11 @@ describe('reviewing the applicant from the current writing preferences entry', (
         }
         if (target.action === 'first_use') {
           expect(input).toEqual({ version: 1, target: { action: 'first_use' } });
-          return { status: 'ready' };
+          return firstUse();
+        }
+        if (target.action === 'original') {
+          expect(input).toEqual({ version: 1, target: { action: 'original', reviewId: proposed.reviewId } });
+          return check(command, args);
         }
       }
       if (command === 'review_local_applicant') {
@@ -1008,10 +1103,10 @@ describe('reviewing the applicant from the current writing preferences entry', (
       if (command === 'confirm_local_applicant') return confirm(command, args);
       throw new Error('Unexpected applicant command ' + command);
     });
-    return { call, confirm };
+    return { call, firstUse, confirm, check };
   }
   async function review(app: App) {
-    await app.click('Set up writing for this workspace');
+    await app.click('Check applicant for writing');
     const input = app.root.querySelector<HTMLInputElement>('#applicant-display-name')!;
     expect(input).toBeTruthy(); input.focus(); input.value = proposed.displayName;
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1028,6 +1123,73 @@ describe('reviewing the applicant from the current writing preferences entry', (
     expect(visibleButton(app.root, destination)).toBeDefined();
     await app.click(destination);
   }
+
+  it.each(['held', 'failed', 'original'] as const)('does not offer another enrollment when an unavailable writing visit has a %s profile check', async outcome => {
+    const wire = writingWire(), nativeApplicant = applicantFixture();
+    if (outcome === 'held') nativeApplicant.firstUse.mockResolvedValue({ status: 'held' });
+    else if (outcome === 'failed') nativeApplicant.firstUse.mockRejectedValue(new Error('Applicant check interrupted'));
+    else {
+      nativeApplicant.firstUse.mockResolvedValue({ status: 'original', reviewId: proposed.reviewId });
+      nativeApplicant.check.mockResolvedValue({ ...confirmed, writingPrepared: false });
+    }
+    const app = start(wire, nativeApplicant.call, undefined, desktopHost);
+    const origin = outcome === 'held' ? 'letter' : 'settings';
+    await app.parent(origin);
+    wire.queue('document', outcome === 'failed' ? { name: 'open_unavailable', lost: true } : 'open_unavailable');
+    const opener = await app.open(origin);
+    expect(app.page().textContent).toMatch(/unavailable/i);
+    expect(app.actualHeading('No saved preferences')).toBe(false);
+    await app.activate('Open Career profile');
+    expect(visibleButton(app.root, 'Add a fact')).toBeDefined();
+    expect(visibleButton(app.root, 'Set up writing for this workspace')).toBeUndefined();
+    expect(nativeApplicant.firstUse).not.toHaveBeenCalled();
+    expect(nativeApplicant.call.mock.calls.filter(([name]) => name === 'review_local_applicant')).toEqual([]);
+    await app.click('Check applicant for writing');
+    expect(nativeApplicant.firstUse).toHaveBeenCalledTimes(1);
+    expect(app.root.querySelector('#applicant-display-name')).toBeNull();
+    expect(visibleButton(app.root, 'Review a separate new applicant')).toBeUndefined();
+    expect(visibleButton(app.root, 'Confirm this applicant')).toBeUndefined();
+    if (outcome === 'original') {
+      await app.click('Check enrollment');
+      expect(app.root.textContent).toContain('Applicant confirmed for this workspace.');
+      expect(app.root.textContent).not.toContain('You can now set writing preferences');
+      expect(nativeApplicant.check).toHaveBeenCalledTimes(1);
+      expect(visibleButton(app.root, 'Confirm this applicant')).toBeUndefined();
+      expect(visibleButton(app.root, 'Review a separate new applicant')).toBeUndefined();
+    }
+    await app.click('Continue without writing preferences');
+    expect(visibleButton(app.root, 'Add a fact')).toBeDefined();
+    await app.click(origin === 'letter' ? 'Back to Cover letter preparation' : 'Back to Settings');
+    expect(document.activeElement).toBe(origin === 'letter' ? opener : visibleButton(app.root, 'Writing preferences'));
+    expect(nativeApplicant.confirm).not.toHaveBeenCalled();
+    expect(nativeApplicant.call.mock.calls.filter(([name]) => name === 'review_local_applicant')).toEqual([]);
+    expect(nativeApplicant.check).toHaveBeenCalledTimes(outcome === 'original' ? 1 : 0);
+    expect(count(wire, 'open')).toBe(1); expect(count(wire, 'commit')).toBe(0); expect(count(wire, 'check')).toBe(0);
+    wire.clean();
+  });
+
+  it.each([true, false])('discloses writing for genuine first use, then reports the confirmed applicant with writingPrepared=%s', async writingPrepared => {
+    const wire = writingWire(), nativeApplicant = applicantFixture();
+    nativeApplicant.confirm.mockResolvedValue({ ...confirmed, writingPrepared });
+    const app = start(wire, nativeApplicant.call, undefined, desktopHost);
+    await app.parent('settings'); wire.queue('document', 'open_unavailable'); await app.open('settings');
+    await app.activate('Open Career profile');
+    expect(nativeApplicant.firstUse).not.toHaveBeenCalled();
+    expect(nativeApplicant.call.mock.calls.filter(([name]) => name === 'review_local_applicant')).toEqual([]);
+    const confirmation = await review(app);
+    expect(nativeApplicant.firstUse).toHaveBeenCalledTimes(1);
+    expect(nativeApplicant.confirm).not.toHaveBeenCalled();
+    await app.click('Confirm this applicant'); confirmation.click(); await flush();
+    expect(nativeApplicant.confirm).toHaveBeenCalledExactlyOnceWith('confirm_local_applicant', { input: { version: 2, reviewId: proposed.reviewId } });
+    const status = app.root.querySelector('[data-focus="applicant-enrollment-status"]')?.textContent;
+    expect(status).toContain('Applicant confirmed for this workspace.');
+    if (writingPrepared) expect(status).toContain('You can now set writing preferences');
+    else expect(status).toMatch(/writing preferences are unavailable/i);
+    await leaveProfile(app, 'Back to Settings');
+    expect(document.activeElement).toBe(visibleButton(app.root, 'Writing preferences'));
+    expect(count(wire, 'open')).toBe(1); expect(count(wire, 'commit')).toBe(0); expect(count(wire, 'check')).toBe(0);
+    wire.clean();
+  });
 
   it.each(['shortlist', 'agent'] as const)('returns to the exact unfinished %s campaign after declining and after confirming', async entry => {
     const wire = writingWire(), nativeApplicant = applicantFixture(), app = start(wire, nativeApplicant.call);
