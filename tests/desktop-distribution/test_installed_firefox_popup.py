@@ -84,6 +84,20 @@ def prompt():
     )]
 
 
+def native_permission():
+    app = (("application", "Firefox"),)
+    frame = (*app, ("frame", MAIN_ROW[4]))
+    notification = (*frame, ("notification", ""))
+    rows = [dict(row("Firefox", "application", ancestors=()), path=(0,), native_path="/app", registration="app"),
+            dict(row(MAIN_ROW[4], "frame", ancestors=app), path=(0, 0), native_path="/frame", caption=MAIN_ROW[4]),
+            dict(row("", "notification", ancestors=frame, rect=(10, 10, 380, 400)),
+                 path=(0, 0, 1), native_path="/notification")]
+    for index, item in enumerate(prompt()):
+        rows.append(dict(item, ancestors=notification, path=(0, 0, 1, index),
+                         native_path=f"/notification/{index}", rect=(20, 20 + 40 * index, 200, 30)))
+    return [dict(item, owner=PID) for item in rows]
+
+
 def decision():
     paragraph = row("", text="To \ufffc on this device. \ufffc", rect=(10, 100, 350, 50))
     parents = (*POPUP, ("paragraph", ""))
@@ -1064,25 +1078,81 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.wait_for_picker()
 
     def test_grant_requires_the_native_prompt_with_all_permissions_and_both_choices(self):
-        choices = prompt()
-        self.assertEqual(firefox.grant_prompt(choices, VIEW), choices[-1])
-        self.assertIsNone(firefox.grant_prompt([dict(item, ancestors=POPUP) for item in choices], VIEW))
-        for index in (1, 2, 3, 4, 5):
-            with self.failure("firefox-permission-prompt"):
-                firefox.grant_prompt(choices[:index] + choices[index + 1:], VIEW)
-        with self.failure("firefox-permission-prompt"):
-            firefox.grant_prompt(choices + [choices[-1]], VIEW)
-        self.assertIsNone(firefox.grant_prompt([*choices[:-1], dict(choices[-1], rect=(10, 600, 100, 25))], VIEW))
+        choices = native_permission()
+        state, offer = firefox.permission_offer(choices, VIEW, PID)
+        self.assertEqual(state, "live")
+        self.assertEqual(offer.target, choices[-1])
+        for index in range(3, len(choices)):
+            with self.subTest(index=index):
+                state, offer = firefox.permission_offer(choices[:index] + choices[index + 1:], VIEW, PID)
+                self.assertEqual(state, "firefox-permission-prompt-unsettled")
+                self.assertIsNone(offer)
+        state, _ = firefox.permission_offer(choices + [choices[-1]], VIEW, PID)
+        self.assertEqual(state, "firefox-permission-offer-ambiguous")
+        state, _ = firefox.permission_offer([*choices[:-1], dict(choices[-1], rect=(10, 600, 100, 25))], VIEW, PID)
+        self.assertEqual(state, "firefox-permission-prompt-unsettled")
 
-    def test_permission_prompt_presence_recognizes_every_native_caption_role(self):
+    def test_permission_offer_is_one_native_root_and_current_owned_presentation(self):
         for role in ("label", "heading", "list item"):
             with self.subTest(role=role):
-                choices = prompt()
-                choices[0]["role"] = role
-                self.assertEqual(firefox.grant_prompt(choices, VIEW), choices[-1])
-                self.assertTrue(firefox.prompt_present(choices))
-                self.assertFalse(firefox.prompt_present([dict(choices[0], ancestors=POPUP)]))
-                self.assertFalse(firefox.prompt_present([dict(choices[0], name=choices[0]["name"] + " other")]))
+                choices = native_permission()
+                choices[3]["role"] = role
+                self.assertEqual(firefox.permission_offer(choices, VIEW, PID)[0], "live")
+        for mutation in (
+                lambda rows: rows[-1].update(owner=PID + 1),
+                lambda rows: rows[-1].update(native_path=rows[-2]["native_path"]),
+                lambda rows: rows[-1].update(ancestors=POPUP),
+                lambda rows: rows[-1].update(path=(0, 0, 2, 0)),
+                lambda rows: rows.append(dict(rows[2], path=(0, 0, 2), native_path="/other")),
+                lambda rows: rows.append(dict(rows[-1], path=(0, 0, 1, 8), native_path="/other/allow"))):
+            with self.subTest(mutation=mutation):
+                choices = native_permission()
+                mutation(choices)
+                self.assertNotEqual(firefox.permission_offer(choices, VIEW, PID)[0], "live")
+
+    def test_permission_return_distinguishes_live_unsettled_and_inactive_remnant(self):
+        choices = native_permission()
+        _, prior = firefox.permission_offer(choices, VIEW, PID)
+        self.assertEqual(firefox.permission_offer(choices, VIEW, PID, prior)[0], "live")
+        partial = choices[:4]
+        self.assertEqual(firefox.permission_offer(partial, VIEW, PID, prior)[0], "firefox-permission-prompt-unsettled")
+        inactive = [dict(item, states=item["states"] - {"SHOWING", "ACTIVE", "FOCUSED"})
+                    if index >= 2 else item for index, item in enumerate(choices)]
+        self.assertEqual(firefox.permission_offer(inactive, VIEW, PID, prior)[0], "firefox-permission-prompt-stale")
+        self.assertNotEqual(firefox.permission_offer(inactive, VIEW, PID)[0], "firefox-permission-prompt-stale")
+        self.assertEqual(firefox.permission_offer(choices[:2], VIEW, PID, prior)[0], "absent")
+        inactive[-1]["states"].add("SHOWING")
+        self.assertEqual(firefox.permission_offer(inactive, VIEW, PID, prior)[0], "firefox-permission-prompt-unsettled")
+
+    def test_allow_moves_once_and_rechecks_the_current_native_offer_before_click(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.active = Mock(return_value=MAIN)
+        session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+        _, offer = firefox.permission_offer(native_permission(), VIEW, PID)
+        x, y, width, height = offer.target["rect"]
+        pointer = f"X={x + width // 2}\nY={y + height // 2}\nSCREEN=0\nWINDOW=0\n"
+        session.observe_permission = Mock(return_value=("live", offer))
+        with patch.object(firefox.time, "monotonic", return_value=0), \
+             patch.object(firefox, "input_command", side_effect=["", pointer, ""]) as command:
+            session.click_permission_offer(offer, 10)
+            self.assertEqual([call.args[1] for call in command.call_args_list], ["mousemove", "getmouselocation", "click"])
+            with self.failure("firefox-permission-offer-changed"):
+                session.click_permission_offer(offer, 10)
+            self.assertEqual(command.call_count, 3)
+        for mutation in (lambda rows: rows[-1].update(rect=(21, 260, 200, 30)),
+                         lambda rows: rows[-1].update(native_path="/replacement"),
+                         lambda rows: rows[-1]["states"].add("FOCUSED")):
+            with self.subTest(mutation=mutation):
+                choices = native_permission()
+                mutation(choices)
+                current = firefox.permission_offer(choices, VIEW, PID)
+                session.permission_click_started = False
+                session.observe_permission = Mock(side_effect=[("live", offer), current])
+                with patch.object(firefox.time, "monotonic", return_value=0), \
+                     patch.object(firefox, "input_command", return_value="") as command, \
+                     self.failure("firefox-permission-offer-changed"):
+                    session.click_permission_offer(offer, 10)
+                self.assertEqual([call.args[1] for call in command.call_args_list], ["mousemove"])
 
     def test_delivery_requires_one_exact_visible_receipt_and_settled_focus(self):
         result = row("Delivery result", "panel", description=firefox.RECEIPT)
