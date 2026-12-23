@@ -27,6 +27,10 @@ POPUP = "Kareero listing preview"
 DEBUG = "Debugging - Runtime / this-firefox"
 DEBUG_URL = "about:debugging#/runtime/this-firefox"
 RECEIPT = "This send reached Kareero on this device. Open Browser inbox in Kareero."
+DESTINATION = "To Browser inbox on this device."
+NO_APPLICATION = "No application will be sent."
+UPGRADE_WARNING = "Saving upgrades the inbox. Older Kareero can’t open it."
+LOCAL_ALLOWED = "Local delivery is allowed."
 STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \(UTC\)")
 STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", "SELECTED")
 BUTTON_ROLES = BUTTONS + ("toggle button",)
@@ -125,7 +129,49 @@ def popup(rows):
 
 def previous_delivery(rows):
     return any(same_name(row["name"], re.compile(r"(?:Previous send|Check review status.*|Retry send|Delivery result)"))
+               or value(row) == "An earlier send reached Kareero on this device."
                for row in rows)
+
+
+def visible_destination(rows, viewport, target, *, outlined=False):
+    if not target or f"{DESTINATION} {NO_APPLICATION}" not in target["description"]:
+        return False
+    if any(UPGRADE_WARNING in field for row in rows for field in
+           (row["name"], row["text"], row["description"])):
+        return False
+    if LOCAL_ALLOWED not in visible_values(rows, viewport, {"paragraph", "section", "status bar"}):
+        return False
+    if outlined:
+        # The reviewed popup gives keyboard focus a 2px outline with a 3px offset.
+        # The native component bounds cover the button, so require room for both.
+        left, top, width, height = viewport
+        x, y, w, h = target["rect"]
+        if not (left + 5 <= x and top + 5 <= y and
+                x + w + 5 <= left + width and y + h + 5 <= top + height):
+            return False
+
+    # Firefox may expose the bold name and the second line as embedded objects
+    # rather than returning a flat paragraph string. Check the actual paragraph
+    # and both of its visible children, in addition to the action description.
+    flat = f"{DESTINATION} {NO_APPLICATION}"
+    embedded = "To \ufffc on this device. \ufffc"
+    candidates = [row for row in rows if row["role"] == "paragraph"
+                  and (row["text"] or row["name"]) in (flat, embedded)]
+    if len(candidates) != 1 or not in_view(candidates[0], viewport):
+        return False
+    paragraph = candidates[0]
+    if (paragraph["text"] or paragraph["name"]) == flat:
+        return True
+    parents = (*paragraph["ancestors"], (paragraph["role"], paragraph["name"]))
+    children = [row for row in rows if row["ancestors"] == parents
+                and in_view(row, paragraph["rect"]) and in_view(row, viewport)]
+    names = [row for row in children if row["role"] in ("static", "text") and value(row) != NO_APPLICATION]
+    warnings = [row for row in children if row["role"] in ("section", "static", "text")
+                and value(row) == NO_APPLICATION]
+    # Some Firefox AT-SPI versions supply only bounds for a static strong element.
+    # In that shape the single embedded name and the full action description above
+    # supply the phrase together with its actual onscreen bounds.
+    return len(names) == len(warnings) == 1 and value(names[0]) in ("Browser inbox", "")
 
 
 def listing_fields(rows, viewport):
@@ -201,6 +247,7 @@ class FirefoxSession:
         self.descendants = set()
         self.closed = False
         self.send_started = False
+        self.permission_return = None
         self.observations = []
 
     def mark(self, step):
@@ -513,6 +560,7 @@ class FirefoxSession:
         # A native prompt can close or recreate the extension popup. Never grant twice.
         deadline = time.monotonic() + 16
         absence = None
+        retained = False
         while time.monotonic() < deadline:
             raw = self.snapshot()
             if prompt_present(raw):
@@ -524,18 +572,29 @@ class FirefoxSession:
                 if time.monotonic() - absence >= 1.0:
                     self.open_popup()
                     self.wait(lambda rows: self.unread(rows, True), "firefox-permission-denied")
-                    return self.read()
+                    stamp = self.read()
+                    self.permission_return = "fresh-read"
+                    return stamp
             else:
                 absence = None
+                require(not previous_delivery(content), "firefox-duplicate-send")
                 feedback = visible_values(content, root["rect"], {"paragraph", "section", "status bar"})
-                if "Local delivery is allowed." in feedback:
+                if LOCAL_ALLOWED in feedback:
                     if not named(content, TITLE, ("heading",)):
                         require(self.unread(raw, True), "firefox-permission-denied")
-                        return self.read()
-                    require(self.review() == stamp, "firefox-listing-mismatch")
-                    return stamp
+                        stamp = self.read()
+                        self.permission_return = "fresh-read"
+                        return stamp
+                    retained = True
+                    target = control(content, "Send to Kareero", BUTTONS, root["rect"], "firefox-destination")
+                    # The automatic permission return must expose this choice before
+                    # our own scrolling or focus can change the popup's position.
+                    if visible_destination(content, root["rect"], target):
+                        require(self.review() == stamp, "firefox-listing-mismatch")
+                        self.permission_return = "retained"
+                        return stamp
             time.sleep(0.2)
-        raise CheckFailure("firefox-permission-denied")
+        raise CheckFailure("firefox-destination" if retained else "firefox-permission-denied")
 
     def send_once(self):
         require(not self.send_started and self.observations == list(FIREFOX_STEPS[:2]), "firefox-duplicate-send")
@@ -546,6 +605,7 @@ class FirefoxSession:
         stamp = self.read()
         self.mark("firefox-listing-reviewed")
         stamp = self.grant(stamp)
+        require(self.permission_return in ("retained", "fresh-read"), "firefox-permission-denied")
         self.mark("firefox-local-delivery-allowed")
 
         def ready(rows):
@@ -559,10 +619,7 @@ class FirefoxSession:
         require(root is not None and not previous_delivery(content), "firefox-duplicate-send")
         target = control(content, "Send to Kareero", BUTTONS, root["rect"], "firefox-focus", focused=True)
         require(target is not None, "firefox-focus")
-        feedback = visible_values(content, root["rect"], {"paragraph", "section", "status bar"})
-        require({"No application will be sent.", "Local delivery is allowed."} <= feedback
-                and "To Browser inbox on this device. No application will be sent." in target["description"],
-                "firefox-destination")
+        require(visible_destination(content, root["rect"], target, outlined=True), "firefox-destination")
         self.mark("firefox-send-focused")
         self.send_started = True
         self.key("Return", "firefox-unconfirmed-send")

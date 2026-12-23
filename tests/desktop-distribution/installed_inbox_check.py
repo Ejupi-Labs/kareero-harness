@@ -311,7 +311,7 @@ def new_receipt(pins, *, documents=False, firefox_assets=None):
               'observations': [], 'viewports': [], 'recordsSha256': None}
     if firefox_assets is not None:
         require(not documents, 'firefox-assets')
-        result.update(schema=FIREFOX_SCHEMA, browser=dict(firefox_assets))
+        result.update(schema=FIREFOX_SCHEMA, browser=dict(firefox_assets), permissionReturn=None)
     return result
 
 
@@ -339,6 +339,13 @@ def checked_result(data, pins, status, *, documents=False, firefox_assets=None):
     steps, views, digest = data['observations'], data['viewports'], data['recordsSha256']
     if not isinstance(steps, list) or steps != list(required[:len(steps)]):
         return None
+    if firefox_assets is not None:
+        track = data['permissionReturn']
+        if 'firefox-local-delivery-allowed' in steps:
+            if track not in ('retained', 'fresh-read'):
+                return None
+        elif track is not None:
+            return None
     if not isinstance(views, list) or len(views) != sum(s in steps for s in windows):
         return None
     if not all(isinstance(v, dict) and set(v) == {'width', 'height'} and all(type(n) is int for n in v.values())
