@@ -65,8 +65,8 @@ async function setup(browser = false, first: Fact[] = []) {
   let facts = first;
   const confirm = vi.fn<ProfileAdapter['confirm']>(async () => { facts = [savedFact]; return commit; });
   const check = vi.fn<ProfileAdapter['check']>(async () => { facts = [savedFact]; return commit; });
-  const back = vi.fn();
-  const profile = createCareerProfile({ onBack: back, makeId: () => id(5), applicantEnrollment: null,
+  const back = vi.fn(), announce = vi.fn();
+  const profile = createCareerProfile({ onBack: back, announce, makeId: () => id(5), applicantEnrollment: null,
     adapter: { confirm, check, list: async () => ({ ok: true, value: facts }), get: vi.fn() } });
   const context = vi.fn(async () => structuredClone({ ...original, facts }));
   const command = vi.fn(async (name: string, _args?: unknown) => {
@@ -103,7 +103,7 @@ async function setup(browser = false, first: Fact[] = []) {
     type(host.querySelector<HTMLInputElement>('#profile-source')!, source);
     button('Review fact');
   }
-  return { host, scope, profile, packet, command, context, original, back, confirm, check,
+  return { host, scope, profile, packet, command, context, original, back, announce, confirm, check,
     button, field, answers, unchanged, reviewFact };
 }
 
@@ -199,6 +199,29 @@ describe.each([false, true])('First career fact while preparing a local applicat
     expect(v.confirm).toHaveBeenCalledTimes(1);
     expect(v.check).toHaveBeenCalledTimes(1);
     expect(v.check.mock.calls[0][0]).toEqual(v.confirm.mock.calls[0][0]);
+    expect((v.field('Include ' + description) as HTMLInputElement).checked).toBe(false);
+    v.unchanged();
+  });
+
+  it('lets me check a fact that finishes saving after the application has returned', async () => {
+    const v = await setup(browser);
+    v.answers();
+    let settle!: (value: Committed) => void;
+    v.confirm.mockReturnValueOnce(new Promise(done => { settle = done; }));
+    v.reviewFact();
+    v.button('Confirm and save');
+    v.button('Back to application');
+    await flush();
+    v.unchanged();
+    const previous = v.announce.mock.calls.length;
+    settle(commit);
+    await flush();
+    expect(v.announce.mock.calls.length).toBe(previous);
+    expect(v.host.textContent).not.toContain('Include ' + description);
+    v.context.mockResolvedValueOnce({ ...v.original, facts: [savedFact] });
+    v.button('Check career facts again');
+    await flush();
+    expect(v.confirm).toHaveBeenCalledTimes(1);
     expect((v.field('Include ' + description) as HTMLInputElement).checked).toBe(false);
     v.unchanged();
   });
