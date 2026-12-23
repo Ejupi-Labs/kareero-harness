@@ -90,7 +90,7 @@ pub struct PacketVersion {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClosePacketSave {
     Closed { operation: PacketOperation },
-    Saved { version: PacketVersion },
+    Saved { version: Box<PacketVersion> },
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

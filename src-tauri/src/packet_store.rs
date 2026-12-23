@@ -214,7 +214,7 @@ impl PacketStore {
             if version.operation != operation {
                 return Err(VacancyError::new("packet_conflict"));
             }
-            ClosePacketSave::Saved { version }
+            ClosePacketSave::Saved { version: Box::new(version) }
         } else {
             if Self::existing_operation(&tx, &operation.operation_id)? {
                 return Err(VacancyError::new("packet_conflict"));

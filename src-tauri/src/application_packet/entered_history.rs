@@ -219,7 +219,7 @@ fn recheck_unfinished_save_in_a_fresh_process() {
     assert_eq!(close_unfinished_save(&dir, operation.clone()).unwrap(), expected);
     let version = match expected {
         ClosePacketSave::Closed { .. } => None,
-        ClosePacketSave::Saved { version } => Some(version),
+        ClosePacketSave::Saved { version } => Some(*version),
     };
     assert_eq!(check(&dir, &operation).unwrap(), version);
 }
@@ -271,7 +271,7 @@ fn close_after_commit_returns_the_original_without_creating_closure_storage() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
     let saved = entered_version(dir);
-    let expected = ClosePacketSave::Saved { version: saved.clone() };
+    let expected = ClosePacketSave::Saved { version: Box::new(saved.clone()) };
     let packet_path = dir.join("application-packets.sqlite3");
     let bytes = std::fs::read(&packet_path).unwrap();
     assert_eq!(close_unfinished_save(dir, saved.operation.clone()).unwrap(), expected);
@@ -307,7 +307,7 @@ fn busy_packet_writer_cannot_be_bypassed_by_closure_and_earlier_versions_survive
     writer.execute_batch("ROLLBACK").unwrap();
     let second = reviews.save(dir, operation.clone()).unwrap();
     assert_eq!(second.version, 2);
-    assert_eq!(close_unfinished_save(dir, operation).unwrap(), ClosePacketSave::Saved { version: second });
+    assert_eq!(close_unfinished_save(dir, operation).unwrap(), ClosePacketSave::Saved { version: Box::new(second) });
     assert_eq!(check(dir, &first.operation).unwrap(), Some(first));
     assert!(!dir.join(CLOSURES).exists());
 }
@@ -360,7 +360,7 @@ fn closing_a_different_identity_cannot_suppress_the_original_live_save() {
     let bytes = std::fs::read(dir.join(CLOSURES)).unwrap();
     let saved = reviews.save(dir, operation.clone()).unwrap();
     assert_eq!(saved.version, 1);
-    assert_eq!(close_unfinished_save(dir, operation).unwrap(), ClosePacketSave::Saved { version: saved });
+    assert_eq!(close_unfinished_save(dir, operation).unwrap(), ClosePacketSave::Saved { version: Box::new(saved) });
     for other in [wrong, foreign] {
         assert_eq!(close_unfinished_save(dir, other).unwrap_err().code, "packet_conflict");
     }
