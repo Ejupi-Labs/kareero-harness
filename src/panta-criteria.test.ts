@@ -255,6 +255,67 @@ it('reveals an undisturbed refusal and an uncertain save without repeating a loc
   expect(providerOperations(data)).toEqual([]);
 });
 
+it.each([
+  ['saved', 'warning'], ['saved', 'heading and warning'],
+  ['uncertain', 'warning'], ['uncertain', 'heading and warning'],
+] as const)('keeps a selected %s change warning copiable across the answer when selecting %s', async (outcome, extent) => {
+  const data = fixture(); const view = mount(data); await view.open('agent'); view.enter(first);
+  const compact = compactComparison(view);
+  view.click('Saved criteria'); await flush(); view.click('Save current criteria');
+  const pending = deferred();
+  data.retained.mockImplementationOnce(async (_cmd, args) => {
+    const input = args?.input as { requestId: string; criteria: VacancyBrief };
+    const receipt = saved(input.criteria, goal.id, id(18), input.requestId);
+    data.records.set(goal.id, receipt);
+    await pending.promise;
+    if (outcome === 'uncertain') throw 'unknown';
+    return receipt;
+  });
+  compact.move(820); view.click('Confirm save'); await flush();
+  const phrase = 'can still finish after closing';
+  const walker = document.createTreeWalker(compact.status, NodeFilter.SHOW_TEXT);
+  let warning: Node | null;
+  do { warning = walker.nextNode(); } while (warning && !warning.textContent?.includes(phrase));
+  expect(warning).not.toBeNull();
+  const start = warning!.textContent!.indexOf(phrase);
+  const selection = document.getSelection()!;
+  const anchor = extent === 'warning' ? warning! : compact.heading.firstChild!;
+  const offset = extent === 'warning' ? start : 0;
+  selection.setBaseAndExtent(anchor, offset, warning!, start + phrase.length);
+  document.dispatchEvent(new Event('selectionchange'));
+  const selected = selection.toString();
+  expect(selected).toContain(phrase);
+  if (extent === 'warning') expect(selected).toBe(phrase);
+  else expect(selected).toContain('Saved criteria');
+  const focus = document.activeElement, page = compact.position();
+  compact.scroll.mockClear(); pending.resolve(null); await flush();
+
+  const live = compact.panel.querySelectorAll<HTMLElement>('[role=status]');
+  expect(live).toHaveLength(1);
+  expect(live[0].textContent).toContain(outcome === 'saved' ? 'Criteria saved on this device' : 'could not confirm the change');
+  expect(warning!.isConnected).toBe(true);
+  expect(selection.toString()).toBe(selected);
+  expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset])
+    .toEqual([anchor, offset, warning, start + phrase.length]);
+  expect(warning!.parentElement?.closest('[role=status]') !== live[0] ||
+    warning!.parentElement?.closest('[aria-hidden=true]') !== null).toBe(true);
+  document.dispatchEvent(new Event('copy', { bubbles: true }));
+  expect(selection.toString()).toBe(selected);
+  expect(compact.position()).toBe(page); expect(compact.scroll).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(focus);
+  expect(view.values()).toEqual(first);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  expect(providerOperations(data)).toEqual([]);
+
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flush();
+  expect(warning!.isConnected).toBe(false);
+  expect(live[0].textContent).not.toContain(phrase);
+  expect(live[0].textContent).toContain(outcome === 'saved' ? 'Criteria saved on this device' : 'could not confirm the change');
+  expect(compact.panel.querySelectorAll('[role=status]')).toHaveLength(1);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  expect(providerOperations(data)).toEqual([]);
+});
+
 it('keeps a confirmed fill from taking the reader back after movement during its recheck', async () => {
   const data = fixture(); data.records.set(goal.id, saved());
   const view = mount(data); await view.open('agent'); view.enter(second);
