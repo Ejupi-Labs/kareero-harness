@@ -1087,7 +1087,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       article.querySelector('h3')!.textContent = 'Listing details';
       const facts = article.querySelector('dl')!;
       facts.prepend(el('dt', 'Goal'), el('dd', goal.title));
-      facts.append(el('dt', 'Listing ID'), el('dd', original.source.listingId));
+      if (original.schemaVersion === 1) facts.append(el('dt', 'Listing ID'), el('dd', original.source.listingId));
       presentEvidence(inspection, article);
     } catch {
       presentEvidence(inspection, undefined, true);
