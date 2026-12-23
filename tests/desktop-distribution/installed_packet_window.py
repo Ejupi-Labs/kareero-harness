@@ -453,22 +453,39 @@ class Window:
         require(in_view(node, self.client()), reason)
 
     def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
-        motivation = reason == "packet-motivation"
-        self.expect(name, roles, "packet-motivation-control" if motivation else reason)
-        if motivation:
-            reason = "packet-motivation-focus"
+        stage = {"packet-motivation": "packet-motivation", "packet-fact-selection": "packet-fact"}.get(reason)
+        self.expect(name, roles, stage + "-control" if stage else reason)
+        if stage:
+            reason = stage + "-focus"
         deadline = time.monotonic() + 28
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
             tree = self.snapshot()
             selected = controls(tree, name, roles)
             if len(selected) == 1 and "FOCUSED" in selected[0]["states"]:
-                self.visible(selected[0], "packet-motivation-clipped" if motivation else reason)
+                if stage or reason in ("packet-cv-wording", "packet-letter-wording"):
+                    # The desktop reveals the question after focus. Observe the same
+                    # control again without another Tab while the viewport settles.
+                    clipped = stage + "-clipped" if stage else reason
+                    return self.focused_in_view(name, roles, clipped)
+                self.visible(selected[0], reason)
                 return selected[0]
             require(len(selected) <= 1, reason)
             self.key("Tab", reason)
             time.sleep(0.06)
         raise CheckFailure(reason)
+
+    def focused_in_view(self, name, roles, reason, checked=False):
+        def ready(rows):
+            choices = controls(rows, name, roles)
+            if len(choices) != 1:
+                return False
+            node = choices[0]
+            return ("FOCUSED" in node["states"] and (not checked or "CHECKED" in node["states"])
+                    and in_view(node, self.client()))
+
+        rows = self.wait(ready, reason, seconds=2)
+        return unique_control(rows, name, roles, reason)
 
     def click(self, name, reason="control-unavailable", roles=BUTTONS):
         self.focus(name, roles, reason)
@@ -493,6 +510,11 @@ class Window:
 
     def toggle(self, name, reason):
         node = self.focus(name, CHECKBOXES, reason)
+        if reason == "packet-fact-selection":
+            require("CHECKED" not in node["states"], "packet-fact-key")
+            self.key("space", "packet-fact-key")
+            self.focused_in_view(name, CHECKBOXES, "packet-fact-readback", checked=True)
+            return
         if "CHECKED" not in node["states"]:
             self.key("space", reason)
         self.wait(lambda rows: any("CHECKED" in node["states"] for node in controls(rows, name, CHECKBOXES)),

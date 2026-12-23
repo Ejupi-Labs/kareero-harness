@@ -133,7 +133,7 @@ class Observations(unittest.TestCase):
         driver.active = Mock()
         driver.snapshot = Mock(return_value=[field])
         driver.key = Mock()
-        driver.wait = lambda predicate, reason: [field] if predicate([field]) else fail(reason)
+        driver.wait = lambda predicate, reason, seconds=15: [field] if predicate([field]) else fail(reason)
 
         def fail(reason):
             raise CheckFailure(reason)
