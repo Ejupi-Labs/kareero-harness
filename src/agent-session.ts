@@ -579,9 +579,15 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function activePersonalPreparation() {
     return !!(listingInspection?.browserPersonal && listingInspection.preparation);
   }
-  function usable() {
-    return !activePersonalPreparation() && alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch && !captured?.busy &&
+  function sessionUsable() {
+    return alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch && !captured?.busy &&
       captured?.phase !== 'uncertain-use' && captured?.phase !== 'uncertain-review';
+  }
+  function usable() {
+    return !activePersonalPreparation() && sessionUsable();
+  }
+  function canStopTurn(id: string) {
+    return sessionUsable() && snapshot?.turns.some(turn => turn.id === id && turn.status === 'running') === true;
   }
   function canRetrySearch() {
     return !activePersonalPreparation() && current && !mutating && !reading && savedSearchFeedback?.kind === 'unconfirmed'
@@ -1011,7 +1017,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     start({ command: 'update_goal_agent_session', action });
   }
   function start(mutation: AgentMutation, searchControl?: HTMLElement) {
-    if (!snapshot || !usable()) return;
+    const stopping = mutation.command === 'control_goal_agent_turn' && mutation.action === 'stop';
+    if (!snapshot || !(stopping ? canStopTurn(mutation.turnId) : usable())) return;
     const request = { requestId: options.makeId(), expectedRevision: snapshot.revision, mutation };
     if (isLocalSearch(request)) void performSearch(request, undefined, searchControl);
     else void perform(request);
@@ -1168,8 +1175,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   async function perform(request: Request) {
-    if (activePersonalPreparation()) return;
     const { mutation } = request;
+    if (activePersonalPreparation() &&
+      !(mutation.command === 'control_goal_agent_turn' && mutation.action === 'stop' && canStopTurn(mutation.turnId))) return;
     const before = snapshot;
     const submittedMailBinding = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'review_application' && before
       ? currentMailBinding(before) : null;
@@ -1366,7 +1374,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
             })));
         } else if (turn.status === 'running') {
           item.append(actions(button('Stop turn', 'stop-' + turn.id,
-            () => start({ command: 'control_goal_agent_turn', turnId: turn.id, action: 'stop' }), false, !usable())));
+            () => start({ command: 'control_goal_agent_turn', turnId: turn.id, action: 'stop' }), false, !canStopTurn(turn.id))));
         } else if (['stopped', 'interrupted', 'disconnected'].includes(turn.status)) {
           item.append(actions(button('Resume this turn', 'resume-' + turn.id,
             () => start({ command: 'control_goal_agent_turn', turnId: turn.id, action: 'resume' }),
@@ -1396,6 +1404,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         .find(button => button.dataset.agentFocus === control.dataset.agentFocus);
     const currentRow = shownVacancies().find(row => row.id === item.id);
     if (inspection.sourceUnavailable || !original || !currentRow || !sameSummary(item, currentRow)) {
+      if (inspection.sourceUnavailable) setStatus('The linked listing could not be confirmed. Review the current saved results.');
       focusWorkspaceControl(savedHeading, response);
       return;
     }
@@ -1591,6 +1600,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         delete inspection.preparation;
         editor.remove();
         detailBack.hidden = false;
+        // A rapid Back to results may cancel the pending source check. Until
+        // it succeeds, the cached summary cannot establish the return target.
+        inspection.sourceUnavailable = true;
+        draw();
         update('Checking the saved listing…');
         if (ownFocus) focusWorkspaceControl(detailBack);
         const waiting = waitingHere();
@@ -1598,9 +1611,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         const stayed = waiting() && ownFocus;
         checking = false;
         if (!ownsInspection()) return;
-        draw();
         if (!sameResult()) { lostResult(stayed); return; }
         if (outcome !== 'current') { refuse(outcome, stayed); return; }
+        inspection.sourceUnavailable = false;
         contents.hidden = false;
         update('Saved listing loaded.');
         if (stayed) {
