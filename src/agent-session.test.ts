@@ -1910,6 +1910,62 @@ describe('inspecting local saved vacancies from the current session', () => {
     expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
   });
 
+  it('does not open a replacement singleton when the displayed history action is refreshed', async () => {
+    const { state, first, second } = acceptedHistory();
+    const view = await openedHistory({ ...state, applications: [first], reportedReplies: null });
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    view.setState({ ...state, revision: 10, applications: [second], reportedReplies: null });
+    history.focus(); history.click(); await flush();
+    expect(view.root.querySelector('.agent-listing-detail')?.textContent).toMatch(/applications changed|could not confirm/i);
+    expect(document.activeElement).not.toBe(view.root.querySelector('[data-agent-focus="application-' + second.id + '"]'));
+    expect(view.root.querySelector('[data-agent-focus="return-listing-application"]')).toBeNull();
+    expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  });
+
+  it('retires a detached history choice even when the new card has its old application ID', async () => {
+    const { state, first, second } = acceptedHistory();
+    const view = await openedHistory({ ...state, applications: [first, second], reportedReplies: null });
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const choice = view.root.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + first.id + '"]')!;
+    const changed = { ...first, receipt: { ...first.receipt, attemptId: requestId, providerRef: 'replacement-acceptance' } };
+    view.setState({ ...state, revision: 10, applications: [changed, second], reportedReplies: null });
+    view.button('Check session').click(); await flush();
+    expect(choice.isConnected).toBe(false);
+    const calls = view.native.mock.calls.length;
+    choice.click(); await flush();
+    expect(view.native.mock.calls).toHaveLength(calls);
+    expect(view.root.querySelector('[data-agent-focus="return-listing-application"]')).toBeNull();
+  });
+
+  it('keeps the original in-place return usable when the person edits elsewhere during its read', async () => {
+    const { state, first } = acceptedHistory();
+    const view = await openedHistory({ ...state, applications: [first], reportedReplies: null });
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const back = view.button('Back to listing');
+    let resolve!: (value: BrowserListing[]) => void;
+    const pending = new Promise<BrowserListing[]>(done => { resolve = done; });
+    view.forGoal.mockReturnValueOnce(pending);
+    back.focus(); back.click(); await flush();
+    const message = view.root.querySelector<HTMLTextAreaElement>('#agent-message')!;
+    message.focus();
+    edit(view.root, 'agent-message', 'Later message while returning.');
+    message.setSelectionRange(2, 8, 'backward');
+    resolve([listing]); await flush();
+    expect(document.activeElement).toBe(message);
+    expect([message.value, message.selectionStart, message.selectionEnd, message.selectionDirection])
+      .toEqual(['Later message while returning.', 2, 8, 'backward']);
+    const currentBack = view.button('Back to listing');
+    expect(currentBack.isConnected).toBe(true);
+    currentBack.focus(); currentBack.click(); await flush();
+    expect(document.activeElement).toBe(history);
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('Later message while returning.');
+  });
+
   it.each([undefined, null])('refuses duplicate application or attempt identities even without a verified reply projection · %s', reportedReplies => {
     const { state, first, second } = acceptedHistory();
     for (const applications of [[first, { ...second, id: first.id }], [first, { ...second, receipt: first.receipt }],
