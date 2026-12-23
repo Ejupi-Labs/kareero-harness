@@ -745,7 +745,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const outdated = received && received.revision < Math.max(snapshot?.revision ?? 0,
       view.pendingSearch?.request.expectedRevision ?? 0);
     if (received && !outdated) {
+      const previousReplies = snapshot?.reportedReplies;
       const changed = apply(received);
+      const replyProjectionChanged = JSON.stringify(previousReplies) !== JSON.stringify(received.reportedReplies);
       const newer = view.pendingSearch && received.revision > view.pendingSearch.request.expectedRevision;
       if (current && snapshot) settleFences(snapshot);
       if (recovery && newer) {
@@ -763,6 +765,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
       }
       if (changed || interactive || !wasCurrent || newer) draw();
+      // The native reply projection can become unavailable or recover without
+      // changing the session revision. Repaint its own retained panels without
+      // invalidating a model review, the search or an unrelated live draft.
+      else if (replyProjectionChanged) replyHistory.render(received);
       if (settleArrival && view.handback && usable() && !captured) {
         const action = view.handback;
         delete view.handback;
