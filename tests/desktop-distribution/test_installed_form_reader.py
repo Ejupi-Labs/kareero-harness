@@ -576,14 +576,15 @@ class FormReaderTests(unittest.TestCase):
 
             with reader.form_observation(window, diagnostic=stage), \
                     patch.object(reader.subprocess, "Popen", side_effect=start), \
-                    patch.object(reader, "group_gone", return_value=True) as retired:
+                    patch.object(reader, "group_gone", return_value=True), \
+                    patch.object(reader, "retire", wraps=reader.retire) as retired:
                 if outcome:
                     with self.assertRaisesRegex(ValueError, "^" + stage + "-" + outcome + "$"):
                         reader.fresh_snapshot(window, require)
                 else:
                     self.assertEqual(reader.fresh_snapshot(window, require), reader.decode_rows(json.dumps([valid]).encode()))
                 self.assertEqual(len(calls), expected)
-                self.assertEqual(retired.call_count, expected)
+                self.assertEqual(retired.call_args_list, [call(child) for child in calls])
                 self.assertTrue(all(child.poll.called for child in calls))
                 self.assertGreaterEqual(window.active.call_count, 2 * expected)
 
