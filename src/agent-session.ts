@@ -172,6 +172,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let submittingApplication: string | null = null;
   let checkingChoices = false;
   let choices: AgentChoices = { models: [], accounts: [] };
+  let accountRead: 'pending' | 'unavailable' | 'available' = 'pending';
   let snapshot: AgentSnapshot | null = null;
   let savedSearchFeedback: SearchFeedback | null = null;
   let listingInspection: ListingInspection | null = null;
@@ -631,6 +632,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (!alive) return;
     const previous = modelSelection();
     choices = next ?? { models: [], accounts: [] };
+    accountRead = next === null ? 'unavailable' : 'available';
     const keep = previous && choices.models.some(model => model.generation === previous.generation && model.id === previous.id);
     if (!keep && modelInput.value !== '') modelInput.value = '';
     const entries = new Map(Array.from(modelInput.options, entry => [entry.value, entry]));
@@ -821,7 +823,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (!captured) return;
     captured.busy = false;
     captured.phase = 'ready';
-    capturedNotice('The selected Browser documents match the reviewed Word attachments. Enter the email details to review an application.');
+    capturedNotice('The selected Browser documents match the reviewed Word attachments.');
     draw();
   }
   async function useCaptured(confirmed: boolean) {
@@ -2036,7 +2038,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     syncCapturedReturn();
     const showForm = captured.phase === 'ready' && exactCaptured();
     const held = (!showForm || !choices.accounts.length) && dirtyMail() && mailDraft.binding === requestedMailBinding();
-    const formKey = JSON.stringify([showForm, choices.accounts, held]);
+    const formKey = JSON.stringify([showForm, accountRead, choices.accounts, held]);
     if (capturedFormKey !== formKey) {
       capturedFormKey = formKey;
       preserveFocus(capturedForm, () => {
@@ -2052,8 +2054,18 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           capturedForm.append(el('h3', 'Write your email'), el('p', 'Preparing an email does not send it. Review the application first.', 'supporting'));
           drawReviewForm(capturedForm, requestedMailBinding()!, true);
         } else if (showForm) {
-          capturedForm.append(el('p', 'Connect a Gmail account to review this application.', 'supporting'));
-          if (dirtyMail()) capturedForm.append(actions(button('Clear held mail draft', 'clear-captured-draft', () => { clearMail(); capturedFormKey = ''; draw(); })));
+          const guidance = accountRead === 'pending' ? 'Checking your Gmail accounts…'
+            : accountRead === 'unavailable' ? 'Kareero could not check your Gmail accounts. Choose Check session to try again.'
+            : held ? 'Your email is still here. Choose Check session when your original account is available.'
+            : 'Open Connections to connect a Gmail account before reviewing this application.';
+          const notice = el('p', guidance, 'supporting');
+          notice.setAttribute('role', 'status');
+          capturedForm.append(notice);
+          if (held) {
+            capturedForm.append(actions(button('Clear held mail draft', 'clear-captured-draft', () => { clearMail(); capturedFormKey = ''; draw(); })));
+          } else if (accountRead === 'available') {
+            capturedForm.append(actions(button('Go to Connections', 'captured-connections', () => leaveSession(options.connections!), true)));
+          }
         }
       }, capturedArea.querySelector<HTMLElement>('h2')!);
     }
