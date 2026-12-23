@@ -703,4 +703,7 @@ pub(crate) async fn return_from_followed_companies(
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use tests::{assert_first_public_routes, with_first_public_reply_fixture};
+pub(crate) use tests::{
+    PersonalOpeningEvidence, assert_first_public_routes, assert_personal_opening_cycle,
+    with_first_public_reply_fixture, write_personal_opening_cycle,
+};
