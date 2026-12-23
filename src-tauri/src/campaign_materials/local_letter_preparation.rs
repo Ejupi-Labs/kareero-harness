@@ -61,7 +61,7 @@ struct RevisionIdentity {
     deny_unknown_fields
 )]
 enum DirectionEvidence {
-    VerifiedEmpty,
+    VerifiedEmpty {},
     Confirmed {
         identity: RevisionIdentity,
         instruction: String,
@@ -159,7 +159,7 @@ impl RevisionIdentity {
 impl DirectionEvidence {
     fn valid_identity(&self) -> bool {
         let (identity, withdrawn) = match self {
-            Self::VerifiedEmpty => return true,
+            Self::VerifiedEmpty {} => return true,
             Self::Confirmed { identity, .. } => (identity, false),
             Self::Withdrawn { identity } => (identity, true),
         };
@@ -200,7 +200,7 @@ impl DirectionEvidence {
 
     fn direction(&self) -> Direction<'_> {
         match self {
-            Self::VerifiedEmpty => Direction::VerifiedEmpty,
+            Self::VerifiedEmpty {} => Direction::VerifiedEmpty,
             Self::Withdrawn { .. } => Direction::Withdrawn,
             Self::Confirmed {
                 instruction,
@@ -216,7 +216,7 @@ impl DirectionEvidence {
     #[cfg(target_os = "linux")]
     fn identity(&self) -> Option<&RevisionIdentity> {
         match self {
-            Self::VerifiedEmpty => None,
+            Self::VerifiedEmpty {} => None,
             Self::Confirmed { identity, .. } | Self::Withdrawn { identity } => Some(identity),
         }
     }
@@ -225,7 +225,7 @@ impl DirectionEvidence {
     fn public(&self, language: Language) -> Result<PublicDirection, Error> {
         let applicability = self.direction().applicability(language)?;
         match (self, applicability) {
-            (Self::VerifiedEmpty, Applicability::VerifiedEmpty) => {
+            (Self::VerifiedEmpty {}, Applicability::VerifiedEmpty) => {
                 Ok(PublicDirection::VerifiedEmpty)
             }
             (Self::Withdrawn { identity }, Applicability::Withdrawn) => {
@@ -524,16 +524,16 @@ fn with_direction<T>(
                 }
                 let direction = match &observation.snapshot.current {
                     Some(revision) => DirectionEvidence::from_revision(revision)?,
-                    None => DirectionEvidence::VerifiedEmpty,
+                    None => DirectionEvidence::VerifiedEmpty {},
                 };
                 (Mode::Current, direction)
             }
-            Some(DirectionEvidence::VerifiedEmpty)
+            Some(DirectionEvidence::VerifiedEmpty {})
                 if observation.outcome == WritingStoreState::Open =>
             {
                 // The verified initialized ledger establishes original genesis
                 // even after later revisions. Today's head is never selected.
-                (Mode::Historical, DirectionEvidence::VerifiedEmpty)
+                (Mode::Historical, DirectionEvidence::VerifiedEmpty {})
             }
             Some(expected) => {
                 let WritingStoreState::Source(original) = &observation.outcome else {
@@ -625,4 +625,14 @@ pub(crate) fn with_historical<T>(
     _action: impl FnOnce(&Guard<'_>, &PublicDirection) -> Result<T, Error>,
 ) -> Result<T, Error> {
     Err(Error::ReviewUnavailable)
+}
+
+#[cfg(test)]
+#[test]
+fn the_verified_empty_record_has_no_extra_authority() {
+    let empty = serde_json::json!({"state": "verified_empty"});
+    let verified = serde_json::from_value::<DirectionEvidence>(empty.clone()).unwrap();
+    assert_eq!(serde_json::to_value(verified).unwrap(), empty);
+    let extra = serde_json::json!({"state": "verified_empty", "unknownAuthority": true});
+    assert!(serde_json::from_value::<DirectionEvidence>(extra).is_err());
 }
