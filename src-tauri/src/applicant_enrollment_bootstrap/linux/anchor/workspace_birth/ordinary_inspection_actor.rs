@@ -141,3 +141,107 @@ fn inspection_actor() {
     entries.teardown("main");
     println!("INSPECTION COMPLETE");
 }
+
+// Independently selected after the existing actor has settled ordinary setup.
+// A cold observer starts a separate process and resolves the original again.
+#[test]
+#[ignore = "requires a disposed account with actual modern Saves and settled inspection setup"]
+fn first_reservation_actor() {
+    use super::ordinary::inspection::{check, qualify_first_reservation, read_first_reservation};
+    use crate::{
+        campaign_materials::draft_order::saved_binding::Lookup,
+        saved_cv_inspection::contract::{
+            AdmissionIntent, AdmissionRequest, AdmissionReservation, ReservationPhase,
+            ReservationResult, SavedBinding,
+        },
+    };
+    use std::cell::RefCell;
+
+    require_disposable_publication_account().unwrap();
+    let root = dirs::data_local_dir().unwrap().join("com.ejupilabs.kareero");
+    let receipts: Vec<Value> =
+        serde_json::from_reader(std::fs::File::open(root.join("test-receipts.json")).unwrap())
+            .unwrap();
+    assert_eq!(receipts.len(), 4);
+    let goal = receipts[0]["binding"]["scope"]["context"]["selection"]["goalId"]
+        .as_str()
+        .unwrap();
+    let reference = |index: usize, cold: bool| {
+        let input = if cold {
+            json!({"kind":"history", "goalId":goal,
+                "operation":receipts[index]["revision"], "document":receipts[index]["document"]})
+        } else {
+            json!({"kind":"draft_receipt", "goalId":goal, "receipt":receipts[index]})
+        };
+        Lookup::parse("main", &input).unwrap()
+    };
+    let operation = "original-first-reservation";
+    let configuration = sha256(b"disposable reservation configuration");
+    let selected = reference(0, true);
+    let peer = reference(2, false);
+    let read = |lookup: &Lookup| read_first_reservation(&root, lookup, operation);
+    let mode = std::env::var("KAREERO_INSPECTION_RESERVATION_CASE").unwrap();
+    if mode == "cold" {
+        let custody = read(&selected).expect("cold original custody");
+        let entry = custody.operation.expect("the committed operation");
+        assert_eq!(custody.latest_for_binding, Some(entry.clone()));
+        assert_eq!(entry.phase, ReservationPhase::Unpublished);
+        assert_eq!(entry.reservation.request.operation_id, operation);
+        assert_eq!(entry.reservation.attempt_id, "original-first-attempt");
+        assert_eq!(entry.reservation.requested_configuration, configuration);
+        assert!(entry.reservation.first_snapshot);
+        assert_eq!(read(&reference(0, false)).unwrap().operation, Some(entry.clone()));
+        let competitor = read(&peer).expect("competing saved version is still readable");
+        assert_eq!(competitor.operation, Some(entry.clone()));
+        assert_eq!(competitor.latest_for_binding, None);
+        assert_eq!(competitor.store, custody.store);
+        pause("reservation-cold", Some(&serde_json::to_value(&entry.reservation.request.binding).unwrap()));
+    } else {
+        assert_eq!(mode, "reserve");
+        let binding = check(&root, &selected, &|| true).ok().unwrap().binding;
+        let peer_binding = check(&root, &peer, &|| true).ok().unwrap().binding;
+        assert_eq!(binding.content_digest, peer_binding.content_digest);
+        assert_ne!(binding.file_version_id, peer_binding.file_version_id);
+        assert_eq!(check(&root, &reference(0, false), &|| true).ok().unwrap().binding, binding);
+        let proposal = |binding: &SavedBinding, lock| AdmissionReservation {
+            request: AdmissionRequest {
+                operation_id: operation.into(),
+                binding: binding.clone(),
+                intent: AdmissionIntent::Start {},
+            },
+            attempt_id: "original-first-attempt".into(),
+            requested_configuration: configuration.clone(),
+            store_witness: Uuid::new_v4(),
+            first_snapshot: true,
+            lock,
+        };
+        assert_eq!(qualify_first_reservation(&root, &selected, |_, lock| proposal(&peer_binding, lock), &|_| panic!("crossed original reached the commit")), ReservationResult::Refused);
+        let empty = read(&selected).expect("intact unused custody");
+        assert!(empty.operation.is_none() && empty.latest_for_binding.is_none() && empty.store.is_none());
+        let submitted = RefCell::new(None);
+        assert_eq!(qualify_first_reservation(&root, &reference(0, false), |proved, lock| {
+            assert_eq!(proved, &binding);
+            let reservation = proposal(proved, lock);
+            *submitted.borrow_mut() = Some(reservation.clone());
+            reservation
+        }, &|point| pause(point, Some(&serde_json::to_value(&binding).unwrap()))), ReservationResult::Confirmed);
+        let custody = read(&selected).expect("committed custody");
+        let entry = custody.operation.expect("exact submitted operation");
+        assert_eq!(entry.reservation, submitted.into_inner().unwrap());
+        assert_eq!(entry.phase, ReservationPhase::Unpublished);
+        assert_eq!(custody.latest_for_binding, Some(entry));
+        assert_eq!(qualify_first_reservation(&root, &peer, |proved, lock| {
+            let mut reservation = proposal(proved, lock);
+            reservation.request.operation_id = "competing-first-reservation".into();
+            reservation.attempt_id = "competing-first-attempt".into();
+            reservation
+        }, &|_| panic!("first custody already consumed")), ReservationResult::Refused);
+        assert_eq!(read_first_reservation(&root, &peer, "competing-first-reservation").unwrap().operation, None);
+        pause("reservation-confirmed", Some(&serde_json::to_value(&binding).unwrap()));
+    }
+    let child = root.join("saved-cv-inspection");
+    for leaf in ["saved-cv-inspection.json", "saved-cv-inspection-admission"] {
+        assert!(!child.join(leaf).exists());
+    }
+    println!("FIRST RESERVATION COMPLETE");
+}

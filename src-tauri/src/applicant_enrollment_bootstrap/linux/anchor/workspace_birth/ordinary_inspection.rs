@@ -807,3 +807,22 @@ pub(crate) fn setup(
 #[cfg(test)]
 #[path = "ordinary_inspection_access_tests.rs"]
 mod access_tests;
+
+#[cfg(test)]
+pub(super) fn qualify_first_reservation(
+    _root: &Path,
+    _lookup: &Lookup,
+    _proposal: impl FnOnce(&SavedBinding, crate::saved_cv_inspection::contract::AdmissionLockWitness) -> crate::saved_cv_inspection::contract::AdmissionReservation,
+    _boundary: &dyn Fn(&str),
+) -> crate::saved_cv_inspection::contract::ReservationResult {
+    crate::saved_cv_inspection::contract::ReservationResult::Refused
+}
+
+#[cfg(test)]
+pub(super) fn read_first_reservation(
+    _root: &Path,
+    _lookup: &Lookup,
+    _operation: &str,
+) -> Option<crate::saved_cv_inspection::contract::AdmissionCustody> {
+    None
+}
