@@ -36,6 +36,7 @@ type Options = {
   online: () => void;
   verifiedOpenings?: () => void;
   verifiedOpeningHistory?: () => void;
+  historyReturnPress?: ListingEnterPress;
   panta: () => void;
   assess: (vacancyId: string) => void;
   packet: (vacancyId: string) => void;
@@ -408,6 +409,36 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   panel.append(saved, conversation, work);
   host.replaceChildren(panel);
   title.focus();
+  const searchKeys = new AbortController();
+  const keyOptions = { capture: true, signal: searchKeys.signal };
+  const heldHistoryEvents = new WeakSet<Event>();
+  let historyPress = options.historyReturnPress;
+  if (historyPress) {
+    // Native Return activates Back on keydown. Its repeats belong to the old
+    // control until release, even if the new source action has taken focus.
+    doc.addEventListener('keydown', event => {
+      const press = historyPress;
+      if (!press || event.isComposing) return;
+      const target = event.target;
+      const returning = target === doc.activeElement && (target === title ||
+        target instanceof HTMLButtonElement && panel.contains(target) && target.dataset.agentFocus === 'verified-opening-history');
+      if (isListingEnterModifier(event)) {
+        press.modifierChanged = true;
+        if (returning) heldHistoryEvents.add(event);
+        return;
+      }
+      if (event.key !== 'Enter' || listingEnterKey(event) !== listingEnterKey(press.start)) return;
+      if (press.start.defaultPrevented || !event.repeat && !press.modifierChanged) { historyPress = undefined; return; }
+      if (returning) { event.preventDefault(); heldHistoryEvents.add(event); }
+    }, keyOptions);
+    doc.addEventListener('keyup', event => {
+      if (!historyPress) return;
+      if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(historyPress.start)) historyPress = undefined;
+      else if (isListingEnterModifier(event)) historyPress.modifierChanged = true;
+    }, keyOptions);
+    doc.defaultView?.addEventListener('blur', () => { historyPress = undefined; }, { signal: searchKeys.signal });
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) historyPress = undefined; }, keyOptions);
+  }
   // The source choices become visible with the session read. A reader who
   // acts before that read returns owns the new focus, even if it comes back here.
   let cancelHistoryReturn: (() => void) | undefined;
@@ -420,15 +451,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       cancelHistoryReturn = undefined;
     };
     cancelHistoryReturn = cancel;
-    for (const kind of ['focusin', 'pointerdown', 'keydown', 'input']) doc.addEventListener(kind, cancel, input);
+    for (const kind of ['focusin', 'pointerdown', 'input']) doc.addEventListener(kind, cancel, input);
+    doc.addEventListener('keydown', event => { if (!heldHistoryEvents.has(event)) cancel(); }, input);
     doc.addEventListener('selectionchange', () => { if (doc.getSelection()?.isCollapsed === false) cancel(); }, input);
     doc.defaultView?.addEventListener('wheel', cancel, { ...input, passive: true });
     doc.defaultView?.addEventListener('touchmove', cancel, { ...input, passive: true });
     doc.defaultView?.addEventListener('blur', cancel, input);
   }
 
-  const searchKeys = new AbortController();
-  const keyOptions = { capture: true, signal: searchKeys.signal };
   const retryPresses = new Map<string, ListingEnterPress>();
   const heldRetryEvents = new WeakSet<Event>();
   function observeRetryModifier(event: KeyboardEvent) {

@@ -59,13 +59,14 @@ import { createGoalAdapter, newGoalId, validateDraft, validateGoalField, type Fi
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
 type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
-type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
+type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView; historyReturnPress?: ListingEnterPress };
 type AgentTool = { kind: 'verified-openings' } | { kind: 'verified-opening-history' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
   | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment' | 'packet'; vacancyId: string };
 type PriorHistoryRoute = { kind: 'prior-application-history'; from: Detail; posting: SelectedHistoryPosting;
   child: ReturnType<RetainedSearchEntry['openApplicationHistory']> };
 type VerifiedChild = SavedGoalFeatureEntry<'verified_openings'>;
-type AgentToolRoute = { child?: VerifiedChild; entry?: RetainedSearchEntry; kind: 'agent-tool'; from: AgentRoute; tool: AgentTool };
+type AgentToolRoute = { child?: VerifiedChild; entry?: RetainedSearchEntry; kind: 'agent-tool'; from: AgentRoute; tool: AgentTool;
+  historyBack?: HTMLButtonElement; historyBackPress?: ListingEnterPress };
 type FollowedCompaniesRoute = {
   kind: 'followed-companies';
   from: Detail;
@@ -444,8 +445,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'agent') {
       if (!agentSession) {
         const session = route;
+        const historyReturnPress = session.historyReturnPress; delete session.historyReturnPress;
         agentSession = mountAgentSession(content, {
-          goal: session.goal, view: session.view, adapter: {
+          goal: session.goal, view: session.view, historyReturnPress, adapter: {
             ...agentAdapter, async read(id) {
               return session.entry ? session.entry.readAgent(() => agentAdapter.read(id)) : agentAdapter.read(id);
             },
@@ -832,6 +834,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     function back(action?: AgentAction) {
       if (route !== page) return;
       if (action) from.view.handback = action;
+      if (tool.kind === 'verified-opening-history') {
+        const press = page.historyBackPress; page.historyBackPress = undefined;
+        if (press && !press.start.defaultPrevented && press.start.target === page.historyBack && doc.activeElement === page.historyBack) {
+          from.historyReturnPress = press;
+        }
+      }
       from.entry = tool.kind === 'verified-openings' || tool.kind === 'verified-opening-history'
         ? page.child?.returnToParent() : page.entry?.move('enter_person_agent');
       from.view.returnFocus = {
@@ -845,9 +853,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (tool.kind === 'verified-openings' || tool.kind === 'verified-opening-history') {
       const reader = options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke, false, true);
-      return tool.kind === 'verified-opening-history'
-        ? mountVerifiedOpeningHistory(content, from.goal, reader?.history ?? reader?.personalAssessment ?? reader?.assessment, 'Back to agent session', () => back())
-        : mountVerifiedOpenings(content, from.goal, reader, 'Back to agent session', () => back(), pendingAssessments(from.goal), verifiedEntryKey);
+      if (tool.kind === 'verified-opening-history') {
+        const history = mountVerifiedOpeningHistory(content, from.goal, reader?.history ?? reader?.personalAssessment ?? reader?.assessment, 'Back to agent session', () => back());
+        page.historyBack = Array.from(content.querySelectorAll('button')).find(node => node.textContent === 'Back to agent session');
+        return history;
+      }
+      return mountVerifiedOpenings(content, from.goal, reader, 'Back to agent session', () => back(), pendingAssessments(from.goal), verifiedEntryKey);
     }
     if (tool.kind === 'online-discovery') return mountOnlineDiscovery(content, {
       goal: from.goal, service: onlineDiscovery, makeId, back,
@@ -1247,6 +1258,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       verifiedEntryKey = verifiedOpeningActivationKey(event);
     }
     if (event.defaultPrevented || event.isComposing) return;
+    if (route.kind === 'agent-tool' && route.tool.kind === 'verified-opening-history') {
+      const earlier = route.historyBackPress;
+      if (earlier && isListingEnterModifier(event)) earlier.modifierChanged = true;
+      if (event.key === 'Enter' && !event.repeat && event.target === route.historyBack && doc.activeElement === route.historyBack
+        && (!earlier || listingEnterKey(event) !== listingEnterKey(earlier.start) || !earlier.modifierChanged)) {
+        route.historyBackPress = { start: event, modifierChanged: false };
+      }
+    }
     if (inboxOpeningPress && isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
     if (event.key !== 'Enter' || event.repeat) return;
     const target = event.target;
@@ -1257,6 +1276,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function onOpeningKeyUp(event: KeyboardEvent) {
     onEditorKeyUp(event);
     if (verifiedEntryKey === verifiedOpeningActivationKey(event)) verifiedEntryKey = undefined;
+    if (route.kind === 'agent-tool' && route.historyBackPress) {
+      if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(route.historyBackPress.start)) route.historyBackPress = undefined;
+      else if (isListingEnterModifier(event)) route.historyBackPress.modifierChanged = true;
+    }
     if (!inboxOpeningPress) return;
     if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(inboxOpeningPress.start)) inboxOpeningPress = undefined;
     else if (isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
@@ -1265,8 +1288,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     releaseOpeningKey();
     verifiedEntryKey = undefined;
     inboxOpeningPress = undefined;
+    if (route.kind === 'agent-tool') route.historyBackPress = undefined;
   }
-  function onOpeningVisibility() { if (doc.hidden) inboxOpeningPress = undefined; }
+  function onOpeningVisibility() {
+    if (!doc.hidden) return;
+    inboxOpeningPress = undefined;
+    if (route.kind === 'agent-tool') route.historyBackPress = undefined;
+  }
   root.addEventListener('keydown', onOpeningKeyDown, true);
   doc.addEventListener('keyup', onOpeningKeyUp, true);
   doc.addEventListener('visibilitychange', onOpeningVisibility, true);
