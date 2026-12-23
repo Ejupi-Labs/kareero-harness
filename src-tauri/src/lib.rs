@@ -309,6 +309,32 @@ pub fn local_letter_counter_link_available() -> bool {
     campaign_materials::local_letter_disclosure::native_counter::link_available()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn packaging_names_only_the_compiled_linux_variant() {
+    assert_eq!(linux_package_variant(false, false), Some("default"));
+    assert_eq!(linux_package_variant(true, false), Some("counter"));
+    assert_eq!(linux_package_variant(false, true), Some("cv-inspection-workspace"));
+    assert_eq!(linux_package_variant(true, true), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn verifying_the_package_cannot_request_workspace_creation() {
+    let identity = std::ffi::OsString::from("--check-linux-package");
+    let launch = std::ffi::OsString::from("--prepare-cv-inspection-workspace");
+    assert_eq!(linux_package_diagnostic([launch.clone()].into_iter(), None), None);
+    assert_eq!(
+        linux_package_diagnostic([identity.clone(), launch].into_iter(), None),
+        Some(2)
+    );
+    let disagree: fn() -> bool = || !cfg!(kareero_local_letter_counter);
+    assert_eq!(
+        linux_package_diagnostic([identity].into_iter(), Some(disagree)),
+        Some(1)
+    );
+}
+
 /// Report the native build identity used by the Linux distribution builder.
 #[cfg(target_os = "linux")]
 pub fn linux_package_diagnostic(
