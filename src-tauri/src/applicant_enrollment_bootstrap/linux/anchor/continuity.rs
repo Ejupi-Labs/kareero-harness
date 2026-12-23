@@ -259,16 +259,88 @@ impl PreparedRegistryContent {
     }
 }
 
-// mkdirat does not return the new directory's descriptor. Require the exact
-// creation and no intervening name transition while joining that descriptor.
+/// Deny-only continuity for exact child names, including a briefly created
+/// and removed namespace or unsupported SQLite sidecar while a reply waits.
+#[derive(Clone)]
+pub(in super::super) struct NamespaceContinuity {
+    names: Vec<CString>,
+    all_names: bool,
+    queue: Arc<Mutex<Option<EventQueue>>>,
+}
+
+impl NamespaceContinuity {
+    pub(in super::super) fn observe(parent: &File, names: &[&CStr]) -> Result<Self, Unconfirmed> {
+        Self::observe_names(parent, names, false)
+    }
+
+    pub(super) fn observe_all(parent: &File) -> Result<Self, Unconfirmed> {
+        Self::observe_names(parent, &[], true)
+    }
+
+    fn observe_names(parent: &File, names: &[&CStr], all_names: bool) -> Result<Self, Unconfirmed> {
+        let queue = EventQueue::open()?;
+        queue.watch(
+            parent,
+            libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO
+                | libc::IN_MOVE_SELF
+                | libc::IN_DELETE_SELF,
+        )?;
+        Ok(Self {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            all_names,
+            queue: Arc::new(Mutex::new(Some(queue))),
+        })
+    }
+
+    pub(in super::super) fn current(&self) -> bool {
+        let Ok(mut state) = self.queue.lock() else {
+            return false;
+        };
+        let Some(queue) = state.as_mut() else {
+            return false;
+        };
+        if queue
+            .drain(|_, name| {
+                if name.is_empty()
+                    || self.all_names
+                    || self.names.iter().any(|expected| expected.to_bytes() == name)
+                {
+                    Err(Unconfirmed)
+                } else {
+                    Ok(())
+                }
+            })
+            .is_err()
+        {
+            *state = None;
+            return false;
+        }
+        true
+    }
+}
+
+// Bind a new object to its exact creation and require no intervening name
+// transition while joining its descriptor.
 pub(in super::super) struct ExpectedDirectoryCreation {
     queue: EventQueue,
     name: CString,
+    expected: u32,
     created: bool,
     disputed: bool,
 }
 impl ExpectedDirectoryCreation {
     pub(in super::super) fn observe(parent: &File, name: &CStr) -> Result<Self, Unconfirmed> {
+        Self::observe_creation(parent, name, libc::IN_CREATE | libc::IN_ISDIR)
+    }
+
+    pub(super) fn observe_file(parent: &File, name: &CStr) -> Result<Self, Unconfirmed> {
+        Self::observe_creation(parent, name, libc::IN_CREATE)
+    }
+
+    fn observe_creation(parent: &File, name: &CStr, expected: u32) -> Result<Self, Unconfirmed> {
         let queue = EventQueue::open()?;
         queue.watch(
             parent,
@@ -277,6 +349,7 @@ impl ExpectedDirectoryCreation {
         Ok(Self {
             queue,
             name: name.to_owned(),
+            expected,
             created: false,
             disputed: false,
         })
@@ -288,7 +361,7 @@ impl ExpectedDirectoryCreation {
         let mut created = self.created;
         let observed = self.queue.drain(|mask, name| {
             if self.name.to_bytes() == name {
-                if created || mask != (libc::IN_CREATE | libc::IN_ISDIR) {
+                if created || mask != self.expected {
                     return Err(Unconfirmed);
                 }
                 created = true;

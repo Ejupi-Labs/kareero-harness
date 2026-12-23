@@ -14,12 +14,16 @@ mod allocation;
 mod continuity;
 mod returning;
 pub(super) mod settlement;
+pub(crate) mod writing_store;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
+pub(crate) use allocation::{HeldWritingOwner, PendingWritingOwner, WritingAccess};
 use continuity::AbsentReadNames;
-pub(super) use continuity::ExpectedDirectoryCreation;
+pub(super) use continuity::{ExpectedDirectoryCreation, NamespaceContinuity};
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
-pub(crate) use returning::{FirstApplicantAuthority, ReturningSnapshot, read_returning};
+pub(crate) use returning::{
+    FirstApplicantAuthority, ReturningSnapshot, read_returning, with_protected_writing,
+};
 use settlement::{PublishedSettlement, PublishedSettlementContinuity};
 
 const CONTROL_DIRECTORY: &CStr = c"applicant-enrollment";
