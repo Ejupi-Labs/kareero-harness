@@ -1218,6 +1218,31 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.open_popup()
                 session.click.assert_called_once_with(toolbar, "firefox-toolbar")
 
+    def test_caption_change_and_toolbar_traversal_change_have_distinct_refusals(self):
+        first, second = native_permission()[:2], native_permission()[:2]
+        second[1].update(name="Other page — Mozilla Firefox", caption="Other page — Mozilla Firefox")
+        session = self.empty_notification_session(second)
+        readings = iter([first, second])
+
+        def surface():
+            rows = next(readings)
+            session.owned_windows.return_value = [[*MAIN_ROW[:4], rows[1]["caption"]]]
+            return rows
+
+        session.permission_snapshot.side_effect = surface
+        with self.failure("firefox-permission-preopen-second-caption-changed"):
+            session.capture_empty_notification_baseline()
+        initial = self.delegated_notification(False)
+        session = self.empty_notification_session(initial)
+        session.capture_empty_notification_baseline()
+        changed = self.delegated_notification(False)
+        changed[2]["path"] = (0, 0, 9)
+        session.permission_snapshot.return_value = changed
+        session.click = Mock()
+        with self.permission_clock(), self.failure("firefox-permission-preopen-toolbar-traversal-changed"):
+            session.open_popup()
+        session.click.assert_not_called()
+
     def test_only_the_exact_nonlocalized_ancestor_action_can_describe_an_empty_notice(self):
         def notice(count, names=()):
             node = native_node("notification", "", {"SHOWING", "VISIBLE"})
