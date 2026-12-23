@@ -1149,6 +1149,22 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.permission_snapshot.assert_called_once_with()
                 send.assert_not_called()
 
+    def test_second_empty_read_cannot_authorize_return_on_a_changed_popup_control(self):
+        for field in ("focus", "position", "enabled"):
+            first, second = self.empty_notification(), self.empty_notification()
+            first[-1]["states"].add("FOCUSED")
+            if field != "focus":
+                second[-1]["states"].add("FOCUSED")
+            if field == "position":
+                second[-1]["rect"] = (20, 10, 100, 25)
+            if field == "enabled":
+                second[-1]["states"].remove("ENABLED")
+            session = self.empty_notification_session(second)
+            with patch.object(firefox, "input_command") as send:
+                with self.failure(firefox.PERMISSION_OFFER_CHANGED):
+                    session.require_no_permission_offer(first)
+                send.assert_not_called()
+
     def test_direct_native_empty_check_cannot_use_an_interface_failure_or_hidden_child(self):
         def available():
             node = native_node("notification", "", {"SHOWING", "VISIBLE"})
