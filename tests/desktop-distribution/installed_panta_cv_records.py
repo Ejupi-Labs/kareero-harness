@@ -2,8 +2,13 @@
 
 import copy
 from dataclasses import dataclass
+import html
+import io
+import json
 from pathlib import Path
 import time
+import zipfile
+import zlib
 
 import installed_sourced_cv_records as shared
 import installed_panta_cv_publications as publications
@@ -43,7 +48,7 @@ class ConfirmedSnapshot:
 def collect_snapshot(root, seed=False):
     """Use the common file fences with the separate retained Panta inventory."""
     try:
-        shared.private_directory(root)
+        root_id = root_identity(root)
         names = {path.name for path in root.iterdir()}
         extras = names - set(STORES)
         require(set(STORES) <= names and not (seed and extras)
@@ -51,7 +56,7 @@ def collect_snapshot(root, seed=False):
         shared.webkit_inventory(root, extras)
         files = {name: shared.read_file(root / name) for name in STORES}
         require(names == {path.name for path in root.iterdir()}, 'sourced-cv-cold')
-        check_snapshot_identity(root, files, root_identity(root))
+        check_snapshot_identity(root, files, root_id)
         return files
     except (OSError, RuntimeError):
         raise RecordsFailure('sourced-cv-inventory') from None
@@ -182,10 +187,18 @@ def check_wording_receipt(raw, digest, outcome, seed, second, third, content):
 def baseline_material(row, seed, eligibility, source, kind, expected_operation):
     chosen = seed['chosen']
     require(row[0] == expected_operation['operationId'] and row[2] == expected_operation['reviewDigest'], 'sourced-cv-material')
+    # Eligibility is a serde_json::Value inside the typed material record. Its
+    # map representation may preserve insertion order or sort keys. Require its
+    # complete typed evidence and one of those canonical native representations.
+    stored_eligibility = decode(row[5])['eligibility']
+    publications.same_record(stored_eligibility, eligibility, 'sourced-cv-material')
+    ordered = compact(eligibility)
+    sorted_keys = json.dumps(eligibility, ensure_ascii=False, allow_nan=False, separators=(',', ':'), sort_keys=True)
+    require(compact(stored_eligibility) in (ordered, sorted_keys), 'sourced-cv-material')
     expected = {'request': {'operationId': row[0], 'pantaContextId': chosen['pantaContextId'],
                             'assessmentId': chosen['assessmentId'], 'selection': ordered_selection(chosen['selection']),
                             'kind': kind, 'language': 'en', 'facts': expected_choices(seed['facts']), 'narrative': None},
-                'eligibility': eligibility, 'source': source, 'facts': [ordered_fact(fact) for fact in seed['facts']],
+                'eligibility': stored_eligibility, 'source': source, 'facts': [ordered_fact(fact) for fact in seed['facts']],
                 'paragraphs': expected_paragraphs(seed['facts'])}
     return native_record(row[5], expected)
 
@@ -202,6 +215,38 @@ def check_changed_material(row, seed, revision, base):
         expected['authoredWording'] = expected_overlay(seed)
     native_record(row[5], expected)
     require(row[2] == revision['operation']['reviewDigest'] and row[8] == (1 if ordinal == 3 else 0), 'sourced-cv-material')
+
+
+def check_native_docx(raw, texts):
+    """Require the complete native Word body so nested or hidden content cannot escape the paragraph read."""
+    reason = 'sourced-cv-docx'
+    try:
+        require(shared.docx_text(raw) == texts, reason)
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            names = ('[Content_Types].xml', '_rels/.rels', 'word/styles.xml',
+                     'word/_rels/document.xml.rels', 'word/document.xml')
+            require(tuple(entry.filename for entry in entries) == names and
+                    all(entry.compress_type == zipfile.ZIP_STORED and not entry.flag_bits & 1 for entry in entries), reason)
+            document = archive.read('word/document.xml')
+        start = ('<?xml version="1.0" encoding="UTF-8"?><w:document '
+                 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>')
+        end = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" '
+               'w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>')
+        paragraphs = []
+        for ordinal, text in enumerate(texts):
+            style = 'Title' if ordinal == 0 else 'Normal'
+            escaped = html.escape(text, quote=False)
+            paragraphs.append(f'<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r>'
+                              f'<w:t xml:space="preserve">{escaped}</w:t></w:r></w:p>')
+        require(document == (start + ''.join(paragraphs) + end).encode('utf-8'), reason)
+    except (zipfile.BadZipFile, KeyError, RuntimeError, EOFError, ValueError, zlib.error, OSError):
+        raise RecordsFailure(reason) from None
+
+
+def check_material_docx(row):
+    draft = decode(row[5])
+    check_native_docx(row[6], [paragraph['text'] for paragraph in draft['paragraphs']])
 
 
 def read_documents(file, count):
@@ -250,6 +295,8 @@ def read_seed(root: Path, receipt: dict) -> shared.SeedSnapshot:
             base = baseline_material(base_row, seed, eligibility, source, 'cv', seed['root'])
             require(base_row[7] == seed['rootContentDigest'] and base_row[8] == 0, 'sourced-cv-material')
             baseline_material(letter_row, seed, eligibility, source, 'letter', seed['letter']['operation'])
+            for row in records.values():
+                check_material_docx(row)
             first = check_draft(db, seed, 1, seed['root']['operationId'])[0]
             require(len({row[4] for row in records.values()}) == len(records), 'sourced-cv-material')
             require(all(instant(fact['confirmedAt']) <= instant(first['savedAt']) for fact in seed['facts'])
@@ -284,7 +331,9 @@ def read_confirmed(root: Path, seed: shared.SeedSnapshot, file_version, file_byt
             require(set(current) == {receipt['letter']['operation']['operationId'],
                     *[revision['operation']['operationId'] for revision in (first, second, third, fourth)]}, 'sourced-cv-material')
             for revision in (second, third, fourth):
-                check_changed_material(current[revision['operation']['operationId']], receipt, revision, seed.base)
+                row = current[revision['operation']['operationId']]
+                check_changed_material(row, receipt, revision, seed.base)
+                check_material_docx(row)
             saved_operation = third['operation']['operationId']
             saved = current[saved_operation]
             wording_id, draft, digest, raw, outcome = exactly_one(db, 'SELECT request,draft,review_digest,record,outcome FROM cv_wording_saves')
@@ -307,7 +356,8 @@ def read_confirmed(root: Path, seed: shared.SeedSnapshot, file_version, file_byt
         origin, = [value for value in origins if value != letter_origins[0]]
         check_claimed_document(claim, version, origin, saved, receipt, third, file_version, file_bytes)
         expected_text = [shared.TITLE, shared.SENTENCE, shared.SENTENCE, shared.SENTENCE, shared.PROPOSAL]
-        require(shared.docx_text(version[8]) == expected_text and sha(version[8]) == version[6], FILE_FAILURE)
+        check_native_docx(version[8], expected_text)
+        require(sha(version[8]) == version[6], FILE_FAILURE)
         check_snapshot_identity(root, files, seed.root_id)
         return ConfirmedSnapshot(files, wording_id, head, saved_operation, file_version, file_bytes, saved[7],
                                  snapshot_digest(files), seed.root_id)
