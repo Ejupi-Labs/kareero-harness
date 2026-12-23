@@ -4280,7 +4280,7 @@ it.each([false, true])('returns using the settled proof when Back interrupts sel
 const openCurrentDraft = 'Open current CV draft';
 const returnToHistory = 'Back to document review history';
 
-function historyDraftJourney(source: typeof contexts[number], shell = false) {
+function historyDraftJourney(source: typeof contexts[number], shell = false, paged = false) {
   const data = fixture(source), { context, publication } = data;
   const revision = (ordinal: number, order?: DraftView['head']['order'], parent: DraftView['head'] | null = null) => {
     const view = draftFixture(context, publication.identity, ordinal, order, parent);
@@ -4306,6 +4306,15 @@ function historyDraftJourney(source: typeof contexts[number], shell = false) {
     catalogRows: [peer, earlier], catalogCursor: null as string | null, waitForPage: undefined as Promise<unknown> | undefined,
     recoveryFirst: { saves: [], nextBefore: null } as { saves: OrderSave[]; nextBefore: string | null },
     waitForRecovery: undefined as Promise<unknown> | undefined, waitForCheck: undefined as Promise<unknown> | undefined, setup: false };
+  if (paged) {
+    const fillers = Array.from({ length: 18 }, (_, i) => {
+      const row = structuredClone(current.review);
+      row.operation.operationId = row.draft.request.operationId = fixtureId(240 - i);
+      return row;
+    });
+    state.catalogRows.push(...fillers);
+    state.catalogCursor = fillers.at(-1)!.operation.operationId;
+  }
   const host = document.body.appendChild(document.createElement('main'));
   const call = vi.fn<Invoke>(async (name, args) => {
     const input = args?.input as Record<string, unknown>;
@@ -4513,20 +4522,13 @@ it('retains a deliberate local CV edit through the real goal History Back and re
 
 it.each(['More reviews', 'Check this save', 'More CV saves'] as const)(
   'keeps %s retry-ready when the current draft cannot replace an outstanding History read', async action => {
-    const view = historyDraftJourney('Campaign');
+    const view = historyDraftJourney('Campaign', false, action === 'More reviews');
     const pending = delayed();
     const recovery = (id: number): OrderSave => ({ request: { binding: view.current.binding, requestId: fixtureId(id),
       parent: view.current.head.operation, order: view.current.head.order, intent: { kind: 'reorder' } },
       payloadDigest: 'e'.repeat(64), outcome: { state: 'pending' } });
     const first = recovery(990);
     if (action === 'More reviews') {
-      const fillers = Array.from({ length: 18 }, (_, i) => {
-        const row = structuredClone(view.current.review);
-        row.operation.operationId = row.draft.request.operationId = fixtureId(240 - i);
-        return row;
-      });
-      view.state.catalogRows.push(...fillers);
-      view.state.catalogCursor = fillers.at(-1)!.operation.operationId;
       view.state.waitForPage = pending.response;
     } else if (action === 'Check this save') {
       view.state.recoveryFirst = { saves: [first], nextBefore: null };
@@ -4541,6 +4543,9 @@ it.each(['More reviews', 'Check this save', 'More CV saves'] as const)(
     const busy = button(view.host, action)!;
     await click(busy);
     expect(busy.getAttribute('aria-disabled')).toBe('true');
+    if (action === 'More reviews') expect(view.call.mock.calls.at(-1)).toEqual([
+      'list_campaign_materials', { input: { goalId, before: view.state.catalogCursor } },
+    ]);
     await click(button(view.host, inspect));
     await click(button(view.host, openCurrentDraft));
     expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
