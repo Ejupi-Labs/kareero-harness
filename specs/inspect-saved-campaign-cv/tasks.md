@@ -99,6 +99,7 @@ T002–T005 can be authored in parallel from the written contract after T001, us
 
 ### Qualify Materials provenance before the first workspace inspection
 
+- [ ] T007B.1 Verify the [native Linux exercise](contracts/exercise-original-cv-recovery-on-linux.md) on the exact candidate. Keep the functional runner, independent process and disk evidence and ordinary desktop acceptance distinct.
 - [ ] T007B.1 Review the [original file contract](contracts/confirm-the-original-saved-cv.md) against both native owners and the real claim transaction. Exercise refusal and interruption before implementation.
 - [ ] Prove exclusive creation of the actual Materials database under the held native workspace. Keep existing-only checks independent of new creation.
 - [ ] Follow the deliberate CV Save through the ordinary marker and import to a sealed association. Reopen through receipt and History. Check lost acknowledgement without retry or retroactive recognition.
