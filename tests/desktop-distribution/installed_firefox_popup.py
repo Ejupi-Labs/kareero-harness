@@ -128,10 +128,15 @@ def approved_caption(caption):
     raise CheckFailure(CAPTION_EXTENDED if any(title in caption for title in FILE_TITLES) else CAPTION_UNKNOWN)
 
 
-def x_caption(captions):
+def raw_x_caption(captions):
     present = {caption for caption in captions if caption}
     require(len(present) <= 1, CAPTION_X_CONFLICT)
-    return approved_caption(next(iter(present))) if present else None
+    return next(iter(present)) if present else None
+
+
+def x_caption(captions):
+    title = raw_x_caption(captions)
+    return approved_caption(title) if title is not None else None
 
 
 def dialog_browser(root, inner):
@@ -157,6 +162,28 @@ def picker_caption(root, inner, captions):
         name = inner.get("caption", inner["name"])
         require(name not in FILE_TITLES or name == title, CAPTION_INNER)
     return title
+
+
+def bound_window_caption(captions):
+    # The two trailing entries are the fresh wmctrl titles.
+    require(len(captions) >= 3, CAPTION_MISSING)
+    title = raw_x_caption(captions[:-2])
+    before, after = captions[-2:]
+    require(title and any(not char.isspace() for char in title) and before and after, CAPTION_MISSING)
+    require(before == after, CAPTION_WINDOW_CHANGED)
+    require(title == before, CAPTION_WINDOW_CONFLICT)
+    return title
+
+
+def bound_caption(root, inner, observations):
+    titles = [bound_window_caption(captions) for captions in observations]
+    require(len(titles) == 2 and titles[0] == titles[1], CAPTION_CHANGED)
+    outer = root.get("caption", root["name"])
+    require(outer, CAPTION_MISSING)
+    require(outer == titles[0], CAPTION_OUTER_CONFLICT)
+    name = inner.get("caption", inner["name"])
+    require(name not in FILE_TITLES or name == outer, CAPTION_INNER)
+    return outer
 
 
 def raw_field_text(node):
@@ -186,7 +213,7 @@ def field_placeholder(node):
     return ""
 
 
-def chooser_tree(pid, browser_caption):
+def chooser_tree(pid, browser_caption, *, debugger=False):
     """Read all native roots and the complete chooser, keeping web roots opaque only when owned."""
     records = []
     visited = 0
@@ -215,12 +242,20 @@ def chooser_tree(pid, browser_caption):
             states = {key for key in STATES if state.contains(getattr(pyatspi, "STATE_" + key))}
             if "DEFUNCT" in states:
                 raise PickerIncomplete(reason)
+            owner = None
+            if role in ("application", "frame", "dialog", "file chooser") or reason == PICKER_INCOMPLETE:
+                try:
+                    reported_owner = node.get_process_id()
+                    if type(reported_owner) is int and reported_owner > 0:
+                        owner = reported_owner
+                except ACCESS_ERRORS:
+                    pass
             result = {"role": role, "name": normalize(raw_name), "ancestors": ancestors, "path": path,
-                      "states": states, "rect": None, "text": "", "description": ""}
+                      "owner": owner, "states": states, "rect": None, "text": "", "description": ""}
+            native_path = getattr(node, "path", None)
+            result["native_path"] = str(native_path) if native_path else ""
             if role in ("frame", "dialog", "file chooser"):
                 result["caption"] = raw_name
-                native_path = getattr(node, "path", None)
-                result["native_path"] = str(native_path) if native_path else ""
             return result
         except ACCESS_ERRORS:
             raise PickerIncomplete(reason) from None
@@ -231,13 +266,13 @@ def chooser_tree(pid, browser_caption):
     def walk(node, row, background, in_picker):
         role = row["role"]
         records.append(row)
-        if role == "document web" and (background or in_picker):
+        if role == "document web" and (background or in_picker) and not debugger:
             # A document inside a chooser is retained for refusal. Only the
             # independently identified background browser document is opaque.
             return
         in_picker = in_picker or role in ("dialog", "file chooser")
         reason = PICKER_INCOMPLETE if in_picker else PICKER_ROOTS
-        if in_picker:
+        if in_picker or debugger:
             try:
                 if "VISIBLE" in row["states"] or "FOCUSED" in row["states"] or role in ("dialog", "file chooser"):
                     try:
@@ -251,6 +286,8 @@ def chooser_tree(pid, browser_caption):
                     row["raw_text"] = raw_field_text(node)
                     row["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
                     row["placeholder"] = field_placeholder(node)
+                if debugger and role in ("entry", "text", "combo box") and ("tool bar", "Navigation") in row["ancestors"]:
+                    row["raw_text"] = raw_field_text(node)
             except ACCESS_ERRORS:
                 raise PickerIncomplete(reason) from None
         for index, child in enumerate(children(node, reason)):
@@ -274,6 +311,7 @@ def chooser_tree(pid, browser_caption):
     app_index, app = owned[0]
     app_row = describe(app, (), (app_index,), PICKER_ROOTS)
     require(app_row["role"] == "application", PICKER_ROOTS)
+    app_row["registration"] = app
     records.append(app_row)
     roots = [(node, describe(node, ancestry(app_row), (app_index, index), PICKER_ROOTS))
              for index, node in enumerate(children(app, PICKER_ROOTS))]
@@ -281,16 +319,18 @@ def chooser_tree(pid, browser_caption):
     browser_roots = [row for _, row in roots if row["role"] == "frame" and VISIBLE <= row["states"]
                      and browser_caption and row["caption"] == browser_caption]
     require(len(browser_roots) <= 1, PICKER_ROOTS)
+    if debugger:
+        require(len(browser_roots) == 1, PICKER_ROOTS)
     background = browser_roots[0] if browser_roots else None
     for node, row in roots:
         walk(node, row, row is background, False)
     return records
 
 
-def firefox_tree(pid, *, chooser_only=False, browser_caption=None):
+def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False):
     """Keep the document and native ancestry: browser page text cannot prove a popup claim."""
-    if chooser_only:
-        return chooser_tree(pid, browser_caption)
+    if chooser_only or debugger:
+        return chooser_tree(pid, browser_caption, debugger=debugger)
     records = []
     visited = 0
 
@@ -367,16 +407,31 @@ def picker_chain(root, inner):
 
 def picker_identity(chooser):
     root, _, _, inner, title = chooser
-    return picker_chain(root, inner), title
+    result = picker_chain(root, inner), title
+    return (*result, "bound-load") if root.get("bound_load") else result
+
+
+def bound_identity(identity):
+    return identity is not None and identity[2:] == ("bound-load",)
 
 
 def require_picker(chooser, identity):
     # Separate shape loss from a momentary lack of a usable location. A nested
     # observation must not silently become the older single-chooser shape.
     require(chooser is not None, PICKER_FOCUS)
-    chain, title = picker_identity(chooser)
-    require(chain == identity[0], PICKER_SHAPE)
-    require(title == identity[1], CAPTION_CHANGED)
+    current = picker_identity(chooser)
+    require(current[0] == identity[0] and current[2:] == identity[2:], PICKER_SHAPE)
+    require(current[1] == identity[1], CAPTION_CHANGED)
+
+
+def complete_ancestry(rows, subtree):
+    index = {row["path"]: row for row in rows}
+    require(len(index) == len(rows), PICKER_SHAPE)
+    for row in subtree:
+        require(len(row["path"]) == len(row["ancestors"]) + 1, PICKER_SHAPE)
+        for depth, expected in enumerate(row["ancestors"]):
+            parent = index.get(row["path"][:depth + 1])
+            require(parent is not None and (parent["role"], parent["name"]) == expected, PICKER_SHAPE)
 
 
 def intersects(row, viewport):
@@ -388,7 +443,7 @@ def intersects(row, viewport):
     return x < left + window_width and y < top + window_height and x + width > left and y + height > top
 
 
-def accessible_picker(rows, captions, viewport, identity=None):
+def accessible_picker(rows, captions, viewport, identity=None, *, bound_titles=None):
     native_rows = native(rows)
     windows = [row for row in native_rows if row["role"] in ("dialog", "file chooser")]
     visible = [row for row in native_rows if VISIBLE <= row["states"] and row["role"] != "document web"]
@@ -437,8 +492,23 @@ def accessible_picker(rows, captions, viewport, identity=None):
         # older single-chooser shape. Wait for the complete nested observation.
         return None
     require(not extra, PICKER_SHAPE)
-    title = picker_caption(root, inner, captions)
+    outer_title = root.get("caption", root["name"])
+    nested = inner is not None and inner["role"] == "file chooser" and root["role"] in ("dialog", "file chooser")
+    unapproved = any(title and title not in FILE_TITLES for title in (*captions, outer_title))
+    bound = bound_identity(identity) or (bound_titles is not None and nested and unapproved)
+    if bound:
+        require(nested and bound_titles is not None and "ACTIVE" in root["states"] and "ACTIVE" not in inner["states"],
+                PICKER_SHAPE)
+        complete_ancestry(rows, [root, *subtree])
+        applications = [row for row in rows if row["role"] == "application"]
+        require(len(applications) == 1 and applications[0].get("owner") is not None
+                and all(row.get("owner") == applications[0]["owner"] for row in (root, *subtree)), PICKER_OWNER)
+        title = bound_caption(root, inner, bound_titles)
+        root = {**root, "bound_load": True}
+    else:
+        title = picker_caption(root, inner, captions)
     require(identity is None or title == identity[1], CAPTION_CHANGED)
+    require(identity is None or bound == bound_identity(identity), PICKER_SHAPE)
     # The outer GTK frame may include title and border extents outside the X
     # client. Individual file controls must fit, but the outer frame need not.
     rect = root.get("rect")
@@ -453,10 +523,24 @@ def accessible_picker(rows, captions, viewport, identity=None):
             return None
     focused = [row for row in (root, *subtree) if "FOCUSED" in row["states"]]
     require(len(focused) <= 1, PICKER_FOCUS)
+    if bound:
+        require(not any("FOCUSED" in row["states"] and row["path"] != root["path"]
+                        and not descends(row, root) for row in native_rows), PICKER_FOCUS)
     if focused:
         require(VISIBLE <= focused[0]["states"] and
                 (inner is None or picker_descendant(focused[0], inner)), PICKER_FOCUS)
     return root, content, focused[0] if focused else None, inner, title
+
+
+def location_identity(location):
+    return location["path"], location.get("native_path", "")
+
+
+def bound_initial_focus(chooser, viewport):
+    focused = chooser[2]
+    require(focused is not None and focused["role"] in ("table", "tree table")
+            and ENABLED | {"FOCUSED", "FOCUSABLE"} <= focused["states"] and in_view(focused, viewport)
+            and focused.get("native_path"), PICKER_FOCUS)
 
 
 def picker_location(chooser, viewport):
@@ -491,6 +575,42 @@ def value(row):
 
 def visible_values(rows, viewport, roles):
     return {value(row) for row in rows if row["role"] in roles and in_view(row, viewport)} - {""}
+
+
+def debugger_context(rows, browser_caption, reason):
+    applications = [row for row in rows if row["role"] == "application"]
+    require(len(applications) == 1 and applications[0].get("registration") is not None, reason)
+    app = applications[0]
+    frames = [row for row in rows if row["role"] == "frame" and VISIBLE <= row["states"]
+              and row.get("caption") == browser_caption and picker_descendant(row, app)]
+    require(len(frames) == 1, reason)
+    frame = frames[0]
+    documents = [row for row in rows if row["role"] == "document web" and row["name"] == DEBUG
+                 and VISIBLE <= row["states"] and picker_descendant(row, frame)]
+    require(len(documents) == 1, reason)
+    document = documents[0]
+    identities = tuple(location_identity(row) for row in (app, frame, document))
+    require(all(path and native_path for path, native_path in identities), reason)
+    # Native paths are the identity; re-enumerating registrations or native
+    # roots can change their positional indices while a transient opens.
+    return (app["registration"], *(native_path for _, native_path in identities)), frame, document
+
+
+def debugger_page(rows, viewport, browser_caption, count):
+    reason = "firefox-addon-load"
+    context, frame, document = debugger_context(rows, browser_caption, reason)
+    require(not any(row["role"] in ("dialog", "file chooser") for row in rows), reason)
+    tabs = [row for row in native(rows) if row["role"] == "page tab" and "SELECTED" in row["states"]
+            and VISIBLE <= row["states"]]
+    require(len(tabs) == 1 and tabs[0]["name"] == DEBUG and picker_descendant(tabs[0], frame), reason)
+    address = [row for row in native(rows) if row["role"] in ("entry", "text", "combo box")
+               and ("tool bar", "Navigation") in row["ancestors"] and row.get("raw_text") == DEBUG_URL
+               and picker_descendant(row, frame) and in_view(row, viewport)]
+    require(len(address) == 1, reason)
+    page = [row for row in rows if picker_descendant(row, document)]
+    counts = named(page, re.compile(r"Temporary Extensions \(\d+\)"), BUTTONS)
+    require(len(counts) == 1 and control(page, f"Temporary Extensions ({count})", BUTTONS, viewport, reason), reason)
+    return context, page
 
 
 def popup(rows):
@@ -624,6 +744,7 @@ class FirefoxSession:
         self.permission_return = None
         self.observations = []
         self.presentation_title = None
+        self.load_binding = None
 
     def mark(self, step):
         require(len(self.observations) < len(FIREFOX_STEPS) and FIREFOX_STEPS[len(self.observations)] == step,
@@ -753,7 +874,8 @@ class FirefoxSession:
             initial = control(page, "Temporary Extensions (0)", BUTTONS, viewport, "firefox-addon-load")
             return initial and control(page, "Load Temporary Add-on…", BUTTONS, viewport, "firefox-addon-load")
 
-        self.click(self.wait(load_button, "firefox-addon-load", seconds=35), "firefox-addon-load")
+        self.wait(load_button, "firefox-addon-load", seconds=35)
+        self.activate_load()
         self.load_file()
 
         def loaded(rows):
@@ -763,10 +885,55 @@ class FirefoxSession:
                 return False
             values = visible_values(page, viewport, {"section", "label", "text", "static", "paragraph", "heading",
                                                        "description value", "table cell"})
-            return ADDON in values and any("listing-inbox@kareero.org" in item for item in values)
+            return ADDON in values and "listing-inbox@kareero.org" in values
 
         self.wait(loaded, "firefox-addon-load", seconds=20)
+        rows, viewport, browser_caption = self.debugger_snapshot()
+        context, page = debugger_page(rows, viewport, browser_caption, 1)
+        require(self.load_binding == (self.load_principal(), context, browser_caption), "firefox-addon-load")
+        values = visible_values(page, viewport, {"section", "label", "text", "static", "paragraph", "heading",
+                                                   "description value", "table cell"})
+        require(ADDON in values and "listing-inbox@kareero.org" in values, "firefox-addon-load")
         self.mark("firefox-paired-addon-loaded")
+
+    def load_principal(self):
+        return (self.window, self.process.pid, self.generation, self.firefox)
+
+    def debugger_snapshot(self):
+        reason = "firefox-addon-load"
+        before = self.owned_windows(reason)
+        require(len(before) == 1 and before[0][0] == self.window and before[0][4].endswith("Mozilla Firefox"), reason)
+        require(self.x_focus(reason) == (int(self.window, 16), int(self.window, 16)), reason)
+        browser_caption = before[0][4]
+        rows = firefox_tree(self.process.pid, debugger=True, browser_caption=browser_caption)
+        viewport = self.window_viewport(self.window, reason)
+        require(self.owned_windows(reason) == before and self.x_focus(reason) == (int(self.window, 16), int(self.window, 16)),
+                reason)
+        self.owned_generation(reason)
+        return rows, viewport, browser_caption
+
+    def activate_load(self):
+        reason = "firefox-addon-load"
+        require(self.load_binding is None, reason)
+        rows, viewport, browser_caption = self.debugger_snapshot()
+        context, page = debugger_page(rows, viewport, browser_caption, 0)
+        require([row.get("owner") for row in rows if row["role"] == "application"] == [self.process.pid], reason)
+        button = control(page, "Load Temporary Add-on…", BUTTONS, viewport, reason)
+        require(button is not None, reason)
+        principal = self.load_principal()
+        self.click(button, reason)
+        self.load_binding = (principal, context, browser_caption)
+
+    def current_load_binding(self, rows, browser_caption):
+        if self.load_binding is None:
+            return False
+        principal, expected, caption = self.load_binding
+        require(self.load_principal() == principal and browser_caption == caption, PICKER_OWNER)
+        require([row.get("owner") for row in rows if row["role"] == "application"] == [self.process.pid], PICKER_REGISTRY)
+        context, _, _ = debugger_context(rows, browser_caption, PICKER_ROOTS)
+        require(context[:2] == expected[:2], PICKER_REGISTRY)
+        require(context[2:] == expected[2:], PICKER_ROOTS)
+        return True
 
     def x_focus(self, reason):
         active = input_command("xdotool", "getactivewindow", reason=reason).strip()
@@ -808,7 +975,7 @@ class FirefoxSession:
         self.owned_generation(PICKER_OWNER)
         require(candidate[4] == after[4], CAPTION_WINDOW_CHANGED)
         require(not (captions and candidate[4]) or captions[0] == candidate[4], CAPTION_WINDOW_CONFLICT)
-        x_caption((*captions, candidate[4]))
+        (raw_x_caption if self.load_binding is not None else x_caption)((*captions, candidate[4]))
         return target, (*captions, candidate[4], after[4]), browser_caption
 
     def wait_for_picker(self):
@@ -822,7 +989,10 @@ class FirefoxSession:
         raise CheckFailure("firefox-file-picker-dialog")
 
     def observe_presentation_title(self, captions):
-        title = x_caption(captions)
+        title = (raw_x_caption if self.load_binding is not None else x_caption)(captions)
+        if self.load_binding is not None and (title is not None and title not in FILE_TITLES
+                or self.presentation_title is not None and self.presentation_title not in FILE_TITLES):
+            title = bound_window_caption(captions)
         if title is not None:
             require(self.presentation_title is None or self.presentation_title == title, CAPTION_CHANGED)
             self.presentation_title = title
@@ -848,7 +1018,9 @@ class FirefoxSession:
             if identity is not None:
                 require(all(not title or title == identity[1] for title in (before_title, after_title)), CAPTION_CHANGED)
             if failure is None:
-                chooser = accessible_picker(rows, (*before[1], *after[1]), viewport, identity)
+                bound = self.current_load_binding(rows, before[2])
+                chooser = accessible_picker(rows, (*before[1], *after[1]), viewport, identity,
+                                            bound_titles=(before[1], after[1]) if bound else None)
                 if chooser is not None:
                     # Remembered X evidence constrains the fresh complete
                     # observation but never supplies a missing current caption.
@@ -862,12 +1034,14 @@ class FirefoxSession:
                 raise failure
             time.sleep(0.12)
 
-    def wait_for_location(self, target, identity, expected=None):
+    def wait_for_location(self, target, identity, expected=None, *, location_pin=None):
         deadline = time.monotonic() + 15
         reason = PICKER_LOCATION if expected is None else PICKER_READBACK
         while time.monotonic() < deadline:
             chooser, viewport = self.observe_picker(target, identity)
             location = picker_location(chooser, viewport)
+            if location is not None and location_pin is not None:
+                require(location_identity(location) == location_pin, reason)
             if location is not None and (expected is None or location.get("raw_text") == expected):
                 return
             time.sleep(0.12)
@@ -889,7 +1063,10 @@ class FirefoxSession:
                     return
             else:
                 require(candidate[0] == target, PICKER_DISMISSAL)
-                if candidate[4]:
+                if bound_identity(identity):
+                    require(candidate[4], CAPTION_MISSING)
+                    require(candidate[4] == identity[1], CAPTION_CHANGED)
+                elif candidate[4]:
                     require(approved_caption(candidate[4]) == identity[1], CAPTION_CHANGED)
                 focus = self.x_focus(PICKER_DISMISSAL)
                 require(set(focus) <= {main, xid}, PICKER_DISMISSAL)
@@ -904,8 +1081,35 @@ class FirefoxSession:
                             raise
                         require(picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window) is None,
                                 failed.reason)
+                elif bound_identity(identity):
+                    self.check_bound_dismissal_title(target, candidate[4], identity)
             time.sleep(0.1)
         raise CheckFailure(PICKER_DISMISSAL)
+
+    def check_bound_dismissal_title(self, target, title, identity):
+        # Focus can return to the main browser before the transient vanishes.
+        # Keep checking its raw X title and principal while it remains listed.
+        try:
+            properties = input_command("xprop", "-id", target, "_NET_WM_PID", "_NET_WM_WINDOW_TYPE", "WM_TRANSIENT_FOR",
+                                       "_NET_WM_NAME", "WM_NAME", reason=PICKER_DISMISSAL)
+            reported = input_command("xdotool", "getwindowpid", target, reason=PICKER_DISMISSAL).strip()
+            captions = picker_properties(properties, reported, self.process.pid, self.window)
+        except CheckFailure as failed:
+            if failed.reason.startswith(PICKER_CAPTION):
+                raise
+            require(picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window) is None, failed.reason)
+            return
+        current = picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window)
+        if current is None:
+            # The last readable properties can still contradict the pinned
+            # title; a later disappearance does not erase that evidence.
+            raw = raw_x_caption(captions)
+            require(raw is not None, CAPTION_MISSING)
+            require(raw == title == identity[1], CAPTION_WINDOW_CONFLICT)
+            return
+        require(current[0] == target, PICKER_DISMISSAL)
+        raw = bound_window_caption((*captions, title, current[4]))
+        require(raw == identity[1], CAPTION_CHANGED)
 
     def load_file(self):
         stage = "presentation"
@@ -916,7 +1120,7 @@ class FirefoxSession:
             deadline = time.monotonic() + 15
             identity = None
             while time.monotonic() < deadline:
-                chooser, _ = self.observe_picker(target, identity)
+                chooser, viewport = self.observe_picker(target, identity)
                 if chooser:
                     if identity is None:
                         identity = picker_identity(chooser)
@@ -927,6 +1131,8 @@ class FirefoxSession:
                 time.sleep(0.12)
             else:
                 raise CheckFailure(PICKER_FOCUS if identity is not None else PICKER_ACCESSIBLE)
+            if bound_identity(identity):
+                bound_initial_focus(chooser, viewport)
             stage = "location"
             input_command("xdotool", "key", "--clearmodifiers", "ctrl+l", reason=PICKER_LOCATION)
 
@@ -934,16 +1140,23 @@ class FirefoxSession:
             chooser, viewport = self.observe_picker(target, identity)
             require_picker(chooser, identity)
             require(chooser[2] is not None, PICKER_FOCUS)
-            require(picker_location(chooser, viewport) is not None, PICKER_LOCATION)
+            location = picker_location(chooser, viewport)
+            require(location is not None, PICKER_LOCATION)
+            location_pin = location_identity(location) if bound_identity(identity) else None
+            require(location_pin is None or location_pin[1], PICKER_LOCATION)
             input_command("xdotool", "type", "--clearmodifiers", "--delay", "6", "--", str(self.xpi), reason=PICKER_LOCATION)
 
             stage = "readback"
-            self.wait_for_location(target, identity, str(self.xpi))
+            if location_pin is not None:
+                self.wait_for_location(target, identity, str(self.xpi), location_pin=location_pin)
+            else:
+                self.wait_for_location(target, identity, str(self.xpi))
             chooser, viewport = self.observe_picker(target, identity)
             require_picker(chooser, identity)
             require(chooser[2] is not None, PICKER_FOCUS)
             location = picker_location(chooser, viewport)
-            require(location is not None and location.get("raw_text") == str(self.xpi), PICKER_READBACK)
+            require(location is not None and location.get("raw_text") == str(self.xpi)
+                    and (location_pin is None or location_identity(location) == location_pin), PICKER_READBACK)
             input_command("xdotool", "key", "--clearmodifiers", "Return", reason=PICKER_READBACK)
             stage = "dismissal"
             self.wait_for_dismissal(target, identity)
