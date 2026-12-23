@@ -469,8 +469,7 @@ fn commit_first(
 
 pub(crate) fn reserve_first_child(
     owner: &MaterialsOwner<'_>,
-    expected: &ChildWitnesses,
-    generation: Uuid,
+    (expected, generation): (&ChildWitnesses, Uuid),
     saved: &VerifiedSavedVersion,
     proof: &FirstReservationProof,
     current: &dyn Fn() -> bool,

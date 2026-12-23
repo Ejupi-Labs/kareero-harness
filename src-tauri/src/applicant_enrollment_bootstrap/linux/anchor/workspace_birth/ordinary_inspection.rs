@@ -899,8 +899,7 @@ pub(crate) fn qualify_first_reservation(
         let current = || source.physical_current(&owner).is_ok();
         reserve_first_child(
             &owner,
-            &child_witnesses(inspection),
-            setup.generation,
+            (&child_witnesses(inspection), setup.generation),
             source.version(),
             &proof,
             &current,
