@@ -396,6 +396,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   async function currentCandidate(scope: DraftBinding['scope']) {
     const { context, publication } = scope;
     const { campaignId, pantaContextId, assessmentId, selection } = context;
+    const description = publication as typeof publication & Record<string, unknown>;
+    if (typeof description.title !== 'string' ||
+        (description.organization !== null && typeof description.organization !== 'string')) return false;
     const input = { version: 1, goalId, assessmentId, draftSource: { selection, publication },
       ...(campaignId ? { action: 'get', campaignId } : { action: 'get_panta', contextId: pantaContextId }) };
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -403,7 +406,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('unavailable')), 10_000); });
       const reply = await Promise.race([call('manage_goal_packet_candidate', { input }), limit]);
       if (!object(reply) || reply.version !== 1 || reply.status !== 'candidate' || reply.goalId !== goalId ||
-          reply.assessmentId !== assessmentId || reply.title !== publication.title || reply.organization !== publication.organization ||
+          reply.assessmentId !== assessmentId || reply.title !== description.title || reply.organization !== description.organization ||
           typeof reply.candidateDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(reply.candidateDigest) ||
           !sameValue(reply.officialIdentity, publication.identity)) return false;
       if (campaignId) return reply.campaignId === campaignId && reply.contextId === undefined && reply.sourceKind === undefined;
