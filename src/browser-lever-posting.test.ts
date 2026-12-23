@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { createHash } from 'node:crypto';
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
-import { createBrowserInbox, validBrowserListing } from './browser-listings';
+import { browserAssessmentId, createBrowserInbox, validBrowserListing, type BrowserListing } from './browser-listings';
+import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
+import type { Assessment, EvidenceSource, PostingChoice, Preview, SaveAssessment } from './local-assessments';
 import type { Goal, GoalAdapter } from './local-goals';
 import { mountApp } from './main';
 
@@ -255,6 +258,153 @@ describe('reviewing the public posting in the existing desktop inbox', () => {
       }
     }
     expect(native.mock.calls).toEqual([['get_goal_browser_listings', { goalId: earlier.id }]]);
+  });
+
+  it('carries the exact equal-title public receipt from the saved goal through Direct and Agent assessment', async () => {
+    const root = document.body.appendChild(document.createElement('main'));
+    const items = [lever, sibling] as BrowserListing[];
+    const choices: PostingChoice[] = items.map((item, index) => {
+      const scope = { goalId: earlier.id, vacancyId: browserAssessmentId(item) };
+      const source: EvidenceSource = { ...scope, goalTitle: earlier.title, listingId: item.payload.source.listingId,
+        listingTitle: item.payload.title, provider: 'Browser', postingIndex: null, source: null,
+        observedAt: item.payload.observedAt, lastCheckedAt: null, referenceState: 'attached', advertisedType: null,
+        browserObservation: item };
+      return { selection: { ...scope, postingIndex: null, revision: String(index + 1).repeat(64) }, source };
+    });
+    const rows = items.map(item => ({ id: browserAssessmentId(item), title: item.payload.title,
+      employer: item.payload.employer, provider: 'Browser', observedAt: item.payload.observedAt }));
+    const saved: Assessment[] = [];
+    const when = '2026-04-20T09:00:00Z';
+    const preview = (choice: PostingChoice): Preview => ({ source: choice.source, interpretedAt: when,
+      findings: [{ criterion: 'Placement type', expected: 'internship', observed: null, outcome: 'unknown',
+        quote: null, origin: 'No confirmed evidence', reason: 'Placement not captured.', followUp: 'What type of placement is offered?' }] });
+    const assessmentCalls = vi.fn((command: string, args: Record<string, unknown>) => {
+      const input = args.input as { goalId?: string; vacancyId?: string; selection?: PostingChoice['selection']; draft?: SaveAssessment['draft'] };
+      const scoped = command === 'save_vacancy_assessment' ? input.draft?.selection : input.selection ?? input;
+      const choice = choices.find(entry => scoped?.goalId === entry.selection.goalId && scoped?.vacancyId === entry.selection.vacancyId);
+      if (!choice) throw new Error('No attached posting under this goal');
+      if (command === 'list_assessment_postings') return [choice];
+      if (command === 'list_vacancy_assessments') return saved.filter(item => item.request.draft.selection.vacancyId === choice.selection.vacancyId);
+      if (command === 'preview_vacancy_assessment') return preview(choice);
+      if (command === 'save_vacancy_assessment') {
+        const request = args.input as SaveAssessment;
+        expect(request.draft.selection).toEqual(choices[1].selection);
+        expect(request.draft.criteria.placement?.evidence).toEqual({ kind: 'unknown' });
+        const assessment = { request, preview: preview(choice), savedAt: when };
+        saved.push(assessment);
+        return assessment;
+      }
+      throw new Error('Unexpected assessment command');
+    });
+    mockIPC((command, args) => {
+      if (['list_assessment_postings', 'list_vacancy_assessments', 'preview_vacancy_assessment', 'save_vacancy_assessment'].includes(command)) {
+        return assessmentCalls(command, args as Record<string, unknown>);
+      }
+      throw new Error('Unexpected native command ' + command);
+    });
+    const goals: GoalAdapter = {
+      today: async () => ({ ok: true, value: today }),
+      get: async id => ({ ok: true, value: id === earlier.id ? earlier : today }),
+      listSavedGoals: async () => ({ ok: true, value: { goals: [earlier], nextGoalId: null } }),
+      create: async () => { throw new Error('Unexpected goal creation'); },
+    };
+    const inbox = createBrowserInbox(async (command, args) => {
+      if (command === 'get_goal_browser_listings') return args?.goalId === earlier.id ? items : [];
+      if (command === 'get_pending_browser_listing') return null;
+      throw new Error('Unexpected inbox write');
+    });
+    let state: AgentSnapshot = { goalId: earlier.id, revision: 1, context: { note: '', selectedVacancy: null, selectedVacancyId: null },
+      plan: [], events: [], vacancies: [], assessment: null, packet: null, applications: [], turns: [] };
+    const agent = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'get_goal_agent_session') return state;
+      if (command === 'update_goal_agent_session') {
+        const input = args?.input as { action: { kind: string; vacancyId?: string; terms?: string } };
+        if (input.action.kind === 'search_saved_vacancies') {
+          expect(input.action.terms).toBe('laboratoire');
+          state = { ...state, revision: state.revision + 1, vacancies: rows };
+        } else {
+          expect(input.action).toEqual({ kind: 'record_vacancy_search', vacancyId: rows[1].id });
+          state = { ...state, revision: state.revision + 1, context: { note: '', selectedVacancy: rows[1], selectedVacancyId: rows[1].id } };
+        }
+        return state;
+      }
+      throw new Error('Unexpected Agent action ' + command);
+    });
+    let app: ReturnType<typeof mountApp> | undefined;
+    cleanup.push(() => { app?.dispose(); clearMocks(); });
+    const openGoal = async () => {
+      app?.dispose(); root.replaceChildren();
+      app = mountApp(root, { entrance: false, adapter: goals, inboxAdapter: inbox,
+        agentAdapter: createAgentAdapter(agent), readAgentChoices: async () => ({ models: [], accounts: [] }) });
+      await settle();
+      await click(root, 'Find an earlier goal');
+      root.querySelector<HTMLButtonElement>('[data-action="open-earlier-goal"]')!.click();
+      await settle();
+      expect(root.querySelector('h1')?.textContent).toBe(earlier.title);
+    };
+    const shelfAction = (item: BrowserListing) => [...root.querySelectorAll<HTMLButtonElement>('.browser-shelf button')]
+      .find(control => control.textContent === 'Assess for this goal' && control.getAttribute('aria-label')?.includes(item.payload.source.listingId))!;
+    const openDirect = async (item: BrowserListing) => {
+      root.querySelector<HTMLDetailsElement>('.browser-shelf details')!.open = true;
+      const control = shelfAction(item);
+      control.focus(); control.click(); await settle();
+      const assessment = root.querySelector('.vacancy-assessment')!;
+      expect(assessment.textContent).toContain(item.payload.source.originalUrl);
+      expect(assessment.textContent).toContain(item.commitReceiptId);
+      return assessment;
+    };
+
+    await openGoal();
+    await openDirect(items[1]);
+    root.querySelector<HTMLInputElement>('.vacancy-assessment [name=wantPlacement]')!.click();
+    root.querySelector<HTMLFormElement>('.vacancy-assessment form')!.requestSubmit(); await settle();
+    await click(root, 'Save assessment');
+    expect(saved).toHaveLength(1);
+    await click(root, 'Back to vacancy');
+    await vi.waitFor(() => expect(document.activeElement).toBe(shelfAction(items[1])));
+    await openGoal();
+    let assessment = await openDirect(items[0]);
+    expect(assessment.textContent).toContain('No assessments saved for this vacancy.');
+    await click(root, 'Back to vacancy');
+    assessment = await openDirect(items[1]);
+    await click(root, 'Open assessment from ' + when);
+    expect(assessment.textContent).toContain(items[1].payload.source.originalUrl);
+    expect(assessment.textContent).not.toContain(items[0].payload.source.originalUrl);
+    expect(saved).toHaveLength(1);
+    await click(root, 'Back to vacancy');
+    await click(root, 'Open agent session');
+    const terms = root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    terms.value = 'laboratoire'; terms.dispatchEvent(new Event('input', { bubbles: true }));
+    await click(root, 'Search saved vacancies');
+    const resultAction = (label: string) => [...root.querySelectorAll('button')].find(control =>
+      control.textContent === label && control.getAttribute('aria-label')?.includes(items[1].commitReceiptId))!;
+    const inspect = resultAction('View browser listing');
+    inspect.focus(); inspect.click(); await settle();
+    expect(root.querySelector('.agent-listing-detail')?.textContent).toContain(items[1].payload.source.originalUrl);
+    expect(root.querySelector('.agent-listing-detail')?.textContent).not.toContain(items[0].payload.source.originalUrl);
+    await click(root, 'Back to saved results');
+    expect(document.activeElement).toBe(inspect);
+    const use = resultAction('Use ' + observation.title);
+    use.focus(); use.click(); await settle();
+    const readSelected = () => {
+      const open = button(root, 'Open listing assessment');
+      const description = open.getAttribute('aria-describedby');
+      const identity = description ? root.querySelector('#' + description) : null;
+      expect(identity?.textContent).toContain('Reference ' + items[1].commitReceiptId);
+      expect(identity?.textContent).not.toContain(items[0].commitReceiptId);
+      expect(button(root, 'Check saved assessment').getAttribute('aria-describedby')).toBe(description);
+      return open;
+    };
+    let open = readSelected();
+    open.focus(); open.click(); await settle();
+    expect(root.querySelector('.vacancy-assessment')?.textContent).toContain(items[1].payload.source.originalUrl);
+    expect(root.querySelector('.vacancy-assessment')?.textContent).not.toContain(items[0].payload.source.originalUrl);
+    await click(root, 'Open assessment from ' + when);
+    await click(root, 'Back to agent session');
+    open = readSelected();
+    await vi.waitFor(() => expect(document.activeElement).toBe(open));
+    expect(saved).toHaveLength(1);
+    expect(assessmentCalls.mock.calls.filter(([name]) => name === 'save_vacancy_assessment')).toHaveLength(1);
   });
 
   it('does not confirm or retry the original assignment when the receipt or the same-title pending posting changes', async () => {
