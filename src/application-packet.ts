@@ -47,6 +47,7 @@ export function mountApplicationPacket(
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
   let closeApplication: (() => void) | null = null;
   let visit: ReturnType<typeof followPacketVisit> | undefined;
+  let quietFinish = false;
   let alive = true, busy = false, choosing = false, changed = false;
   let context: PacketContext, draft: PacketDraft;
   let preview: Preview | null = null, saved: Saved | null = null;
@@ -62,7 +63,8 @@ export function mountApplicationPacket(
   let returning = captured && resume ? structuredClone(resume) : undefined;
 
   function leaveListing() {
-    continuationSequence++;
+    if (manual) retire();
+    else continuationSequence++;
     back();
   }
 
@@ -73,6 +75,27 @@ export function mountApplicationPacket(
   const localListing = captured || manual;
   const recovery = localListing ? enteredPacketRecovery(doc, scope, key) : null;
   let unreadable = false;
+  let needsFreshReview = false;
+  const closedNotice = 'Unfinished save closed. No new version was saved.';
+
+  function here() {
+    return alive && (!manual || host.isConnected);
+  }
+
+  function outsideFocus() {
+    const active = doc.activeElement;
+    return !!active && active !== doc.body && active !== doc.documentElement && !host.contains(active);
+  }
+
+  function readingPacket() {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let i = 0; i < selection.rangeCount; i++) {
+      if (selection.getRangeAt(i).intersectsNode(host)) return true;
+    }
+    return false;
+  }
+
   function open() {
     if (recovery) {
       const current = recovery.read();
@@ -101,6 +124,11 @@ export function mountApplicationPacket(
         draw(true);
         return;
       }
+      if (manual && needsFreshReview) {
+        draw(true);
+        void reloadAfterClosure();
+        return;
+      }
     } else {
       try {
         marker = doc.defaultView?.localStorage.getItem(key) ?? null;
@@ -118,7 +146,7 @@ export function mountApplicationPacket(
   }
 
   function stillCurrent(op: Operation) {
-    if (!alive) return false;
+    if (!here()) return false;
     if (!recovery || recovery.matches(op)) return true;
     unreadable = true;
     checkedAbsent = false;
@@ -166,7 +194,7 @@ export function mountApplicationPacket(
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
-      if (alive && host.contains(b) && (!busy || run === leaveListing)) run();
+      if (here() && host.contains(b) && (!busy || run === leaveListing)) run();
     };
     return b;
   }
@@ -475,6 +503,8 @@ export function mountApplicationPacket(
     review: 'Preparing both documents for review…',
     save: 'Saving the reviewed CV and letter…',
     check: 'Checking this save…',
+    close: 'Closing the unfinished save…',
+    reload: closedNotice + ' Loading the current listing and saved versions…',
     export: 'Exporting the Word documents…',
     attachments: 'Checking the two Word attachments…',
   };
@@ -484,25 +514,39 @@ export function mountApplicationPacket(
     finish: (value: T) => void,
     retry = false,
   ) {
-    if (busy || !alive) return;
+    if (busy || !here()) return;
     busy = true;
     host.setAttribute('aria-busy', 'true');
     announce(progress[kind]);
     visit = followPacketVisit(host);
+    const manualRead = manual && (kind === 'load' || kind === 'check' || kind === 'close' || kind === 'reload');
+    function mayFinish() {
+      // An entered job can finish independently of focus elsewhere in the
+      // workspace. Preserve a new interaction or selected text in this panel.
+      if (manualRead && outsideFocus()) {
+        if (readingPacket()) return false;
+        quietFinish = true;
+        return true;
+      }
+      return visit!.current();
+    }
     try {
       const result = await read();
-      if (!alive) return;
-      if (!visit.current() && kind !== 'export') {
-        announce(pending ? 'Check this save to confirm the result.' : 'Your place was kept. Choose the action again to continue.');
+      if (!here()) return;
+      if (kind !== 'export' && !mayFinish()) {
+        announce(pending ? 'Check this save to confirm the result.' : kind === 'reload'
+          ? closedNotice + ' Your place was kept. Load the packet again to continue.'
+          : 'Your place was kept. Choose the action again to continue.');
         return;
       }
       finish(result);
     } catch (error) {
-      if (!alive) return;
+      if (!here()) return;
       const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : '';
       const refused = ['stale_fact', 'stale_evidence', 'packet_review_expired'].includes(code);
-      if (pending && recovery && (kind === 'save' || kind === 'check') && !stillCurrent(pending)) {
-        draw(true);
+      if (pending && recovery && (kind === 'save' || kind === 'check' || kind === 'close') && !stillCurrent(pending)) {
+        if (!manualRead || mayFinish()) draw(true);
+        else announce(notice);
         return;
       }
       if (kind === 'save' && code === 'packet_conflict' && pending && captured) conflict = pending.operationId;
@@ -517,6 +561,15 @@ export function mountApplicationPacket(
         if (retained) offerRefresh();
       } else if (kind === 'save' && retry && code === 'packet_review_expired') {
         announce('The review expired. The earlier save may still finish. Check it again before making another version.');
+      } else if (kind === 'reload') {
+        if (recovery?.read() !== null) unreadable = true;
+        const message = closedNotice + (unreadable
+          ? ' Read the current save status before continuing.'
+          : ' The listing and facts could not be loaded. Load the packet again or go back.');
+        if (unreadable && mayFinish()) {
+          notice = message;
+          draw(true);
+        } else announce(message);
       } else if (pending && kind !== 'load') {
         announce('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
@@ -536,6 +589,7 @@ export function mountApplicationPacket(
           : 'Kareero could not complete this action. You can try again.');
       }
     } finally {
+      quietFinish = false;
       if (alive) {
         visit?.stop();
         visit = undefined;
@@ -602,6 +656,7 @@ export function mountApplicationPacket(
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
     choosing = changed = false;
+    needsFreshReview = false;
     preview = null;
     notice = message;
     draw(true);
@@ -642,7 +697,7 @@ export function mountApplicationPacket(
   function save(op: Operation, retry = false) {
     if (recovery) {
       if (retry) {
-        if (!checkedAbsent || !stillCurrent(op)) {
+        if (!checkedAbsent || pending !== op || !stillCurrent(op)) {
           draw(true);
           return;
         }
@@ -699,6 +754,66 @@ export function mountApplicationPacket(
         draw(true);
       }
     });
+  }
+
+  async function reloadAfterClosure() {
+    if (!manual || !recovery || !here() || !needsFreshReview || pending) return;
+    function slotAvailable() {
+      if (recovery?.read() === null) return true;
+      unreadable = true;
+      notice = closedNotice + ' Read the current save status before continuing.';
+      return false;
+    }
+    if (!slotAvailable()) {
+      draw(!outsideFocus());
+      return;
+    }
+    await action('reload', loadContext, current => {
+      if (!slotAvailable()) {
+        draw(true);
+        return;
+      }
+      context = current;
+      needsFreshReview = false;
+      notice = closedNotice + ' Review the documents again before saving.';
+      if (draft) correct(draft);
+      else draft = blank(current);
+      draw(true);
+    });
+  }
+
+  async function closeUnfinished(op: Operation) {
+    if (!manual || !recovery || !checkedAbsent || pending !== op) return;
+    checkedAbsent = false;
+    host.querySelector('.retry-packet')?.remove();
+    if (!stillCurrent(op)) {
+      draw(true);
+      return;
+    }
+    // Both decisions are withdrawn before dispatch. The busy pending view
+    // retains its own Check and Back while the native writer resolves closure.
+    draw(true);
+    let closed = false;
+    await action('close', () => api.closeUnfinished(op), winner => {
+      if (!stillCurrent(op)) {
+        draw(true);
+        return;
+      }
+      if (winner) {
+        accept(winner, op);
+        return;
+      }
+      if (!remember(null)) {
+        announce('The unfinished save was closed. Check again to clear its recovery details.');
+        return;
+      }
+      preview = saved = null;
+      needsFreshReview = true;
+      notice = closedNotice;
+      closed = true;
+      draw(true);
+    });
+    if (closed && here()) await reloadAfterClosure();
   }
   function recoverReview(operation: Operation, retained: Preview) {
     if (!checkedAbsent || conflict !== operation.operationId || retained.operation?.operationId !== conflict) return;
@@ -916,7 +1031,7 @@ export function mountApplicationPacket(
     panel.append(actions);
   }
   function draw(focus = false) {
-    if (!alive) return;
+    if (!here()) return;
     cancelFeedback?.();
     confirmation = null;
     const panel = el('section');
@@ -932,7 +1047,7 @@ export function mountApplicationPacket(
     const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
-    if ((unreadable || pending) && manual) {
+    if ((unreadable || pending || needsFreshReview || !context && !saved) && manual) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
         panel.append(el('h3', entry.listing.title));
@@ -940,7 +1055,9 @@ export function mountApplicationPacket(
         panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
       }
     }
-    if (!context && !saved && (!recovery || (!pending && !unreadable))) {
+    if (needsFreshReview && !pending && !unreadable) {
+      panel.append(button('Load packet', () => void reloadAfterClosure()));
+    } else if (!context && !saved && (!recovery || (!pending && !unreadable))) {
       panel.append(button('Load packet', load));
     } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
@@ -955,6 +1072,13 @@ export function mountApplicationPacket(
         const actions = el('div');
         actions.className = 'retry-packet';
         actions.append(button('Retry the same save', () => save(op, true)));
+        if (manual) {
+          const explanation = el('p', 'If this version was already saved, Kareero will open it. Otherwise, closing stops this save and you’ll need to review the documents again. Earlier versions are kept.');
+          explanation.id = 'unfinished-save-' + ++nextPacketLabel;
+          const close = button('Close unfinished save', () => void closeUnfinished(op));
+          close.setAttribute('aria-describedby', explanation.id);
+          actions.append(explanation, close);
+        }
         const retained = preview;
         if (conflict === op.operationId && retained?.operation?.operationId === conflict) {
           actions.append(
@@ -982,10 +1106,10 @@ export function mountApplicationPacket(
         }),
       );
     } else if (!choosing) editor(panel);
-    if (context && !pending && !unreadable && !attachmentReview && (context.history.length || captured && choosing)) panel.append(historyPanel());
+    if (context && !pending && !unreadable && !needsFreshReview && !attachmentReview && (context.history.length || captured && choosing)) panel.append(historyPanel());
     panel.append(button('Back to listing', leaveListing));
     host.replaceChildren(panel);
-    if (focus) {
+    if (focus && !quietFinish) {
       // Settle our own reveal before tracking later keyboard and scroll changes.
       if (pending || localListing) focusWorkspaceControl(heading);
       else heading.focus();
@@ -994,6 +1118,12 @@ export function mountApplicationPacket(
   async function load() {
     let loaded: PacketContext | undefined;
     await action('load', loadContext, current => {
+      if (manual && recovery?.read() !== null) {
+        unreadable = true;
+        notice = 'Another save needs checking. Read the save status again for this listing.';
+        draw(true);
+        return;
+      }
       context = current;
       draft = blank(current);
       choosing = captured && (current.history.length > 0 || !!returning);
@@ -1037,15 +1167,16 @@ export function mountApplicationPacket(
       showVersion(value);
     });
   }
+  function retire() {
+    if (!alive) return;
+    alive = false;
+    checkedAbsent = false;
+    continuationSequence++;
+    cancelFeedback?.();
+    visit?.stop();
+    host.removeAttribute('aria-busy');
+    closeApplication?.();
+  }
   open();
-  return {
-    dispose() {
-      alive = false;
-      continuationSequence++;
-      cancelFeedback?.();
-      visit?.stop();
-      host.removeAttribute('aria-busy');
-      closeApplication?.();
-    },
-  };
+  return { dispose: retire };
 }
