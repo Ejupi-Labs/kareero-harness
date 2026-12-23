@@ -93,6 +93,35 @@ class KeyboardEvidence(unittest.TestCase):
         context = 'Goal · Employer unknown · https://example.test/one'
         self.assertEqual([x['id'] for x in cv.publication_control(rows, 'Prepare application', context, shortlist=True)], ['prepare'])
 
+    def test_shortlist_rechecks_identity_before_any_reading_input(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        initial = self.shortlist_rows()
+        for item in initial[6:]:
+            item['rect'] = (5, 250, 50, 20)
+        changed = [dict(item) for item in initial]
+        changed[-1]['parent'] = changed[-1]['actual_parent'] = 'section'
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(initial, (0, 0, 100, 100)), (changed, (0, 0, 100, 100))])
+        journey.owned_keyboard = Mock()
+        journey.key = Mock()
+        with patch.object(cv, 'command') as command, patch.object(cv.time, 'sleep'), \
+             self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-activation$'):
+            cv.activate_publication(journey, 'Prepare application', context, shortlist=True)
+        command.assert_not_called()
+        journey.key.assert_not_called()
+
+    def test_shortlist_refuses_ambiguous_exact_rows(self):
+        rows = self.shortlist_rows()
+        duplicate = [dict(item) for item in rows[6:]]
+        for item in duplicate:
+            item['id'] = 'duplicate-' + item['id']
+            if item['parent'] == 'item':
+                item['parent'] = item['actual_parent'] = 'duplicate-item'
+        duplicate[-1]['description_ids'] = ('duplicate-caption',)
+        rows += duplicate
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+            cv.publication_control(rows, 'Prepare application', 'Goal · Employer unknown · https://example.test/one', shortlist=True)
+
     def test_selected_publication_requires_its_separate_exact_related_caption(self):
         context = 'Inspector · greenhouse / synthetic / 42'
         action = 'Review documents for this vacancy'
