@@ -170,6 +170,10 @@ def firefox_tree(pid, *, chooser_only=False):
             for index in range(node.childCount):
                 walk(node.getChildAtIndex(index), parents, (*path, index))
         except ACCESS_ERRORS:
+            if chooser_only:
+                # A partially visited chooser cannot establish membership or
+                # unique focus, even if an earlier location looked complete.
+                raise
             return
 
     try:
@@ -184,7 +188,9 @@ def firefox_tree(pid, *, chooser_only=False):
                 require(not chooser_only or matched == 1, PICKER_ACCESSIBLE)
                 walk(app, (), (index,))
     except ACCESS_ERRORS:
-        return []
+        return None if chooser_only else []
+    if chooser_only and not matched:
+        return None
     return records
 
 
@@ -239,6 +245,18 @@ def accessible_picker(rows, captions, viewport, identity=None):
     if not choosers and not dialogs:
         require(identity is None, PICKER_SHAPE)
         return None
+    # A showing inner browser alone is not a single native chooser. Its
+    # declared chooser ancestors must be independently present at the exact
+    # ancestry paths and showing before any shape is identified.
+    for chooser in choosers:
+        for depth, (role, name) in enumerate(chooser["ancestors"]):
+            if role != "file chooser":
+                continue
+            outer = [row for row in rows if row["path"] == chooser["path"][:depth + 1]
+                     and (row["role"], row["name"]) == (role, name)]
+            if len(outer) != 1 or not VISIBLE <= outer[0]["states"]:
+                require(identity is None and len(choosers) == 1, PICKER_SHAPE)
+                return None
     inner = None
     if len(choosers) == 2:
         outer_and_inner = sorted(choosers, key=lambda row: len(row["path"]))
@@ -645,14 +663,22 @@ class FirefoxSession:
         raise CheckFailure("firefox-file-picker-dialog")
 
     def observe_picker(self, target, identity=None):
-        before = self.picker_owner(target)
-        viewport = self.window_viewport(target, PICKER_OWNER)
-        try:
-            rows = firefox_tree(self.process.pid, chooser_only=True)
-        except CheckFailure:
-            raise CheckFailure(PICKER_ACCESSIBLE) from None
-        after = self.picker_owner(target)
-        return accessible_picker(rows, (*before[1], *after[1]), viewport, identity), viewport
+        deadline = time.monotonic() + 15
+        while True:
+            before = self.picker_owner(target)
+            viewport = self.window_viewport(target, PICKER_OWNER)
+            try:
+                rows = firefox_tree(self.process.pid, chooser_only=True)
+            except CheckFailure:
+                raise CheckFailure(PICKER_ACCESSIBLE) from None
+            after = self.picker_owner(target)
+            if rows is not None:
+                return accessible_picker(rows, (*before[1], *after[1]), viewport, identity), viewport
+            # No partial records can authorize an input. Reobserve under the
+            # same transient ownership and keep any previously pinned shape.
+            if time.monotonic() >= deadline:
+                raise CheckFailure(PICKER_ACCESSIBLE)
+            time.sleep(0.12)
 
     def wait_for_location(self, target, identity, expected=None):
         deadline = time.monotonic() + 15

@@ -314,6 +314,30 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.load_file()
                 self.assertEqual([call.args[1] for call in input_call.call_args_list], issued)
 
+    def test_complete_reobservation_recovers_without_using_partial_rows(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.wait_for_picker = Mock(return_value=PICKER)
+        session.picker_owner = Mock(return_value=(PICKER, (FILE_TITLE,)))
+        session.process = Mock(pid=PID)
+        session.window_viewport = Mock(return_value=VIEW)
+        session.wait_for_location = Mock()
+        session.wait_for_dismissal = Mock()
+        events = []
+        observations = iter([None, picker_rows(FILE_TITLE)] * 3)
+
+        def observe(*args, **kwargs):
+            value = next(observations)
+            events.append("complete" if value is not None else "incomplete")
+            return value
+
+        with patch.object(firefox, "firefox_tree", side_effect=observe), \
+             patch.object(firefox.time, "monotonic", return_value=0), patch.object(firefox.time, "sleep"), \
+             patch.object(firefox, "input_command", side_effect=lambda *args, **kwargs: events.append(args[1])):
+            session.load_file()
+        self.assertEqual(events, ["incomplete", "complete", "key", "incomplete", "complete", "type",
+                                  "incomplete", "complete", "key"])
+        self.assertEqual(session.picker_owner.call_count, 12)
+
     def test_one_active_gtk_chooser_contains_an_inactive_browsing_widget(self):
         before = nested_picker()
         initial = firefox.accessible_picker(before, (FILE_TITLE,), VIEW)
