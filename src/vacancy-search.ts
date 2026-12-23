@@ -1,6 +1,6 @@
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { isListingEnterModifier, listingEnterKey } from './listing-decision';
-import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import type { RetainedSearchEntry } from './retained-search-entry';
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
@@ -130,7 +130,22 @@ export function mountVacancySearch(
   const inBody = (target: EventTarget | null): target is HTMLElement =>
     target instanceof HTMLElement && target === doc.activeElement && target.isConnected && body.contains(target);
   const keys = { capture: true, signal: keyLifetime.signal };
+  let tabbing = false;
+  let focusReveal: { frame: number } | null = null;
+  const cancelFocusReveal = () => {
+    if (focusReveal) doc.defaultView?.cancelAnimationFrame(focusReveal.frame);
+    focusReveal = null;
+  };
+  const cancelReadingReveal = () => { tabbing = false; cancelFocusReveal(); };
+  for (const event of ['pointerdown', 'wheel', 'touchmove']) {
+    doc.addEventListener(event, cancelReadingReveal, keys);
+  }
+  doc.addEventListener('selectionchange', () => {
+    if (doc.getSelection()?.isCollapsed === false) cancelReadingReveal();
+  }, keys);
   doc.addEventListener('keydown', event => {
+    cancelFocusReveal();
+    tabbing = event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.defaultPrevented;
     const key = activationKey(event);
     if (!key) { modifiers(event); return; }
     if (event.isComposing) return;
@@ -149,6 +164,7 @@ export function mountVacancySearch(
     }
   }, keys);
   doc.addEventListener('keyup', event => {
+    if (event.key === 'Tab') tabbing = false;
     const key = activationKey(event);
     if (!key) { modifiers(event); return; }
     const previous = presses.get(key);
@@ -159,11 +175,35 @@ export function mountVacancySearch(
   // Focus transitions between tool elements also dispatch blur through
   // window's capture phase. Only a genuine window blur ends physical custody.
   doc.defaultView?.addEventListener('blur', event => {
-    if (event.target === doc.defaultView) presses.clear();
+    if (event.target === doc.defaultView) {
+      presses.clear();
+      cancelReadingReveal();
+    }
   }, keys);
   function action(label: string, run: () => void, primary = false) {
     const button = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     button.type = 'button';
+    button.addEventListener('focus', () => {
+      const view = doc.defaultView;
+      if (!tabbing || !view || !body.contains(button)) return;
+      cancelFocusReveal();
+      const scheduled = { frame: 0 };
+      focusReveal = scheduled;
+      // Let the browser settle its ordinary Tab scroll first. Only the
+      // still-owned keyboard action may receive the small outline clearance.
+      scheduled.frame = view.requestAnimationFrame(() => {
+        if (focusReveal !== scheduled) return;
+        focusReveal = null;
+        if (!alive || !doc.hasFocus() || !inBody(button) || doc.getSelection()?.isCollapsed === false) return;
+        const style = view.getComputedStyle(button);
+        const outline = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        const box = button.getBoundingClientRect();
+        const top = view.visualViewport?.offsetTop ?? 0;
+        const bottom = top + (view.visualViewport?.height ?? view.innerHeight);
+        if (box.height > 0 && outline > 0 && style.outlineStyle !== 'none' &&
+          (box.top - outline < top || box.bottom + outline > bottom)) revealWorkspaceControl(button);
+      });
+    });
     button.addEventListener('click', () => {
       if (alive && button.isConnected && !button.disabled && button.getAttribute('aria-disabled') !== 'true') run();
     });
@@ -824,7 +864,7 @@ export function mountVacancySearch(
       const result = await entry.list();
       return alive ? result : null;
     },
-    dispose() { alive = false; keyLifetime.abort(); presses.clear(); reads.dispose(); reading.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
+    dispose() { alive = false; cancelReadingReveal(); keyLifetime.abort(); presses.clear(); reads.dispose(); reading.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
   };
 }
 
