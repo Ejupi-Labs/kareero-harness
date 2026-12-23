@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { validEvidenceSource, createAssessmentAdapter } from './local-assessments';
-import { packetAdapter } from './local-packets';
+import { packetAdapter, type PacketDraft } from './local-packets';
 import { mountGoalManualListings } from './manual-listings';
 import { mountApplicationPacket } from './application-packet';
 import { createManualListings } from './local-manual-listings';
@@ -184,6 +184,122 @@ it('keeps the manual packet motivation and approval in view with their exact lab
     expect(document.activeElement).toBe(origin);
     expect(invoke.mock.calls.filter(([name]) => name === 'get_packet_context')).toEqual([['get_packet_context', { input: scope }]]);
   } finally { scroll.mockRestore(); mounted.dispose(); }
+});
+
+it('keeps manual fact controls and other confirmed wording during selection, removal and reselection', async () => {
+  const host = root();
+  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: '2026-12-01T10:20:30.000000Z' };
+  const adapter = createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal);
+  const facts = [
+    'Mapped the river basin.', 'Prepared the field instruments.', 'Recorded the water samples.',
+  ].map((contribution, i) => ({
+    id: '123e4567-e89b-42d3-a456-42661417401' + i,
+    revision: '123e4567-e89b-42d3-a456-42661417402' + i,
+    kind: 'project', contribution, source: 'Practice notebook', confirmedAt: '2026-12-01T10:20:30.000Z',
+  }));
+  const operation = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174030', digest: 'c'.repeat(64) };
+  invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'get_packet_context') return { postings: [choice], facts, history: [] };
+    if (command === 'preview_application_packet') {
+      const draft = structuredClone(args?.input as PacketDraft);
+      return { operation, questions: [], reviewed: {
+        source, reviewedAt: enteredAt, draft,
+        facts: draft.facts.map(p => facts.find(f => f.id === p.id)),
+        documents: { cv: [], letter: [] },
+      } };
+    }
+    throw new Error('Unexpected request ' + command);
+  });
+  const mounted = mountApp(host, { adapter, entrance: false,
+    manualListingsAdapter: createManualListings(async () => ({ listings: [listing], nextAfterListingId: null })) });
+  try {
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await settle();
+    const shelf = host.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
+    shelf.open = true;
+    button(shelf, 'Prepare application packet').click();
+    await settle();
+    const packet = shelf.querySelector<HTMLElement>('.packet-editor')!;
+    const label = (name: string, parent: HTMLElement = packet) =>
+      [...parent.querySelectorAll('label')].find(item => item.textContent === name)!;
+    const check = (name: string, parent: HTMLElement = packet) =>
+      label(name, parent).querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const wording = (name: string, parent: HTMLElement = packet) =>
+      label(name, parent).querySelector<HTMLTextAreaElement>('textarea')!;
+    const write = (field: HTMLTextAreaElement, value: string) => {
+      field.focus(); field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const selectFact = (control: HTMLInputElement, expected: boolean) => {
+      control.focus(); control.click();
+      expect(document.activeElement).toBe(control);
+      expect(control.isConnected).toBe(true);
+      expect(control.checked).toBe(expected);
+      expect(shelf.querySelector('.packet-editor')).toBe(packet);
+    };
+    const groups = () => [...packet.querySelectorAll('fieldset')];
+    const order = () => groups().map(group => group.querySelector('legend')?.textContent);
+    const [first, second, third] = facts.map(f => check('Include ' + f.contribution));
+    const motivation = wording('Why are you applying?');
+    const motivationApproval = check('I approve this motivation for the letter');
+    const review = button(packet, 'Review CV and cover letter');
+    write(motivation, 'I want to bring my field measurements to your research team.');
+    motivationApproval.click();
+
+    selectFact(first, true);
+    const firstGroup = groups()[0];
+    const cv = wording('CV wording', firstGroup);
+    const letter = wording('Cover letter wording', firstGroup);
+    const approval = check('I confirm my revised wording matches this fact', firstGroup);
+    write(cv, 'Mapped the basin during the project.');
+    write(letter, 'During the project, I mapped the basin.');
+    approval.click();
+
+    selectFact(second, true);
+    selectFact(third, true);
+    const thirdGroup = groups()[2];
+    expect(order()).toEqual(facts.map((f, index) => `${index + 1}. ${f.contribution}`));
+    selectFact(second, false);
+    expect(order()).toEqual([`1. ${facts[0].contribution}`, `2. ${facts[2].contribution}`]);
+    selectFact(second, true);
+    // Repeated change notification for the already checked control is idempotent.
+    second.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(document.activeElement).toBe(second);
+    expect(order()).toEqual([`1. ${facts[0].contribution}`, `2. ${facts[2].contribution}`, `3. ${facts[1].contribution}`]);
+    expect(groups()[0]).toBe(firstGroup);
+    expect(groups()[1]).toBe(thirdGroup);
+    expect(wording('CV wording', firstGroup)).toBe(cv);
+    expect(wording('Cover letter wording', firstGroup)).toBe(letter);
+    expect(check('I confirm my revised wording matches this fact', firstGroup)).toBe(approval);
+    expect(approval.checked).toBe(true);
+    expect(label('Why are you applying?').querySelector('textarea')).toBe(motivation);
+    expect(check('I approve this motivation for the letter')).toBe(motivationApproval);
+    expect(motivationApproval.checked).toBe(true);
+    expect(button(packet, 'Review CV and cover letter')).toBe(review);
+    expect(facts.map(f => check('Include ' + f.contribution))).toEqual([first, second, third]);
+
+    // The following document controls stay in normal keyboard navigation order.
+    const controls = [...packet.querySelectorAll('input, textarea, select, button')];
+    expect(controls.indexOf(third)).toBeLessThan(controls.indexOf(cv));
+    expect(controls.indexOf(cv)).toBeLessThan(controls.indexOf(letter));
+    expect(controls.indexOf(letter)).toBeLessThan(controls.indexOf(approval));
+    expect(controls.indexOf(approval)).toBeLessThan(controls.indexOf(review));
+    expect(invoke.mock.calls.filter(([name]) => name === 'preview_application_packet')).toHaveLength(0);
+    review.focus(); review.click(); await settle();
+    expect(packet.isConnected).toBe(false);
+    expect(shelf.textContent).toContain('Review both documents');
+    expect(invoke.mock.calls.filter(([name]) => name === 'preview_application_packet')).toEqual([
+      ['preview_application_packet', { input: {
+        selection, baseVersion: 0, name: '', contact: '', narrative: motivation.value, narrativeApproved: true,
+        facts: [
+          { id: facts[0].id, revision: facts[0].revision, cv: cv.value, letter: letter.value, wordingApproved: true },
+          ...[facts[2], facts[1]].map(f => ({ id: f.id, revision: f.revision, cv: f.contribution,
+            letter: f.contribution, wordingApproved: false })),
+        ],
+      } }],
+    ]);
+  } finally { mounted.dispose(); }
 });
 
 it('opens an assessment only on explicit shelf action and returns to the same control and listing', async () => {
