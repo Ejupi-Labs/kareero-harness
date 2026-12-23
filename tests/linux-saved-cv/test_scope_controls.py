@@ -46,6 +46,85 @@ class RuntimeLayoutTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
 
 
+class FixedToolTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.binary = self.root / "usr/bin"
+        self.system = self.root / "usr/sbin"
+        for directory in (self.binary, self.system):
+            directory.mkdir(parents=True, mode=0o755)
+
+    def program(self, name="chroot", expected=None):
+        result = shell_helper('runtime_program "$1" "$2"', str(self.root), name)
+        if expected is not None:
+            self.assertEqual((result.returncode, result.stdout), (0, (str(expected) + "\n").encode()))
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+
+    @staticmethod
+    def stub(path):
+        path.write_text("synthetic tool identity, never executed")
+        path.chmod(0o755)
+
+    def test_resolute_binary_and_traditional_system_location(self):
+        for directory in (self.binary, self.system):
+            with self.subTest(directory=directory.name):
+                applet = directory / "chroot"
+                self.stub(applet)
+                self.program(expected=applet)
+                applet.unlink()
+
+    def test_multicall_aliases_keep_the_applet_spelling(self):
+        target = self.root / "usr/lib/coreutils"
+        target.parent.mkdir()
+        self.stub(target)
+        applet = self.binary / "chroot"
+        applet.symlink_to("../lib/coreutils")
+        (self.system / "chroot").hardlink_to(target)
+        self.program(expected=applet)
+        (self.system / "chroot").unlink()
+        self.system.rmdir()
+        self.system.symlink_to("bin")
+        self.program(expected=applet)
+
+    def test_unavailable_ambiguous_and_untrusted_tools_are_refused(self):
+        self.program()
+        applet = self.binary / "chroot"
+        applet.symlink_to("absent")
+        self.program()
+        applet.unlink()
+        self.stub(applet)
+        for mode in (0o644, 0o775, 0o757):
+            applet.chmod(mode)
+            self.program()
+        applet.chmod(0o755)
+        self.binary.chmod(0o777)
+        self.program()
+        self.binary.chmod(0o755)
+        self.stub(self.system / "chroot")
+        self.program()
+        self.program("../bin/chroot")
+
+    def test_alias_via_the_host_configuration_is_not_a_private_runtime(self):
+        alternative = self.root / "etc/alternatives"
+        alternative.mkdir(parents=True)
+        self.stub(self.binary / "multi")
+        (alternative / "chroot").symlink_to("../../usr/bin/multi")
+        (self.binary / "chroot").symlink_to("../../etc/alternatives/chroot")
+        self.program()
+
+    def test_only_the_fixed_interpreter_and_tools_are_available(self):
+        for name in ("setpriv", "python3", "env", "other"):
+            self.stub(self.system / name)
+            self.program(name, self.system / name if name == "setpriv" else None)
+        for name in ("python3", "env"):
+            self.stub(self.binary / name)
+            self.program(name, self.binary / name)
+
+
 class NamespaceInitTests(unittest.TestCase):
     def test_only_outer_visible_pid_of_new_init_is_retained(self):
         for vector in (b"NSpid:\t544\t1\n", b"NSpid:\t544\t23\t1\n"):
@@ -93,7 +172,8 @@ class SetupReceiptTests(unittest.TestCase):
             path = Path(directory) / "observation"
             for refusal in ("NAMESPACE_CREATE", "RUNTIME_LAYOUT", "MOUNT_PROC", "NATIVE_NAMESPACES",
                             "NATIVE_NETWORK", "OBSERVER_ACCOUNT", "PRIVILEGE_DROP", "LIMIT_SETUP",
-                            "FIXED_EXECUTABLE", "ACCOUNT_BOOTSTRAP", "NATIVE_IMPORT",
+                            "FIXED_CHROOT", "FIXED_SETPRIV", "FIXED_ENV", "FIXED_PYTHON",
+                            "ACCOUNT_BOOTSTRAP", "NATIVE_IMPORT",
                             "OBSERVER_IMPORT", "PYTHON_START", "NATIVE_EXEC", "OBSERVER_EXEC"):
                 result = fallback(refusal, "0" * 64)
                 self.assertEqual(result["refusal"], refusal)
