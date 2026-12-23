@@ -170,7 +170,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let mutating = false;
   let startingTurn = false;
   let submittingApplication: string | null = null;
-  let checkingChoices = false;
+  let checkingChoices: Promise<boolean> | null = null;
   let choices: AgentChoices = { models: [], accounts: [] };
   let accountRead: 'pending' | 'unavailable' | 'available' = 'pending';
   let snapshot: AgentSnapshot | null = null;
@@ -624,12 +624,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     poll = setTimeout(() => { poll = null; void refresh(false); }, 1000);
   }
   async function loadChoices() {
-    if (checkingChoices) return;
-    checkingChoices = true;
+    if (checkingChoices) return checkingChoices;
+    checkingChoices = readCurrentChoices();
+    try { return await checkingChoices; } finally { checkingChoices = null; }
+  }
+  async function readCurrentChoices() {
     let next;
     try { next = await options.readChoices(goal.id); } catch { next = null; }
-    checkingChoices = false;
-    if (!alive) return;
+    if (!alive) return false;
     const previous = modelSelection();
     choices = next ?? { models: [], accounts: [] };
     accountRead = next === null ? 'unavailable' : 'available';
@@ -650,9 +652,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       ? 'Kareero could not check Connections. Manual tools are available.'
       : choices.models.length ? 'Choose a connection before reviewing your request.' : 'Manual tools are available. Open Connections to check setup.';
     draw();
+    return next !== null;
   }
   async function refresh(interactive: boolean) {
-    if (reading || !alive) return;
+    if (reading || !alive) return false;
     const waiting = view.pendingSearch;
     // A passive poll or a check already in progress cannot clear a later loss.
     const checkingSearch = interactive && !mutating && waiting && savedSearchFeedback?.kind === 'unconfirmed'
@@ -672,7 +675,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     let result: AgentResult;
     try { result = await adapter.read(goal.id); } catch { result = { ok: false, code: 'unavailable' }; }
     reading = false;
-    if (!alive) return;
+    if (!alive) return false;
     const wasCurrent = current;
     const initial = snapshot === null;
     const recovery = savedSearchFeedback?.kind === 'unconfirmed' ? savedSearchFeedback : null;
@@ -716,6 +719,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     refreshControls();
     scheduleRead();
     if (captured?.phase === 'waiting' && !captured.busy) beginCaptured();
+    return received !== null && !outdated;
   }
 
   function mailBinding(choice: AgentVacancy | null, operation: string | null, version: number | null) {
@@ -762,7 +766,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     else options.back();
   }
   function capturedBasis() {
-    return current && snapshot ? JSON.stringify([snapshot.revision, snapshot.context.selectedVacancy, snapshot.packet, snapshot.assessment]) : null;
+    return current && snapshot ? JSON.stringify([snapshot.goalId, snapshot.revision, snapshot.context.selectedVacancyId,
+      snapshot.context.selectedVacancy, snapshot.packet, snapshot.assessment]) : null;
   }
   function exactCaptured() {
     return !!(captured?.target && current && snapshot && !view.campaignMail &&
@@ -816,8 +821,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   async function sameCurrentCapturedBasis(basis: string | null) {
     if (!basis || reading || !alive) return false;
-    await refresh(false);
-    return alive && basis === capturedBasis();
+    const accepted = await refresh(false);
+    return accepted && alive && basis === capturedBasis();
   }
   function readyCaptured() {
     if (!captured) return;
@@ -891,13 +896,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     draw();
     const fresh = await freshCaptured();
     if (!alive) return;
-    await loadChoices();
+    const accountsChecked = await loadChoices();
     const sameBasis = fresh && await sameCurrentCapturedBasis(basis);
     if (!alive) return;
     if (!sameBasis || !exactCaptured()) {
       stopCaptured('The selected documents or session changed. No application was reviewed. Return to the saved documents to compare again.'); return;
     }
-    if (!sameMailFields(action) || !choices.accounts.some(item => item.id === account.id && item.generation === account.generation && item.label === account.label)) {
+    if (!accountsChecked || checkingChoices || !sameMailFields(action) ||
+      !choices.accounts.some(item => item.id === account.id && item.generation === account.generation && item.label === account.label)) {
       captured.busy = false;
       capturedNotice('The account or email fields changed during the check. Review the current fields before continuing.');
       draw(); return;
@@ -930,9 +936,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     captured.busy = true;
     capturedNotice('Checking the original document or application choice…');
     draw();
-    await refresh(true);
+    const accepted = await refresh(true);
     if (!alive) return;
-    if (!current) {
+    if (!accepted || !current) {
       captured.busy = false;
       capturedNotice('Could not check the saved session. Check again before continuing.'); draw(); return;
     }
