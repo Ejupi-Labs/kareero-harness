@@ -5,21 +5,15 @@ import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountPantaAdvance } from './panta-advance';
+import { pantaCantons as cantons, pantaLocations } from './panta-criteria';
+import { mountSavedPantaCriteria } from './saved-panta-criteria';
 import {
   createVacancyAdapter, sameFields, VacancyError, type ReadRequest, type SavedVacancy, type SwissLocation,
   type SourceObservation, type Vacancy, type VacancyAdapter, type VacancyBrief, type VacancyResult, type VacancyReview, type UnresolvedReason, type PendingSource,
 } from './vacancy-reads';
 
-const cantons: Record<string, string> = {
-  AG: 'Aargau', AI: 'Appenzell Innerrhoden', AR: 'Appenzell Ausserrhoden', BE: 'Bern',
-  BL: 'Basel-Landschaft', BS: 'Basel-Stadt', FR: 'Fribourg', GE: 'Geneva', GL: 'Glarus',
-  GR: 'Graubünden', JU: 'Jura', LU: 'Lucerne', NE: 'Neuchâtel', NW: 'Nidwalden', OW: 'Obwalden',
-  SG: 'St. Gallen', SH: 'Schaffhausen', SO: 'Solothurn', SZ: 'Schwyz', TG: 'Thurgau', TI: 'Ticino',
-  UR: 'Uri', VD: 'Vaud', VS: 'Valais', ZG: 'Zug', ZH: 'Zürich',
-};
 const geography: Record<string, string> = {
-  physical_ch: 'Physical workplace in Switzerland', remote_ch_eligible: 'Remote from Switzerland',
-  multi_country_ch: 'Switzerland among several countries', ambiguous: 'Swiss workplace unclear',
+  ...pantaLocations, ambiguous: 'Swiss workplace unclear',
   not_ch: 'Outside the Swiss scope', unknown: 'Workplace unknown',
 };
 const fieldNames: Record<string, string> = {
@@ -97,6 +91,7 @@ export function mountVacancySearch(
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
   let advancement: ReturnType<typeof mountPantaAdvance> | null = null;
   let termProposals: ReturnType<typeof mountRoleProposals> | null = null;
+  let savedCriteria: ReturnType<typeof mountSavedPantaCriteria> | null = null;
   let waitTimer: ReturnType<typeof setTimeout> | null = null;
   host.classList.add('vacancy-search');
 
@@ -136,6 +131,7 @@ export function mountVacancySearch(
     epoch++;
     termProposals?.dispose();
     termProposals = null;
+    savedCriteria?.dispose(); savedCriteria = null;
     assessment?.dispose(); assessment=null;
     advancement?.dispose(); advancement=null;
     if (waitTimer !== null) clearTimeout(waitTimer);
@@ -376,20 +372,35 @@ export function mountVacancySearch(
       return { wrap, control };
     }
     const region = select('canton', 'Canton', 'All cantons', cantons, brief.canton);
-    const loc = select('location', 'Work location', 'Any Swiss location', {
-      physical_ch: geography.physical_ch, remote_ch_eligible: geography.remote_ch_eligible, multi_country_ch: geography.multi_country_ch,
-    }, brief.location);
+    const loc = select('location', 'Work location', 'Any Swiss location', pantaLocations, brief.location);
     const filters = el('div', undefined, 'vacancy-filters'); filters.append(region.wrap, loc.wrap);
     const internship = el('input'); internship.type = 'checkbox'; internship.checked = brief.internshipOnly;
     const typeLabel = el('label', undefined, 'vacancy-check'); typeLabel.append(internship, 'Internships only');
     const submit = el('button', 'Review search', 'button button-primary'); submit.type = 'submit';
     const suggestions = el('div');
-    termProposals?.dispose();
-    form.append(field, filters, typeLabel, actions(submit, action('Keep working locally', () => localHome())));
+    const currentValues = (): VacancyBrief => ({ terms: terms.value, canton: region.control.value || null,
+      location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked });
+    const fill = (criteria: VacancyBrief) => {
+      if (terms.value !== criteria.terms) {
+        terms.value = criteria.terms; terms.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      for (const [control, value] of [[region.control, criteria.canton], [loc.control, criteria.location]] as const) {
+        if (control.value !== (value ?? '')) {
+          control.value = value ?? ''; control.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      if (internship.checked !== criteria.internshipOnly) {
+        internship.checked = criteria.internshipOnly; internship.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    };
+    termProposals?.dispose(); savedCriteria?.dispose();
+    savedCriteria = mountSavedPantaCriteria(form, { read: currentValues, fill, terms }, goalId, entry);
+    const scope = el('p', 'Panta covers vacancies connected to Switzerland. Role terms, the canton and the internships filter go to Panta after confirmation. Kareero checks work location on this device.', 'supporting');
+    form.append(field, filters, typeLabel, scope, actions(submit, action('Keep working locally', () => localHome()), savedCriteria.trigger), savedCriteria.panel);
     termProposals = mountRoleProposals(suggestions, goalId, terms);
     form.addEventListener('submit', event => {
       event.preventDefault();
-      brief = { terms: terms.value.trim(), canton: region.control.value || null, location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked };
+      brief = { ...currentValues(), terms: terms.value.trim() };
       const words = brief.terms.split(/\s+/u);
       if (!brief.terms || new TextEncoder().encode(brief.terms).length > 200 || words.length > 12) {
         note = 'Enter up to 12 role terms and 200 UTF-8 bytes.'; status.textContent = note; terms.focus(); return;

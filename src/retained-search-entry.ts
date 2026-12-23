@@ -1,6 +1,8 @@
 import { agentReadTimeoutMs, isAgentSnapshot, type AgentResult, type AgentSnapshot } from './local-agent-session';
 import { invoke } from '@tauri-apps/api/core';
 import { isGoal, isGoalId, waitForNativeResponse, type Goal, type Invoke } from './local-goals';
+import { isPantaCriteria, isPantaCriteriaSnapshot, samePantaCriteria, type PantaCriteriaSnapshot } from './panta-criteria';
+import type { VacancyBrief } from './vacancy-reads';
 
 type RetainedBrief = { terms: string; canton: string | null; location: 'physical' | 'remote_eligible' | 'multi_country' | null; internshipOnly: boolean };
 export type RetainedHeader = { collection: string; originalRead: string; briefId: string; brief: RetainedBrief; created: number };
@@ -35,7 +37,7 @@ export class RetainedSearchEntry {
   private state: 'current' | 'transferred' | 'closed' = 'current';
   private firstSession?: Promise<AgentSnapshot | null>;
   constructor(private call: Invoke, private goalId: string, private handle: Promise<string | null>, private cancelParent?: () => void,
-    private featureParent: 'saved_goal' | 'person_agent' | null = 'saved_goal') {}
+    private routeKind: 'saved_goal' | 'person_agent' | 'agent_panta' | null = 'saved_goal') {}
 
   async readAgent(readOrdinary: () => Promise<AgentResult>): Promise<AgentResult> {
     const opening = this.firstSession;
@@ -95,19 +97,21 @@ export class RetainedSearchEntry {
       })
       : next;
     const owner = new RetainedSearchEntry(this.call, this.goalId, usable.then(value => value?.entry ?? null),
-      () => { cancelled = true; void this.release(); }, command === 'enter_person_agent' ? 'person_agent' : null);
+      () => { cancelled = true; void this.release(); }, command === 'enter_person_agent' ? 'person_agent'
+        : command === 'enter_agent_panta_search' && this.routeKind === 'person_agent' ? 'agent_panta' : null);
     if (command === 'enter_person_agent') owner.firstSession = usable.then(value => value?.session ?? null);
     return owner;
   }
 
   /** Transfer this existing goal or person-operated Agent parent to one native feature. */
   openFeature<F extends SavedGoalFeature>(feature: F): SavedGoalFeatureEntry<F> | undefined {
-    if (this.state !== 'current' || !this.featureParent || (this.featureParent === 'person_agent' && feature !== 'verified_openings')) return;
+    if (this.state !== 'current' || !(this.routeKind === 'saved_goal'
+      || this.routeKind === 'person_agent' && feature === 'verified_openings')) return;
     return this.transferFeature(feature, featureMoves[feature]);
   }
 
   openApplicationHistory(row: { campaignId: string; assessmentId: string }): SavedGoalFeatureEntry<'prior_application_history'> | undefined {
-    if (this.state !== 'current' || this.featureParent !== 'saved_goal' || !isGoalId(row.campaignId) || !isGoalId(row.assessmentId)) return;
+    if (this.state !== 'current' || this.routeKind !== 'saved_goal' || !isGoalId(row.campaignId) || !isGoalId(row.assessmentId)) return;
     return this.transferFeature('prior_application_history', {
       enter: 'enter_prior_application_history', back: 'return_from_prior_application_history',
     }, { row: { campaignId: row.campaignId, assessmentId: row.assessmentId } });
@@ -179,10 +183,54 @@ export class RetainedSearchEntry {
           abandoned = true;
           this.cancelParent?.();
           void this.release();
-        }, this.featureParent);
+        }, this.routeKind);
       },
       close,
     };
+  }
+
+  private ownsPantaCriteria() {
+    return this.state === 'current' && (this.routeKind === 'saved_goal' || this.routeKind === 'agent_panta');
+  }
+
+  private async criteriaHandle() {
+    if (!this.ownsPantaCriteria() || !isGoalId(this.goalId)) throw 'unavailable';
+    const entry = await waitForNativeResponse(this.handle, agentReadTimeoutMs).catch(() => null);
+    if (!this.ownsPantaCriteria() || !isGoalId(entry)) throw 'unavailable';
+    return entry;
+  }
+
+  async readPantaCriteria(goalId = this.goalId): Promise<PantaCriteriaSnapshot> {
+    if (goalId !== this.goalId) throw 'unavailable';
+    try {
+      const entry = await this.criteriaHandle();
+      if (!this.ownsPantaCriteria()) throw 'unavailable';
+      const value = await waitForNativeResponse(this.call('read_panta_search_criteria', { input: { entry, goalId: this.goalId } }), agentReadTimeoutMs);
+      if (!this.ownsPantaCriteria() || !isPantaCriteriaSnapshot(value, this.goalId)) throw 'unavailable';
+      return value;
+    } catch { throw 'unavailable'; }
+  }
+
+  async changePantaCriteria(expectedRevision: string, requestId: string, criteria: VacancyBrief | null,
+    goalId = this.goalId): Promise<PantaCriteriaSnapshot> {
+    if (goalId !== this.goalId) throw 'unavailable';
+    if (!(expectedRevision === 'initial' || isGoalId(expectedRevision)) || !isGoalId(requestId)
+      || !(criteria === null || isPantaCriteria(criteria))) throw 'validation';
+    const exactCriteria = criteria === null ? null : { ...criteria };
+    const entry = await this.criteriaHandle();
+    if (!this.ownsPantaCriteria()) throw 'unavailable';
+    const input = { entry, goalId: this.goalId, expectedRevision, requestId, criteria: exactCriteria };
+    try {
+      const value = await waitForNativeResponse(this.call('change_panta_search_criteria', { input }), agentReadTimeoutMs);
+      if (!this.ownsPantaCriteria()) throw 'unavailable';
+      if (!isPantaCriteriaSnapshot(value, this.goalId) || value.revision === expectedRevision
+        || value.requestId !== requestId || !samePantaCriteria(value.criteria, exactCriteria)) throw 'unknown';
+      return value;
+    } catch (error) {
+      if (!this.ownsPantaCriteria() || error === 'unavailable') throw 'unavailable';
+      if (error === 'stale' || error === 'validation') throw error;
+      throw 'unknown';
+    }
   }
 
   async list(): Promise<RetainedHeader[] | null> {

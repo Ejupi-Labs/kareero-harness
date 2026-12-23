@@ -66,3 +66,10 @@
 @media (max-width: 44rem) {
   .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+.saved-panta-criteria { margin-block-start: 1.25rem; padding-block-start: 1rem; border-block-start: 1px solid var(--border); min-width: 0; }
+.saved-panta-criteria[hidden] { display: none; }
+.saved-panta-criteria h4 { margin-block-start: .9rem; }
+.saved-panta-criteria > .actions { margin-block-start: .75rem; align-items: flex-start; }
+.saved-panta-criteria .actions { min-width: 0; }
+.saved-panta-criteria .vacancy-facts dd { white-space: pre-wrap; }
