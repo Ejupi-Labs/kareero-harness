@@ -116,3 +116,22 @@ list shape, paragraph, attribution, source details and incomplete viewing
 by fixed failure categories without emitting user data. Include controls
 for alternate child roles, duplicate words in one passage, repeated real
 occurrences, wrong sources, missing passages and an unrelated list.
+
+## Keep each attribution readable on its own line
+
+In the comparison for Campaign and Panta, keep each original passage and
+its source together as one ordered list item. Give the attribution its
+own paragraph immediately after the words. It must remain distinct when
+the same passage occurs more than once. Keep the existing source names,
+numbering, Unicode equivalence notes and Text sources disclosure intact.
+Use the normal interface language and direction for that separate line.
+Do not mix the attribution into the document text, its language, selection,
+or the exported Word file.
+
+At narrow widths and enlarged text the attribution wraps below its own
+passage without clipping or sharing space with the next item. Preserve
+reading order, visible focus on the comparison controls, the saved
+selection, scroll and return. Cover both ordinary and repeated paragraphs,
+mixed writing directions, the Unicode note and separate source details.
+Keep the installed comparison checks above unchanged. If a reader cannot
+establish an attribution independently, hold that result.
