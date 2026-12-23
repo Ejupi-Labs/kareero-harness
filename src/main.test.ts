@@ -2134,3 +2134,30 @@ describe('Returning to a pending control before it disappears', () => {
     } finally { y.mockRestore(); scroll.mockRestore(); }
   });
 });
+
+it('keeps the original native goal through material History and returns keyboard focus', async () => {
+  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+  const m = mocks();
+  m.today.mockResolvedValue({ ok: true, value: goal });
+  const direct = '123e4567-e89b-42d3-a456-426614179001';
+  const history = '123e4567-e89b-42d3-a456-426614179002';
+  const returned = '123e4567-e89b-42d3-a456-426614179003';
+  const retained = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: direct };
+    if (command === 'move_saved_materials_entry') return JSON.stringify(args).includes('open_history') ? history : returned;
+    return [];
+  });
+  try {
+    dispose = mountApp(root, { adapter: m.adapter, retainedInvoke: retained, entrance: false,
+      careerDocumentsInvoke: async () => ({ reviews: [], nextBefore: null }) }).dispose;
+    await flush();
+    byAction('open-recent').click(); await flush(); await flush();
+    byAction('open-material-history').click(); await flush();
+    expect(retained).toHaveBeenCalledWith('move_saved_materials_entry', { input: { entry: direct, step: 'open_history' } });
+    const back = Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Back to goal')!;
+    back.click(); await flush(); await flush();
+    expect(retained).toHaveBeenCalledWith('move_saved_materials_entry', { input: { entry: history, step: 'return_to_goal' } });
+    expect(retained.mock.calls.filter(([command]) => command === 'open_saved_goal_entry')).toHaveLength(1);
+    expect(document.activeElement).toBe(byAction('open-material-history'));
+  } finally { Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__'); }
+});
