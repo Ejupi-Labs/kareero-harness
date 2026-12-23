@@ -208,6 +208,14 @@ def controls(tree, name, roles):
     found = [node for node in tree if matches(node["name"], name) and node["role"] in roles
              and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]]
     if roles == DISCLOSURES:
+        # WebKit can expose a native summary as an unnamed role. Only these
+        # exact summaries are eligible. Tab must still reach a unique, visible
+        # control and opening it must reveal the corresponding saved evidence.
+        if name in ("Entered manually, 1 linked", "Evidence used in this version"):
+            found.extend(node for node in tree if node["role"] == "unknown"
+                         and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]
+                         and {"FOCUSABLE", "FOCUSED"} & node["states"]
+                         and (node["name"] or node["text"].removeprefix("\ufffc")) == name)
         focusable = [node for node in found if {"FOCUSABLE", "FOCUSED"} & node["states"]]
         if focusable:
             return focusable
