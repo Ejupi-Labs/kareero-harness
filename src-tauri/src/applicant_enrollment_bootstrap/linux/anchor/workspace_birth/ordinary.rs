@@ -99,13 +99,20 @@ fn account_uid() -> Result<u32, Unconfirmed> {
     Ok(uid)
 }
 
+fn declared_base(path: &Path, declared: Option<&OsStr>) -> Result<(), Unconfirmed> {
+    // The directory resolver can ignore a relative XDG value. A different
+    // resolved location must never silently become the proposed workspace.
+    require(declared.is_none_or(|value| value.is_empty() || value == path.as_os_str()))
+}
+
 fn resolve_locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
     let home = system_home()?;
     require(std::env::var_os("HOME").as_deref() == Some(home.as_os_str()))?;
-    let config = dirs::config_dir()
-        .ok_or(Unconfirmed)?
-        .join("com.ejupilabs.kareero");
+    let config_base = dirs::config_dir().ok_or(Unconfirmed)?;
     let data = dirs::data_local_dir().ok_or(Unconfirmed)?;
+    declared_base(&config_base, std::env::var_os("XDG_CONFIG_HOME").as_deref())?;
+    declared_base(&data, std::env::var_os("XDG_DATA_HOME").as_deref())?;
+    let config = config_base.join("com.ejupilabs.kareero");
     for path in [&home, &config, &data] {
         let components = absolute_components(path)?;
         let mut canonical_name = PathBuf::from("/");
