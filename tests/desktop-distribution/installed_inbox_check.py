@@ -96,6 +96,8 @@ FIREFOX_STEPS = (
 # These observations only describe refusals before the native grant is observed.
 FIREFOX_PENDING_OFFER = frozenset({
     "firefox-permission-before-inactive", "firefox-permission-before-incomplete",
+    "firefox-permission-before-empty-unconfirmed", "firefox-permission-before-other-content",
+    "firefox-permission-before-partial-wording", "firefox-permission-before-partial-choices",
     "firefox-permission-offer-inactive", "firefox-permission-offer-container",
     "firefox-permission-offer-wording-missing", "firefox-permission-offer-wording-hidden",
     "firefox-permission-offer-choice-missing", "firefox-permission-offer-choice-hidden",

@@ -366,6 +366,28 @@ def chooser_tree(pid, browser_caption, *, debugger=False):
     return records
 
 
+def empty_native_notification(node):
+    """Prove emptiness without treating a failed optional interface as empty."""
+    try:
+        if node.name != "" or node.description != "" or node.childCount != 0:
+            return False
+        interfaces = node.get_interfaces()
+        if not isinstance(interfaces, (tuple, list)) or not all(isinstance(item, str) for item in interfaces):
+            return False
+        names = {item.rsplit(".", 1)[-1] for item in interfaces}
+        if "Accessible" not in names or names & {"EditableText", "Selection", "Value"}:
+            return False
+        if "Action" in names and node.queryAction().nActions != 0:
+            return False
+        if "Text" in names:
+            content = node.queryText()
+            if content.characterCount != 0 or content.getText(0, 0) != "":
+                return False
+        return node.childCount == 0
+    except ACCESS_ERRORS:
+        return False
+
+
 def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False):
     """Keep the complete ordinary tree or refuse the acquisition as a whole."""
     if chooser_only or debugger:
@@ -404,7 +426,8 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             return
         notification_branch = native_branch and (role == "notification" or
                               any(parent_role == "notification" for parent_role, _ in ancestors))
-        if native_branch and (role == "application" or role == "frame" or notification_branch):
+        if native_branch and (role == "application" or role == "frame" or notification_branch
+                              or (role == "document web" and name == POPUP)):
             owner = node.get_process_id()
             if type(owner) is not int or owner <= 0:
                 raise FirefoxTreeIncomplete()
@@ -441,6 +464,8 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             records.append(row)
         parents = (*ancestors, (role, name))
         subtree = children(node)
+        if notification_branch and role == "notification" and not subtree:
+            row["empty_native"] = empty_native_notification(node)
         for index, child in enumerate(subtree):
             walk(child, parents, (*path, index))
         if node.childCount != len(subtree):
@@ -931,6 +956,49 @@ def permission_offer(rows, viewport, pid, prior=None):
     return "live", offer
 
 
+def before_permission(rows, state):
+    """Classify a complete surface before the first request. Never decide the grant."""
+    if state == "absent":
+        return None
+    if state == "live":
+        raise CheckFailure(PERMISSION_PROMPT_PRESENT)
+    require(state in FIREFOX_PENDING_OFFER, state)
+    if state == "firefox-permission-offer-inactive":
+        raise CheckFailure("firefox-permission-before-inactive")
+    if state.startswith("firefox-permission-offer-choice-"):
+        raise CheckFailure("firefox-permission-before-partial-choices")
+    if not state.startswith("firefox-permission-offer-wording-"):
+        raise CheckFailure("firefox-permission-before-incomplete")
+
+    chrome = native(rows)
+    notifications = [row for row in chrome if row["role"] == "notification"]
+    require(len(notifications) == 1, PERMISSION_OFFER_AMBIGUOUS)
+    notice = notifications[0]
+    nested = [row for row in rows if picker_descendant(row, notice)]
+    if any(row["name"] in PERMISSION_LABELS for row in nested):
+        raise CheckFailure("firefox-permission-before-partial-wording")
+    if any(row["name"] in ("Deny", "Allow") for row in nested):
+        raise CheckFailure("firefox-permission-before-partial-choices")
+    require(not nested, "firefox-permission-before-other-content")
+    reason = "firefox-permission-before-empty-unconfirmed"
+    require(notice.get("empty_native") is True and VISIBLE <= notice["states"]
+            and not notice["states"] & {"ACTIVE", "FOCUSED", "FOCUSABLE", "SELECTED", "EDITABLE"}
+            and notice["rect"] is not None and not notice["name"] and not notice["text"]
+            and not notice["description"], reason)
+
+    root, content = popup(rows)
+    require(root is not None and VISIBLE <= root["states"] and root.get("owner") and root.get("native_path")
+            and root.get("path") and root["rect"] is not None and all(picker_descendant(row, root) for row in content)
+            and reviewed_listing(content) and not previous_delivery(content)
+            and len(named(content, "Allow local delivery", BUTTONS)) == 1
+            and not named(content, "Send to Kareero", BUTTONS), reason)
+    fields = {text for row in content for text in (row["name"], row["text"]) if text}
+    stamps = [text for text in fields if STAMP.fullmatch(text)]
+    require(TITLE in fields and len(stamps) == 1, reason)
+    return (native_identity(notice), notice["ancestors"], frozenset(notice["states"]), notice["rect"],
+            native_identity(root), root["ancestors"], root["rect"], stamps[0])
+
+
 def confirmed(rows, viewport):
     results = named(rows, "Delivery result", ("panel", "group", "section"))
     require(len(results) <= 1, "firefox-unconfirmed-send")
@@ -954,6 +1022,7 @@ class FirefoxSession:
         self.permission_return = None
         self.permission_context = None
         self.permission_request_started = False
+        self.empty_notification = None
         self.permission_prior = None
         self.permission_click_started = False
         self.observations = []
@@ -1519,11 +1588,22 @@ class FirefoxSession:
         return permission_offer(rows, viewport, self.process.pid, self.permission_prior)
 
     def require_no_permission_offer(self, raw):
+        require(not self.permission_request_started, PERMISSION_OFFER_CHANGED)
         state, _ = self.observe_permission(raw)
-        if state in FIREFOX_PENDING_OFFER:
-            raise CheckFailure("firefox-permission-before-inactive" if state == "firefox-permission-offer-inactive"
-                               else "firefox-permission-before-incomplete")
-        require(state == "absent", PERMISSION_PROMPT_PRESENT if state == "live" else state)
+        first = before_permission(raw, state)
+        if self.empty_notification is not None:
+            require(first == self.empty_notification, PERMISSION_OFFER_CHANGED)
+        if first is None:
+            return
+        # The second acquisition refreshes every native node and rechecks the
+        # original active process, application registration, frame and fixture.
+        current = self.permission_snapshot()
+        require(current, PERMISSION_EVIDENCE)
+        present, _ = self.observe_permission(current)
+        second = before_permission(current, present)
+        require(first == second and permission_context(raw, self.process.pid) ==
+                permission_context(current, self.process.pid), PERMISSION_OFFER_CHANGED)
+        self.empty_notification = second
 
     def permission_clear(self, raw):
         state, _ = self.observe_permission(raw)
