@@ -364,6 +364,10 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-document-packet .packet-record ul { margin-block: .5rem; padding-inline-start: 1.4rem; }
 .campaign-document-packet h2 { margin-block-end: max(8px, .5rem); }
 .campaign-document-packet .packet-record li + li { margin-top: .6rem; }
+.campaign-document-packet .saved-packet-cv-reader { margin: .6rem 0 1rem; padding: .8rem 1rem; border-inline-start: 2px solid var(--border); min-inline-size: 0; }
+.campaign-document-packet .saved-packet-cv-reader [tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+.campaign-document-packet .saved-packet-cv-reader .saved-cv-text p { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 :is(.campaign-document-packet, .history-draft-staging, .prior-application-report) .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
 .prior-application-report[aria-busy="true"] .button[aria-disabled="true"] { cursor: wait; }
 .history-draft-staging, .campaign-document-packet > section, .history-draft-staging > section { margin-top: 1.75rem; }

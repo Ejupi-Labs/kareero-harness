@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketReceipt } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
+import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
 import type { LetterHistoryAnchor } from './campaign-reviewed-material';
 import type { PacketPublication } from './campaign-packet-row';
 import { watchPantaEntryPress } from './panta-document-entry-press';
@@ -57,7 +58,7 @@ export function createNativeCampaignPacket(options: Options) {
   let preparing: (() => boolean) | undefined;
   let press: ReturnType<typeof watchPantaEntryPress> | undefined;
   let material: ReturnType<typeof createNativeCampaignReviewedMaterial> | null = null;
-  const packet = createCampaignPacket({ context: options.context, service, onBack: options.onBack,
+  const packet = createCampaignPacket({ context: options.context, service, savedCv: createNativeSavedPacketCvService(call), onBack: options.onBack,
     async onPrepareMaterial(refuse, currentEntry) {
       if (!host || disposed || material || preparing?.()) return;
       if (options.checkPrepareMaterial) {
