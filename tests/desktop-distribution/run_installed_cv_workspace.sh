@@ -78,9 +78,14 @@ verify_sources
 
 verify_account() (
     set -euo pipefail
-    local mode=$1 account=kareero-cv-check stage= unit= created=no uid= service=no
-    local time_limit=180s memory=2G tasks=96
-    local -a arguments
+    # EXIT can run after function locals have expired on an external failure.
+    # These variables belong to this isolated shell for its whole lifetime.
+    mode=$1 account=kareero-cv-check stage= unit= created=no uid= service=no
+    stage_requested=no unit_absent=no
+    time_limit=180s memory=2G tasks=96
+    arguments=()
+    record=$workspace/$mode.retired
+    [[ ! -e $record && ! -L $record ]] || exit 97
     if [[ $mode != passive ]]; then
         [[ $mode == create-workspace || $mode == continue-to-today ]]
         time_limit=480s memory=4G tasks=256
@@ -110,11 +115,16 @@ verify_account() (
                 sudo -n pgrep -u "$uid" >/dev/null 2>&1
                 [[ $? == 1 ]] || closed=no
             fi
-        elif [[ -n $stage ]]; then
+        else
             for database in passwd group; do
                 getent "$database" "$account" >/dev/null
                 [[ $? == 2 ]] || closed=no
             done
+        fi
+        # A failed allocation may have left an unknown directory, and a unit
+        # that was never established absent may belong to another invocation.
+        if [[ $stage_requested == yes && ( -z $stage || $unit_absent != yes ) ]]; then
+            closed=no
         fi
         if [[ $closed == yes && -n $stage ]]; then
             if [[ $stage =~ ^/var/lib/kareero-cv\.[a-zA-Z0-9]{10}$ ]]; then
@@ -126,16 +136,22 @@ verify_account() (
             fi
         fi
         if [[ $closed != yes ]]; then exit 97; fi
+        # Only the host cleanup writes this fresh private proof, once, after
+        # every retirement check. The guest receipt cannot substitute for it.
+        set -o noclobber
+        printf '%s %s\n' "$mode" "$status" >"$record" || exit 97
         exit "$status"
     }
     trap cleanup EXIT
     for database in passwd group; do
         if getent "$database" "$account" >/dev/null; then exit 1; else test "$?" == 2; fi
     done
+    stage_requested=yes
     stage=$(sudo -n mktemp -d /var/lib/kareero-cv.XXXXXXXXXX)
     [[ $stage =~ ^/var/lib/kareero-cv\.[a-zA-Z0-9]{10}$ ]]
     unit="kareero-cv-${stage##*.}.service"
     [[ $(sudo -n systemctl show -p LoadState --value "$unit" 2>/dev/null) == not-found ]]
+    unit_absent=yes
     sudo -n /usr/sbin/useradd --system --no-create-home --no-log-init --user-group \
         --home-dir "$stage/home" --shell /usr/sbin/nologin "$account"
     created=yes
@@ -189,13 +205,22 @@ verify_account() (
         /usr/bin/python3 -EsB "${arguments[@]}" >"$workspace/$mode.result.json"
     verify_stage
 )
+retirement_proven() {
+    local mode=$1 status=$2 record=$workspace/$1.retired
+    [[ -f $record && ! -L $record && -O $record ]] &&
+        printf '%s %s\n' "$mode" "$status" | cmp -s -- - "$record"
+}
+
 set +e
 verify_account passive >"$workspace/passive.carrier.log" 2>&1
 code=$?
 set -e
+retirement_proven passive "$code" || code=97
 verify_sources
-python3 -B "$driver/installed_cv_workspace.py" summarize "$workspace/passive.result.json" "$code" "$revision" "$tree" "$digest"
+summary=0
+python3 -B "$driver/installed_cv_workspace.py" summarize "$workspace/passive.result.json" "$code" "$revision" "$tree" "$digest" || summary=$?
 [[ $code == 0 ]] || exit "$code"
+[[ $summary == 0 ]] || exit "$summary"
 
 # The passive account is gone. Each subsequent service installs the exact same
 # optional archive in a fresh account and admits one ordinary first choice.
@@ -207,6 +232,7 @@ for mode in create-workspace continue-to-today; do
         verify_account "$mode" >"$workspace/$mode.carrier.log" 2>&1
         code=$?
         set -e
+        retirement_proven "$mode" "$code" || code=97
         verify_sources
     fi
     summary=0

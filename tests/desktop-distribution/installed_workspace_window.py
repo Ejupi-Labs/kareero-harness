@@ -27,7 +27,8 @@ DESCRIPTIONS = (
 REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-identity', 'dialog-window',
     'dialog-question', 'dialog-label', 'dialog-path', 'dialog-choices', 'dialog-focus', 'dialog-clipped',
     'dialog-changed', 'choice-focus', 'choice-input', 'pre-activation', 'supervisor', 'today-window',
-    'today-content', 'window-close', 'scope-retirement', 'accessibility-unavailable'})
+    'today-content', 'window-close', 'scope-retirement', 'application-retirement',
+    'window-manager-retirement', 'accessibility-unavailable'})
 STATES = ('FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'EDITABLE')
 BUTTON_ROLES = ('push button', 'button')
 LABEL_ROLES = ('label', 'static', 'heading')
@@ -278,18 +279,38 @@ def group_gone(pid):
         os.killpg(pid, 0)
     except ProcessLookupError:
         return True
+    except PermissionError:
+        return False
     return False
 
 
 def force_group(process):
+    # The unreaped session leader reserves its numeric process-group ID.
+    # After reaping it, only observe disappearance; never signal a group
+    # that could have acquired the ID in the meantime.
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        if group_gone(process.pid):
+        if process.returncode is not None:
             break
         try:
-            os.killpg(process.pid, sig)
+            if not group_gone(process.pid):
+                os.killpg(process.pid, sig)
             process.wait(timeout=3)
-        except (ProcessLookupError, subprocess.TimeoutExpired):
+        except ProcessLookupError:
             pass
+        except PermissionError:
+            break
+        except subprocess.TimeoutExpired:
+            continue
+        break
+    if process.returncode is None:
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            return False
+    for _ in range(30):
+        if group_gone(process.pid):
+            return True
+        time.sleep(0.1)
     return group_gone(process.pid)
 
 
@@ -567,12 +588,12 @@ class Desktop:
             raise WindowFailure('session-start')
         except Exception:
             if self.manager and not force_group(self.manager):
-                raise WindowFailure('scope-retirement') from None
+                raise WindowFailure('window-manager-retirement') from None
             raise
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self.manager and not force_group(self.manager):
-            raise WindowFailure('scope-retirement')
+            raise WindowFailure('window-manager-retirement')
 
     @contextmanager
     def launch(self):
@@ -589,7 +610,7 @@ class Desktop:
         finally:
             if not app or not app.closed:
                 if not force_group(process):
-                    raise WindowFailure('scope-retirement')
+                    raise WindowFailure('application-retirement')
 
 
 def visit(launcher: Path, digest: str, create: bool, before_activation, sample):
