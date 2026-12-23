@@ -221,6 +221,16 @@ impl Original {
 pub(super) fn check_origin(owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed> {
     let original = Original::open(owner)?;
     let _ = ExportLedger::open(owner, &original.object)?;
+    check_bound_materials(owner, &original)
+}
+
+// Closing SQLite only consumes the connection. Returning drops the rest of
+// the bound store, including its non-reentrant Materials guard, before the
+// pristine catalogue can be independently reopened.
+fn check_bound_materials(
+    owner: &MaterialsOwner<'_>,
+    original: &Original,
+) -> Result<(), Unconfirmed> {
     let bound = store(owner.workspace(), false)
         .map_err(|_| Unconfirmed)?
         .ok_or(Unconfirmed)?;
@@ -241,13 +251,7 @@ pub(crate) fn check_ordinary_origin(
     } else {
         let _ = ExportLedger::open_for(owner, &original.object, purpose)?;
     }
-    let bound = store(owner.workspace(), false)
-        .map_err(|_| Unconfirmed)?
-        .ok_or(Unconfirmed)?;
-    original.binding(owner, &bound.witness)?;
-    require(original_handle(&bound.db))?;
-    bound.db.close().map_err(|_| Unconfirmed)?;
-    original.settled(owner)?;
+    check_bound_materials(owner, &original)?;
     if pristine {
         let original = Original::open(owner)?;
         let mut bound = store(owner.workspace(), false)
