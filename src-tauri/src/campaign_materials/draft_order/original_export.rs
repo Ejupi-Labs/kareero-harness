@@ -17,6 +17,7 @@ use crate::{
 use std::fs::File;
 
 mod evidence;
+pub(crate) use evidence::verify_materials_origin;
 use evidence::{ExportLedger, OriginReservation};
 
 /// The observation callback belongs to the controlled child. It never crosses

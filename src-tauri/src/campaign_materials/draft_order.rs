@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 mod historical_file;
 #[cfg(all(test, target_os = "linux"))]
-mod original_export;
+pub(crate) mod original_export;
 #[cfg(all(test, unix))]
 pub(super) use historical_file::row_reads as historical_row_reads;
 pub(crate) mod saved_binding;

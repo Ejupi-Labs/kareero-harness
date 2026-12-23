@@ -3,10 +3,10 @@ use super::*;
 use serde::de::DeserializeOwned;
 
 pub(super) const PURPOSE: &str = "saved-cv-inspection-workspace-birth";
-const MAX_PAYLOAD: usize = 8192;
+pub(super) const MAX_PAYLOAD: usize = 8192;
 pub(super) const MAX_LOG: usize = 16404;
 pub(super) const MAX_ORIGIN: usize = 8192;
-const ZERO_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub(super) const ZERO_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,17 +75,17 @@ pub(super) struct VerifiedBirth {
     pub terminal_digest: String,
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-fn canonical<T: Serialize>(record: &T) -> Result<Vec<u8>, Unconfirmed> {
+pub(super) fn canonical<T: Serialize>(record: &T) -> Result<Vec<u8>, Unconfirmed> {
     let bytes = serde_json::to_vec(record).map_err(|_| Unconfirmed)?;
     if bytes.is_empty() || bytes.len() > MAX_PAYLOAD {
         return Err(Unconfirmed);
     }
     Ok(bytes)
 }
-fn decode<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T, Unconfirmed> {
+pub(super) fn decode<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T, Unconfirmed> {
     if bytes.is_empty() || bytes.len() > MAX_PAYLOAD {
         return Err(Unconfirmed);
     }
@@ -95,14 +95,14 @@ fn decode<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T, Unconfirme
     }
     Ok(record)
 }
-fn frame<T: Serialize>(record: &T) -> Result<Vec<u8>, Unconfirmed> {
+pub(super) fn frame<T: Serialize>(record: &T) -> Result<Vec<u8>, Unconfirmed> {
     let payload = canonical(record)?;
     let mut bytes = format!("{:08x}\n", payload.len()).into_bytes();
     bytes.extend(payload);
     bytes.push(b'\n');
     Ok(bytes)
 }
-fn frame_at<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<(T, &[u8]), Unconfirmed> {
+pub(super) fn frame_payload(bytes: &[u8]) -> Result<(&[u8], &[u8]), Unconfirmed> {
     let header = bytes.get(..9).ok_or(Unconfirmed)?;
     if header[8] != b'\n'
         || !header[..8]
@@ -124,9 +124,13 @@ fn frame_at<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<(T, &[u8]),
         return Err(Unconfirmed);
     }
     Ok((
-        decode(bytes.get(9..end).ok_or(Unconfirmed)?)?,
+        bytes.get(9..end).ok_or(Unconfirmed)?,
         bytes.get(end + 1..).ok_or(Unconfirmed)?,
     ))
+}
+fn frame_at<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<(T, &[u8]), Unconfirmed> {
+    let (payload, rest) = frame_payload(bytes)?;
+    Ok((decode(payload)?, rest))
 }
 fn pair<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<(T, T), Unconfirmed> {
     if bytes.len() > MAX_LOG {

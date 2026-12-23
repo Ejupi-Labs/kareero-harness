@@ -12,6 +12,7 @@ use std::{
 
 pub(crate) mod observation;
 mod records;
+mod ordinary_records;
 #[cfg(test)]
 mod ordinary_records_tests;
 mod tests;

@@ -1,4 +1,4 @@
-use super::ordinary_records::*;
+use super::ordinary_records::{Inspection, Lifecycle, MaterialsEvidence, Publication, Setup, MAX_LOG};
 use super::records::{Originals, Publication as ControlledPublication};
 use super::*;
 
@@ -58,6 +58,12 @@ fn prepared_binding_survives_every_ordinary_endpoint_but_complete_logs_do_not() 
     let mut publication = Publication::reserve(&originals, id(1)).unwrap();
     publication.prepare(&originals, &w[5], &w[6]).unwrap();
     let binding = Publication::verify_prepared(&originals, &publication.origin, &publication.chain, &publication.terminal, &w[5], &w[6]).unwrap();
+    let serialized = serde_json::to_value(&binding).unwrap();
+    let (first_chain, _) = publication.chain.split_at(publication.chain.iter().skip(9).position(|b| *b == b'\n').unwrap() + 10);
+    assert_eq!(serialized["birthDigest"], digest(first_chain));
+    assert_eq!(serialized["chainDigest"], digest(&publication.chain));
+    assert_eq!(serialized["terminalDigest"], digest(&publication.terminal));
+    assert_eq!(serialized["scope"], id(1).to_string());
     let (reserved, settled) = materials_records(&binding, &w[7], &w[8], &w[9], &w[10], id(2));
     let evidence = MaterialsEvidence { control: &w[7], reserved_file: &w[8], settled_file: &w[9], store: &w[10], reserved: &reserved, settled: &settled };
     let verify = |p: &Publication| Publication::verify(&originals, &p.origin, &p.chain, &p.terminal, &w[5], &w[6], &evidence);
@@ -93,6 +99,25 @@ fn prepared_binding_survives_every_ordinary_endpoint_but_complete_logs_do_not() 
     assert!(Publication::verify(&originals, &published.origin, &published.chain, &pending.terminal, &w[5], &w[6], &evidence).is_err());
     assert!(Publication::verify(&originals, &publication.origin, &publication.chain, &publication.terminal, &w[5], &w[12], &evidence).is_err());
     let wrong = MaterialsEvidence { store: &w[12], ..evidence };
+    let bad_origin = String::from_utf8(settled.clone()).unwrap().replace(&id(2).to_string(), &id(7).to_string());
+    let bad_evidence = MaterialsEvidence { settled: bad_origin.as_bytes(), ..evidence };
+    assert!(Publication::verify(&originals, &published.origin, &published.chain, &published.terminal, &w[5], &w[6], &bad_evidence).is_err());
+    let mut extra = publication.clone();
+    extra.chain.extend(&published.chain);
+    extra.terminal.extend(&published.terminal);
+    assert!(verify(&extra).is_err());
+    let mut wrong_terminal = pending.clone();
+    let offset = wrong_terminal.terminal.iter().rposition(|b| *b == b'a').unwrap();
+    wrong_terminal.terminal[offset] = b'b';
+    assert!(verify(&wrong_terminal).is_err());
+    let mut incorrect_setup = pending.clone();
+    let offset = incorrect_setup.chain.windows(36).rposition(|window| window == id(3).to_string().as_bytes()).unwrap();
+    incorrect_setup.chain[offset] = b'2';
+    assert!(verify(&incorrect_setup).is_err());
+    let mut no_setup = published.clone();
+    assert!(no_setup.retire(id(7)).is_err());
+    assert!(no_setup.settle_setup(Inspection { child: witness(20), provision: witness(21), ledger: witness(22) }).is_err());
+    assert!(no_setup.reserve_setup(Setup { operation_id: id(3), generation: id(3), binding_digest: "a".repeat(64) }).is_err());
     assert!(Publication::verify(&originals, &published.origin, &published.chain, &published.terminal, &w[5], &w[6], &wrong).is_err());
 }
 
@@ -135,7 +160,26 @@ fn ordinary_preparation_refuses_malformed_records_and_wrong_originals() {
     assert!(check(&publication.origin, &vec![0; MAX_LOG + 1], &publication.terminal).is_err());
     assert!(check(&vec![0; 8193], &publication.chain, &publication.terminal).is_err());
     assert!(Publication::verify_prepared(&originals, &publication.origin, &publication.chain, &publication.terminal, &w[12], &w[6]).is_err());
+    let too_long = format!("/{}//com.ejupilabs.kareero", "a".repeat(4096));
+    assert!(Publication::reserve(&Originals { path: &too_long, ..originals }, id(1)).is_err());
+    let oversized_witness = ObjectWitness { handle: vec![0; 129], ..witness(15) };
+    assert!(Publication::verify_prepared(&originals, &publication.origin, &publication.chain, &publication.terminal, &oversized_witness, &w[6]).is_err());
     let wrong = Originals { path: "/synthetic/data/other", ..originals };
     assert!(Publication::reserve(&wrong, id(1)).is_err());
     assert!(Publication::reserve(&wrong, Uuid::nil()).is_err());
+}
+
+fn materials_records(binding: &MaterialsWorkspace, control: &ObjectWitness, reserved: &ObjectWitness,
+    settled: &ObjectWitness, store: &ObjectWitness, operation: Uuid) -> (Vec<u8>, Vec<u8>) {
+    let json = |w: &ObjectWitness| serde_json::to_string(w).unwrap();
+    let binding = serde_json::to_string(binding).unwrap();
+    let control = json(control);
+    let reserved_file = json(reserved);
+    let settled_file = json(settled);
+    let store = json(store);
+    let zero = "0".repeat(64);
+    let reserved = format!(r#"{{"version":1,"purpose":"saved-cv-materials-original-export","workspace":{binding},"control":{control},"witness":{reserved_file},"predecessor":"{zero}","phase":{{"phase":"origin_reserved","operation":"{operation}"}}}}"#).into_bytes();
+    let predecessor = digest(&reserved);
+    let settled = format!(r#"{{"version":1,"purpose":"saved-cv-materials-original-export","workspace":{binding},"control":{control},"witness":{settled_file},"predecessor":"{predecessor}","phase":{{"phase":"origin_settled","operation":"{operation}","store":{store}}}}}"#).into_bytes();
+    (reserved, settled)
 }

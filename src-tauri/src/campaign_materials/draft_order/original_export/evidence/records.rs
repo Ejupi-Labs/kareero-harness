@@ -116,6 +116,33 @@ impl Publication {
     }
 }
 
+/// Verify the two independently supplied, exact Materials origin records and
+/// return the digest committed by the ordinary workspace publication.
+pub(crate) fn verify_materials_origin(
+    workspace: &MaterialsWorkspace,
+    control: &ObjectWitness,
+    reserved_file: &ObjectWitness,
+    settled_file: &ObjectWitness,
+    store: &ObjectWitness,
+    reserved_bytes: &[u8],
+    settled_bytes: &[u8],
+) -> Result<String, Unconfirmed> {
+    let reserved: Record = decode(reserved_bytes)?;
+    let settled: Record = decode(settled_bytes)?;
+    let Phase::OriginReserved { operation } = reserved.phase else {
+        return Err(Unconfirmed);
+    };
+    if !reserved.valid(workspace, control, reserved_file)
+        || !settled.valid(workspace, control, settled_file)
+        || reserved.predecessor != ZERO_DIGEST
+        || settled.predecessor != format!("{:x}", Sha256::digest(reserved_bytes))
+        || settled.phase != (Phase::OriginSettled { operation, store: store.clone() })
+    {
+        return Err(Unconfirmed);
+    }
+    Ok(format!("{:x}", Sha256::digest(settled_bytes)))
+}
+
 fn valid_digest(digest: &str) -> bool {
     digest.len() == 64
         && digest

@@ -13,6 +13,7 @@ use std::{
 use uuid::Uuid;
 
 mod records;
+pub(crate) use records::verify_materials_origin;
 mod storage;
 use records::{
     ExportBinding, MAX_OPERATIONS, Phase, Publication, ZERO_DIGEST, operation_name, ordered_head,
