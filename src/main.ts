@@ -1,3 +1,4 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
@@ -118,12 +119,16 @@ type Options = {
 export function mountApp(root: HTMLElement, options: Options = {}): { dispose(): void; listRetainedCollections(): ReturnType<RetainedSearchEntry['list']> } {
   const adapter = options.adapter ?? createGoalAdapter();
   const makeId = options.makeId ?? newGoalId;
-  const writingPreferences = options.writingPreferences ?? (options.writingPreferenceInvoke
-    ? createWritingPreferenceAdapter(options.writingPreferenceInvoke, makeId) : undefined);
+  const doc = root.ownerDocument;
+  const hostWindow = doc.defaultView as (Window & { __KAREERO_WRITING_PREFERENCES__?: unknown }) | null;
+  // The host marker advertises the command. Applicant authority is verified by native reads.
+  const writingInvoke = options.writingPreferenceInvoke ?? (!options.writingPreferences &&
+    hostWindow?.__KAREERO_WRITING_PREFERENCES__ === 1 && isTauri() ? invoke : undefined);
+  const writingPreferences = options.writingPreferences ?? (writingInvoke
+    ? createWritingPreferenceAdapter(writingInvoke, makeId) : undefined);
   const agentAdapter = options.agentAdapter ?? createAgentAdapter();
   const onlineDiscovery = options.onlineDiscovery ?? createOnlineDiscovery();
   const readAgentChoices = options.readAgentChoices ?? createAgentChoices();
-  const doc = root.ownerDocument;
   let materialHistory: Mounted | null = null;
   let writingPreferencesView: Mounted | null = null;
   let verifiedOpenings: Mounted | null = null;
@@ -175,13 +180,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   type WritingProfileDestination = 'writing-settings' | 'writing-letter';
   let writingProfileReturn: { from: Route; destination: WritingProfileDestination; panel: HTMLElement;
     position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
-  const writingApplicant = options.writingPreferenceInvoke;
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
     returnTo: () => writingProfileReturn?.destination,
-    ...(writingApplicant ? {
-      reviewApplicant: createApplicantReview(writingApplicant, undefined, 'profile_and_writing'),
-      applicantEnrollment: createApplicantEnrollment(writingApplicant, 'profile_and_writing'),
-      applicantReturn: createApplicantReturn(writingApplicant),
+    ...(writingInvoke ? {
+      reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
+      applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
+      applicantReturn: createApplicantReturn(writingInvoke),
     } : {}),
     announce: message => { if (writingProfileReturn) publishStatus(message); else announce(message); },
   });
@@ -1018,7 +1022,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     holdPreparation?: () => ((restoreFocus: boolean) => void) | null) {
     leaveCurrentGoal(() => {
       if (disposed || !current()) return;
-      if (writingApplicant) {
+      if (writingInvoke) {
         const from = route;
         const position = captureDocumentScroll(doc);
         const opener = doc.activeElement instanceof HTMLElement && content.contains(doc.activeElement) ? doc.activeElement : null;

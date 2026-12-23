@@ -39,6 +39,7 @@ export function createCareerProfile(options: Options) {
   const returning = options.applicantReturn === undefined
     ? options.applicantEnrollment === undefined ? createApplicantReturn() : null
     : options.applicantReturn;
+  const applicantSetupLabel = enrollment?.preparesWriting ? 'Check applicant for writing' : 'Set up writing for this workspace';
   let applicantReview: AbortController | null = null;
   let enrollmentResponse: object | null = null;
   let applicantAttempt: { reviewId: string; phase: 'original' | 'saving' | 'pending' | 'checking' | 'confirmed' | 'held'; restartVerified?: boolean; writingPrepared?: boolean } | null = null;
@@ -115,7 +116,7 @@ export function createCareerProfile(options: Options) {
         : destination === 'writing-settings' ? 'Back to Settings'
         : destination === 'writing-letter' ? 'Back to Cover letter preparation' : 'Back to Today';
       const returnAction = returning ? `<span data-applicant-return-entry${returnEntry ? '' : ' hidden'}>${button('Check a previous enrollment', 'return-applicant', true)}</span>` : '';
-      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">Keep what you have done alongside its source. You can start before choosing a goal.</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${!draft ? button('Add a fact','add') : ''}${button('Set up writing for this workspace','applicant-setup',true)}${returnAction}${button(backLabel,'back',true)}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">Keep what you have done alongside its source. You can start before choosing a goal.</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${!draft ? button('Add a fact','add') : ''}${button(applicantSetupLabel,'applicant-setup',true)}${returnAction}${button(backLabel,'back',true)}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
     } else if (view === 'applicant-return') {
       body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-return-heading">
         <h1 id="applicant-return-heading" tabindex="-1" data-focus="applicant-return-heading">Check a previous enrollment</h1>
@@ -159,7 +160,10 @@ export function createCareerProfile(options: Options) {
           : 'Applicant confirmed for this workspace. Restart verification is unavailable.',
         held: applicantReviewUnavailable,
       }[applicantAttempt.phase] : '';
-      const enrollmentStatus = checkingWorkspace ? 'Checking this workspace…' : workspaceHeld ? applicantReviewUnavailable : attemptStatus;
+      const workspaceUnavailable = enrollment?.preparesWriting
+        ? 'Applicant setup is unavailable in this workspace. You can continue with Career profile.'
+        : applicantReviewUnavailable;
+      const enrollmentStatus = checkingWorkspace ? 'Checking this workspace…' : workspaceHeld ? workspaceUnavailable : attemptStatus;
       const check = applicantAttempt?.phase === 'original' || applicantAttempt?.phase === 'pending' ? button('Check enrollment', 'check-applicant') : '';
       const confirmApplicant = `<button type="button" class="button button-primary" data-profile-action="confirm-applicant" data-focus="confirm-applicant" aria-describedby="${proposalCues}">Confirm this applicant</button>`;
       const review = checkingWorkspace || workspaceHeld || applicantAttempt ? `
@@ -183,7 +187,7 @@ export function createCareerProfile(options: Options) {
             ${leave}
           </div>
         </form>`;
-      body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">Set up writing for this workspace</h1>${review}</section>`;
+      body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">${applicantSetupLabel}</h1>${review}</section>`;
     } else if (view === 'editor' && draft) {
       const fieldError = (key: string) => error?.field === key ? `<p class="field-error" id="profile-${key}-error">${escape(error.message)}</p>` : '';
       body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution">What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters. You can use multiple lines.</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
