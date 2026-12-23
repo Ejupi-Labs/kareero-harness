@@ -3,7 +3,13 @@
 ## Inputs
 
 Use the default installed Linux x86-64 package from this checkout and the
-[reviewed extension](https://github.com/Ejupi-Labs/kareero-browser-extension/tree/f498a126313dd1b82cc4f1e0877e3a73e3f29736).
+[reviewed extension](https://github.com/Ejupi-Labs/kareero-browser-extension/tree/ecac59e0ff92a88ddde30b94bdc04d70b9c086da).
+This revision keeps the destination and delivery warning visible on return
+from a transfer grant. The permission change itself must never send a job.
+On Ubuntu, a packaged launcher may refer to a separate native Firefox
+program. Verify the installed package, launcher and corresponding program
+and metadata before using the native executable. Do not execute a wrapper
+or substitute another browser. Report only fixed input phases on failure.
 In the ordinary Ubuntu package job, allow this comparison only on the first
 explicit dispatch in the upstream repository from the dedicated topic.
 Keep the normal CI cases intact. Require clean exact source and tree identities.
