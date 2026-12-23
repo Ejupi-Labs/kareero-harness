@@ -15,3 +15,9 @@
 Preference changes can be draft, unconfirmed, confirmed, superseded or withdrawn. Ambiguous suggestions can be pending, dismissed or resolved by a separate deliberate action. A missing original receipt remains unconfirmed. Approved withdrawal removes effective future eligibility without erasing any previous revision. A loss after admission recovers that original revision and its operation. New selected-language or preference inputs require a new preparation. Maintain backward-compatible reads and canonical digest verification for retained letter records created before preferences. An authentic older receipt can show that it has no recorded preference snapshot. Missing new proof for a claimed preparation remains held.
 
 [Specification](spec.md) · [Custody contract](contracts/writing-preference-custody.md)
+
+## Native records for the first general direction
+
+The private initial record belongs to the confirmed original enrollment and its observed writing directory. It identifies the initialized pair and its schema version. An authentic genesis and a coherent empty history identify the first base. A withdrawn revision is still a real base. Never reset the sequence after withdrawal.
+
+A request identifies one native subject, operation, action, exact expected predecessor and confirmed contents. Name the selected languages using a nonempty canonical subset of `it` and `fr-CH`. Keep exact meaningful wording including line breaks, with a stated maximum of 2,000 Unicode scalar values. Reject invalid encodings, control characters other than line feed, duplicate languages and truncation. Withdrawal identifies the current direction and exact revision. Preserve authorship, confirmation time and predecessor. Keep personal text out of diagnostics.

@@ -27,7 +27,7 @@ The applicant selects a brief passage from their own edit as a writing example, 
 
 The applicant can revise or withdraw a confirmed direction or example, see prior versions, and recover the same change after an interrupted Save. An earlier letter continues to show the wording, sources and preference versions it actually used.
 
-1. A revision or withdrawal shows the confirmed and intended values and the affected scope before commitment. A lost reply offers **Check preference save** for the same operation. A competing edit retains the losing intent for an explicit comparison and reapply.
+1. A revision or withdrawal shows the confirmed and intended values and the affected scope before commitment. A lost reply offers **Check this change** for the same operation. Associate the exact action and language scope with the control. A competing edit retains the losing intent for an explicit comparison and reapply.
 2. After withdrawal and ordinary restart, fresh preparations do not apply the withdrawn revision. An exact older preparation and saved letter reopen with their original operation, review, file version, byte digest, text and scope, and zero historical writes.
 
 ## Functional requirements
@@ -50,3 +50,45 @@ The applicant can revise or withdraw a confirmed direction or example, see prior
 ## Scope and dependencies
 
 This is a later tailored-materials feature for applicant letters. The first controlled application uses its existing plain CV. [Vacancy letter revision](https://github.com/Ejupi-Labs/kareero-harness/issues/48) keeps person-authored opening, motivation and closing local unless the applicant subsequently makes a separate explicit choice here. Real example capture and ordinary letter integration depend on that accepted authored-slot and Save-time lineage and the applicable [shared editor](https://github.com/Ejupi-Labs/kareero-harness/issues/38). [Native contract](contracts/writing-preference-custody.md) · [Verification guide](quickstart.md)
+
+## Check the active profile before opening personal writing
+
+When I return to Settings, a previous selection or a familiar display name must never identify the person whose writing I am about to use. Check the current application profile again. If the check cannot establish that the original enrolled applicant is still selected, keep personal writing unavailable. A missing or unreadable enrollment must never look like an empty preference list.
+
+The first Linux check covers a single original enrollment whose selection has never changed. It tells Settings only whether that check succeeded. It reveals no name, content, identifiers, history, file locations, counts or reason that would distinguish one person from another. It can neither save nor retrieve a preference. A later selection, including a return to the same person, requires separate qualification. The full preference lifecycle and both entry points above remain required.
+
+## Save one general direction and return to it
+
+In **Writing preferences**, show the current applicant context, what the direction affects and the next available action. The first general direction can cover Italian, Swiss French or both. Preserve the person's text exactly, including internal line breaks. Require a deliberate language choice and meaningful text. A general direction applies to future cover letters across this applicant's goals. It leaves reviewed letters and career facts unchanged. Never describe a saved direction as already used in a letter.
+
+- In a confirmed empty view, choose languages, enter a direction and review the exact text and language names together. A single focused **Save for future letters** confirms the reviewed values. Returning to edit retains the wording and choices. Opening or editing alone never writes.
+- On a confirmed result show the effective revision, **Entered by you**, confirmation date, languages and wording. **View source** opens that exact revision. Return to the invoking control. Edit starts from that revision. Review withdrawal against the current wording and languages. A distinct confirmation removes future eligibility and preserves the earlier source.
+- Show a pending operation once and prevent a second commitment. After an uncertain reply keep **Check this change** available on the original operation. A successful Check may identify a historical save after withdrawal. Report what happened to that request separately from the current direction. Never imply success from matching text.
+- On conflict compare the saved version with the user's proposal and keep the proposal intact. Require a deliberate choice to review against the new base. Hold the action when the saved state or current applicant cannot be established. Retire the view and all personal content on departure or applicant loss. A stale completion cannot repaint a later visit.
+- Absent verified enrollment, explain that the person must open Career profile. Keep interrupted, unavailable and unconfirmed states distinct from a confirmed first visit. Only the ordinary enrolled applicant path can enable the feature. During development verify the real view with an injected, synthetic adapter before publishing either navigation entry.
+
+## Recover one general direction for the current applicant
+
+Verify a direction independently of goals. A person reopening the same verified enrollment can read the original source and the current state or check a specific change. A second applicant with the same name must not receive the first person's data. A later selection of the original applicant cannot revive an earlier visit. The first implementation supports the active original enrollment on Linux. An unsupported or unconfirmed owner cannot list, save, change, withdraw or check personal writing.
+
+A confirmed first-use state requires positive proof of completed initialization. Loss of a file, an unresolved first creation or a replaced owner leaves writing unavailable. Opening, reading a source and checking an operation create nothing. A conflicting proposal cannot overwrite a more recent change. Revisiting a confirmed operation recovers its own source even if the current version has since been withdrawn.
+
+## Visit writing preferences without losing the letter
+
+A person can open **Writing preferences** from personal Settings or from **Cover letter** preparation. The same personal direction is available in both places. The choice of language for an individual letter does not change the direction's scope. A person preparing another language may still review their direction. State the two supported languages accurately and never infer that a direction has been applied to the open document.
+
+Back returns to the invoking control, with the original preparation intact. Preserve the chosen opening, letter kind, language including unfinished input, selected sources, narrative and current proposal or review. Opening or leaving preferences by itself never requests a document, starts an applicant, accepts facts, saves a draft or sends a message. The preference visit is separate from changing documents. A CV does not gain a cover letter preference action.
+
+## Read the result and return to the selected document
+
+When a person confirms a direction or checks the original change and stays on the initiating control, the whole confirmation and its result heading must be visible together when they fit. This applies to a new direction, revision and withdrawal from either Settings or an open letter. Keep a single live status. If the person has moved elsewhere, scrolled or selected text before the answer, preserve that reading position and focus. Late replies to a closed view stay retired.
+
+A person preparing a document must be able to read the selected CV or cover letter in the closed native document type control in either theme. Returning to the letter keeps the same document, selected facts, language, reading position and visible focus on the opener.
+
+## Save my direction in the current application
+
+In Settings or **Cover letter preparation** for a Campaign vacancy I can open my writing preferences and see the same confirmed applicant and current direction. I can add, revise or withdraw my own words after review. I can inspect their exact source and check the original change after losing its reply. The action is local to this applicant across goals. The existing letter stays as I left it. Returning from the pane preserves the selected vacancy, unfinished wording, language, source choices and proposal. A later interaction takes priority over automatic focus restoration.
+
+A confirmed profile and a usable preference history are separate. Distinguish a verified empty store, an unconfirmed change, a withdrawn direction, an unavailable profile and missing or disputed storage. Never infer first use from absence. Opening the pane reads the current state without creating or changing a direction. A change still awaiting confirmation cannot be replaced with a second change.
+
+At this stage say **Saved for this applicant across goals. Kareero does not apply this direction to letters yet.** Do not promise automatic edits. Applying a preference during generation, comparing an exception and learning from examples require separate evidence.
