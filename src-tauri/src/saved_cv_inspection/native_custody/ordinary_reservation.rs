@@ -19,7 +19,6 @@ struct Child<'a> {
     parent: ObjectWitness,
     directory: &'a File,
     provision: &'a File,
-    ledger: &'a File,
     expected: &'a ChildWitnesses,
     profile: super::super::InspectionProfile,
     watch: Watch,
@@ -37,7 +36,6 @@ impl Child<'_> {
             workspace_current(self.workspace, self.path, &self.parent)?;
             require(original(self.directory, true)? == self.expected.child)?;
             require(original(self.provision, false)? == self.expected.provision)?;
-            require(original(self.ledger, false)? == self.expected.ledger)?;
             named(self.workspace, CHILD_NAME, &self.expected.child, true)?;
             named(self.directory, PROVISION_NAME, &self.expected.provision, false)?;
             named(self.directory, LEDGER_NAME, &self.expected.ledger, false)?;
@@ -103,28 +101,33 @@ fn with_child<T>(
         (|| {
             let provision = open_at(directory, PROVISION_NAME, libc::O_RDONLY).checked()?;
             with_file(provision, |provision| {
+                let record = manifest(provision)?;
+                let named_provision = StoreFile::bind(&root, PROVISION, true).checked()?;
+                let named_ledger = StoreFile::bind(&root, LEAF, true).checked()?;
                 let ledger = open_at(directory, LEDGER_NAME, libc::O_PATH).checked()?;
                 with_file(ledger, |ledger| {
-                    let record = manifest(provision)?;
-                    let named_provision = StoreFile::bind(&root, PROVISION, true).checked()?;
-                    let named_ledger = StoreFile::bind(&root, LEAF, true).checked()?;
-                    require(record.version == VERSION && record.generation == generation
+                    require(original(ledger, false)? == expected.ledger
+                        && record.version == VERSION && record.generation == generation
                         && named_provision.matches_handle(provision).checked()?
                         && named_provision.witness().checked()? == record.provision
                         && named_ledger.matches_handle(ledger).checked()?
                         && named_ledger.witness().checked()? == record.ledger
-                        && record.provision.0 == record.ledger.0)?;
-                    let child = Child {
-                        workspace, path, parent, directory, provision, ledger, expected,
-                        profile: super::super::InspectionProfile {root, record},
-                        watch, live: current, lost: Cell::new(false),
-                        lock_changes: Cell::new(false), ledger_changes: Cell::new(false), journal_open: Cell::new(false),
-                    };
-                    let result = child.current().and_then(|_| action(&child));
-                    let checked = child.current();
-                    let closed = child.watch.close();
-                    result.and_then(|value| { checked?; closed?; Ok(value) })
-                })
+                        && record.provision.0 == record.ledger.0)
+                })?;
+                // The exact ledger's name and parent watches stay live. Close
+                // this O_PATH descriptor before the actual SQLite pager is
+                // entered: the kernel reservation probe must see its usable
+                // data descriptor, not this observation-only descriptor.
+                let child = Child {
+                    workspace, path, parent, directory, provision, expected,
+                    profile: super::super::InspectionProfile {root, record},
+                    watch, live: current, lost: Cell::new(false),
+                    lock_changes: Cell::new(false), ledger_changes: Cell::new(false), journal_open: Cell::new(false),
+                };
+                let result = child.current().and_then(|_| action(&child));
+                let checked = child.current();
+                let closed = child.watch.close();
+                result.and_then(|value| { checked?; closed?; Ok(value) })
             })
         })()
     })
