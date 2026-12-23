@@ -331,79 +331,134 @@ export function mountApplicationPacket(
     focusWorkspaceControl(control, control.closest<HTMLElement>('[data-focus-context]'));
   }
   function offerFirstFact(
-    panel: HTMLElement, evidence: EvidenceSource, profile: ApplicationProfile,
-    showFacts: () => void,
+    panel: HTMLElement, experience: HTMLElement, choices: HTMLElement,
+    evidence: EvidenceSource, profile: ApplicationProfile, showFacts: () => void,
   ) {
     const prompt = el('div');
     prompt.className = 'application-first-fact';
     prompt.dataset.focusContext = '';
-    panel.append(prompt);
-    let add: HTMLButtonElement;
-    let retry: HTMLButtonElement;
+    const title = el('h3', 'What experience supports this application?');
+    const guidance = el('p');
+    const guidanceText = doc.createTextNode('');
+    guidance.append(guidanceText);
+    const status = el('p', 'No confirmed career facts yet.');
+    status.setAttribute('role', 'status');
+    const launch = el('span');
+    const retry = button('Check career facts again', refresh);
+    retry.onkeydown = preventRepeatedEnter;
+    retry.hidden = true;
+    const profileSlot = el('div');
+    profileSlot.setAttribute('role', 'group');
+    profileSlot.setAttribute('aria-label', 'Career profile editor');
+    profileSlot.hidden = true;
+    prompt.append(title, guidance, status, launch, retry, profileSlot);
+    experience.append(prompt);
+    let add: HTMLButtonElement | undefined;
+    let launchState: ReturnType<ApplicationProfile['factVisitState']> | undefined;
+    let checkBeforeNew = false;
 
-    function ask() {
+    function preventRepeatedEnter(event: KeyboardEvent) {
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    }
+
+    function report(text: string) {
+      if (!here() || !host.contains(prompt)) return;
+      cancelFeedback?.();
+      if (status.textContent !== text) cancelFeedback = updatePacketStatus(status, text);
+    }
+
+    function showLaunch(): HTMLButtonElement {
       const state = profile.factVisitState();
-      const title = el('h3', 'What experience supports this application?');
-      const hint = el('p', state === 'review'
+      if (state === 'new' && checkBeforeNew) {
+        retireLaunch();
+        guidanceText.data = 'Check your confirmed career facts before starting another project.';
+        retry.hidden = false;
+        return retry;
+      }
+      const hint = state === 'review'
         ? 'Check the existing confirmation before starting another fact. Your answers are still here.'
         : state === 'resume'
           ? 'Your unfinished fact is kept while this app is open. Finish it before choosing whether to include it.'
-          : 'Both documents need a confirmed project or job. Add one to your profile, then choose whether to include it.');
-      add = button(state === 'review' ? 'Review fact save' : state === 'resume' ? 'Resume career fact' : 'Add a career fact', () => {
+          : 'Both documents need a confirmed project or job. Add one to your profile, then choose whether to include it.';
+      if (guidanceText.data !== hint) guidanceText.data = hint;
+      if (state === launchState && add && add.parentElement === launch) return add;
+      const next = button(state === 'review' ? 'Review fact save' : state === 'resume' ? 'Resume career fact' : 'Add a career fact', () => {
         // A confirmation can finish while the person is answering the application.
         // Never turn a request to resume or check into a blank new project.
-        if (profile.factVisitState() !== state || recovery?.read() !== null) refresh();
+        if (next !== add) return;
+        const current = profile.factVisitState();
+        if (current !== state) {
+          const ownFocus = doc.activeElement === next;
+          checkBeforeNew = current === 'new';
+          const replacement = showLaunch();
+          if (ownFocus && replacement !== next) focusInContext(replacement);
+          refresh();
+        } else if (recovery?.read() !== null) refresh();
         else openProfile();
       });
-      add.onkeydown = event => {
-        if (event.key === 'Enter' && event.repeat) event.preventDefault();
-      };
-      retry = button('Check career facts again', refresh);
-      retry.hidden = true;
-      prompt.replaceChildren(title, hint, add, retry);
+      next.onkeydown = preventRepeatedEnter;
+      launchState = state;
+      add = next;
+      launch.replaceChildren(next);
+      return next;
     }
-    ask();
+    showLaunch();
+
+    function retireLaunch() {
+      add?.remove();
+      add = undefined;
+      launchState = undefined;
+    }
 
     function refresh() {
       if (!here() || busy || !host.contains(prompt)) return;
       const before = context;
       const original = draft;
       const selection = original.selection;
+      const stateAtRead = profile.factVisitState();
       const pendingText = 'This application has a save to check. Your answers are still here. Resolve the save before continuing.';
       retry.hidden = false;
       if (recovery?.read() !== null) {
-        announce(pendingText);
+        report(pendingText);
         return;
       }
       void action('facts', loadContext, current => {
         if (!host.isConnected || !host.contains(prompt) || context !== before || draft !== original ||
             draft.selection !== selection) return;
         if (recovery?.read() !== null) {
-          announce(pendingText);
+          report(pendingText);
           return;
         }
         if (!samePacketOrigin(before, current) || (current.history[0]?.version ?? 0) !== original.baseVersion) {
-          announce('The job or its saved versions changed. Your answers are still here. Check the listing before continuing.');
+          report('The job or its saved versions changed. Your answers are still here. Check the listing before continuing.');
           return;
         }
         if (!current.facts.length) {
           const state = profile.factVisitState();
-          announce(state === 'resume'
+          const previous = add;
+          const ownedFocus = previous === doc.activeElement;
+          checkBeforeNew = stateAtRead !== state && state === 'new';
+          const next = showLaunch();
+          report(state === 'resume'
             ? 'Your answers are here. Resume your unfinished fact when you are ready.'
             : state === 'review'
               ? 'Your answers are here. Review the existing save or check career facts again.'
               : 'No confirmed facts yet. If you just saved one, check again before adding another. Your answers are still here.');
-          focusInContext(add);
+          // Back already focused the appropriate live action. A read may
+          // change its identity, but an unchanged action needs no new focus.
+          if (ownedFocus && previous !== next) focusInContext(next);
           return;
         }
         // Only the confirmed facts may change. Never rebase the draft here.
         context = { ...before, facts: current.facts };
-        prompt.remove();
+        retireLaunch();
+        retry.remove();
+        guidanceText.data = 'Choose which confirmed career facts support your documents.';
         showFacts();
-        announce('Your answers are here. Choose which confirmed facts to include.');
-        const first = panel.querySelector<HTMLInputElement>('[data-packet-focus^="fact-"]');
+        report('Your answers are here. Choose which confirmed facts to include.');
+        const first = choices.querySelector<HTMLInputElement>('[data-packet-focus^="fact-"]');
         if (first) focusInContext(first);
-      });
+      }, false, report);
     }
 
     function openProfile() {
@@ -411,10 +466,13 @@ export function mountApplicationPacket(
       const step = el('section');
       step.className = 'application-fact-visit';
       const origin = el('p', evidence.goalTitle + ' · ' + evidence.listingTitle);
-      const note = el('p', 'Your application stays open. Confirming a fact saves it to Career profile only.');
       const place = el('div');
-      step.append(origin, note, place);
-      prompt.replaceChildren(step);
+      step.append(origin, place);
+      retireLaunch();
+      retry.hidden = true;
+      profileSlot.append(step);
+      profileSlot.hidden = false;
+      guidanceText.data = 'A confirmed project or job will be available to choose for these documents.';
       // The form stays mounted. Only resume controls that were enabled before this visit.
       const suspended = [...panel.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement | HTMLSelectElement>(
         'input:enabled, textarea:enabled, button:enabled, select:enabled',
@@ -434,20 +492,34 @@ export function mountApplicationPacket(
       function restore() {
         listing?.removeAttribute('inert');
         for (const enable of resume) enable();
-        ask();
-        focusInContext(add);
+        retry.hidden = false;
+        focusInContext(showLaunch());
       }
+      let endVisit: (() => void) | undefined;
       try {
-        closeFact = profile.openFact(place, () => {
-          if (!here() || !host.isConnected || !host.contains(step) || !closeFact) return;
-          closeFact();
+        const close = profile.openFact(place, () => {
+          if (!here() || !host.isConnected || !host.contains(step) || !endVisit || closeFact !== endVisit) return;
+          // A blank editor still has its draft until unmount. If no draft or
+          // confirmation remains before Back, check the actual packet facts
+          // before offering another new project.
+          checkBeforeNew = profile.factVisitState() === 'new';
+          endVisit();
           closeFact = null;
           restore();
           refresh();
         });
+        endVisit = () => {
+          close();
+          step.remove();
+          profileSlot.hidden = true;
+        };
+        closeFact = endVisit;
+        report('Your application stays open. Confirming a fact saves it to Career profile only.');
       } catch {
+        step.remove();
+        profileSlot.hidden = true;
         restore();
-        announce('Career profile could not open. Your answers are still here.');
+        report('Career profile could not open. Your answers are still here.');
       }
     }
   }
@@ -479,11 +551,17 @@ export function mountApplicationPacket(
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
     if (selected && !captured) panel.append(source(selected.source));
     const canAdd = localListing && !context.facts.length && !!selected && !!profile;
-    if (canAdd) offerFirstFact(panel, selected.source, profile, showFacts);
+    const experience = canAdd ? el('section') : panel;
+    const choices = el('div');
+    if (canAdd) {
+      experience.setAttribute('aria-label', 'Application experience and answers');
+      panel.append(experience);
+      offerFirstFact(panel, experience, choices, selected.source, profile, () => showFacts(choices));
+    }
     const approve = tick('I approve this motivation for the letter', draft.narrativeApproved, (v) => {
       draft.narrativeApproved = v;
     });
-    panel.append(
+    experience.append(
       field(
         'Name (optional)',
         draft.name,
@@ -513,7 +591,8 @@ export function mountApplicationPacket(
       ),
       approve.l,
     );
-    function showFacts() {
+    if (canAdd) experience.append(choices);
+    function showFacts(place?: HTMLElement) {
       const available = doc.createDocumentFragment();
       available.append(el('h3', 'Confirmed career facts'));
       if (!context.facts.length)
@@ -544,7 +623,8 @@ export function mountApplicationPacket(
         chooser.input.dataset.packetFocus = 'fact-' + f.id;
         available.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
       }
-      panel.insertBefore(available, review.parentNode === panel ? review : null);
+      if (place) place.append(available);
+      else panel.insertBefore(available, review.parentNode === panel ? review : null);
     }
     function wordingGroup(p: FactWording, index: number) {
       const f = context.facts.find((f) => f.id === p.id);
@@ -666,11 +746,12 @@ export function mountApplicationPacket(
     read: () => Promise<T>,
     finish: (value: T) => void,
     retry = false,
+    report = announce,
   ) {
     if (busy || !here()) return;
     busy = true;
     host.setAttribute('aria-busy', 'true');
-    announce(progress[kind]);
+    report(progress[kind]);
     visit = followPacketVisit(host);
     const manualRead = manual && (kind === 'load' || kind === 'check' || kind === 'close' || kind === 'reload');
     function mayFinish() {
@@ -687,7 +768,7 @@ export function mountApplicationPacket(
       const result = await read();
       if (!here()) return;
       if (kind !== 'export' && !mayFinish()) {
-        announce(pending ? 'Check this save to confirm the result.' : kind === 'reload'
+        report(pending ? 'Check this save to confirm the result.' : kind === 'reload'
           ? closedNotice + ' Your place was kept. Load the packet again to continue.'
           : 'Your place was kept. Choose the action again to continue.');
         return;
@@ -724,11 +805,11 @@ export function mountApplicationPacket(
           draw(true);
         } else announce(message);
       } else if (pending && kind !== 'load') {
-        announce('Kareero could not confirm this save. Check the same save before starting another.');
+        report('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
         announce('The listing or saved versions could not be verified. Load the packet again or go back.');
       } else if (kind === 'facts') {
-        announce('Kareero could not verify the listing and facts. Your answers are still here. Check again.');
+        report('Kareero could not verify the listing and facts. Your answers are still here. Check again.');
       } else if (kind === 'open' || kind === 'revise') {
         announce('Kareero could not verify this version. Your work is still here. Try again or go back.');
       } else if (kind === 'attachments') {
