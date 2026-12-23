@@ -464,14 +464,16 @@ def build(product, dest, local_letter_counter_source=None, *, cv_inspection_work
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--product", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--local-letter-counter-source", type=Path,
                         help="build the static counter from the pinned llama.cpp repository on Linux ARM64")
-    parser.add_argument("--cv-inspection-workspace", action="store_true",
+    parser.add_argument("--cv-inspection-workspace", action="count", default=0,
                         help="build the CV inspection workspace qualification package on native Linux")
     args = parser.parse_args()
+    if args.cv_inspection_workspace > 1:
+        parser.error("Specify --cv-inspection-workspace only once.")
     if args.cv_inspection_workspace and args.local_letter_counter_source is not None:
         parser.error("Select only one optional Linux package feature.")
     optional = {"cv_inspection_workspace": True} if args.cv_inspection_workspace else {}
