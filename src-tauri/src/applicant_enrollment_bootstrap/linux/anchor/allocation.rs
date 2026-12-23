@@ -573,6 +573,12 @@ pub(super) fn read_returning<T>(
     current().then_some(projected).ok_or(Unconfirmed)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectoryAccess {
+    None,
+    PersonalDecision,
+}
+
 /// Keep the prepared-pair fence, writing directory, settlement and the
 /// original account/profile route alive during the complete synchronous use.
 /// The independently read selection is never lent as a detached snapshot.
@@ -581,6 +587,7 @@ pub(super) fn with_first_active(
     settlement: &settlement::HeldSettlement,
     ancestry: &OriginalContinuity,
     control_names: &AbsentReadNames,
+    access: DirectoryAccess,
     visit: &mut dyn FnMut(
         &dyn crate::saved_goal_entries::HeldApplicantSelection,
     ) -> Result<(), crate::saved_goal_entries::Unavailable>,
@@ -643,6 +650,7 @@ pub(super) fn with_first_active(
         selected: ApplicantSelection,
         current: &'a dyn Fn() -> bool,
         continuity: Arc<PendingPhysicalRead>,
+        assessment_root: Option<&'a File>,
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
         fn original_profile(&self) -> &File {
@@ -654,6 +662,9 @@ pub(super) fn with_first_active(
         fn selection(&self) -> Result<ApplicantSelection, Unavailable> {
             (self.current)().then_some(self.selected).ok_or(Unavailable)
         }
+        fn assessment_writing_root(&self) -> Option<&File> {
+            self.assessment_root
+        }
     }
     let held = FirstSelection {
         profile: profile.original_directory(),
@@ -664,6 +675,7 @@ pub(super) fn with_first_active(
         },
         current: &current,
         continuity,
+        assessment_root: (access == DirectoryAccess::PersonalDecision).then_some(&root),
     };
     held.selection().map_err(|_| Unconfirmed)?;
     let outcome = visit(&held).map_err(|_| Unconfirmed);

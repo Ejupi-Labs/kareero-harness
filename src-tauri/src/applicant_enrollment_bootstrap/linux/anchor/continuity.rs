@@ -73,6 +73,12 @@ impl OriginalContinuity {
         };
         self.observe_changes(original, events)
     }
+    /// Watch an existing database whose ordinary readers may open writable
+    /// descriptors for journal recovery. A close alone does not change contents.
+    pub(crate) fn observe_database(&self, main: &File) -> Result<(), Unconfirmed> {
+        self.observe_changes(main, libc::IN_MODIFY)
+    }
+
     pub(super) fn observe_changes(&self, original: &File, events: u32) -> Result<(), Unconfirmed> {
         let mut state = self.0.lock().map_err(|_| Unconfirmed)?;
         let queue = state.as_ref().ok_or(Unconfirmed)?;

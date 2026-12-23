@@ -165,8 +165,8 @@ fn with_returning_control<T>(
     visit(&original, &settlement, &ancestry, &control_names)
 }
 
-/// The stock main-window issuer has no durable grant and accepts no identity
-/// from the renderer. Its single purpose is the first settled public reader.
+/// The stock main-window issuer admits named opening purposes for the first
+/// settled applicant. It accepts no identity or durable grant from the renderer.
 pub(crate) struct FirstApplicantAuthority {
     config: PathBuf,
 }
@@ -184,6 +184,10 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             purpose,
             ApplicantPurpose::Capture
                 | ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
+                | ApplicantPurpose::OpeningFacts
+                | ApplicantPurpose::OpeningReview
+                | ApplicantPurpose::OpeningCommit
+                | ApplicantPurpose::OpeningHistory
         )
     }
 
@@ -207,7 +211,50 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             &self.config,
             profile,
             |original, settlement, ancestry, control_names| {
-                allocation::with_first_active(original, settlement, ancestry, control_names, visit)
+                allocation::with_first_active(
+                    original,
+                    settlement,
+                    ancestry,
+                    control_names,
+                    allocation::DirectoryAccess::None,
+                    visit,
+                )
+            },
+        )
+        .map_err(|_| Unavailable)
+    }
+
+    fn with_purpose_hold(
+        &self,
+        purpose: crate::saved_goal_entries::ApplicantPurpose,
+        profile: &Path,
+        goal: Uuid,
+        visit: &mut dyn FnMut(
+            &dyn crate::saved_goal_entries::HeldApplicantSelection,
+        ) -> Result<(), crate::saved_goal_entries::Unavailable>,
+    ) -> Result<(), crate::saved_goal_entries::Unavailable> {
+        use crate::saved_goal_entries::{ApplicantPurpose, Unavailable};
+        if !self.permits(purpose) || goal.is_nil() {
+            return Err(Unavailable);
+        }
+        let access = match purpose {
+            ApplicantPurpose::OpeningHistory | ApplicantPurpose::OpeningCommit => {
+                allocation::DirectoryAccess::PersonalDecision
+            }
+            _ => return self.with_hold(profile, goal, visit),
+        };
+        with_returning_control(
+            &self.config,
+            profile,
+            |original, settlement, ancestry, control_names| {
+                allocation::with_first_active(
+                    original,
+                    settlement,
+                    ancestry,
+                    control_names,
+                    access,
+                    visit,
+                )
             },
         )
         .map_err(|_| Unavailable)
