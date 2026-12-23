@@ -128,6 +128,190 @@ fn different_posting() -> Value {
     payload
 }
 
+fn assert_unavailable_without_grant(reply: &Value) {
+    assert_eq!(reply["outcome"], "UNAVAILABLE");
+    assert!(reply.get("commitReceiptId").is_none());
+    assert!(reply.get("committedExchangeId").is_none());
+    assert!(reply.get("retryExchangeId").is_none());
+}
+
+#[test]
+fn linked_expired_observations_recover_the_original_receipt_and_report_the_current_slot() {
+    for payload in [odoo(), lever()] {
+        let profile = tempdir().unwrap();
+        let path = profile.path();
+        let inbox = Inbox::new(path);
+        let operation = id();
+        let exchange = id();
+        let goal = id();
+        let digest = wire_digest(&payload);
+        let message = submit(&operation, &exchange, &payload);
+        let lost = serve_one(
+            FIREFOX,
+            FIREFOX,
+            &inbox,
+            frame(message.to_string().as_bytes()).as_slice(),
+            LostReply,
+        )
+        .unwrap_err();
+        assert_eq!(lost.kind(), io::ErrorKind::BrokenPipe);
+        let original = inbox.pending().unwrap().unwrap();
+        assert_eq!(original.operation_id, operation);
+        assert_eq!(original.payload_sha256, digest);
+        assert_eq!(
+            original.payload.canonical_bytes().unwrap(),
+            serde_json::to_vec(&payload).unwrap()
+        );
+        inbox
+            .assign(&original.commit_receipt_id, &operation, &digest, &goal)
+            .unwrap();
+        database(path)
+            .execute(
+                "UPDATE operations SET first_seen=0 WHERE operation=?1",
+                [&operation],
+            )
+            .unwrap();
+        let original_record = |db: &Connection| {
+            db.query_row(
+                "SELECT o.digest,o.first_seen,o.retry_exchange,o.committed_exchange,o.receipt,l.payload,l.goal_id
+                 FROM operations o JOIN listings l USING(receipt) WHERE o.operation=?1",
+                [&operation],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, Vec<u8>>(5)?,
+                        row.get::<_, String>(6)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let before = original_record(&database(path));
+        assert_eq!(before.1, 0);
+        assert!(before.2.is_none());
+        drop(inbox);
+
+        let reopened = Inbox::new(path);
+        let counts = row_counts(path);
+        let first = check(&operation, &digest);
+        let empty = receive(&reopened, FIREFOX, &first);
+        assert_eq!(empty["outcome"], "RECORDED_FOR_THIS_SEND");
+        assert_eq!(empty["commitReceiptId"], original.commit_receipt_id);
+        assert_eq!(empty["committedExchangeId"], exchange);
+        assert_eq!(empty["currentSlot"]["state"], "EMPTY");
+        assert!(empty["currentSlot"]["checkedAt"].is_string());
+        assert!(empty.get("retryExchangeId").is_none());
+        assert_eq!(row_counts(path), (counts.0, counts.1, counts.2 + 1));
+        assert_unavailable_without_grant(&receive(&reopened, FIREFOX, &first));
+        assert_unavailable_without_grant(&receive(&reopened, FIREFOX, &message));
+        assert!(reopened.pending().unwrap().is_none());
+
+        let new_operation = id();
+        let next = receive(
+            &reopened,
+            FIREFOX,
+            &submit(&new_operation, &id(), &different_posting()),
+        );
+        assert_eq!(next["outcome"], "COMMITTED");
+        let pending = reopened.pending().unwrap().unwrap();
+        assert_eq!(pending.operation_id, new_operation);
+        let counts = row_counts(path);
+        let other = receive(&reopened, FIREFOX, &check(&operation, &digest));
+        assert_eq!(other["outcome"], "RECORDED_FOR_THIS_SEND");
+        assert_eq!(other["commitReceiptId"], original.commit_receipt_id);
+        assert_eq!(other["committedExchangeId"], exchange);
+        assert_eq!(other["currentSlot"]["state"], "OTHER");
+        assert!(other["currentSlot"]["checkedAt"].is_string());
+        assert!(other.get("retryExchangeId").is_none());
+        assert_eq!(row_counts(path), (counts.0, counts.1, counts.2 + 1));
+        assert_eq!(reopened.pending().unwrap().unwrap(), pending);
+        assert_eq!(reopened.for_goal(&goal).unwrap(), vec![original]);
+        assert_eq!(original_record(&database(path)), before);
+    }
+}
+
+#[test]
+fn old_status_does_not_grant_retries_or_recover_unrelated_or_inconsistent_history() {
+    for payload in [odoo(), lever()] {
+        let profile = tempdir().unwrap();
+        let path = profile.path();
+        let inbox = Inbox::new(path);
+        let operation = id();
+        let exchange = id();
+        let blocked_operation = id();
+        let blocked_exchange = id();
+        let goal = id();
+        let digest = wire_digest(&payload);
+        let saved = receive(&inbox, CHROME, &submit(&operation, &exchange, &payload));
+        assert_eq!(saved["outcome"], "COMMITTED");
+        let blocked = submit(&blocked_operation, &blocked_exchange, &payload);
+        assert_eq!(
+            receive(&inbox, CHROME, &blocked)["outcome"],
+            "IDENTICAL_ALREADY_WAITING"
+        );
+        inbox
+            .assign(
+                saved["commitReceiptId"].as_str().unwrap(),
+                &operation,
+                &digest,
+                &goal,
+            )
+            .unwrap();
+        let db = database(path);
+        db.execute("UPDATE operations SET first_seen=0", []).unwrap();
+
+        for reply in [
+            receive(&inbox, CHROME, &check(&blocked_operation, &digest)),
+            receive(&inbox, CHROME, &blocked),
+            receive(&inbox, CHROME, &check(&id(), &digest)),
+            receive(&inbox, OTHER, &check(&operation, &digest)),
+            receive(&inbox, CHROME, &check(&operation, &"0".repeat(64))),
+        ] {
+            assert_unavailable_without_grant(&reply);
+        }
+        assert!(inbox.pending().unwrap().is_none());
+        db.execute(
+            "UPDATE operations SET first_seen=?1 WHERE operation=?2",
+            params![i64::MAX, operation],
+        )
+        .unwrap();
+        assert_unavailable_without_grant(&receive(&inbox, CHROME, &check(&operation, &digest)));
+        db.execute(
+            "UPDATE operations SET first_seen=0 WHERE operation=?1",
+            [&operation],
+        )
+        .unwrap();
+
+        // A busy writer cannot establish a current slot or extend the historical fallback.
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let busy = receive(&inbox, CHROME, &check(&operation, &digest));
+        assert_unavailable_without_grant(&busy);
+        assert_eq!(busy["currentSlot"]["state"], "UNKNOWN");
+        assert!(busy["currentSlot"]["checkedAt"].is_null());
+        db.execute_batch("ROLLBACK").unwrap();
+
+        db.execute("UPDATE listings SET goal_id='invalid-goal'", [])
+            .unwrap();
+        assert_unavailable_without_grant(&receive(&inbox, CHROME, &check(&operation, &digest)));
+        db.execute("UPDATE listings SET goal_id=?1", [&goal])
+            .unwrap();
+        db.execute("DELETE FROM exchanges WHERE exchange=?1", [&exchange])
+            .unwrap();
+        assert_unavailable_without_grant(&receive(&inbox, CHROME, &check(&operation, &digest)));
+        db.execute(
+            "INSERT INTO exchanges VALUES(?1,?2,?3,'SUBMIT')",
+            params![exchange, CHROME, operation],
+        )
+        .unwrap();
+        db.execute("DELETE FROM listings", []).unwrap();
+        assert_unavailable_without_grant(&receive(&inbox, CHROME, &check(&operation, &digest)));
+    }
+}
+
 #[test]
 fn public_posting_preserves_the_shared_canonical_bytes_and_full_identifier() {
     let payload: Listing = serde_json::from_str(LEVER_BYTES).unwrap();
