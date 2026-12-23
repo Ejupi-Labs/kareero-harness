@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
   validSelection,
+  matchesManualEvidence,
+  type ManualEvidenceExpectation,
   validEvidenceSource,
   type AssessmentScope,
   type Selection,
@@ -179,11 +181,12 @@ export function sameCapturedAttachments(left: CapturedAttachments, right: Captur
     });
 }
 
-export function packetAdapter(call: Caller = invoke) {
+export function packetAdapter(call: Caller = invoke, expected?: ManualEvidenceExpectation) {
   function request(command: string, input: unknown) {
     return call(command, { input });
   }
   return {
+    ...(expected ? { enteredJob: expected } : {}),
     attachments(value: Saved): Promise<CapturedAttachments> { return readCapturedAttachments(value, call); },
     async context(s: AssessmentScope): Promise<PacketContext> {
       const v = await request('get_packet_context', s);
@@ -195,7 +198,7 @@ export function packetAdapter(call: Caller = invoke) {
           (p) =>
             obj(p) &&
             validSelection(p.selection, s) &&
-            validEvidenceSource(p.source, s) &&
+            validEvidenceSource(p.source, s) && matchesManualEvidence(p.source, expected) &&
             p.source.postingIndex === p.selection.postingIndex,
         ) ||
         !Array.isArray(v.facts) ||
@@ -213,7 +216,7 @@ export function packetAdapter(call: Caller = invoke) {
       const v = await request('preview_application_packet', input);
       if (
         !obj(v) ||
-        !reviewed(v.reviewed, input.selection) ||
+        !reviewed(v.reviewed, input.selection) || !matchesManualEvidence(v.reviewed.source, expected) ||
         !Array.isArray(v.questions) ||
         !v.questions.every((q) => typeof q === 'string') ||
         !(v.questions.length ? v.operation === null : isPacketOperation(v.operation, input.selection)) ||
@@ -224,19 +227,37 @@ export function packetAdapter(call: Caller = invoke) {
     },
     async save(op: Operation): Promise<Saved> {
       const v = await request('save_application_packet', op);
-      if (!validSaved(v, op, op.operationId) || v.operation.digest !== op.digest) throw mismatch();
+      if (!validSaved(v, op, op.operationId) || !matchesManualEvidence(v.reviewed.source, expected) || v.operation.digest !== op.digest) throw mismatch();
       return v;
     },
     async check(op: Operation): Promise<Saved | null> {
       const v = await request('check_application_packet_save', op);
       if (v === null) return null;
-      if (!validSaved(v, op, op.operationId) || v.operation.digest !== op.digest) throw mismatch();
+      if (!validSaved(v, op, op.operationId) || !matchesManualEvidence(v.reviewed.source, expected) || v.operation.digest !== op.digest) throw mismatch();
       return v;
+    },
+    async closeUnfinished(op: Operation): Promise<Saved | null> {
+      // Only a pending save for this entered job can be closed. The Browser
+      // editor also has a recovery slot, but no authority to close a save.
+      if (!isPacketOperation(op, op) || Object.keys(op).length !== 4 || !isGoalId(op.goalId) ||
+        typeof op.vacancyId !== 'string' || !op.vacancyId.startsWith('manual:') ||
+        !isGoalId(op.vacancyId.slice('manual:'.length)) ||
+        (expected && (expected.listing.goalId !== op.goalId || 'manual:' + expected.listing.listingId !== op.vacancyId)))
+        throw mismatch();
+      const original = { ...op };
+      const v = await request('close_unfinished_packet_save', { ...original });
+      if (!obj(v) || Object.keys(v).length !== 2) throw mismatch();
+      if (v.status === 'saved' && validSaved(v.version, original, original.operationId) &&
+        matchesManualEvidence(v.version.reviewed.source, expected) && v.version.operation.digest === original.digest)
+        return v.version;
+      if (v.status === 'closed' && isPacketOperation(v.operation, original) && Object.keys(v.operation).length === 4 &&
+        v.operation.operationId === original.operationId && v.operation.digest === original.digest) return null;
+      throw mismatch();
     },
     async get(s: AssessmentScope, id: string): Promise<Saved | null> {
       const v = await request('get_application_packet', { ...s, operationId: id });
       if (v === null) return null;
-      if (!validSaved(v, s, id)) throw mismatch();
+      if (!validSaved(v, s, id) || !matchesManualEvidence(v.reviewed.source, expected)) throw mismatch();
       return v;
     },
     async export(s: AssessmentScope, id: string): Promise<{ cv: string; letter: string }> {

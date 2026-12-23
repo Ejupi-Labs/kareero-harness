@@ -1288,6 +1288,172 @@ describe('The next action on Today', () => {
   }
   const order = () => Array.from(root.querySelectorAll('main button'), el => el.getAttribute('data-action'));
 
+  function handoffFixture() {
+    const m = mocks();
+    const older = { ...goal, id: '123e4567-e89b-42d3-a456-426614174030' };
+    const first = {
+      commitReceiptId: '123e4567-e89b-42d3-a456-426614174031', operationId: '123e4567-e89b-42d3-a456-426614174032',
+      payloadSha256: 'a'.repeat(64), payload: { title: 'Research associate', employer: 'Linden Field Lab', observedAt: goal.createdAt,
+        schemaVersion: 1 as const, excerpt: null, source: { kind: 'odoo-recruitment', origin: 'https://linden.example', originalUrl: 'https://linden.example/jobs/5', listingId: '5' } },
+    };
+    const second = { ...first, operationId: '123e4567-e89b-42d3-a456-426614174033', commitReceiptId: '123e4567-e89b-42d3-a456-426614174034',
+      payloadSha256: 'b'.repeat(64), payload: { ...first.payload, title: 'Field technician' } };
+    const pending = vi.fn<() => Promise<typeof first | null>>().mockResolvedValue(first);
+    const assign = vi.fn(), forGoal = vi.fn(async () => []), externalSearch = vi.fn(), readAgentChoices = vi.fn(async () => ({ models: [], accounts: [] }));
+    const start = () => { dispose = mountApp(root, { adapter: m.adapter, entrance: false, makeId: () => id,
+      inboxAdapter: { pending, assign, forGoal }, searchAdapter: createSearchAdapter(externalSearch), readAgentChoices }).dispose; };
+    const action = (name: string) => {
+      const button = [...root.querySelectorAll<HTMLButtonElement>('main button')].find(node => node.textContent === name);
+      if (!button) throw new Error('Expected action ' + name);
+      return button;
+    };
+    const assertNoAmbient = () => {
+      expect(pending).not.toHaveBeenCalled(); expect(assign).not.toHaveBeenCalled(); expect(forGoal).not.toHaveBeenCalled();
+      expect(m.get).not.toHaveBeenCalled(); expect(m.create).not.toHaveBeenCalled();
+      expect(externalSearch).not.toHaveBeenCalled(); expect(readAgentChoices).not.toHaveBeenCalled();
+    };
+    return { ...m, older, first, second, pending, assign, forGoal, externalSearch, readAgentChoices, start, action, assertNoAmbient };
+  }
+  const precedes = (first: Node, second: Node) => !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+  function handoffContext() {
+    const button = byAction('browser-inbox');
+    expect(root.querySelectorAll('[data-action="browser-inbox"]')).toHaveLength(1);
+    expect(button.textContent).toBe('Browser inbox');
+    expect(button.getAttribute('aria-label') ?? button.textContent).toBe('Browser inbox');
+    const explanation = document.getElementById(button.getAttribute('aria-describedby')!);
+    if (!explanation) throw new Error('Missing Browser inbox explanation');
+    expect.soft(explanation.textContent).toMatch(/check/i);
+    expect.soft(explanation.textContent).toMatch(/this device/i);
+    expect.soft(explanation.textContent).toMatch(/link.*goal/i);
+    expect.soft(explanation.textContent).toMatch(/choose|decide|you can/i);
+    expect.soft(explanation.textContent).not.toMatch(/listing has arrived|inbox is empty|no browser listing|application (?:sent|submitted)/i);
+    expect(button.closest('[data-focus-context]')?.contains(explanation)).toBe(true);
+    const section = button.closest('section')!;
+    expect(section.querySelector('h2')?.textContent).toBe('Saved work');
+    expect(section.querySelector('button')).toBe(button);
+    expect(section.contains(byAction('listings'))).toBe(true);
+    expect(section.contains(byAction('applications'))).toBe(true);
+    return { button, explanation };
+  }
+
+  it.each(['first use', 'saved', 'held draft', 'uncertain draft'] as const)('places the handoff after the one current decision and before other goals for %s', async state => {
+    const m = handoffFixture();
+    if (state !== 'first use') m.today.mockResolvedValue({ ok: true, value: goal });
+    if (state === 'uncertain draft') m.create.mockResolvedValue({ ok: false, code: 'save_outcome_unknown' });
+    m.start(); await flush();
+    if (state.endsWith('draft')) {
+      byAction('create').click(); setField('goal-title', 'Field research');
+      if (state === 'uncertain draft') { saveButton().click(); await flush(); }
+      byAction('back-editor').click(); await flush();
+    }
+    const expected = state === 'first use' ? 'create' : state === 'saved' ? 'open-recent' : 'resume';
+    expect(primary()).toBe(byAction(expected));
+    if (state === 'uncertain draft') expect(primary().textContent).toBe('Resume and check draft');
+    const { button } = handoffContext();
+    expect.soft(precedes(primary(), button)).toBe(true);
+    const history = root.querySelector('[data-action="toggle-earlier-goals"]');
+    if (history) expect.soft(precedes(button, history)).toBe(true);
+    const create = root.querySelector('[data-action="create"]');
+    if (create && create !== primary()) expect.soft(precedes(button, create)).toBe(true);
+    if (history) expect.soft(precedes(history, byAction('open-profile'))).toBe(true);
+    expect(m.create).toHaveBeenCalledTimes(state === 'uncertain draft' ? 1 : 0);
+    expect(m.pending).not.toHaveBeenCalled(); expect(m.assign).not.toHaveBeenCalled(); expect(m.forGoal).not.toHaveBeenCalled();
+    expect(m.get).not.toHaveBeenCalled(); expect(m.externalSearch).not.toHaveBeenCalled(); expect(m.readAgentChoices).not.toHaveBeenCalled();
+  });
+
+  it.each(['success', 'failure and retry'] as const)('keeps the original handoff and copied explanation through a late goal read (%s)', async outcome => {
+    const m = handoffFixture(); const read = deferred<ReadResult<Goal>>();
+    m.today.mockReturnValueOnce(read.promise); m.start();
+    const { button, explanation } = handoffContext(); button.focus();
+    const text = explanation.firstChild!; const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 1, text, 7);
+    const copied = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset, selection.toString()];
+    m.assertNoAmbient();
+    read.resolve(outcome === 'success' ? { ok: true, value: goal } : { ok: false, code: 'store_unavailable' }); await flush();
+    expect(byAction('browser-inbox')).toBe(button); expect(document.activeElement).toBe(button);
+    expect(document.getElementById(button.getAttribute('aria-describedby')!)).toBe(explanation);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset, selection.toString()]).toEqual(copied);
+    m.assertNoAmbient(); expect(m.today).toHaveBeenCalledTimes(1);
+    if (outcome === 'failure and retry') {
+      const retry = byAction('retry-today'); expect.soft(precedes(retry, button)).toBe(true);
+      expect(root.textContent).not.toContain('No saved goals yet');
+      selection.removeAllRanges(); retry.focus(); m.today.mockResolvedValueOnce({ ok: true, value: goal }); retry.click(); await flush();
+      expect(byAction('browser-inbox')).toBe(button); expect(document.getElementById(button.getAttribute('aria-describedby')!)).toBe(explanation);
+      expect(m.today).toHaveBeenCalledTimes(2);
+    } else selection.removeAllRanges();
+    expect(primary()).toBe(byAction('open-recent')); m.assertNoAmbient();
+  });
+
+  it('keeps expanded goal history and its page retry after the handoff and restores the exact earlier goal', async () => {
+    const m = handoffFixture(); const oldest = { ...goal, id: '123e4567-e89b-42d3-a456-426614174035' };
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    m.listSavedGoals.mockResolvedValueOnce({ ok: true, value: { goals: [goal, m.older], nextGoalId: m.older.id } })
+      .mockResolvedValueOnce({ ok: false, code: 'store_unavailable' })
+      .mockResolvedValueOnce({ ok: true, value: { goals: [oldest], nextGoalId: null } });
+    m.get.mockResolvedValue({ ok: true, value: m.older }); m.start(); await flush();
+    const { button, explanation } = handoffContext();
+    byAction('toggle-earlier-goals').click(); await flush();
+    byAction('load-earlier-goals').click(); await flush();
+    expect.soft(precedes(button, byAction('retry-earlier-goals'))).toBe(true);
+    byAction('retry-earlier-goals').click(); await flush();
+    const rows = [...root.querySelectorAll<HTMLButtonElement>('[data-action="open-earlier-goal"]')];
+    expect(rows.map(row => row.dataset.goalId)).toEqual([m.older.id, oldest.id]);
+    for (const row of rows) expect.soft(precedes(button, row)).toBe(true);
+    expect(byAction('browser-inbox')).toBe(button); expect(document.getElementById(button.getAttribute('aria-describedby')!)).toBe(explanation);
+    expect(m.listSavedGoals.mock.calls).toEqual([[undefined], [m.older.id], [m.older.id]]); m.assertNoAmbient();
+    rows[0].focus(); rows[0].click(); await flush();
+    expect(m.get).toHaveBeenCalledExactlyOnceWith(m.older.id);
+    byAction('back-detail').click(); await flush();
+    expect(document.activeElement).toBe(byAction('open-earlier-goal'));
+    expect((document.activeElement as HTMLElement).dataset.goalId).toBe(m.older.id);
+    expect(m.pending).not.toHaveBeenCalled(); expect(m.assign).not.toHaveBeenCalled();
+  });
+
+  it('checks a changed waiting listing only on deliberate entry and gives distinct empty and unavailable retry answers', async () => {
+    const m = handoffFixture(); m.start(); await flush(); m.assertNoAmbient();
+    const first = byAction('browser-inbox'); first.focus(); first.click(); await flush();
+    expect(root.querySelector('main > h1')?.textContent).toContain('Browser inbox');
+    expect(root.textContent).toContain(m.first.payload.title); expect(m.pending).toHaveBeenCalledTimes(1);
+    m.action('Review later').click(); await flush();
+    expect(document.activeElement).toBe(byAction('browser-inbox')); expect(m.pending).toHaveBeenCalledTimes(1);
+    m.pending.mockResolvedValueOnce(m.second); byAction('browser-inbox').click(); await flush();
+    expect(root.textContent).toContain(m.second.payload.title); expect(root.textContent).not.toContain(m.first.payload.title);
+    m.action('Review later').click(); await flush(); expect(document.activeElement).toBe(byAction('browser-inbox'));
+    m.pending.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('Fixture inbox unavailable')).mockResolvedValueOnce(m.first);
+    byAction('browser-inbox').click(); await flush(); expect(root.textContent).toContain('No browser listing is waiting for review.');
+    m.action('Check again').click(); await flush(); expect(root.textContent).toContain('Kareero could not read the inbox.');
+    expect(root.textContent).not.toContain('No browser listing is waiting for review.');
+    m.action('Check again').click(); await flush(); expect(root.textContent).toContain(m.first.payload.title);
+    m.action('Review later').click(); await flush(); expect(document.activeElement).toBe(byAction('browser-inbox'));
+    expect(m.pending).toHaveBeenCalledTimes(5); expect(m.assign).not.toHaveBeenCalled(); expect(m.forGoal).not.toHaveBeenCalled();
+    expect(m.get).not.toHaveBeenCalled(); expect(m.listSavedGoals).not.toHaveBeenCalled(); expect(m.create).not.toHaveBeenCalled();
+    expect(m.externalSearch).not.toHaveBeenCalled(); expect(m.readAgentChoices).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first question and the unrequested browser handoff in place while checking for goals', async () => {
+    const m = handoffFixture(); const read = deferred<ReadResult<null>>();
+    m.today.mockReturnValueOnce(read.promise); m.start();
+    const create = byAction('create');
+    const question = root.querySelector('.goal-choices h2')!;
+    const example = question.nextElementSibling!;
+    const { button, explanation } = handoffContext();
+    expect(question.textContent).toBe('What work would you like to find?');
+    expect(example.textContent).toBe('A title is enough. Try “Materials research”.');
+    expect(precedes(example, create)).toBe(true);
+    expect(precedes(create, button)).toBe(true);
+    expect(root.textContent).not.toContain('No saved goals yet');
+    expect(root.textContent).toContain('Checking saved goals');
+    m.assertNoAmbient();
+    read.resolve({ ok: true, value: null }); await flush();
+    expect(primary()).toBe(create);
+    expect(root.querySelector('.goal-choices h2')).toBe(question);
+    expect(root.querySelector('.goal-read-state')?.textContent).toContain('No saved goals yet.');
+    expect(byAction('browser-inbox')).toBe(button);
+    expect(document.getElementById(button.getAttribute('aria-describedby')!)).toBe(explanation);
+    expect(explanation.textContent).toBe('Check for a listing sent to this device. You choose whether to link it to a goal.');
+    m.assertNoAmbient();
+  });
+
   it('explains a title-only start and keeps the header and optional destinations in place', async () => {
     const m = mocks(); mount(m.adapter);
     const header = root.querySelector('header')!;
@@ -1393,9 +1559,9 @@ describe('choosing a destination for a browser listing from the desktop', () => 
     if (!match) throw new Error('Expected ' + label);
     return match;
   }
-  function key(type: 'keydown' | 'keyup', code: 'Enter' | 'NumpadEnter' | 'ShiftLeft') {
+  function key(type: 'keydown' | 'keyup', code: 'Enter' | 'NumpadEnter' | 'ShiftLeft', options: { repeat?: boolean; shiftKey?: boolean } = {}) {
     const active = document.activeElement!;
-    const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, code, key: code === 'ShiftLeft' ? 'Shift' : 'Enter' });
+    const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, code, key: code === 'ShiftLeft' ? 'Shift' : 'Enter', ...options });
     if (active.dispatchEvent(event) && type === 'keydown' && event.key === 'Enter' && active instanceof HTMLButtonElement) active.click();
     return event.defaultPrevented;
   }
@@ -1472,6 +1638,106 @@ describe('choosing a destination for a browser listing from the desktop', () => 
       expect(view.pending).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.each((['Review later', 'Back'] as const).flatMap(exit => (['Enter', 'NumpadEnter'] as const).flatMap(code =>
+    (['repeat', 'Shift down', 'Shift up'] as const).map(edge => ({ exit, code, edge })))))
+    ('holds one $code exit through $exit and $edge without reopening Today’s inbox', async ({ exit, code, edge }) => {
+      const m = await open('Today');
+      if (exit === 'Back') { action('Choose a goal').click(); await flush(); }
+      const button = action(exit); button.focus();
+      // Dispatch the same default activation a native button would receive if the key is not cancelled.
+      expect(key('keydown', code)).toBe(false); await flush();
+      const returned = byAction('browser-inbox');
+      expect(document.activeElement).toBe(returned); expect(m.pending).toHaveBeenCalledTimes(1);
+      if (edge !== 'repeat') {
+        expect(key('keydown', 'ShiftLeft', { shiftKey: true })).toBe(false);
+        if (edge === 'Shift up') expect(key('keyup', 'ShiftLeft')).toBe(false);
+      }
+      // A release from the other Enter key is not the release of this held gesture.
+      expect(key('keyup', code === 'Enter' ? 'NumpadEnter' : 'Enter')).toBe(false);
+      expect.soft(key('keydown', code, { repeat: edge === 'repeat', shiftKey: edge === 'Shift down' })).toBe(true);
+      await flush();
+      expect.soft(m.pending).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(returned);
+      expect(root.querySelector('#browser-listing-goal')).toBeNull();
+      expect(m.assign).not.toHaveBeenCalled(); expect(m.mutate).not.toHaveBeenCalled();
+      expect(m.listSavedGoals).toHaveBeenCalledTimes(exit === 'Back' ? 1 : 0);
+      if (edge === 'Shift down') expect(key('keyup', 'ShiftLeft')).toBe(false);
+      expect(key('keyup', code)).toBe(false);
+      expect(key('keydown', code)).toBe(false); await flush();
+      expect(m.pending).toHaveBeenCalledTimes(2);
+      expect(root.querySelector('main > h1')?.textContent).toContain('Browser inbox');
+      expect(m.assign).not.toHaveBeenCalled(); expect(m.mutate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['pointer', 'Space', 'cancelled Enter', 'composing Enter'] as const)('does not arm exit continuation from %s', async input => {
+    const m = await open('Today'), exit = action('Review later'); exit.focus();
+    if (input === 'pointer') exit.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    else if (input === 'Space') {
+      expect(exit.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }))).toBe(true);
+    } else if (input === 'cancelled Enter') {
+      exit.addEventListener('keydown', event => event.preventDefault(), { once: true });
+      expect(key('keydown', 'Enter')).toBe(true); expect(m.pending).toHaveBeenCalledTimes(1);
+    } else {
+      expect(exit.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true,
+        bubbles: true, cancelable: true }))).toBe(true);
+    }
+    // The test drives the exit explicitly after the non-Return or cancelled event.
+    exit.click(); await flush();
+    expect(document.activeElement).toBe(byAction('browser-inbox'));
+    expect(key('keydown', 'Enter', { repeat: true })).toBe(false); await flush();
+    expect(m.pending).toHaveBeenCalledTimes(2); expect(m.assign).not.toHaveBeenCalled();
+  });
+
+  it.each(['other Return', 'modifier flag alone', 'pointer intent', 'focus departure', 'window blur', 'document hidden', 'navigation', 'disposal'] as const)
+    ('releases or bypasses returned inbox ownership for %s', async input => {
+      const m = await open('Today'), exit = action('Review later'); exit.focus();
+      expect(key('keydown', 'Enter')).toBe(false); await flush();
+      let returned = byAction('browser-inbox'); expect(document.activeElement).toBe(returned);
+      if (input === 'pointer intent') returned.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      if (input === 'focus departure') { byAction('listings').focus(); returned.focus(); }
+      if (input === 'window blur') window.dispatchEvent(new Event('blur'));
+      if (input === 'document hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        try { document.dispatchEvent(new Event('visibilitychange')); } finally { hidden.mockRestore(); }
+      }
+      if (input === 'navigation') { byAction('settings').click(); byAction('today').click(); await flush(); returned = byAction('browser-inbox'); returned.focus(); }
+      if (input === 'disposal') {
+        dispose?.(); dispose = undefined;
+        dispose = mountApp(root, { adapter: m.adapter, entrance: false, makeId: () => id,
+          inboxAdapter: { pending: m.pending, assign: m.assign, forGoal: async () => [] } }).dispose;
+        await flush(); returned = byAction('browser-inbox'); returned.focus();
+      }
+      expect(key('keydown', input === 'other Return' ? 'NumpadEnter' : 'Enter', {
+        repeat: !['other Return', 'modifier flag alone'].includes(input), shiftKey: input === 'modifier flag alone',
+      })).toBe(false);
+      await flush(); expect(m.pending).toHaveBeenCalledTimes(2);
+      expect(m.assign).not.toHaveBeenCalled(); expect(m.mutate).not.toHaveBeenCalled();
+    });
+
+  it('does not cancel the held key on an unrelated Today action', async () => {
+    const m = await open('Today'), exit = action('Review later'); exit.focus();
+    expect(key('keydown', 'Enter')).toBe(false); await flush();
+    expect(document.activeElement).toBe(byAction('browser-inbox'));
+    byAction('settings').focus();
+    expect(key('keydown', 'Enter', { repeat: true })).toBe(false); await flush();
+    expect(root.querySelector('main h1')?.textContent).toBe('Settings');
+    expect(m.pending).toHaveBeenCalledTimes(1); expect(m.assign).not.toHaveBeenCalled();
+  });
+
+  it('does not cancel composition or Space on the restored inbox', async () => {
+    const m = await open('Today'), exit = action('Review later'); exit.focus();
+    expect(key('keydown', 'Enter')).toBe(false); await flush();
+    const restored = byAction('browser-inbox'); expect(document.activeElement).toBe(restored);
+    expect(restored.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true,
+      isComposing: true, bubbles: true, cancelable: true }))).toBe(true);
+    expect(restored.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }))).toBe(true);
+    expect(m.pending).toHaveBeenCalledTimes(1);
+    // Simulate the native Space activation at keyup.
+    expect(restored.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true, cancelable: true }))).toBe(true);
+    restored.click(); await flush(); expect(m.pending).toHaveBeenCalledTimes(2); expect(m.assign).not.toHaveBeenCalled();
+  });
 
   it.each(['Today', 'goal', 'session'] as const)('keeps the destination and return scoped to %s', async from => {
     const m = await open(from);
@@ -1796,7 +2062,7 @@ it('starts all three saved sources independently and keeps a later selection thr
 });
 
 describe('Reading saved opportunity results from the keyboard', () => {
-  async function unavailableSources() {
+  async function unavailableSources(readGate?: Promise<void>) {
     const { adapter, today, get } = mocks();
     today.mockResolvedValue({ ok: true, value: goal });
     const unavailable = async () => { throw new Error('Unavailable on this device'); };
@@ -1811,10 +2077,13 @@ describe('Reading saved opportunity results from the keyboard', () => {
       readCampaignShortlist: shortlist,
       readAgentChoices: async () => ({ models: [], accounts: [] }),
       agentAdapter: {
-        read: async () => ({ ok: true, value: {
-          goalId: id, revision: 1, plan: [], events: [], turns: [], applications: [], vacancies: [],
-          context: { note: '', selectedVacancyId: null, selectedVacancy: null }, packet: null, assessment: null,
-        } }),
+        read: async () => {
+          if (readGate) await readGate;
+          return { ok: true, value: {
+            goalId: id, revision: 1, plan: [], events: [], turns: [], applications: [], vacancies: [],
+            context: { note: '', selectedVacancyId: null, selectedVacancy: null }, packet: null, assessment: null,
+          } };
+        },
         mutate, readManualListing: vi.fn(),
       },
     }).dispose;
@@ -1822,6 +2091,113 @@ describe('Reading saved opportunity results from the keyboard', () => {
     for (const group of root.querySelectorAll<HTMLDetailsElement>('.saved-group')) group.open = true;
     return { browser, manual, panta, shortlist, get, mutate };
   }
+
+  it('keeps continuation ahead of the aim and saved groups even if every source fails', async () => {
+    await unavailableSources();
+    const header = root.querySelector('.goal-heading')!;
+    const actions = header.nextElementSibling!;
+    expect(actions.getAttribute('role')).toBe('group');
+    expect(actions.getAttribute('aria-label')).toBe('Continue this goal');
+    const buttons = [...actions.querySelectorAll('button')];
+    expect(buttons.map(b => b.textContent)).toEqual([
+      'Open agent session', 'Search saved vacancies', 'Document review history',
+    ]);
+    expect(buttons[0].classList.contains('button-primary')).toBe(true);
+    for (const button of buttons) {
+      expect(root.querySelectorAll('button[data-action="' + button.dataset.action + '"]')).toHaveLength(1);
+      expect(button.disabled).toBe(false);
+    }
+    const aim = actions.nextElementSibling!;
+    expect(aim.textContent).toBe(goal.aim);
+    expect(aim.nextElementSibling?.classList.contains('saved-opportunities')).toBe(true);
+    expect(root.querySelectorAll('.saved-group')).toHaveLength(3);
+    expect(root.querySelector('.listing-entry button')).not.toBeNull();
+  });
+
+  it('starts on the saved query and only submits a deliberate local search for this goal', async () => {
+    const gate = deferred<void>();
+    const { mutate } = await unavailableSources(gate.promise);
+    const targets: EventTarget[] = [];
+    root.addEventListener('focusin', event => targets.push(event.target!));
+    byAction('open-saved-search').click();
+    await flush();
+    const terms = root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    expect(targets).toEqual([terms]);
+    expect(document.activeElement).toBe(terms);
+    expect(terms.value).toBe('');
+    setField(terms.id, 'water quality');
+    const press = (options: KeyboardEventInit) =>
+      terms.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', ...options }));
+    press({ code: 'Enter' });
+    gate.resolve();
+    await flush(); await flush();
+    expect(document.activeElement).toBe(terms);
+    expect(terms.value).toBe('water quality');
+    press({ code: 'Enter', repeat: true });
+    press({ code: 'NumpadEnter', repeat: true });
+    press({ code: 'Enter', isComposing: true });
+    expect(mutate).not.toHaveBeenCalled();
+    mutate.mockResolvedValueOnce({ ok: false, code: 'unconfirmed' });
+    press({ code: 'NumpadEnter' });
+    await flush();
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ goalId: id, expectedRevision: 1 }),
+      { command: 'update_goal_agent_session', action: { kind: 'search_saved_vacancies', terms: 'water quality' } },
+    );
+  });
+
+  it.each(['Enter', 'NumpadEnter'])('does not turn a held %s on the goal into a search', async code => {
+    const { mutate } = await unavailableSources();
+    const open = byAction('open-saved-search');
+    open.focus();
+    const key = (type: 'keydown' | 'keyup', key = 'Enter') => document.activeElement!.dispatchEvent(
+      new KeyboardEvent(type, { key, code: key === 'Enter' ? code : 'ShiftLeft', bubbles: true, cancelable: true }),
+    );
+    key('keydown');
+    open.click(); await flush(); await flush();
+    expect(document.activeElement?.id).toBe('agent-saved-terms');
+    setField('agent-saved-terms', 'research');
+    key('keydown', 'Shift');
+    // WebKit can deliver a held Return without its repeat flag after a modifier changes.
+    expect(key('keydown')).toBe(false);
+    expect(mutate).not.toHaveBeenCalled();
+    key('keyup');
+    key('keyup', 'Shift');
+    mutate.mockResolvedValueOnce({ ok: false, code: 'unconfirmed' });
+    key('keydown');
+    await flush();
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers the last departure and exact groups across document review and a retried search return', async () => {
+    const { get, mutate } = await unavailableSources();
+    const groups = () => [...root.querySelectorAll<HTMLDetailsElement>('.saved-group')];
+    const back = async () => {
+      [...root.querySelectorAll('button')].find(button => button.textContent === 'Back to goal')!.click();
+      await flush(); await flush();
+    };
+    groups()[1].open = false;
+    byAction('open-material-history').click(); await flush();
+    await back();
+    expect(document.activeElement).toBe(byAction('open-material-history'));
+    expect(groups().map(group => group.open)).toEqual([true, false, true]);
+    groups()[0].open = false;
+    groups()[1].open = true;
+    byAction('open-saved-search').click(); await flush(); await flush();
+    get.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
+    await back();
+    expect(document.activeElement).toBe(byAction('retry-detail'));
+    expect(root.querySelector('[data-action="open-saved-search"]')).toBeNull();
+    byAction('retry-detail').click(); await flush(); await flush();
+    expect(document.activeElement).toBe(byAction('open-saved-search'));
+    expect(groups().map(group => group.open)).toEqual([false, true, true]);
+    byAction('open-agent').click(); await flush(); await flush();
+    expect(document.activeElement).toBe(root.querySelector('.agent-heading h1'));
+    await back();
+    expect(document.activeElement).toBe(byAction('open-agent'));
+    expect(groups().map(group => group.open)).toEqual([false, true, true]);
+    expect(mutate).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])('keeps expansion choices on a return from Agent with a failed goal read of %s', async retry => {
     const { get, browser, manual, panta, shortlist, mutate } = await unavailableSources();
@@ -1991,8 +2367,13 @@ describe('Reading saved opportunity results from the keyboard', () => {
       enteredAt: goal.createdAt, url: 'https://example.org/field' };
     manual.mockResolvedValueOnce({ listings: [listing], nextAfterListingId: id });
     const group = root.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
-    group.querySelector('button')!.click(); await flush(); await flush();
-    const more = group.querySelector('button')!;
+    const pagination = () => group.querySelector<HTMLButtonElement>('.saved-pagination button')!;
+    pagination().click(); await flush(); await flush();
+    const listingActions = group.querySelectorAll<HTMLButtonElement>('.saved-actions button');
+    expect([...listingActions].map(action => action.textContent)).toEqual([
+      'Assess for this goal', 'Prepare application packet',
+    ]);
+    const more = pagination();
     expect(more.textContent).toBe('Load more linked listings');
     more.focus(); await flush();
     const page = deferred<unknown>();
@@ -2028,6 +2409,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
       scroll.mockClear();
       if (moved) window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
       page.resolve(null); await flush(); await flush();
+      expect(document.activeElement).toBe(pagination());
       expect(document.activeElement?.textContent).toBe('Try reading linked listings again');
       if (moved) expect(scroll).not.toHaveBeenCalled();
       else expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: anchored + 43 }));

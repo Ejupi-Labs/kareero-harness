@@ -90,6 +90,10 @@ A person who has linked a browser capture to a goal can prepare a local CV and c
 
 The new comparison extends the [goal navigation and saved listing requirements](../return-to-goals-and-saved-listings/spec.md#functional-requirements) and [goal session contract](../goal-agent-session/contracts/native-session.md) while preserving the [Browser handoff](https://github.com/Ejupi-Labs/kareero-harness/issues/41). The [acceptance comparison](acceptance.md#resume-the-captured-listing-documents) requires a mounted Direct to Agent to Direct sequence followed by separate installed cold-reopen comparisons. A local packet save is evidence of reviewed materials only.
 
+## Finish the saved Browser application
+
+After an interrupted save I can resume the same [captured application](contracts/finish-a-captured-application.md) through Direct or Agent, verify my original version and export its CV and letter despite an unavailable current profile. A second same-title posting cannot receive its words or its status.
+
 ## Review Word attachments from a saved Browser listing
 
 A person who has saved a CV and cover letter for a captured listing can compare the actual generated attachments from either document entry and continue to the existing email form for the same goal. [Issue 33](https://github.com/Ejupi-Labs/kareero-harness/issues/33) covers this step. [Controlled receipt](https://github.com/Ejupi-Labs/kareero-harness/issues/34) remains separate.
@@ -104,3 +108,11 @@ Follow the [attachment and session contract](contracts/captured-word-attachments
 ## Check the wording while writing
 
 While composing a Browser application, I can read the exact CV and cover letter again without giving up my in-progress email. I can distinguish reading, editing documents, reviewing the application and sending it. I can find the employer, saved version, both file names and sizes without scanning long technical identifiers. I can expand details, including the complete fingerprints, when needed. The email form explains that preparing a message does not send it.
+
+## Return from a public posting to an unsent email
+
+Follow both existing contracts in order. A saved copy from a Browser observation stays readable and exportable after an interrupted save even when current facts cannot load. Only a fresh match with the current listing, version and facts can lead to [attachment review](contracts/captured-word-attachments.md). Missing employer and excerpt on a public posting remain absent. A job entered by hand stays local.
+
+### Check a recovered copy without leaving it
+
+From either entry, the saved Word pair recovered by **Check this save** is readable and exportable without a current profile. Offer **Check listing and facts** as a separate, deliberate read on that recovered Browser copy. A verified current version can continue to Word attachment review. Earlier or changed versions stay readable with revision guidance. Preserve the same words, return target and export action when the read cannot confirm the original. Never switch versions or infer consent to an Agent or email action.

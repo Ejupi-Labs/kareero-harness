@@ -1,0 +1,230 @@
+"""Synthetic controls for the installed browser-assessment result boundary."""
+
+import copy
+from pathlib import Path
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+import installed_inbox_check as check
+
+
+class InstalledInboxReceiptTests(unittest.TestCase):
+    def setUp(self):
+        self.pins = {name: 'a' * width for name, width in check.PIN_LENGTHS.items()}
+        self.passed = check.new_receipt(self.pins)
+        self.passed.update(outcome='PASS', reason='complete', observations=list(check.STEPS),
+                           viewports=[{'width': 960, 'height': 700}] * 2, recordsSha256='b' * 64)
+
+    def test_require_the_installed_receiver_and_desktop_and_both_complete_visits(self):
+        self.assertIn('receiverSha256', self.pins)
+        self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
+        self.assertTrue(check.accepted(self.passed))
+        for key in self.pins:
+            with self.subTest(pin=key):
+                changed = copy.deepcopy(self.passed)
+                changed['package'][key] = 'f' * len(self.pins[key])
+                self.assertIsNone(check.checked_result(changed, self.pins, 0))
+        for position, step in enumerate(check.STEPS):
+            with self.subTest(missing=step):
+                changed = copy.deepcopy(self.passed)
+                del changed['observations'][position]
+                self.assertIsNone(check.checked_result(changed, self.pins, 0))
+        for status in (1, -1, False):
+            self.assertIsNone(check.checked_result(self.passed, self.pins, status))
+
+
+    def test_first_fact_attachment_mode_requires_the_same_three_distinct_windows_and_order(self):
+        options = dict(first_fact_attachments=True)
+        route = check.new_receipt(self.pins, **options)
+        _, steps, _ = check.contract(False, False, **options)
+        route.update(outcome='PASS', reason='complete', observations=list(steps),
+                     viewports=[{'width': 960, 'height': 700}] * 3, recordsSha256='b' * 64)
+        self.assertEqual(route['schema'], 'installed-browser-first-fact-attachments-v1')
+        self.assertLess(steps.index('agent-listing-selected'), steps.index('packet-opened'))
+        self.assertLess(steps.index('application-returned-unchecked'), steps.index('fact-explicitly-included'))
+        start = steps.index('direct-original-packet-reopened')
+        self.assertEqual(steps[start:start + 7], ('direct-original-packet-reopened', 'word-export-confirmed',
+            'direct-packet-returned', 'agent-listing-retained', 'original-assessment-reopened',
+            'original-packet-reopened', 'packet-returned-to-agent'))
+        self.assertEqual(check.checked_result(route, self.pins, 0, **options), route)
+        self.assertIsNone(check.checked_result(route, self.pins, 0, attachments=True))
+        self.assertIsNone(check.checked_result({**route, 'schema': check.ATTACHMENT_SCHEMA}, self.pins, 0, **options))
+        for index in range(len(steps)):
+            broken = copy.deepcopy(route)
+            del broken['observations'][index]
+            self.assertIsNone(check.checked_result(broken, self.pins, 0, **options))
+
+    def test_first_fact_reader_failures_require_the_exact_unconfirmed_draft_prefix(self):
+        from installed_form_reader import FIRST_FACT_READER_FAILURES
+        options = dict(first_fact_attachments=True)
+        route = check.new_receipt(self.pins, **options)
+        _, steps, _ = check.contract(False, False, **options)
+        at = steps.index('fact-draft-entered') + 1
+        for reason in sorted(FIRST_FACT_READER_FAILURES):
+            with self.subTest(reason=reason):
+                valid = {**route, 'reason': reason, 'observations': list(steps[:at]),
+                         'viewports': [{'width': 960, 'height': 700}]}
+                result = check.checked_result(valid, self.pins, 0, **options)
+                self.assertEqual(result, valid)
+                self.assertFalse(check.accepted(result))
+                for end in (at - 1, at + 1, steps.index('assessment-saved') + 1):
+                    wrong = {**valid, 'observations': list(steps[:end])}
+                    self.assertIsNone(check.checked_result(wrong, self.pins, 0, **options))
+                self.assertIsNone(check.checked_result({**valid, 'recordsSha256': 'b' * 64}, self.pins, 0, **options))
+                self.assertIsNone(check.checked_result(valid, self.pins, 97, **options))
+                for mode in ({}, {'documents': True}, {'attachments': True}):
+                    older = check.new_receipt(self.pins, **mode)
+                    _, old_steps, _ = check.contract(mode.get('documents', False), mode.get('attachments', False))
+                    older.update(reason=reason, observations=list(old_steps[:old_steps.index('first-window') + 1]),
+                                 viewports=valid['viewports'])
+                    self.assertIsNone(check.checked_result(older, self.pins, 0, **mode))
+                retirement = {**valid, 'reason': 'capture-packet-form-reader-retirement'}
+                self.assertFalse(check.accepted(check.checked_result(retirement, self.pins, 0, **options)))
+
+    def test_document_visit_is_distinct_from_an_assessment_and_needs_both_word_files(self):
+        route = check.new_receipt(self.pins, documents=True)
+        route.update(outcome='PASS', reason='complete', observations=list(check.DOCUMENT_STEPS),
+                     viewports=[{'width': 960, 'height': 700}] * 2, recordsSha256='b' * 64)
+        self.assertNotEqual(route['schema'], self.passed['schema'])
+        self.assertIsNone(check.checked_result(self.passed, self.pins, 0, documents=True))
+        self.assertIsNone(check.checked_result(route, self.pins, 0))
+        self.assertTrue(check.accepted(check.checked_result(route, self.pins, 0, documents=True)))
+        self.assertIsNone(check.checked_result(route, self.pins, 97, documents=True))
+        for required in ('fact-confirmed', 'first-capture-linked', 'second-capture-linked',
+                         'assessment-saved', 'packet-reviewed', 'packet-saved', 'first-window-closed',
+                         'first-records-verified', 'agent-listing-selected', 'original-assessment-reopened',
+                         'original-packet-reopened', 'word-export-confirmed', 'packet-returned-to-agent',
+                         'original-records-and-word-pair-verified', 'scope-retired'):
+            self.assertEqual(route['observations'].count(required), 1)
+        for index in range(len(route['observations'])):
+            changed = copy.deepcopy(route)
+            del changed['observations'][index]
+            self.assertIsNone(check.checked_result(changed, self.pins, 0, documents=True))
+
+    def test_attachment_comparison_requires_three_verified_visits_on_the_same_package(self):
+        route = check.new_receipt(self.pins, attachments=True)
+        route.update(outcome='PASS', reason='complete', observations=list(check.ATTACHMENT_STEPS),
+                     viewports=[{'width': 960, 'height': 700}] * 3, recordsSha256='b' * 64)
+        self.assertEqual(route['observations'][:len(check.DOCUMENT_STEPS) - 1], list(check.DOCUMENT_STEPS[:-1]))
+        self.assertEqual(route['observations'][-4:], ['attachment-no-account', 'third-window-closed',
+                                                     'original-selection-and-files-verified', 'scope-retired'])
+        self.assertTrue(check.accepted(check.checked_result(route, self.pins, 0, attachments=True)))
+        self.assertIsNone(check.checked_result(route, self.pins, 0, documents=True))
+        self.assertIsNone(check.checked_result(route, self.pins, 0))
+        self.assertIsNone(check.checked_result(route, self.pins, 1, attachments=True))
+        for index in range(len(route['observations'])):
+            changed = copy.deepcopy(route)
+            del changed['observations'][index]
+            self.assertIsNone(check.checked_result(changed, self.pins, 0, attachments=True))
+        for key, value in (('viewports', route['viewports'][:2]), ('schema', check.DOCUMENT_SCHEMA),
+                           ('savedFiles', 'other'), ('observations', list(check.DOCUMENT_STEPS))):
+            self.assertIsNone(check.checked_result({**route, key: value}, self.pins, 0, attachments=True))
+        route.update(outcome='FAIL', reason='attachment-file-digest')
+        del route['observations'][route['observations'].index('attachment-word-pair-matched'):]
+        self.assertEqual(check.checked_result(route, self.pins, 0, attachments=True), route)
+        route['reason'] = 'attachment-file-digest with private metadata'
+        self.assertIsNone(check.checked_result(route, self.pins, 0, attachments=True))
+
+    def test_an_unexpected_answer_role_or_label_stops_before_writing_either_application(self):
+        for attachments in (False, True):
+            mode = dict(documents=True, attachments=attachments)
+            _, steps, _ = check.contract(**mode)
+            for detail in ("role", "relation", "duplicate", "state", "focus"):
+                halted = check.new_receipt(self.pins, **mode)
+                halted.update(reason="capture-packet-motivation-" + detail,
+                              observations=list(steps[:steps.index("packet-saved")]),
+                              viewports=[{"width": 960, "height": 700}])
+                self.assertEqual(check.checked_result(halted, self.pins, 0, **mode), halted)
+                self.assertFalse(check.accepted(halted))
+                self.assertIsNone(check.checked_result(dict(halted, reason=halted["reason"] + " detail"),
+                                                       self.pins, 0, **mode))
+
+    def test_new_private_form_refusals_are_fixed_and_never_accepted(self):
+        for attachments in (False, True):
+            mode = dict(documents=True, attachments=attachments)
+            _, steps, _ = check.contract(**mode)
+            for reason in ("capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement",
+                           "capture-fact-empty-list", "capture-fact-caption-only",
+                           "capture-fact-include-changed", "capture-fact-include-session-note",
+            "capture-fact-include-saved-vacancy", "capture-fact-include-unrelated-both",
+            "capture-fact-include-duplicate-wording", "capture-fact-include-extra-prefix",
+            "capture-fact-include-extra-suffix", "capture-fact-include-extra-around",
+            "capture-fact-include-replacement", "capture-fact-include-empty-name", "capture-fact-next-unnamed",
+                           "capture-fact-next-review", "capture-fact-next-choice",
+                           "capture-fact-next-other", "capture-fact-next-unfocused",
+                           "capture-fact-deadline",
+                           "capture-fact-relation", "capture-fact-duplicate", "capture-fact-state",
+                           "capture-packet-approval-readback", "capture-packet-wording-focus"):
+                halted = check.new_receipt(self.pins, **mode)
+                halted.update(reason=reason, observations=list(steps[:steps.index("packet-saved")]),
+                              viewports=[{"width": 960, "height": 700}])
+                self.assertEqual(check.checked_result(halted, self.pins, 0, **mode), halted)
+                self.assertFalse(check.accepted(halted))
+
+    def test_capture_halt_must_report_a_known_boundary_without_local_data(self):
+        halted = check.new_receipt(self.pins, documents=True)
+        steps = check.DOCUMENT_STEPS
+        halted.update(reason='capture-packet-evidence', observations=list(steps[:steps.index('packet-saved')]),
+                      viewports=[{'width': 960, 'height': 700}])
+        self.assertEqual(check.checked_result(halted, self.pins, 0, documents=True), halted)
+        self.assertFalse(check.accepted(halted))
+        self.assertIsNone(check.checked_result(halted, self.pins, 0))
+        for bad in [dict(halted, reason='synthetic confidential detail'),
+                    dict(halted, recordsSha256='a' * 64), dict(halted, applicant='example')]:
+            self.assertIsNone(check.checked_result(bad, self.pins, 0, documents=True))
+
+    def test_public_result_cannot_carry_raw_data_or_an_extra_observation(self):
+        for changed in (
+            {'observations': list(reversed(check.STEPS))}, {'observations': list(check.STEPS) + ['unexpected']},
+            {'postingId': 'private identity'}, {'firstReceipt': 'private content'}, {'reason': 'private detail'},
+            {'recordsSha256': 'short'}, {'recordsSha256': None}, {'viewports': [{'width': 960, 'height': 700}]},
+            {'viewports': [{'width': 960, 'height': 700, 'path': 'private'}] * 2},
+            {'viewports': [{'width': 599, 'height': 700}] * 2}, {'outcome': 'FAIL'}, {'outcome': 'HELD'},
+        ):
+            with self.subTest(keys=list(changed)):
+                self.assertIsNone(check.checked_result(self.passed | changed, self.pins, 0))
+
+    def test_partial_runs_only_accept_the_exact_completed_prefix_and_bounded_reason(self):
+        partial = check.new_receipt(self.pins)
+        partial.update(observations=list(check.STEPS[:2]), reason='native-pairing')
+        self.assertEqual(check.checked_result(partial, self.pins, 0), partial)
+        self.assertFalse(check.accepted(partial))
+        self.assertFalse(check.accepted(None))
+        self.assertIsNone(check.checked_result(partial | {'reason': 'complete'}, self.pins, 0))
+        self.assertIsNone(check.checked_result(partial | {'recordsSha256': 'b' * 64}, self.pins, 0))
+        failed = copy.deepcopy(self.passed)
+        failed.update(outcome='FAIL', reason='agent-reference', observations=list(check.STEPS[:-2]))
+        self.assertEqual(check.checked_result(failed, self.pins, 0), failed)
+        self.assertIsNone(check.checked_result(failed | {'reason': 'agent-reference: private title'}, self.pins, 0))
+        self.assertIsNone(check.checked_result(failed | {'recordsSha256': None}, self.pins, 0))
+
+    def test_native_selection_and_time_must_match_the_observed_original(self):
+        selected = SimpleNamespace(vacancy_id='browser:synthetic-original')
+        saved = SimpleNamespace(selected_vacancy=selected.vacancy_id, assessment_time='2026-04-20T08:31:45Z')
+        self.assertIsNone(check.verify_observed_snapshot(saved, selected, saved.assessment_time))
+        for chosen, time in ((SimpleNamespace(vacancy_id='browser:synthetic-other'), saved.assessment_time),
+                             (selected, '2026-04-20T08:31:46Z'), (selected, None)):
+            with self.assertRaises(check.CheckFailure):
+                check.verify_observed_snapshot(saved, chosen, time)
+
+    def test_recovery_refuses_a_second_result_extra_link_and_symlink(self):
+        with tempfile.TemporaryDirectory() as path:
+            home = Path(path)
+            check.write_private_result(home, self.passed)
+            self.assertEqual(check.read_private_result(home), self.passed)
+            with self.assertRaises(FileExistsError):
+                check.write_private_result(home, self.passed)
+            linked = home / 'linked'
+            linked.hardlink_to(home / check.RESULT_NAME)
+            with self.assertRaises(check.CheckFailure):
+                check.read_private_result(home)
+            linked.unlink()
+            (home / check.RESULT_NAME).rename(linked)
+            (home / check.RESULT_NAME).symlink_to(linked)
+            with self.assertRaises((check.CheckFailure, OSError)):
+                check.read_private_result(home)
+
+
+if __name__ == '__main__':
+    unittest.main()

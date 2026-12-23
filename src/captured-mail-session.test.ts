@@ -48,7 +48,11 @@ afterEach(() => {
 
 function setup(initial = snapshot(), view: AgentView = Object.assign({}, { capturedMail: intent() })) {
   let state = initial;
-  let choices: AgentChoices = { models: [], accounts: [account] };
+  let choices: AgentChoices | null = { models: [], accounts: [account] };
+  const readChoices = vi.fn(async () => {
+    if (choices === null) throw new Error('Connections unavailable');
+    return structuredClone(choices);
+  });
   const changes = vi.fn(async (_args: unknown) => state);
   const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     if (command === 'get_goal_agent_session') return structuredClone(state);
@@ -67,7 +71,7 @@ function setup(initial = snapshot(), view: AgentView = Object.assign({}, { captu
   let canLeave = () => true;
   const mount = () => {
     const child = mountAgentSession(root, Object.assign({ goal, view, adapter: createAgentAdapter(native),
-      readChoices: async () => structuredClone(choices), readBrowserListings: async () => [listing, namesake],
+      readChoices, readBrowserListings: async () => [listing, namesake],
       makeId: () => id(request++), back, connections, inbox, online: vi.fn(), panta: vi.fn(),
       assess: vi.fn(), packet: vi.fn() }, { returnCapturedMail: returned }));
     canLeave = child.canLeave;
@@ -93,9 +97,9 @@ function setup(initial = snapshot(), view: AgentView = Object.assign({}, { captu
     edit('account', account.generation); edit('recipient', draftAction.recipient);
     edit('subject', draftAction.subject); edit('message', draftAction.body);
   }
-  return { root, view, native, changes, mount, button, click, field, edit, compose, returned, back, connections, inbox,
+  return { root, view, native, changes, readChoices, mount, button, click, field, edit, compose, returned, back, connections, inbox,
     canLeave: () => canLeave(),
-    setState: (next: AgentSnapshot) => { state = next; }, setChoices: (next: AgentChoices) => { choices = next; } };
+    setState: (next: AgentSnapshot) => { state = next; }, setChoices: (next: AgentChoices | null) => { choices = next; } };
 }
 
 const noForm = (f: ReturnType<typeof setup>) => expect(f.field('recipient')).toBeNull();
@@ -244,6 +248,16 @@ describe('continuing the exact captured Word attachment pair', () => {
     noForm(f);
   });
 
+  it.each(['lower revision', 'other goal'] as const)('refuses document selection when a fresh check returns a %s', async reason => {
+    const f = setup(snapshot(sameTitle));
+    f.mount(); await flush();
+    f.setState(reason === 'lower revision' ? { ...snapshot(sameTitle), revision: 4 } : { ...snapshot(sameTitle), goalId: id(790) });
+    await f.click(confirmation);
+    expect(f.changes).not.toHaveBeenCalled();
+    expect(f.button('Return to saved documents')).toBeDefined();
+    noForm(f);
+  });
+
   it('checks a lost choice once without replaying and consumes its visit at return', async () => {
     const f = setup(snapshot(sameTitle));
     const dispose = f.mount(); await flush();
@@ -323,10 +337,59 @@ describe('continuing the exact captured Word attachment pair', () => {
     const f = setup(); f.setChoices({ models: [], accounts: [] });
     f.mount(); await flush();
     noForm(f);
-    expect(f.root.textContent).toMatch(/Connect.*Gmail account/);
-    expect(f.root.textContent).toContain(files[1].sha256);
-    await f.click('Open Connections');
+    const area = f.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain('Open Connections to connect a Gmail account before reviewing this application.');
+    expect(f.root.textContent).not.toContain('Enter the email details');
+    expect(area.textContent).toContain(files[1].sha256);
+    const open = f.button('Go to Connections');
+    expect(area.contains(open!)).toBe(true);
+    await f.click('Go to Connections');
     expect(f.connections).toHaveBeenCalledTimes(1);
+    expect(f.changes).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes an unreadable account list from an empty one and recovers the original files', async () => {
+    const f = setup();
+    f.setChoices(null);
+    f.mount(); await flush();
+    const area = f.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    noForm(f);
+    expect(area.textContent).toContain('Kareero could not check your Gmail accounts.');
+    expect(area.textContent).not.toContain('connect a Gmail account');
+    expect(f.root.textContent).not.toContain('Enter the email details');
+    f.setChoices({ models: [], accounts: [] });
+    await f.click('Check session');
+    noForm(f);
+    expect(area.textContent).toContain('Open Connections to connect a Gmail account');
+    expect(area.textContent).not.toContain('could not check your Gmail accounts');
+    f.setChoices({ models: [], accounts: [account] });
+    await f.click('Check session');
+    expect(area.textContent).toContain('Write your email');
+    expect(f.field('recipient')?.value).toBe('');
+    expect(f.field('account')?.value).toBe('');
+    expect(f.button('Go to Connections')).toBeUndefined();
+    for (const file of files) expect(area.textContent).toContain(file.sha256);
+    expect(f.connections).not.toHaveBeenCalled();
+    expect(f.changes).not.toHaveBeenCalled();
+  });
+
+  it('keeps the unfinished email here while Gmail account information is unavailable', async () => {
+    const f = setup();
+    f.mount(); await flush();
+    f.compose();
+    f.setChoices(null);
+    await f.click('Check session');
+    noForm(f);
+    const area = f.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain('Kareero could not check your Gmail accounts.');
+    expect(area.querySelector('.agent-held-email')?.textContent).toContain(draftAction.body);
+    expect(f.button('Go to Connections')).toBeUndefined();
+    await f.click('Open Connections');
+    expect(f.connections).not.toHaveBeenCalled();
+    f.setChoices({ models: [], accounts: [account] });
+    await f.click('Check session');
+    expect(['account', 'recipient', 'subject', 'message'].map(name => f.field(name)?.value))
+      .toEqual([account.generation, draftAction.recipient, draftAction.subject, draftAction.body]);
     expect(f.changes).not.toHaveBeenCalled();
   });
 
@@ -361,6 +424,55 @@ describe('continuing the exact captured Word attachment pair', () => {
       expect(f.field('message')?.value).toBe('Keep my newer writing.');
       expect(document.activeElement).toBe(f.field('message'));
     }
+  });
+
+  it.each(['lower revision', 'other goal'] as const)('refuses review and keeps the draft when a fresh session check returns a %s', async reason => {
+    const f = setup(); f.mount(); await flush();
+    f.compose();
+    const draft = structuredClone(f.view.mailDraft);
+    f.setState(reason === 'lower revision' ? { ...snapshot(), revision: 4 } : { ...snapshot(), goalId: id(790) });
+    await f.click('Review application');
+    expect(f.changes).not.toHaveBeenCalled();
+    expect(f.view.mailDraft).toEqual(draft);
+    expect(f.root.querySelector('.agent-held-email')?.textContent).toContain(draftAction.body);
+  });
+
+  it.each(['missing', 'changed', 'unavailable'] as const)('waits for an already pending account check and refuses review if the account is %s', async outcome => {
+    const f = setup(); f.mount(); await flush();
+    f.compose();
+    const draft = structuredClone(f.view.mailDraft);
+    const pending = deferred();
+    f.readChoices.mockImplementationOnce(async () => {
+      const next = await pending.promise as AgentChoices | null;
+      if (next === null) throw new Error('Connections unavailable');
+      return next;
+    });
+    await f.click('Check session');
+    await f.click('Review application');
+    expect(f.changes).not.toHaveBeenCalled();
+    expect(f.view.mailDraft).toEqual(draft);
+    pending.resolve(outcome === 'unavailable' ? null : { models: [], accounts: outcome === 'missing' ? [] :
+      [{ ...account, generation: 'mail-two' }] });
+    await flush();
+    expect(f.changes).not.toHaveBeenCalled();
+    expect(f.view.mailDraft).toEqual(draft);
+    expect(f.field('message')?.value ?? f.root.querySelector('.agent-held-email')?.textContent).toContain(draftAction.body);
+  });
+
+  it('joins a pending account check for the original account before making one deliberate review', async () => {
+    const f = setup(); f.mount(); await flush();
+    f.compose();
+    const pending = deferred();
+    f.readChoices.mockImplementationOnce(async () => await pending.promise as AgentChoices);
+    await f.click('Check session');
+    const application: AgentApplication = { ...historicalReview, id: id(799),
+      review: { ...historicalReview.review, packetOperationId: version2.operation.operationId, packetVersion: 2 } };
+    f.changes.mockResolvedValueOnce({ ...selected(), applications: [application] });
+    await f.click('Review application');
+    expect(f.changes).not.toHaveBeenCalled();
+    pending.resolve({ models: [], accounts: [account] });
+    await flush();
+    expect(f.changes.mock.calls).toEqual([[{ goalId: goal.id, requestId: id(700), expectedRevision: 5, action: draftAction }]]);
   });
 
   it('holds a different packet draft and offers deliberate clearance without transferring its text', async () => {
