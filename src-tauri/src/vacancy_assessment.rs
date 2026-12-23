@@ -1,4 +1,7 @@
-use crate::{manual_listings::ManualListing, vacancies::{OfficialVacancySource, Source, VacancyError}};
+use crate::{
+    manual_listings::ManualListing,
+    vacancies::{OfficialVacancySource, Source, VacancyError},
+};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod matching;
@@ -50,22 +53,35 @@ pub struct EvidenceSource {
 }
 
 pub(crate) fn is_manual_source(source: &EvidenceSource) -> bool {
-    source.vacancy_id.starts_with("manual:") || source.provider == "Manual"
-        || source.reference_state == "entered" || source.manual_observation.is_some()
+    source.vacancy_id.starts_with("manual:")
+        || source.provider == "Manual"
+        || source.reference_state == "entered"
+        || source.manual_observation.is_some()
 }
 
 pub(crate) fn validate_manual_source(source: &EvidenceSource) -> Result<(), VacancyError> {
-    if !is_manual_source(source) { return Ok(()); }
-    let listing = source.manual_observation.as_ref().ok_or_else(VacancyError::store)?;
+    if !is_manual_source(source) {
+        return Ok(());
+    }
+    let listing = source
+        .manual_observation
+        .as_ref()
+        .ok_or_else(VacancyError::store)?;
     listing.valid().map_err(|_| VacancyError::store())?;
     if listing.goal_id.as_deref() != Some(source.goal_id.as_str())
         || source.vacancy_id != format!("manual:{}", listing.listing_id)
-        || source.listing_id != listing.listing_id || source.listing_title != listing.title
-        || source.goal_title.trim().is_empty() || source.provider != "Manual"
-        || source.reference_state != "entered" || source.observed_at != listing.entered_at
-        || source.posting_index.is_some() || source.source.is_some()
-        || source.last_checked_at.is_some() || source.advertised_type.is_some()
-        || source.browser_observation.is_some() || source.official_source.is_some()
+        || source.listing_id != listing.listing_id
+        || source.listing_title != listing.title
+        || source.goal_title.trim().is_empty()
+        || source.provider != "Manual"
+        || source.reference_state != "entered"
+        || source.observed_at != listing.entered_at
+        || source.posting_index.is_some()
+        || source.source.is_some()
+        || source.last_checked_at.is_some()
+        || source.advertised_type.is_some()
+        || source.browser_observation.is_some()
+        || source.official_source.is_some()
     {
         return Err(VacancyError::store());
     }
@@ -159,7 +175,9 @@ fn invalid() -> VacancyError {
     VacancyError::new("invalid_criteria")
 }
 fn plain_quote(value: &str, source: &EvidenceSource) -> Result<(), VacancyError> {
-    if (source.source.is_none() && source.browser_observation.is_none() && source.manual_observation.is_none())
+    if (source.source.is_none()
+        && source.browser_observation.is_none()
+        && source.manual_observation.is_none())
         || value.trim().is_empty()
         || value.chars().count() > 400
         || value
@@ -169,7 +187,10 @@ fn plain_quote(value: &str, source: &EvidenceSource) -> Result<(), VacancyError>
         return Err(invalid());
     }
     if let Some(listing) = &source.manual_observation
-        && !listing.excerpt.as_deref().is_some_and(|excerpt| excerpt.contains(value))
+        && !listing
+            .excerpt
+            .as_deref()
+            .is_some_and(|excerpt| excerpt.contains(value))
     {
         return Err(invalid());
     }

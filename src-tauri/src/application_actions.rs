@@ -167,8 +167,7 @@ pub(crate) fn build_review(
     portal: &ControlledPortal,
 ) -> Result<ReviewedAction> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    application_packet::require_delivery_vacancy(&packet.vacancy_id)
-        .map_err(|error| error.code)?;
+    application_packet::require_delivery_vacancy(&packet.vacancy_id).map_err(|error| error.code)?;
     if packet.source == "Manual" {
         return Err("manual_listing_read_only");
     }
@@ -237,9 +236,12 @@ fn review_packet_record(dir: &Path, review: &ApplicationPreview) -> Result<Optio
         vacancy_id: review.vacancy_id.clone(),
         operation_id: review.packet_version.clone(),
     };
-    let packet = application_packet::delivery_packet_record(dir, &id).map_err(|error| error.code)?;
+    let packet =
+        application_packet::delivery_packet_record(dir, &id).map_err(|error| error.code)?;
     if packet.as_ref().is_some_and(|packet| {
-        review.version_number.is_some_and(|version| version != packet.version)
+        review
+            .version_number
+            .is_some_and(|version| version != packet.version)
     }) {
         return Err("review_changed");
     }
@@ -254,8 +256,7 @@ pub(crate) fn require_reviewed_packet(
 }
 
 fn summary_packet_record(dir: &Path, item: &ApplicationSummary) -> Result<Option<PacketVersion>> {
-    application_packet::require_delivery_vacancy(&item.vacancy_id)
-        .map_err(|error| error.code)?;
+    application_packet::require_delivery_vacancy(&item.vacancy_id).map_err(|error| error.code)?;
     if item.source == "Manual" {
         return Err("manual_listing_read_only");
     }
@@ -560,7 +561,11 @@ mod tests {
                     attempt_id: Uuid::new_v4().to_string(),
                     preview_id: Uuid::new_v4().to_string(),
                     goal_id: Uuid::new_v4().to_string(),
-                    vacancy_id: if manual { format!("manual:{vacancy}") } else { vacancy },
+                    vacancy_id: if manual {
+                        format!("manual:{vacancy}")
+                    } else {
+                        vacancy
+                    },
                     packet_version: Uuid::new_v4().to_string(),
                     role: "Synthetic role".into(),
                     source: "https://example.invalid/job".into(),
@@ -582,7 +587,11 @@ mod tests {
                 },
                 encoded_payload: STANDARD.encode(body),
             };
-            let expected = if manual { "manual_listing_read_only" } else { "packet_not_found" };
+            let expected = if manual {
+                "manual_listing_read_only"
+            } else {
+                "packet_not_found"
+            };
             if manual {
                 assert_eq!(approve(root, &review).unwrap_err(), expected);
                 assert!(application_history(root).unwrap().is_empty());

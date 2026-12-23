@@ -59,19 +59,34 @@ impl PacketStore {
         tx.commit()?;
         Ok(Some(db))
     }
-    fn validate_manual(&self, id: &VersionId, reviewed: &ReviewedPacket) -> Result<(), VacancyError> {
+    fn validate_manual(
+        &self,
+        id: &VersionId,
+        reviewed: &ReviewedPacket,
+    ) -> Result<(), VacancyError> {
         validate_manual_review(reviewed)?;
         let directory = self.0.parent().ok_or_else(VacancyError::store)?;
-        let choices = assessment_store::choices(directory, GetInput {
-            goal_id: id.goal_id.clone(), vacancy_id: id.vacancy_id.clone(),
-        })?;
-        if choices.len() != 1 || choices[0].source != reviewed.source || choices[0].selection != reviewed.draft.selection {
+        let choices = assessment_store::choices(
+            directory,
+            GetInput {
+                goal_id: id.goal_id.clone(),
+                vacancy_id: id.vacancy_id.clone(),
+            },
+        )?;
+        if choices.len() != 1
+            || choices[0].source != reviewed.source
+            || choices[0].selection != reviewed.draft.selection
+        {
             return Err(VacancyError::store());
         }
         Ok(())
     }
 
-    fn lookup(&self, db: &Connection, id: &VersionId) -> Result<Option<PacketVersion>, VacancyError> {
+    fn lookup(
+        &self,
+        db: &Connection,
+        id: &VersionId,
+    ) -> Result<Option<PacketVersion>, VacancyError> {
         let raw:Option<(u32,String)>=db.query_row("SELECT version,record FROM packet_versions WHERE operation=? AND goal=? AND vacancy=?",
             params![id.operation_id,id.goal_id,id.vacancy_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         raw.map(|(version, row)| {
@@ -86,17 +101,24 @@ impl PacketStore {
             {
                 return Err(VacancyError::store());
             }
-            let manual = id.vacancy_id.starts_with("manual:") || is_manual_source(&v.reviewed.source);
-            let raw: serde_json::Value = serde_json::from_str(&row).map_err(|_| VacancyError::store())?;
+            let manual =
+                id.vacancy_id.starts_with("manual:") || is_manual_source(&v.reviewed.source);
+            let raw: serde_json::Value =
+                serde_json::from_str(&row).map_err(|_| VacancyError::store())?;
             let raw_source = &raw["reviewed"]["source"];
-            if (manual && raw_source != &serde_json::to_value(&v.reviewed.source).map_err(|_| VacancyError::store())?)
-                || (!manual && raw_source.get("manualObservation").is_some()) {
+            if (manual
+                && raw_source
+                    != &serde_json::to_value(&v.reviewed.source)
+                        .map_err(|_| VacancyError::store())?)
+                || (!manual && raw_source.get("manualObservation").is_some())
+            {
                 return Err(VacancyError::store());
             }
             if manual {
                 if validate_id(&v.operation.operation_id).is_err()
                     || OffsetDateTime::parse(&v.saved_at, &Rfc3339).is_err()
-                    || v.reviewed.draft.base_version.checked_add(1) != Some(version) {
+                    || v.reviewed.draft.base_version.checked_add(1) != Some(version)
+                {
                     return Err(VacancyError::store());
                 }
                 self.validate_manual(id, &v.reviewed)?;
@@ -118,20 +140,31 @@ impl PacketStore {
         let tx = db.transaction()?;
         if vacancy.starts_with("manual:") {
             let mut statement = tx.prepare("SELECT operation FROM packet_versions WHERE goal=? AND vacancy=? ORDER BY version DESC")?;
-            let operations = statement.query_map([goal, vacancy], |r| r.get::<_, String>(0))?
+            let operations = statement
+                .query_map([goal, vacancy], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             let mut history = Vec::new();
             for operation_id in operations {
-                let id = VersionId { goal_id: goal.into(), vacancy_id: vacancy.into(), operation_id };
+                let id = VersionId {
+                    goal_id: goal.into(),
+                    vacancy_id: vacancy.into(),
+                    operation_id,
+                };
                 let version = self.lookup(&tx, &id)?.ok_or_else(VacancyError::store)?;
-                history.push(VersionSummary { version: version.version, operation_id: version.operation.operation_id, saved_at: version.saved_at });
+                history.push(VersionSummary {
+                    version: version.version,
+                    operation_id: version.operation.operation_id,
+                    saved_at: version.saved_at,
+                });
             }
             return Ok(history);
         }
         let mixed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM packet_versions WHERE goal=? AND vacancy=? AND
             (json_extract(record,'$.reviewed.source.provider')='Manual' OR json_extract(record,'$.reviewed.source.referenceState')='entered'
              OR json_type(record,'$.reviewed.source.manualObservation') IS NOT NULL))", [goal, vacancy], |r| r.get(0))?;
-        if mixed { return Err(VacancyError::store()); }
+        if mixed {
+            return Err(VacancyError::store());
+        }
         let mut stmt=tx.prepare("SELECT version,operation,json_extract(record,'$.savedAt') FROM packet_versions WHERE goal=? AND vacancy=? ORDER BY version DESC")?;
         Ok(stmt
             .query_map([goal, vacancy], |r| {
@@ -157,7 +190,9 @@ impl PacketStore {
         };
         let manual = id.vacancy_id.starts_with("manual:") || is_manual_source(&reviewed.source);
         if manual {
-            if validate_id(&operation.operation_id).is_err() || operation.digest != evidence_digest(&reviewed)? {
+            if validate_id(&operation.operation_id).is_err()
+                || operation.digest != evidence_digest(&reviewed)?
+            {
                 return Err(VacancyError::store());
             }
             self.validate_manual(&id, &reviewed)?;
@@ -169,7 +204,13 @@ impl PacketStore {
                 Err(VacancyError::new("packet_conflict"))
             };
         }
-        if manual && tx.query_row("SELECT EXISTS(SELECT 1 FROM packet_versions WHERE operation=?)", [&id.operation_id], |r| r.get::<_, bool>(0))? {
+        if manual
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM packet_versions WHERE operation=?)",
+                [&id.operation_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
             return Err(VacancyError::new("packet_conflict"));
         }
         let base: u32 = tx.query_row(

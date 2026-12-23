@@ -729,8 +729,8 @@ fn verify_stored_packet(root: &Path, goal: &str, app: &Application) -> Result<()
             vacancy_id: review.vacancy_id.clone(),
             operation_id: review.packet_operation_id.clone(),
         };
-        let packet = application_packet::require_delivery_packet(root, &id)
-            .map_err(tools::vacancy_error)?;
+        let packet =
+            application_packet::require_delivery_packet(root, &id).map_err(tools::vacancy_error)?;
         if packet.version != review.packet_version
             || tools::posting_identity(&packet.reviewed.source)? != review.posting_identity
         {

@@ -139,12 +139,9 @@ pub(crate) async fn approve_application_review(
         }) {
             return Err("stale_review");
         }
-        let packet = actions::require_reviewed_packet(
-            &dir,
-            &slot.as_ref().ok_or("stale_review")?.preview,
-        )?;
-        application_packet::validate_delivery_source(&dir, &packet)
-            .map_err(|error| error.code)?;
+        let packet =
+            actions::require_reviewed_packet(&dir, &slot.as_ref().ok_or("stale_review")?.preview)?;
+        application_packet::validate_delivery_source(&dir, &packet).map_err(|error| error.code)?;
         slot.take().ok_or("stale_review")?
     };
     let portal = ControlledPortal::open(&dir)?;
@@ -232,8 +229,8 @@ pub(crate) async fn review_portal_checkpoint(
     let dir = directory(&app).map_err(|_| Failure::StatusUnavailable)?;
     let approval = actions::approved(&dir, &input.attempt_id, &input.preview_id)
         .map_err(|_| Failure::ApprovalMismatch)?;
-    let packet = actions::require_approved_packet(&dir, &approval)
-        .map_err(|_| Failure::ApprovalMismatch)?;
+    let packet =
+        actions::require_approved_packet(&dir, &approval).map_err(|_| Failure::ApprovalMismatch)?;
     application_packet::validate_delivery_source(&dir, &packet)
         .map_err(|_| Failure::ApprovalMismatch)?;
     let portal = ControlledPortal::open(&dir).map_err(|_| Failure::StatusUnavailable)?;

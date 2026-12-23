@@ -89,36 +89,66 @@ fn browser_choice(
     Ok(Some(PostingChoice { source, selection }))
 }
 
-fn manual_choice(dir: &Path, goal: &str, title: &str, id: &str) -> Result<Option<PostingChoice>, VacancyError> {
+fn manual_choice(
+    dir: &Path,
+    goal: &str,
+    title: &str,
+    id: &str,
+) -> Result<Option<PostingChoice>, VacancyError> {
     let Some(listing_id) = id.strip_prefix("manual:") else {
-        if id.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("manual:")) {
+        if id
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("manual:"))
+        {
             return Err(VacancyError::new("invalid_selection"));
         }
         return Ok(None);
     };
     validate_id(listing_id).map_err(|_| VacancyError::new("invalid_selection"))?;
-    let listing = ListingStore::new(dir).get_for_goal(goal, listing_id)
+    let listing = ListingStore::new(dir)
+        .get_for_goal(goal, listing_id)
         .map_err(|error| match error {
             ImportError::InvalidInput => VacancyError::new("invalid_selection"),
             ImportError::NotFound => VacancyError::new("vacancy_not_found"),
             _ => VacancyError::store(),
-        })?.ok_or(VacancyError::new("vacancy_not_found"))?;
+        })?
+        .ok_or(VacancyError::new("vacancy_not_found"))?;
     let source = EvidenceSource {
-        goal_id: goal.into(), goal_title: title.into(), vacancy_id: id.into(),
-        listing_id: listing.listing_id.clone(), listing_title: listing.title.clone(),
-        provider: "Manual".into(), posting_index: None, source: None,
-        observed_at: listing.entered_at.clone(), last_checked_at: None,
-        reference_state: "entered".into(), advertised_type: None,
-        browser_observation: None, official_source: None, manual_observation: Some(listing),
+        goal_id: goal.into(),
+        goal_title: title.into(),
+        vacancy_id: id.into(),
+        listing_id: listing.listing_id.clone(),
+        listing_title: listing.title.clone(),
+        provider: "Manual".into(),
+        posting_index: None,
+        source: None,
+        observed_at: listing.entered_at.clone(),
+        last_checked_at: None,
+        reference_state: "entered".into(),
+        advertised_type: None,
+        browser_observation: None,
+        official_source: None,
+        manual_observation: Some(listing),
     };
     validate_manual_source(&source)?;
-    let selection = Selection { goal_id: goal.into(), vacancy_id: id.into(), posting_index: None,
-        revision: evidence_revision(&source)? };
+    let selection = Selection {
+        goal_id: goal.into(),
+        vacancy_id: id.into(),
+        posting_index: None,
+        revision: evidence_revision(&source)?,
+    };
     Ok(Some(PostingChoice { source, selection }))
 }
 
-fn linked_choice(dir: &Path, goal: &str, title: &str, id: &str) -> Result<Option<PostingChoice>, VacancyError> {
-    if let Some(choice) = browser_choice(dir, goal, title, id)? { return Ok(Some(choice)); }
+fn linked_choice(
+    dir: &Path,
+    goal: &str,
+    title: &str,
+    id: &str,
+) -> Result<Option<PostingChoice>, VacancyError> {
+    if let Some(choice) = browser_choice(dir, goal, title, id)? {
+        return Ok(Some(choice));
+    }
     manual_choice(dir, goal, title, id)
 }
 pub(crate) fn choice(
@@ -266,11 +296,13 @@ fn decode(
     let raw: serde_json::Value = serde_json::from_str(&json).map_err(|_| VacancyError::store())?;
     let raw_source = &raw["preview"]["source"];
     if (manual && raw_source != &serde_json::to_value(source).map_err(|_| VacancyError::store())?)
-        || (!manual && raw_source.get("manualObservation").is_some()) {
+        || (!manual && raw_source.get("manualObservation").is_some())
+    {
         return Err(VacancyError::store());
     }
     if manual {
-        if compare(source, &a.request.draft.criteria).map_err(|_| VacancyError::store())? != a.preview.findings
+        if compare(source, &a.request.draft.criteria).map_err(|_| VacancyError::store())?
+            != a.preview.findings
             || OffsetDateTime::parse(&a.saved_at, &Rfc3339).is_err()
             || check_input(&a.request).is_err()
         {
@@ -280,17 +312,26 @@ fn decode(
     Ok(a)
 }
 
-fn verify_retained_manual(assessment: &Assessment, current: Option<&PostingChoice>) -> Result<(), VacancyError> {
-    if is_manual_source(&assessment.preview.source) && current.is_none_or(|choice| {
-        choice.source != assessment.preview.source || choice.selection != assessment.request.draft.selection
-    }) {
+fn verify_retained_manual(
+    assessment: &Assessment,
+    current: Option<&PostingChoice>,
+) -> Result<(), VacancyError> {
+    if is_manual_source(&assessment.preview.source)
+        && current.is_none_or(|choice| {
+            choice.source != assessment.preview.source
+                || choice.selection != assessment.request.draft.selection
+        })
+    {
         return Err(VacancyError::store());
     }
     Ok(())
 }
 
 type RecordedOperation = (bool, String, String, String);
-fn operation_record(db: &Connection, operation: &str) -> Result<Option<RecordedOperation>, VacancyError> {
+fn operation_record(
+    db: &Connection,
+    operation: &str,
+) -> Result<Option<RecordedOperation>, VacancyError> {
     let version = version(db)?;
     if version == 1 {
         return Ok(None);
@@ -303,14 +344,23 @@ fn operation_record(db: &Connection, operation: &str) -> Result<Option<RecordedO
     };
     let mut statement = db.prepare(query)?;
     let mut rows = statement.query([operation])?;
-    let Some(row) = rows.next()? else { return Ok(None); };
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
     let prior = (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
-    if rows.next()?.is_some() { return Err(VacancyError::store()); }
+    if rows.next()?.is_some() {
+        return Err(VacancyError::store());
+    }
     Ok(Some(prior))
 }
 
-fn replay(db: &Connection, input: &SaveAssessment, current: Option<&PostingChoice>) -> Result<Option<Assessment>, VacancyError> {
-    let Some((linked_table, goal, vacancy, json)) = operation_record(db, &input.operation_id)? else {
+fn replay(
+    db: &Connection,
+    input: &SaveAssessment,
+    current: Option<&PostingChoice>,
+) -> Result<Option<Assessment>, VacancyError> {
+    let Some((linked_table, goal, vacancy, json)) = operation_record(db, &input.operation_id)?
+    else {
         return Ok(None);
     };
     let saved = decode(json, &goal, &vacancy, &input.operation_id, linked_table)?;
@@ -423,8 +473,14 @@ pub fn history(dir: &Path, input: GetInput) -> Result<Vec<Assessment>, VacancyEr
         "SELECT EXISTS(SELECT 1 FROM vacancy_assessments WHERE goal_id=? AND vacancy_id=?)"
     } else if !attached && version == 3 {
         "SELECT EXISTS(SELECT 1 FROM browser_assessments WHERE goal_id=? AND vacancy_id=?)"
-    } else { "" };
-    if !misplaced.is_empty() && tx.query_row(misplaced, params![input.goal_id, input.vacancy_id], |r| r.get::<_, bool>(0))? {
+    } else {
+        ""
+    };
+    if !misplaced.is_empty()
+        && tx.query_row(misplaced, params![input.goal_id, input.vacancy_id], |r| {
+            r.get::<_, bool>(0)
+        })?
+    {
         return Err(VacancyError::store());
     }
     let first_schema = if attached { 3 } else { 2 };
@@ -442,8 +498,15 @@ pub fn history(dir: &Path, input: GetInput) -> Result<Vec<Assessment>, VacancyEr
     })?;
     rows.map(|row| {
         let (op, json) = row?;
-        let expected = (attached, input.goal_id.clone(), input.vacancy_id.clone(), json.clone());
-        if operation_record(&tx, &op)?.as_ref() != Some(&expected) { return Err(VacancyError::store()); }
+        let expected = (
+            attached,
+            input.goal_id.clone(),
+            input.vacancy_id.clone(),
+            json.clone(),
+        );
+        if operation_record(&tx, &op)?.as_ref() != Some(&expected) {
+            return Err(VacancyError::store());
+        }
         let saved = decode(json, &input.goal_id, &input.vacancy_id, &op, attached)?;
         verify_retained_manual(&saved, linked.as_ref())?;
         Ok(saved)

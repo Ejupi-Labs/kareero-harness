@@ -51,8 +51,13 @@ fn scope(goal: &str, vacancy: &str) -> Result<GetInput> {
 
 pub(super) fn vacancy_error(error: crate::vacancies::VacancyError) -> AgentError {
     AgentError::new(match error.code {
-        "vacancy_not_found" | "packet_not_found" | "stale_evidence" | "stale_fact"
-        | "invalid_selection" | "invalid_criteria" | "manual_listing_read_only" => error.code,
+        "vacancy_not_found"
+        | "packet_not_found"
+        | "stale_evidence"
+        | "stale_fact"
+        | "invalid_selection"
+        | "invalid_criteria"
+        | "manual_listing_read_only" => error.code,
         _ => "store_unavailable",
     })
 }

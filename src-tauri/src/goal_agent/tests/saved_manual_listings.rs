@@ -688,7 +688,11 @@ fn entered_packet_cannot_be_used_for_portal_or_mail_delivery() {
         assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
         session.packet = Some(ordinary.clone());
     }
-    assert!(crate::application_actions::application_history(f.root()).unwrap().is_empty());
+    assert!(
+        crate::application_actions::application_history(f.root())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

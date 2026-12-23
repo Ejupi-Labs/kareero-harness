@@ -125,7 +125,10 @@ fn an_entered_packet_reopens_from_its_own_facts_after_a_profile_edit() {
     )
     .unwrap();
     assert_eq!(context.history.len(), 1);
-    assert_eq!(context.history[0].operation_id, saved.operation.operation_id);
+    assert_eq!(
+        context.history[0].operation_id,
+        saved.operation.operation_id
+    );
     assert_ne!(context.facts[0].revision, original.revision);
 }
 
@@ -137,7 +140,9 @@ fn a_consistent_record_digest_cannot_substitute_unreviewed_manual_documents() {
     let db = Connection::open(dir.join("application-packets.sqlite3")).unwrap();
     let changes: &[fn(&mut ReviewedPacket)] = &[
         |r| r.documents.letter[0].text = "A different employer".into(),
-        |r| { r.documents.cv.pop().unwrap(); },
+        |r| {
+            r.documents.cv.pop().unwrap();
+        },
         |r| r.draft.narrative_approved = false,
         |r| r.draft.facts[0].revision = id(),
         |r| r.facts[0].confirmed_at = "yesterday".into(),
@@ -174,5 +179,10 @@ fn a_consistent_record_digest_cannot_substitute_unreviewed_manual_documents() {
             .is_err()
         );
     }
-    assert_eq!(db.query_row("SELECT count(*) FROM packet_versions", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM packet_versions", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }

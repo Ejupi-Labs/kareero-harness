@@ -1,31 +1,55 @@
 use super::*;
-use crate::{assessment_store as store, vacancy_assessment::*};
 use crate::manual_listings::{LinkListing, ListingStore, ManualListing, ReviewedListing};
+use crate::{assessment_store as store, vacancy_assessment::*};
 use time::Duration;
 
-pub(super) fn entered_listing(f: &Fixture, goal: Option<&str>, excerpt: Option<&str>) -> ManualListing {
+pub(super) fn entered_listing(
+    f: &Fixture,
+    goal: Option<&str>,
+    excerpt: Option<&str>,
+) -> ManualListing {
     let store = ListingStore::new(f.dir.path());
-    let saved = store.save(ReviewedListing {
-        listing_id: uuid::Uuid::new_v4().to_string(), title: "Synthetic Research Assistant".into(),
-        url: "https://jobs.example.invalid/roles/sample".into(),
-        employer: excerpt.map(|_| "Synthetic Laboratory".into()), excerpt: excerpt.map(str::to_owned),
-    }).unwrap();
+    let saved = store
+        .save(ReviewedListing {
+            listing_id: uuid::Uuid::new_v4().to_string(),
+            title: "Synthetic Research Assistant".into(),
+            url: "https://jobs.example.invalid/roles/sample".into(),
+            employer: excerpt.map(|_| "Synthetic Laboratory".into()),
+            excerpt: excerpt.map(str::to_owned),
+        })
+        .unwrap();
     match goal {
-        Some(goal) => store.link(LinkListing { listing: saved, goal_id: goal.into() }).unwrap(),
+        Some(goal) => store
+            .link(LinkListing {
+                listing: saved,
+                goal_id: goal.into(),
+            })
+            .unwrap(),
         None => saved,
     }
 }
 
 pub(super) fn manual_scope(goal: &str, item: &ManualListing) -> GetInput {
-    GetInput { goal_id: goal.into(), vacancy_id: format!("manual:{}", item.listing_id) }
+    GetInput {
+        goal_id: goal.into(),
+        vacancy_id: format!("manual:{}", item.listing_id),
+    }
 }
 
 fn manual_criteria(quote: Option<&str>) -> Criteria {
-    Criteria { placement: None, pay: None, office: Some(Office {
-        maximum: 4, evidence: quote.map(|quote| OfficeEvidence {
-            quote: quote.into(), low: Some(4), high: Some(4), mandatory_weekly: true,
+    Criteria {
+        placement: None,
+        pay: None,
+        office: Some(Office {
+            maximum: 4,
+            evidence: quote.map(|quote| OfficeEvidence {
+                quote: quote.into(),
+                low: Some(4),
+                high: Some(4),
+                mandatory_weekly: true,
+            }),
         }),
-    }) }
+    }
 }
 
 #[test]
@@ -36,9 +60,14 @@ fn linked_manual_assessment_uses_the_exact_entered_snapshot_and_recovers_cold() 
     let entered = entered_listing(&f, Some(FIRST), Some(excerpt));
     let other = entered_listing(&f, Some(SECOND), None);
     let unassigned = entered_listing(&f, None, Some(excerpt));
-    let selected = store::choices(dir, manual_scope(FIRST, &entered)).unwrap().remove(0);
+    let selected = store::choices(dir, manual_scope(FIRST, &entered))
+        .unwrap()
+        .remove(0);
     let source = serde_json::to_value(&selected.source).unwrap();
-    assert_eq!(source["manualObservation"], serde_json::to_value(&entered).unwrap());
+    assert_eq!(
+        source["manualObservation"],
+        serde_json::to_value(&entered).unwrap()
+    );
     assert_eq!(source["provider"], "Manual");
     assert_eq!(source["referenceState"], "entered");
     assert_eq!(source["goalId"], FIRST);
@@ -51,15 +80,43 @@ fn linked_manual_assessment_uses_the_exact_entered_snapshot_and_recovers_cold() 
     }
     assert!(source.get("browserObservation").is_none());
     assert!(source.get("officialSource").is_none());
-    for wrong in [manual_scope(SECOND, &entered), manual_scope(FIRST, &other), manual_scope(FIRST, &unassigned)] {
-        assert_eq!(store::choices(dir, wrong).err().unwrap().code, "vacancy_not_found");
+    for wrong in [
+        manual_scope(SECOND, &entered),
+        manual_scope(FIRST, &other),
+        manual_scope(FIRST, &unassigned),
+    ] {
+        assert_eq!(
+            store::choices(dir, wrong).err().unwrap().code,
+            "vacancy_not_found"
+        );
     }
-    for invalid in [format!("manual:{}:extra", entered.listing_id), format!("manual:{}", entered.listing_id.to_uppercase())] {
-        assert_eq!(store::choices(dir, GetInput { goal_id: FIRST.into(), vacancy_id: invalid }).err().unwrap().code, "invalid_selection");
+    for invalid in [
+        format!("manual:{}:extra", entered.listing_id),
+        format!("manual:{}", entered.listing_id.to_uppercase()),
+    ] {
+        assert_eq!(
+            store::choices(
+                dir,
+                GetInput {
+                    goal_id: FIRST.into(),
+                    vacancy_id: invalid
+                }
+            )
+            .err()
+            .unwrap()
+            .code,
+            "invalid_selection"
+        );
     }
-    let draft = AssessmentDraft { selection: selected.selection, criteria: manual_criteria(Some("One day a week from home.")) };
+    let draft = AssessmentDraft {
+        selection: selected.selection,
+        criteria: manual_criteria(Some("One day a week from home.")),
+    };
     let preview = store::preview(dir, draft.clone()).unwrap();
-    assert_eq!(preview.findings[0].quote.as_deref(), Some("One day a week from home."));
+    assert_eq!(
+        preview.findings[0].quote.as_deref(),
+        Some("One day a week from home.")
+    );
     assert!(preview.findings[0].origin.contains("interpretation"));
     assert!(preview.findings[0].origin.contains("entered"));
     let mut wrong_index = draft.clone();
@@ -67,26 +124,63 @@ fn linked_manual_assessment_uses_the_exact_entered_snapshot_and_recovers_cold() 
     assert!(store::preview(dir, wrong_index).is_err());
     let receipt = input(draft, &f);
     assert!(store::check(dir, receipt.clone()).unwrap().is_none());
-    assert!(store::history(dir, manual_scope(FIRST, &entered)).unwrap().is_empty());
+    assert!(
+        store::history(dir, manual_scope(FIRST, &entered))
+            .unwrap()
+            .is_empty()
+    );
     assert!(!dir.join("goal-vacancies.sqlite3").exists());
     let saved = store::save(dir, receipt.clone()).unwrap();
     assert_eq!(store::save(dir, receipt.clone()).unwrap(), saved);
-    assert_eq!(store::check(dir, receipt.clone()).unwrap(), Some(saved.clone()));
-    assert!(store::history(dir, manual_scope(SECOND, &other)).unwrap().is_empty());
+    assert_eq!(
+        store::check(dir, receipt.clone()).unwrap(),
+        Some(saved.clone())
+    );
+    assert!(
+        store::history(dir, manual_scope(SECOND, &other))
+            .unwrap()
+            .is_empty()
+    );
     let mut changed = receipt;
     changed.draft.criteria.office.as_mut().unwrap().maximum = 3;
-    assert_eq!(store::save(dir, changed).unwrap_err().code, "assessment_conflict");
+    assert_eq!(
+        store::save(dir, changed).unwrap_err().code,
+        "assessment_conflict"
+    );
     let module = module_path!().split_once("::").unwrap().1;
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", &format!("{module}::read_entered_assessment_from_disk")])
-        .current_dir(dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        .args([
+            "--ignored",
+            "--exact",
+            &format!("{module}::read_entered_assessment_from_disk"),
+        ])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     serde_json::to_writer(child.stdin.take().unwrap(), &saved).unwrap();
     let reopened = child.wait_with_output().unwrap();
-    assert!(reopened.status.success() && String::from_utf8_lossy(&reopened.stdout).contains("1 passed"));
+    assert!(
+        reopened.status.success() && String::from_utf8_lossy(&reopened.stdout).contains("1 passed")
+    );
     let db = Connection::open(dir.join("goal-vacancies.sqlite3")).unwrap();
-    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
-    assert_eq!(db.query_row("SELECT count(*) FROM vacancies", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-    assert_eq!(db.query_row("SELECT count(*) FROM browser_assessments", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM vacancies", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM browser_assessments", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
     assert!(!dir.join("swiss-listing-access").exists());
 }
 
@@ -95,10 +189,26 @@ fn linked_manual_assessment_uses_the_exact_entered_snapshot_and_recovers_cold() 
 fn read_entered_assessment_from_disk() {
     let expected: Assessment = serde_json::from_reader(std::io::stdin().lock()).unwrap();
     let dir = std::env::current_dir().unwrap();
-    assert_eq!(dir.parent().unwrap().canonicalize().unwrap(), std::env::temp_dir().canonicalize().unwrap());
+    assert_eq!(
+        dir.parent().unwrap().canonicalize().unwrap(),
+        std::env::temp_dir().canonicalize().unwrap()
+    );
     let selection = &expected.request.draft.selection;
-    assert_eq!(store::check(&dir, expected.request.clone()).unwrap(), Some(expected.clone()));
-    assert_eq!(store::history(&dir, GetInput { goal_id: selection.goal_id.clone(), vacancy_id: selection.vacancy_id.clone() }).unwrap(), vec![expected]);
+    assert_eq!(
+        store::check(&dir, expected.request.clone()).unwrap(),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        store::history(
+            &dir,
+            GetInput {
+                goal_id: selection.goal_id.clone(),
+                vacancy_id: selection.vacancy_id.clone()
+            }
+        )
+        .unwrap(),
+        vec![expected]
+    );
 }
 
 #[test]
@@ -107,15 +217,34 @@ fn manual_assessment_rejects_unentered_quotes_and_provider_fields() {
     let dir = f.dir.path();
     for excerpt in [None, Some("One day a week from home.")] {
         let listing = entered_listing(&f, Some(FIRST), excerpt);
-        let selection = store::choices(dir, manual_scope(FIRST, &listing)).unwrap().remove(0).selection;
-        let mut draft = AssessmentDraft { selection, criteria: manual_criteria(None) };
+        let selection = store::choices(dir, manual_scope(FIRST, &listing))
+            .unwrap()
+            .remove(0)
+            .selection;
+        let mut draft = AssessmentDraft {
+            selection,
+            criteria: manual_criteria(None),
+        };
         let unknown = store::preview(dir, draft.clone()).unwrap();
         assert_eq!(unknown.findings[0].outcome, "unknown");
         assert!(unknown.findings[0].quote.is_none());
         draft.criteria = manual_criteria(Some("One day every week from home."));
-        assert_eq!(store::preview(dir, draft.clone()).unwrap_err().code, "invalid_criteria");
-        draft.criteria = Criteria { placement: Some(Placement { wanted: "internship".into(), evidence: PlacementEvidence::Advertised }), pay: None, office: None };
-        assert_eq!(store::preview(dir, draft).unwrap_err().code, "invalid_criteria");
+        assert_eq!(
+            store::preview(dir, draft.clone()).unwrap_err().code,
+            "invalid_criteria"
+        );
+        draft.criteria = Criteria {
+            placement: Some(Placement {
+                wanted: "internship".into(),
+                evidence: PlacementEvidence::Advertised,
+            }),
+            pay: None,
+            office: None,
+        };
+        assert_eq!(
+            store::preview(dir, draft).unwrap_err().code,
+            "invalid_criteria"
+        );
     }
     assert!(!dir.join("goal-vacancies.sqlite3").exists());
 }
@@ -128,24 +257,67 @@ fn manual_and_provider_assessments_share_operation_conflicts_without_first_row_f
     let provider_request = input(draft(&provider, &f), &f);
     let saved = store::save(dir, provider_request.clone()).unwrap();
     let database = Connection::open(dir.join("goal-vacancies.sqlite3")).unwrap();
-    let original: String = database.query_row("SELECT record FROM vacancy_assessments WHERE operation_id=?", [&provider_request.operation_id], |r| r.get(0)).unwrap();
+    let original: String = database
+        .query_row(
+            "SELECT record FROM vacancy_assessments WHERE operation_id=?",
+            [&provider_request.operation_id],
+            |r| r.get(0),
+        )
+        .unwrap();
     let manual = entered_listing(&f, Some(FIRST), None);
-    let selection = store::choices(dir, manual_scope(FIRST, &manual)).unwrap().remove(0).selection;
-    let mut request = input(AssessmentDraft { selection, criteria: manual_criteria(None) }, &f);
+    let selection = store::choices(dir, manual_scope(FIRST, &manual))
+        .unwrap()
+        .remove(0)
+        .selection;
+    let mut request = input(
+        AssessmentDraft {
+            selection,
+            criteria: manual_criteria(None),
+        },
+        &f,
+    );
     let manual_saved = store::save(dir, request.clone()).unwrap();
     request.operation_id = provider_request.operation_id.clone();
-    assert_eq!(store::save(dir, request).unwrap_err().code, "assessment_conflict");
-    let same_bytes: String = database.query_row("SELECT record FROM vacancy_assessments WHERE operation_id=?", [&provider_request.operation_id], |r| r.get(0)).unwrap();
+    assert_eq!(
+        store::save(dir, request).unwrap_err().code,
+        "assessment_conflict"
+    );
+    let same_bytes: String = database
+        .query_row(
+            "SELECT record FROM vacancy_assessments WHERE operation_id=?",
+            [&provider_request.operation_id],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(same_bytes, original);
-    assert_eq!(store::check(dir, provider_request.clone()).unwrap(), Some(saved));
+    assert_eq!(
+        store::check(dir, provider_request.clone()).unwrap(),
+        Some(saved)
+    );
     let mut colliding = manual_saved;
     colliding.request.operation_id = provider_request.operation_id.clone();
     database.execute("INSERT INTO browser_assessments(operation_id,goal_id,vacancy_id,record) VALUES(?,?,?,?)",
         rusqlite::params![provider_request.operation_id, FIRST, colliding.request.draft.selection.vacancy_id, serde_json::to_string(&colliding).unwrap()]).unwrap();
-    assert_eq!(store::check(dir, provider_request.clone()).unwrap_err().code, "store_unavailable");
-    assert_eq!(store::save(dir, provider_request).unwrap_err().code, "store_unavailable");
-    assert_eq!(store::history(dir, scope(&provider)).unwrap_err().code, "store_unavailable");
-    assert_eq!(store::history(dir, manual_scope(FIRST, &manual)).unwrap_err().code, "store_unavailable");
+    assert_eq!(
+        store::check(dir, provider_request.clone())
+            .unwrap_err()
+            .code,
+        "store_unavailable"
+    );
+    assert_eq!(
+        store::save(dir, provider_request).unwrap_err().code,
+        "store_unavailable"
+    );
+    assert_eq!(
+        store::history(dir, scope(&provider)).unwrap_err().code,
+        "store_unavailable"
+    );
+    assert_eq!(
+        store::history(dir, manual_scope(FIRST, &manual))
+            .unwrap_err()
+            .code,
+        "store_unavailable"
+    );
 }
 
 #[test]
@@ -154,16 +326,48 @@ fn a_redigested_manual_assessment_cannot_replace_the_original_entered_identity()
     let dir = f.dir.path();
     let manual = entered_listing(&f, Some(FIRST), None);
     let other = entered_listing(&f, Some(FIRST), None);
-    let selection = store::choices(dir, manual_scope(FIRST, &manual)).unwrap().remove(0).selection;
-    let saved = store::save(dir, input(AssessmentDraft { selection, criteria: manual_criteria(None) }, &f)).unwrap();
+    let selection = store::choices(dir, manual_scope(FIRST, &manual))
+        .unwrap()
+        .remove(0)
+        .selection;
+    let saved = store::save(
+        dir,
+        input(
+            AssessmentDraft {
+                selection,
+                criteria: manual_criteria(None),
+            },
+            &f,
+        ),
+    )
+    .unwrap();
     let mut corrupted = serde_json::to_value(&saved).unwrap();
     corrupted["preview"]["source"]["manualObservation"] = serde_json::to_value(other).unwrap();
     let mut malformed: Assessment = serde_json::from_value(corrupted).unwrap();
-    malformed.request.draft.selection.revision = store::evidence_revision(&malformed.preview.source).unwrap();
-    Connection::open(dir.join("goal-vacancies.sqlite3")).unwrap().execute("UPDATE browser_assessments SET record=? WHERE operation_id=?",
-        rusqlite::params![serde_json::to_string(&malformed).unwrap(), saved.request.operation_id]).unwrap();
-    assert_eq!(store::history(dir, manual_scope(FIRST, &manual)).unwrap_err().code, "store_unavailable");
-    assert_eq!(store::check(dir, malformed.request.clone()).unwrap_err().code, "store_unavailable");
+    malformed.request.draft.selection.revision =
+        store::evidence_revision(&malformed.preview.source).unwrap();
+    Connection::open(dir.join("goal-vacancies.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE browser_assessments SET record=? WHERE operation_id=?",
+            rusqlite::params![
+                serde_json::to_string(&malformed).unwrap(),
+                saved.request.operation_id
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        store::history(dir, manual_scope(FIRST, &manual))
+            .unwrap_err()
+            .code,
+        "store_unavailable"
+    );
+    assert_eq!(
+        store::check(dir, malformed.request.clone())
+            .unwrap_err()
+            .code,
+        "store_unavailable"
+    );
 }
 
 pub(super) fn sent_browser_listing(
