@@ -1692,6 +1692,111 @@ describe('inspecting local saved vacancies from the current session', () => {
     return { ...view, native, state, forGoal, pending, assign };
   }
 
+  it.each(['browser', 'manual'] as const)('places the personal %s document action beside the verified title before evidence', async kind => {
+    const view = await opened();
+    const pending = deferred();
+    if (kind === 'browser') view.forGoal.mockReturnValueOnce(pending.promise as Promise<BrowserListing[]>);
+    else view.native.mockReturnValueOnce(pending.promise);
+    view.button(kind === 'browser' ? 'View browser listing' : 'View saved listing').click();
+    const header = view.root.querySelector<HTMLElement>('.agent-detail-heading')!;
+    const back = view.button('Back to saved results');
+    back.focus();
+    expect([...header.querySelectorAll('button')]).toEqual([back]);
+    expect(back.classList.contains('button-primary')).toBe(false);
+    pending.resolve(kind === 'browser' ? [listing] : manualEvidence);
+    await flush();
+    const packet = view.button(kind === 'browser' ? 'Prepare or reopen CV and letter' : 'Prepare application packet');
+    const assess = view.button('Assess for this goal');
+    const evidence = view.root.querySelector(kind === 'browser' ? '.browser-observation' : '.manual-listing-evidence')!;
+    expect([...header.querySelectorAll('button')]).toEqual([packet, assess, back]);
+    expect([packet.classList.contains('button-primary'), assess.classList.contains('button-primary'),
+      back.classList.contains('button-primary')]).toEqual([true, false, false]);
+    expect(packet.closest('.actions')).toBe(assess.closest('.actions'));
+    expect(packet.compareDocumentPosition(evidence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(header.querySelector('h3')?.textContent).toBe(manualVacancy.title);
+    expect(packet.getAttribute('aria-label')).toContain(kind === 'browser' ? requestId : manualId);
+    expect(document.activeElement).toBe(back);
+    expect(view.root.querySelectorAll('[data-agent-focus="' + packet.dataset.agentFocus + '"]')).toHaveLength(1);
+    expect(view.pending).not.toHaveBeenCalled();
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
+  it.each(['browser', 'manual'] as const)('distinguishes a same-caption %s inspection before either preparation action', async kind => {
+    const original = kind === 'browser' ? browser : manualVacancy;
+    const neighbor = { ...original, id: kind === 'browser'
+      ? 'browser:' + applicationId + ':' + mandateId + ':' + 'b'.repeat(64) : 'manual:' + secondManualId };
+    const view = await opened([original, neighbor]);
+    const label = kind === 'browser' ? 'View browser listing' : 'View saved listing';
+    [...view.root.querySelectorAll('button')].find(item => item.textContent === label)!.click();
+    await flush();
+    const header = view.root.querySelector<HTMLElement>('.agent-detail-heading')!;
+    expect(header.textContent).toContain('Reference ' + (kind === 'browser' ? requestId : manualId));
+    expect(header.textContent).not.toContain(kind === 'browser' ? applicationId : secondManualId);
+    const before = kind === 'browser' ? view.forGoal.mock.calls.length : view.native.mock.calls.length;
+    view.button('Back to saved results').click();
+    expect(document.activeElement?.getAttribute('aria-label')).toContain(kind === 'browser' ? requestId : manualId);
+    expect(kind === 'browser' ? view.forGoal.mock.calls.length : view.native.mock.calls.length).toBe(before);
+  });
+
+  it.each(['own reveal', 'scroll away and back', 'wheel', 'later focus', 'copy'] as const)(
+    'honors %s when a tall Browser editor returns through a held source read', async movement => {
+      const view = await opened();
+      const read = deferred();
+      const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
+        const leave = document.createElement('button'); leave.textContent = 'Back to listing'; leave.onclick = back;
+        host.append(leave); leave.focus(); return { dispose() {} };
+      });
+      const scroller = document.documentElement;
+      const formerScroller = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+      const oldTop = scroller.scrollTop;
+      Object.defineProperty(document, 'scrollingElement', { value: scroller, configurable: true });
+      const move = (top: number) => { scroller.scrollTop = top; vi.stubGlobal('scrollY', top); };
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options: ScrollToOptions | number | undefined, y?: number) => {
+        const top = typeof options === 'number' ? y : options?.top;
+        if (top !== undefined) move(top);
+      });
+      vi.stubGlobal('innerHeight', 480);
+      move(0);
+      const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.closest('[hidden]')) return new DOMRect();
+        const key = this.dataset.agentFocus;
+        const top = this.matches('.agent-detail-heading') ? 490 : key === 'back-saved-results' ? 600 :
+          key?.startsWith('browser-packet-') ? 650 : this.textContent === 'Back to listing' ? 1450 : 490;
+        return new DOMRect(20, top - window.scrollY, 500, this.matches('.agent-detail-heading') ? 220 : 48);
+      });
+      try {
+        view.button('View browser listing').click(); await flush();
+        const prepare = view.button('Prepare or reopen CV and letter');
+        prepare.focus(); await flush(); prepare.click(); await flush();
+        const leave = view.button('Back to listing');
+        leave.focus(); await flush(); move(1034);
+        view.forGoal.mockReturnValueOnce(read.promise as Promise<BrowserListing[]>);
+        leave.click(); await flush();
+        const waiting = view.button('Back to saved results');
+        expect(document.activeElement).toBe(waiting);
+        // The layout's already completed reveal may report its scroll in a later turn.
+        const baseline = window.scrollY;
+        window.dispatchEvent(new Event('scroll'));
+        if (movement === 'scroll away and back') {
+          move(baseline + 35); window.dispatchEvent(new Event('scroll'));
+          move(baseline); window.dispatchEvent(new Event('scroll'));
+        } else if (movement === 'wheel') window.dispatchEvent(new Event('wheel'));
+        else if (movement === 'later focus') view.root.querySelector<HTMLElement>('#agent-saved-terms')!.focus();
+        else if (movement === 'copy') waiting.dispatchEvent(new Event('copy', { bubbles: true }));
+        read.resolve([listing]); await flush();
+        expect(document.activeElement).toBe(movement === 'own reveal' ? prepare : movement === 'later focus'
+          ? view.root.querySelector('#agent-saved-terms') : waiting);
+        expect(view.button('Prepare or reopen CV and letter')).toBe(prepare);
+        expect(view.native).not.toHaveBeenCalled();
+      } finally {
+        geometry.mockRestore(); scroll.mockRestore(); install.mockRestore();
+        scroller.scrollTop = oldTop;
+        if (formerScroller) Object.defineProperty(document, 'scrollingElement', formerScroller);
+        else Reflect.deleteProperty(document, 'scrollingElement');
+        vi.unstubAllGlobals();
+      }
+    });
+
   it.each(['back', 'closed', 'source return', 'hidden', 'inert'])('ignores a previously active search field after %s', async exit => {
     const view = await opened();
     const terms = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
