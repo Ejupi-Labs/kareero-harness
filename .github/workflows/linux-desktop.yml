@@ -207,4 +207,44 @@ jobs:
             bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
             bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
             bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" documents
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+               [ "$GITHUB_REF" = refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal ] &&
+               [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+              test "$RUNNER_ENVIRONMENT" = github-hosted
+              test "$GITHUB_SHA" = "$EXPECTED_REVISION"
+              test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+              test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+              harness_status=$(git status --porcelain --untracked-files=all)
+              test -z "$harness_status"
+
+              extension_revision=f498a126313dd1b82cc4f1e0877e3a73e3f29736
+              extension_tree=9e745633a9f5533ea22240c79a3768f2cc50bf2f
+              mkdir "$output/anonymous-home"
+              anonymous_git() {
+                env -i HOME="$output/anonymous-home" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+                  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false \
+                  GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 \
+                  /usr/bin/git --no-replace-objects -c credential.helper= -c http.extraHeader= -c http.followRedirects=false "$@"
+              }
+              {
+                anonymous_git init --quiet "$output/addon" &&
+                anonymous_git -C "$output/addon" fetch --quiet --depth=1 --no-tags \
+                  https://github.com/Ejupi-Labs/kareero-browser-extension.git "$extension_revision" &&
+                anonymous_git -C "$output/addon" checkout --quiet --detach "$extension_revision" &&
+                test "$(anonymous_git -C "$output/addon" rev-parse HEAD)" = "$extension_revision" &&
+                test "$(anonymous_git -C "$output/addon" rev-parse 'HEAD^{tree}')" = "$extension_tree" &&
+                extension_status=$(anonymous_git -C "$output/addon" status --porcelain --untracked-files=all) &&
+                test -z "$extension_status"
+              } >"$output/extension-checkout.log" 2>&1 || { echo 'firefox-extension-source-unavailable' >&2; exit 1; }
+              powershell=$(realpath -e "$(command -v pwsh)" 2>/dev/null) || {
+                echo 'firefox-extension-package-unavailable' >&2; exit 1;
+              }
+              env -i HOME="$output/anonymous-home" PATH=/usr/bin:/bin LANG=C.UTF-8 POWERSHELL_TELEMETRY_OPTOUT=1 \
+                "$powershell" -NonInteractive -NoProfile -File "$output/addon/tools/package.ps1" \
+                -OutputDirectory "$output/paired" -FirefoxDelivery >"$output/extension-package.log" 2>&1 || {
+                  echo 'firefox-extension-package-unavailable' >&2; exit 1;
+                }
+              bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" \
+                "$EXPECTED_REVISION" "$tree" firefox "$output"
+            fi
           fi

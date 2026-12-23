@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Verify two browser receipts and the same assessment across an installed restart.
+# Verify an installed browser journey in a fresh ordinary desktop account.
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && ( $# != 5 || ${5:-} != documents ) ]]; then exit 2; fi
+if [[ $# != 4 && ( $# != 5 || ${5:-} != documents ) && ( $# != 6 || ${5:-} != firefox ) ]]; then exit 2; fi
 extra_sources=()
+run_options=()
+task_limit=256
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
 revision=$3
@@ -36,6 +38,28 @@ pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha"
 if [[ $# == 5 ]]; then
     pins+=(--documents)
     extra_sources=(installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py)
+elif [[ $# == 6 ]]; then
+    # This route has an independent, explicitly dispatched comparison scope.
+    test "${GITHUB_REPOSITORY:-}" = Ejupi-Labs/kareero-harness
+    test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
+    test "${GITHUB_REF:-}" = refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal
+    test "${GITHUB_RUN_ATTEMPT:-}" = 1
+    test "${GITHUB_SHA:-}" = "$revision"
+    test "$(git -C "$driver" rev-parse HEAD)" = "$revision"
+    test "$(git -C "$driver" rev-parse 'HEAD^{tree}')" = "$tree"
+    harness_status=$(git -C "$driver" status --porcelain --untracked-files=all)
+    test -z "$harness_status"
+    output=$6
+    [[ "$output" == /* && "$output" == "$(realpath -e "$output")" && -d "$output" ]]
+    extension="$output/addon"
+    xpi="$output/paired/kareero-firefox-paired.xpi"
+    node=$(realpath -e "$(command -v node)" 2>/dev/null) || { echo 'firefox-assets' >&2; exit 1; }
+    firefox=$(realpath -e "$(command -v firefox)" 2>/dev/null) || { echo 'firefox-assets' >&2; exit 1; }
+    firefox_assets=$(python3 -B "$driver/installed_firefox_assets.py" "$extension" "$xpi" "$node" "$firefox")
+    pins+=(--firefox-assets "$firefox_assets")
+    run_options=(--firefox "$firefox")
+    extra_sources=(installed_firefox_assets.py installed_firefox_listing.py installed_firefox_popup.py installed_firefox_visit.py)
+    task_limit=768
 fi
 
 reports=$(mktemp -d "${RUNNER_TEMP:?}/kareero-inbox-reports.XXXXXXXXXX")
@@ -100,12 +124,19 @@ run_route() (
     done
     sudo -n install -m 0440 -g "$account" "$archive" "$stage/$(basename "$archive")"
     sudo -n install -m 0440 -g "$account" "$package_receipt" "$stage/package.json"
+    if [[ ${#run_options[@]} != 0 ]]; then
+        sudo -n install -d -m 0750 -g "$account" "$stage/tools" "$stage/src"
+        sudo -n install -m 0440 -g "$account" "$xpi" "$stage/kareero-firefox-paired.xpi"
+        sudo -n install -m 0440 -g "$account" "$extension/tools/serve-listing-preview.mjs" "$stage/tools/serve-listing-preview.mjs"
+        sudo -n install -m 0440 -g "$account" "$extension/src/listing.mjs" "$stage/src/listing.mjs"
+        sudo -n install -m 0550 -g "$account" "$node" "$stage/node"
+    fi
     sudo -n chgrp "$account" "$stage"
     sudo -n chmod 0750 "$stage"
     service=yes
     sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit" --uid="$account" --gid="$account" \
         --working-directory="$stage/home" --property=RuntimeMaxSec=480s --property=TimeoutStopSec=15s \
-        --property=KillMode=control-group --property=MemoryMax=4G --property=TasksMax=256 \
+        --property=KillMode=control-group --property=MemoryMax=4G --property=TasksMax="$task_limit" \
         --property=UMask=0077 --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
         --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \
         /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home" \
@@ -114,7 +145,7 @@ run_route() (
         GDK_BACKEND=x11 GTK_MODULES=atk-bridge \
         /usr/bin/dbus-run-session -- /usr/bin/xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
         /usr/bin/python3 -EsB "$stage/installed_inbox_check.py" "${pins[@]}" \
-        run "$stage/$(basename "$archive")" "$stage/package.json" \
+        run "$stage/$(basename "$archive")" "$stage/package.json" "${run_options[@]}" \
         >"$reports/result.stdout" 2>"$reports/result.stderr"
 )
 
