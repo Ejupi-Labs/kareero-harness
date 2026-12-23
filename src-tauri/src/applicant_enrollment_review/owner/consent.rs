@@ -976,3 +976,5 @@ impl ApplicantSetupReviews {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::local_letter_test_owner;

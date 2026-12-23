@@ -76,29 +76,30 @@ fn save_direction(config: &Path, root: &Path) -> DirectionRevision {
     }).unwrap()
 }
 
-fn withdraw_intent(previous: &DirectionRevision) -> DirectionIntent {
-    DirectionIntent { operation: Uuid::new_v4(), expected_base: previous.revision, action: DirectionAction::Withdraw { direction: previous.direction } }
+fn withdraw_intent(previous: &DirectionRevision, operation: Uuid) -> DirectionIntent {
+    DirectionIntent { operation, expected_base: previous.revision, action: DirectionAction::Withdraw { direction: previous.direction } }
 }
 
 #[test]
 fn writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects() {
-    let Some((root, config, receipt)) = initialized_command_applicant() else { return; };
+    let Some(owner) = crate::applicant_enrollment_review::local_letter_test_owner::initialized() else { return; };
+    let (root, config, receipt) = (&owner.root, &owner.config, &owner.receipt);
     eprintln!("LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED");
     let work = Material::synthetic();
-    let before = snapshot(&config, &root);
-    let empty = local::with_current(&config, &root, |guard| guard.expect(work.inputs())).unwrap();
+    let before = snapshot(config, root);
+    let empty = local::with_current(config, root, |guard| guard.expect(work.inputs())).unwrap();
     assert_eq!(empty.direction, PublicDirection::VerifiedEmpty);
     let public = serde_json::to_string(&empty).unwrap();
     for id in [receipt.applicant_id, receipt.operation_id, receipt.enrollment_generation, receipt.selection_generation] {
         assert!(!public.contains(&id.to_string()));
     }
-    assert_eq!(snapshot(&config, &root), before);
-    let first = save_direction(&config, &root);
-    let withdraw = withdraw_intent(&first);
-    let confirmed_before = snapshot(&config, &root);
+    assert_eq!(snapshot(config, root), before);
+    let first = crate::applicant_enrollment_review::local_letter_test_owner::save_short(&owner);
+    let withdrawal_operation = Uuid::new_v4();
+    let confirmed_before = snapshot(config, root);
     let mut unadmitted_work = work.clone();
     unadmitted_work.request.operation_id = Some(Uuid::new_v4());
-    let (proof, unadmitted) = local::with_current(&config, &root, |guard| {
+    let (proof, unadmitted) = local::with_current(config, root, |guard| {
         let expected = guard.expect(work.inputs())?;
         let unadmitted = guard.expect(unadmitted_work.inputs())?.intent;
         assert!(matches!(expected.direction, PublicDirection::Applied { .. }));
@@ -108,17 +109,17 @@ fn writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effec
         assert_eq!(proof.intent(), &expected.intent);
         assert_eq!(proof.letter().style, Style::ShortSentences);
         // Admission winner is still holding the genuine shared directory lock.
-        assert!(direction(&config, &root, withdraw.clone()).is_err());
+        assert!(crate::applicant_enrollment_review::local_letter_test_owner::withdraw(&owner, &first, withdrawal_operation).is_err());
         guard.recheck()?;
         Ok((proof, unadmitted))
     }).unwrap();
-    assert_eq!(snapshot(&config, &root), confirmed_before);
-    let withdrawn = direction(&config, &root, withdraw).unwrap();
+    assert_eq!(snapshot(config, root), confirmed_before);
+    let withdrawn = crate::applicant_enrollment_review::local_letter_test_owner::withdraw(&owner, &first, withdrawal_operation).unwrap();
     assert_eq!(withdrawn.predecessor, first.revision);
-    let before_reopen = snapshot(&config, &root);
+    let before_reopen = snapshot(config, root);
     let mut fresh_work = work.clone();
     fresh_work.request.operation_id = Some(Uuid::new_v4());
-    let fresh = local::with_current(&config, &root, |guard| {
+    let fresh = local::with_current(config, root, |guard| {
         assert!(guard.admit(proof.intent(), work.inputs()).is_err());
         assert!(guard.admit(&unadmitted, unadmitted_work.inputs()).is_err());
         let expected = guard.expect(fresh_work.inputs())?;
@@ -128,22 +129,23 @@ fn writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effec
     assert_eq!(fresh.letter().style, Style::Regular);
     let encoded = serde_json::to_vec(&proof).unwrap();
     let recovered: Proof = serde_json::from_slice(&encoded).unwrap();
-    local::with_historical(&config, &root, &recovered, work.inputs(), |guard, status| {
+    local::with_historical(config, root, &recovered, work.inputs(), |guard, status| {
         assert!(matches!(status, PublicDirection::Applied { .. }));
         assert_eq!(recovered.letter(), proof.letter());
         assert!(guard.expect(work.inputs()).is_err());
         assert!(guard.admit(proof.intent(), work.inputs()).is_err());
         guard.recheck()
     }).unwrap();
-    assert_eq!(snapshot(&config, &root), before_reopen);
+    assert_eq!(snapshot(config, root), before_reopen);
 }
 
 #[test]
 fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body() {
-    let Some((root, config, _)) = initialized_command_applicant() else { return; };
+    let Some(owner) = crate::applicant_enrollment_review::local_letter_test_owner::initialized() else { return; };
+    let (root, config) = (&owner.root, &owner.config);
     eprintln!("LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED");
     let work = Material::synthetic();
-    let proof = local::with_current(&config, &root, |guard| {
+    let proof = local::with_current(config, root, |guard| {
         let expected = guard.expect(work.inputs())?;
         let mut changed = work.clone();
         changed.request.language = "fr-CH".into();
@@ -161,43 +163,43 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
         guard.admit(&expected.intent, work.inputs())
     }).unwrap();
     // A genuine original first-use preparation remains provable after a new Save.
-    let current = save_direction(&config, &root);
+    let current = crate::applicant_enrollment_review::local_letter_test_owner::save_short(&owner);
     let pending = DirectionIntent {
         operation: Uuid::new_v4(), expected_base: current.revision,
         action: DirectionAction::Revise { direction: current.direction, content: DirectionContent { wording: "Keep the wording direct.".into(), languages: vec!["it".into()] } },
     };
-    let interrupted = with_protected_writing(&config, &root, WritingAccess::Write, |held| {
+    let interrupted = with_protected_writing(config, root, WritingAccess::Write, |held| {
         writing_store::prepare(held, WritingStoreRequest::Commit(pending), |point| {
             if point == WritingStorePoint::IntentDurable { Err(Unconfirmed) } else { Ok(()) }
         }).map(|_| ())
     });
     assert!(interrupted.is_err());
-    let before = snapshot(&config, &root);
-    assert!(local::with_current::<()>(&config, &root, |_| panic!("pending direction was presented as current")).is_err());
-    local::with_historical(&config, &root, &proof, work.inputs(), |_, status| {
+    let before = snapshot(config, root);
+    assert!(local::with_current::<()>(config, root, |_| panic!("pending direction was presented as current")).is_err());
+    local::with_historical(config, root, &proof, work.inputs(), |_, status| {
         assert_eq!(status, &PublicDirection::VerifiedEmpty);
         Ok(())
     }).unwrap();
     let mut changed = work.clone();
     changed.source.listing_title.push_str(" elsewhere");
     changed.request.selection.revision = crate::assessment_store::evidence_revision(&changed.source).unwrap();
-    assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed role escaped")).is_err());
+    assert!(local::with_historical::<()>(config, root, &proof, changed.inputs(), |_, _| panic!("crossed role escaped")).is_err());
     changed = work.clone();
     changed.facts[0].source.push_str(" other source");
-    assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed fact source escaped")).is_err());
+    assert!(local::with_historical::<()>(config, root, &proof, changed.inputs(), |_, _| panic!("crossed fact source escaped")).is_err());
     changed = work.clone();
     changed.request.narrative.as_mut().unwrap().excerpt.push_str(" changed");
-    assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed literal escaped")).is_err());
+    assert!(local::with_historical::<()>(config, root, &proof, changed.inputs(), |_, _| panic!("crossed literal escaped")).is_err());
     changed = work.clone();
     changed.source.official_source.as_mut().unwrap().posting_id.push('2');
     changed.request.selection.revision = crate::assessment_store::evidence_revision(&changed.source).unwrap();
-    assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed posting escaped")).is_err());
+    assert!(local::with_historical::<()>(config, root, &proof, changed.inputs(), |_, _| panic!("crossed posting escaped")).is_err());
     let mut value = serde_json::to_value(&proof).unwrap();
     value["letter"]["passages"][0]["segments"][0]["text"] = json!("Unattributed replacement");
     let forged: Proof = serde_json::from_value(value).unwrap();
     assert!(proof.validate_content(proof.intent(), work.inputs()).is_ok());
     assert!(forged.validate_content(proof.intent(), work.inputs()).is_err());
-    assert!(local::with_historical::<()>(&config, &root, &forged, work.inputs(), |_, _| panic!("changed body escaped")).is_err());
+    assert!(local::with_historical::<()>(config, root, &forged, work.inputs(), |_, _| panic!("changed body escaped")).is_err());
     let mut value = serde_json::to_value(proof.intent()).unwrap();
     value["version"] = json!("v2");
     assert!(serde_json::from_value::<Intent>(value).is_err());
@@ -211,6 +213,46 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
     value["direction"]["unknownAuthority"] = json!("forged");
     assert!(serde_json::from_value::<Proof>(value).is_err());
     let wrong_config = config.with_extension("unknown-owner");
-    assert!(local::with_historical::<()>(&wrong_config, &root, &proof, work.inputs(), |_, _| panic!("unverified owner escaped")).is_err());
-    assert_eq!(snapshot(&config, &root), before);
+    assert!(local::with_historical::<()>(&wrong_config, root, &proof, work.inputs(), |_, _| panic!("unverified owner escaped")).is_err());
+    assert_eq!(snapshot(config, root), before);
+    crate::applicant_enrollment_review::local_letter_test_owner::retire(&owner);
+    let retired = snapshot(config, root);
+    assert!(local::with_current::<()>(config, root, |_| panic!("retired original owner escaped")).is_err());
+    assert!(local::with_historical::<()>(config, root, &proof, work.inputs(), |_, _| panic!("retired historical owner escaped")).is_err());
+    assert_eq!(snapshot(config, root), retired);
+}
+
+/// Test-only access to the already qualified synthetic original applicant.
+/// The helpers neither bypass ordinary custody nor enable a production route.
+pub(crate) mod local_letter_test_owner {
+    use super::{DirectionRevision, Unconfirmed, direction, initialized_command_applicant, save_direction, withdraw_intent};
+    use crate::applicant_enrollment_commands::EnrollmentReceipt;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    pub(crate) struct Fixture {
+        pub(crate) root: PathBuf,
+        pub(crate) config: PathBuf,
+        pub(super) receipt: EnrollmentReceipt,
+    }
+
+    pub(crate) fn initialized() -> Option<Fixture> {
+        let (root, config, receipt) = initialized_command_applicant()?;
+        eprintln!("LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED");
+        Some(Fixture { root, config, receipt })
+    }
+
+    pub(crate) fn save_short(owner: &Fixture) -> DirectionRevision {
+        save_direction(&owner.config, &owner.root)
+    }
+
+    pub(crate) fn withdraw(owner: &Fixture, previous: &DirectionRevision, operation: Uuid) -> Result<DirectionRevision, Unconfirmed> {
+        direction(&owner.config, &owner.root, withdraw_intent(previous, operation))
+    }
+
+    /// Advance the same synthetic applicant's selection generation using the
+    /// existing controlled registry protocol under conflicting native custody.
+    pub(crate) fn retire(owner: &Fixture) {
+        super::super::protected_operation::select_original_again(&owner.config, &owner.root, &owner.receipt);
+    }
 }

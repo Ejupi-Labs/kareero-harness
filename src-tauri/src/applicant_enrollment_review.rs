@@ -1,5 +1,7 @@
 //! Main-window entry to the native applicant Review.
 mod owner;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use owner::local_letter_test_owner;
 #[cfg(target_os = "linux")]
 mod writing_command;
 pub(crate) use owner::{

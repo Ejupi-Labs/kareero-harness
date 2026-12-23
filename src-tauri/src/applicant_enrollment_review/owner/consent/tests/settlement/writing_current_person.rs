@@ -668,6 +668,7 @@ fn another_config_route_does_not_inherit_the_original() {
 }
 
 mod local_letter_preparation;
+pub(crate) use local_letter_preparation::local_letter_test_owner;
 
 mod protected_operation;
 

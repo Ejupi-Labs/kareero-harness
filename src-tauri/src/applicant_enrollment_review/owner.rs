@@ -536,6 +536,8 @@ mod tests {
 
 #[cfg(target_os = "linux")]
 mod consent;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use consent::local_letter_test_owner;
 #[cfg(target_os = "linux")]
 mod returning;
 #[cfg(target_os = "linux")]
