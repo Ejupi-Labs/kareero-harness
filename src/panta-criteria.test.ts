@@ -30,13 +30,13 @@ afterEach(() => {
   for (const dispose of cleanups.splice(0)) dispose();
   document.body.replaceChildren(); vi.useRealTimers();
 });
-function fixture() {
+function fixture(earlier = otherGoal) {
   const records = new Map<string, ReturnType<typeof saved> | ReturnType<typeof initial>>();
   let revision = 20;
   const retained = vi.fn<Invoke>(async (command, args) => {
     const input = args?.input as { entry: string; id: string; goalId: string; expectedRevision: string; requestId: string; criteria: VacancyBrief | null };
     switch (command) {
-      case 'open_saved_goal_entry': return { goal: input.id === goal.id ? goal : otherGoal, entry: direct };
+      case 'open_saved_goal_entry': return { goal: input.id === goal.id ? goal : earlier, entry: direct };
       case 'enter_person_agent': return { entry: agent, session: emptyAgent() };
       case 'enter_agent_panta_search': return search;
       case 'leave_saved_goal_entry': return null;
@@ -65,12 +65,12 @@ function fixture() {
   });
   return { records, retained, provider };
 }
-function mount(data: ReturnType<typeof fixture>, goalId = goal.id) {
+function mount(data: ReturnType<typeof fixture>, goalId = goal.id, earlier?: typeof otherGoal) {
   const root = document.createElement('div'); document.body.append(root);
   const current = goalId === goal.id ? goal : otherGoal;
   const app = mountApp(root, { entrance: false, retainedInvoke: data.retained,
     adapter: { today: async () => ({ ok: true, value: current }), get: async () => ({ ok: true, value: current }),
-      listSavedGoals: async () => ({ ok: true, value: { goals: [current], nextGoalId: null } }),
+      listSavedGoals: async () => ({ ok: true, value: { goals: earlier ? [current, earlier] : [current], nextGoalId: null } }),
       create: async () => { throw Error('Unexpected goal write'); } },
     agentAdapter: createAgentAdapter(async () => emptyAgent(current.id)), readAgentChoices: async () => ({ models: [], accounts: [] }),
     vacancyAdapter: createVacancyAdapter(data.provider) });
@@ -624,4 +624,93 @@ it('returns to the same unsent Direct form and clears only today’s values deli
   expect(data.records.get(goal.id)).toEqual(saved());
   expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
   expect(providerOperations(data)).toEqual([]);
+});
+
+it('returns from another goal and the Agent with the same unsent filters and no stored change', async () => {
+  const earlier = { ...otherGoal, title: goal.title, createdAt: '2026-07-12T08:10:00.000Z' };
+  const data = fixture(earlier);
+  const original = saved();
+  data.records.set(goal.id, original);
+  const view = mount(data, goal.id, earlier);
+  const go = async (action: string) => {
+    const control = view.root.querySelector<HTMLButtonElement>('[data-action="' + action + '"]');
+    expect(control, action).toBeTruthy();
+    control!.click();
+    await flush();
+  };
+  const openEarlier = async () => {
+    const toggle = view.root.querySelector('[data-action="toggle-earlier-goals"]');
+    if (toggle?.getAttribute('aria-expanded') !== 'true') await go('toggle-earlier-goals');
+    await go('open-earlier-goal');
+    view.click('Open Panta search');
+    await flush();
+  };
+  const working = { ...second, terms: '  opérateur de procédés  ', canton: 'GE' };
+  const otherWork = { ...first, terms: 'laborantine', canton: 'NE' };
+  await view.open();
+  view.enter(working);
+  const stale = view.controls().terms;
+  await go('today');
+  await openEarlier();
+  expect(view.values()).toEqual(blank);
+  view.enter(otherWork);
+  await go('today');
+  await view.open('agent');
+  expect(view.values()).toEqual(working);
+  expect(view.root.textContent).toContain(goal.title);
+  expect(view.controls().canton.selectedOptions[0].textContent).toBe('Geneva');
+  expect(view.controls().location.selectedOptions[0].textContent).toBeTruthy();
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(0);
+  stale.value = 'earlier detached input';
+  stale.dispatchEvent(new Event('input', { bubbles: true }));
+  const change = { ...working, terms: 'quality technician', internshipOnly: false };
+  view.enter(change);
+  await go('today');
+  await openEarlier();
+  expect(view.values()).toEqual(otherWork);
+  await go('today');
+  await view.open();
+  expect(view.values()).toEqual(change);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(0);
+  expect(data.records.get(goal.id)).toEqual(original);
+  expect(data.records.has(earlier.id)).toBe(false);
+  expect(data.provider.mock.calls.every(([cmd]) => cmd === 'list_goal_vacancies')).toBe(true);
+  view.dispose();
+  await flush();
+
+  const fresh = mount(data);
+  await fresh.open('agent');
+  expect(fresh.values()).toEqual(blank);
+  fresh.click('Saved criteria');
+  await flush();
+  expect(fresh.root.textContent).toContain(first.terms);
+  expect(fresh.values()).toEqual(blank);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+  expect(data.provider.mock.calls.every(([cmd]) => cmd === 'list_goal_vacancies')).toBe(true);
+});
+
+it('does not repopulate the Agent form from an earlier comparison after navigation', async () => {
+  const data = fixture();
+  const view = mount(data);
+  await view.open();
+  view.enter(second);
+  const read = deferred();
+  data.retained.mockImplementationOnce(() => read.promise);
+  view.click('Saved criteria');
+  await flush();
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(1);
+  view.root.querySelector<HTMLButtonElement>('[data-action="today"]')!.click();
+  await flush();
+  await view.open('agent');
+  const current = view.controls().terms;
+  current.focus();
+  expect(view.values()).toEqual(second);
+  read.resolve(saved());
+  await flush();
+  expect(view.values()).toEqual(second);
+  expect(document.activeElement).toBe(current);
+  expect(view.root.textContent).not.toContain(first.terms);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+  expect(data.provider.mock.calls.every(([cmd]) => cmd === 'list_goal_vacancies')).toBe(true);
 });
