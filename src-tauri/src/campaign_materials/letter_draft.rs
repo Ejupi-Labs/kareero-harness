@@ -422,6 +422,10 @@ pub(super) mod tests {
     #[path = "reviewed_file.rs"]
     mod reviewed_file;
 
+    #[cfg(target_os = "linux")]
+    #[path = "local_access.rs"]
+    mod local_access;
+
     pub(in crate::campaign_materials) fn wording(
         opening: &str,
         motivation: &str,
