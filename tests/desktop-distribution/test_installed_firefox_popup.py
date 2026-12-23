@@ -191,6 +191,41 @@ class FirefoxPopupControls(unittest.TestCase):
         with self.failure("firefox-file-picker-owner"):
             firefox.picker_properties(PICKER_PROPERTIES, "901", PID, MAIN)
 
+    def test_chooser_appears_between_window_list_and_keyboard_observation(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.process, session.window = Mock(pid=PID), MAIN
+        session.owned_generation = Mock()
+        main, target = int(MAIN, 16), int(PICKER, 16)
+        both = [MAIN_ROW, PICKER_ROW]
+        for crossing in ((main, target), (target, main), (target, target)):
+            session.owned_windows = Mock(side_effect=[[MAIN_ROW], both, both])
+            session.x_focus = Mock(side_effect=[crossing, (target, target), (target, target)])
+            with patch.object(firefox, "input_command", side_effect=[PICKER_PROPERTIES, str(PID)]) as read:
+                self.assertEqual(session.picker_owner(allow_pending=True)[0], PICKER)
+            self.assertEqual([call.args[:2] for call in read.call_args_list],
+                             [("xprop", "-id"), ("xdotool", "getwindowpid")])
+            self.assertEqual(session.owned_windows.call_count, 3)
+            self.assertEqual(session.x_focus.call_count, 3)
+
+        for rows, crossed in (([MAIN_ROW], (target, target)), (both, (main, 123)),
+                              (both, (123, target)), (both + [PICKER_ROW], (target, target))):
+            session.owned_windows = Mock(side_effect=[[MAIN_ROW], rows])
+            session.x_focus = Mock(return_value=crossed)
+            with patch.object(firefox, "input_command") as read, self.failure("firefox-file-picker-owner"):
+                session.picker_owner(allow_pending=True)
+            read.assert_not_called()
+
+        session.owned_windows = Mock(side_effect=[[MAIN_ROW], both])
+        session.x_focus = Mock(return_value=(target, target))
+        wrong = PICKER_PROPERTIES.replace("0x1000001", "0x1000003")
+        with patch.object(firefox, "input_command", side_effect=[wrong, str(PID)]), \
+             self.failure("firefox-file-picker-owner"):
+            session.picker_owner(allow_pending=True)
+        session.owned_windows = Mock(return_value=[MAIN_ROW])
+        with self.failure("firefox-file-picker-owner"):
+            session.picker_owner(PICKER)
+        session.owned_windows.assert_called_once()
+
     def test_owner_and_x_focus_must_still_match_after_the_property_read(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
         session.process, session.window = Mock(pid=PID), MAIN
@@ -484,9 +519,16 @@ class FirefoxPopupControls(unittest.TestCase):
 
         session.observe_picker = Mock(side_effect=[(good, VIEW), CheckFailure("firefox-file-picker-owner")])
         with patch.object(firefox, "input_command") as input_call:
-            with self.failure("firefox-file-picker-owner"):
+            with self.failure("firefox-file-picker-location-owner"):
                 session.load_file()
         self.assertEqual([call.args[1] for call in input_call.call_args_list], ["key"])
+
+    def test_unconfirmed_presentation_has_no_keyboard_or_file_input(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.wait_for_picker = Mock(side_effect=CheckFailure("firefox-file-picker-owner"))
+        with patch.object(firefox, "input_command") as press, self.failure("firefox-file-picker-presentation-owner"):
+            session.load_file()
+        press.assert_not_called()
 
     def test_delayed_native_window_presentation_is_passive_until_owned(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
