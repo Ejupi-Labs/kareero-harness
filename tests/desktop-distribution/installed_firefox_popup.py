@@ -905,6 +905,11 @@ def permission_offer(rows, viewport, pid, prior=None):
     if not all(in_view(row, viewport) for row in observed) or not all(
             ENABLED <= row["states"] for row in observed[-2:]):
         return PERMISSION_PROMPT_UNSETTLED, None
+    deny_x, deny_y, deny_width, deny_height = observed[-2]["rect"]
+    allow_x, allow_y, allow_width, allow_height = observed[-1]["rect"]
+    if (max(deny_x, allow_x) < min(deny_x + deny_width, allow_x + allow_width)
+            and max(deny_y, allow_y) < min(deny_y + deny_height, allow_y + allow_height)):
+        return PERMISSION_OFFER_AMBIGUOUS, None
     evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"])
                      for row in (root, *observed))
     offer = PermissionOffer(context, native_identity(root), evidence, observed[-1])
