@@ -105,7 +105,7 @@ def read_cached_fields(*fields, include_targets=True):
 
 
 def read_cached_roots(*roots):
-    desktop = SimpleNamespace(childCount=len(roots), getChildAtIndex=lambda index: roots[index])
+    desktop = SimpleNamespace(childCount=len(roots), getChildAtIndex=lambda index: roots[index], clear_cache=lambda: None)
     for root in roots:
         root.parent = desktop
     at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
@@ -470,3 +470,32 @@ class FormReaderTests(unittest.TestCase):
                 self.assertIs(driver.Window.focused_in_view(
                     window, target["name"], ("entry", "text"), prefix + "-motivation-clipped"), target)
                 window.key.assert_not_called()
+
+    def test_both_window_drivers_check_the_ancestry_again_during_confirmation_readback(self):
+        for driver, fact_reason, text_reason in (
+                (entered_window(), 'packet-fact-readback', 'packet-motivation-readback'),
+                (captured_window(), 'capture-fact-readback', 'capture-packet-motivation-readback')):
+            for role, name, reason, options in (
+                    ('check box', 'Include a confirmed fact', fact_reason, {'checked': True}),
+                    ('entry', question.QUESTION, text_reason, {'value': 'The current answer'})):
+                with self.subTest(driver=driver.__name__, role=role):
+                    scroll = choice('Scroll', role='scroll pane')
+                    document = choice('Document', role='document web', parent=scroll['id'], depth=1)
+                    states = choice()['states'] | ({'CHECKED'} if role == 'check box' else {'EDITABLE'})
+                    target = choice(name, role=role, parent=document['id'], depth=2, states=states,
+                                    text=options.get('value', ''))
+                    rows = [scroll, document, target]
+                    window = Mock()
+                    window.client.return_value = (0, 0, 480, 300)
+
+                    def wait(ready, _reason, _seconds=None, **_options):
+                        self.assertTrue(ready(rows))
+                        self.assertFalse(ready(rows + [choice('Sibling', role='scroll pane')]))
+                        target_changed = {**target, 'parent': scroll['id'], 'depth': 1}
+                        self.assertFalse(ready([scroll, document, target_changed]))
+                        return rows
+
+                    window.wait.side_effect = wait
+                    roles = ('check box',) if role == 'check box' else ('entry', 'text')
+                    self.assertIs(driver.Window.focused_in_view(window, name, roles, reason, **options), target)
+                    window.key.assert_not_called()
