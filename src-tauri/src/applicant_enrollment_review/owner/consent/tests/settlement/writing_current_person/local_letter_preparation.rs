@@ -10,7 +10,7 @@ use crate::{
     },
     campaign_materials::{
         FactChoice, Kind, NarrativeChoice, Request,
-        local_letter::{Language, Style},
+        local_letter::Style,
         local_letter_preparation::{self as local, Inputs, Intent, Proof, PublicDirection},
     },
     profile_facts::ProfileFact,
@@ -164,20 +164,20 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
     }).unwrap();
     let mut changed = work.clone();
     changed.source.listing_title.push_str(" elsewhere");
-    assert!(local::with_historical(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed role escaped")).is_err());
+    assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed role escaped")).is_err());
     changed = work.clone();
     changed.facts[0].source.push_str(" other source");
-    assert!(local::with_historical(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed fact source escaped")).is_err());
+    assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed fact source escaped")).is_err());
     changed = work.clone();
     changed.request.narrative.as_mut().unwrap().excerpt.push_str(" changed");
-    assert!(local::with_historical(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed literal escaped")).is_err());
+    assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed literal escaped")).is_err());
     changed = work.clone();
     changed.source.official_source.as_mut().unwrap().posting_id.push('2');
-    assert!(local::with_historical(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed posting escaped")).is_err());
+    assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed posting escaped")).is_err());
     let mut value = serde_json::to_value(&proof).unwrap();
     value["letter"]["passages"][0]["segments"][0]["text"] = json!("Unattributed replacement");
     let forged: Proof = serde_json::from_value(value).unwrap();
-    assert!(local::with_historical(&config, &root, &forged, work.inputs(), |_, _| panic!("changed body escaped")).is_err());
+    assert!(local::with_historical::<()>(&config, &root, &forged, work.inputs(), |_, _| panic!("changed body escaped")).is_err());
     let mut value = serde_json::to_value(proof.intent()).unwrap();
     value["version"] = json!("v2");
     assert!(serde_json::from_value::<Intent>(value).is_err());
@@ -188,6 +188,6 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
     value["direction"]["unknownAuthority"] = json!("forged");
     assert!(serde_json::from_value::<Proof>(value).is_err());
     let wrong_config = config.with_extension("unknown-owner");
-    assert!(local::with_historical(&wrong_config, &root, &proof, work.inputs(), |_, _| panic!("unverified owner escaped")).is_err());
+    assert!(local::with_historical::<()>(&wrong_config, &root, &proof, work.inputs(), |_, _| panic!("unverified owner escaped")).is_err());
     assert_eq!(snapshot(&config, &root), before);
 }
