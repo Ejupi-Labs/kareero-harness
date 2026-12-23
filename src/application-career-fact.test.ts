@@ -114,6 +114,57 @@ async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType
 }
 
 describe.each([false, true])('First career fact while preparing a local application, Browser %s', browser => {
+  it('keeps the first project question and source with their fields when the application opens and resumes', async () => {
+    const v = await setup(browser);
+    v.answers();
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      // The field alone fits above the fold. The question begins above it.
+      if (this.id === 'profile-contribution') return new DOMRect(30, 10, 410, 120);
+      if (this.classList.contains('field') && this.querySelector('#profile-contribution')) {
+        return new DOMRect(30, -64, 410, 194);
+      }
+      return new DOMRect();
+    });
+    try {
+      for (let visit = 0; visit < 2; visit++) {
+        scroll.mockClear();
+        v.button('Add a career fact');
+        const project = v.field('What did you do?');
+        expect(document.activeElement).toBe(project);
+        expect(scroll).toHaveBeenCalledWith({ top: -74, behavior: 'instant' });
+        for (const control of [project, v.field('Source reference')]) {
+          const group = control.closest('[data-focus-context]');
+          expect(group?.querySelector('label')?.control).toBe(control);
+          expect(group?.querySelector('.hint')?.id).toBe(control.getAttribute('aria-describedby'));
+        }
+        type(project, description);
+        v.button('Back to application');
+        await flush();
+        v.unchanged();
+      }
+    } finally {
+      boxes.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
+  it('returns to the same application as the next action after confirmation', async () => {
+    const v = await setup(browser);
+    v.answers();
+    v.reviewFact();
+    v.button('Confirm and save');
+    await flush();
+    const actions = v.host.querySelector('.profile-actions')!;
+    expect(actions.querySelector('.button-primary')?.textContent).toBe('Back to application');
+    expect(actions.querySelector('button')?.textContent).toBe('Back to application');
+    expect(actions.querySelector('.button-secondary')?.textContent).toBe('Add a fact');
+    v.button('Back to application');
+    await flush();
+    v.unchanged();
+    expect(v.confirm).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['previous visit', 'same visit'])('keeps the active editor while a %s profile list arrives', async when => {
     let finish!: () => void;
     const pending: ReturnType<ProfileAdapter['list']> = new Promise(resolve => {
