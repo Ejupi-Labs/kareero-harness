@@ -167,9 +167,9 @@ impl AbsentReadNames {
             })
         };
         let current = unchanged(events).is_ok()
-            && names.iter().all(|name| {
-                observed_leaf(&self.parent, name).is_ok_and(|found| found.is_none())
-            })
+            && names
+                .iter()
+                .all(|name| observed_leaf(&self.parent, name).is_ok_and(|found| found.is_none()))
             && unchanged(events).is_ok();
         if !current {
             self.events = None;

@@ -491,7 +491,8 @@ pub(super) fn read_named_receipt(
 ) -> Result<PendingNamedReceipt, Unconfirmed> {
     let mut control_names = AbsentReadNames::observe(outer.path.last(), &[PENDING])?;
     let original = PreparedRegistryRead::admit(outer)?;
-    let mut registry_names = AbsentReadNames::observe(&original.allocated.child, REGISTRY_SIDECARS)?;
+    let mut registry_names =
+        AbsentReadNames::observe(&original.allocated.child, REGISTRY_SIDECARS)?;
     if let Some(expected) = settled.preparation_digest {
         if preparation_digest(&original.control_log)? != expected {
             return Err(Unconfirmed);

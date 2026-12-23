@@ -158,7 +158,10 @@ impl PublishedSettlement {
         compare().ok().flatten()
     }
 
-    pub(super) fn matching_continuity(&self, parent: &File) -> Option<PublishedSettlementContinuity> {
+    pub(super) fn matching_continuity(
+        &self,
+        parent: &File,
+    ) -> Option<PublishedSettlementContinuity> {
         let staging = AbsentReadNames::observe(parent, &[STAGED]).ok()?;
         let file = self.matching_file_continuity(parent)?;
         let mut observed = PublishedSettlementContinuity { file, staging };

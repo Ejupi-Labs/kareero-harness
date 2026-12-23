@@ -2,7 +2,9 @@ use super::*;
 use crate::{
     applicant_enrollment_bootstrap::linux::anchor::{FirstApplicantAuthority, read_returning},
     applicant_enrollment_commands::EnrollmentReceipt,
-    saved_goal_entries::{ApplicantAuthority, ApplicantPurpose, ApplicantSelection, SavedGoalFeature},
+    saved_goal_entries::{
+        ApplicantAuthority, ApplicantPurpose, ApplicantSelection, SavedGoalFeature,
+    },
 };
 use std::io::Write;
 
@@ -45,7 +47,9 @@ impl OriginalFiles {
             ObjectWitness::original(&File::open(&self.writing).unwrap(), true).unwrap(),
             fs::read_dir(&self.writing).unwrap().count(),
             fs::read_dir(&self.registry).unwrap().count(),
-            fs::read_dir(self.control.parent().unwrap()).unwrap().count(),
+            fs::read_dir(self.control.parent().unwrap())
+                .unwrap()
+                .count(),
             fs::read(location.join("old-saved-item")).unwrap(),
         )
     }
@@ -95,8 +99,12 @@ fn assert_independent_readers(
 ) {
     let native = FirstApplicantAuthority::new(config.to_owned());
     assert!(native.permits(ApplicantPurpose::Capture));
-    assert!(native.permits(ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)));
-    assert!(!native.permits(ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies)));
+    assert!(native.permits(ApplicantPurpose::Feature(
+        SavedGoalFeature::VerifiedOpenings
+    )));
+    assert!(!native.permits(ApplicantPurpose::Feature(
+        SavedGoalFeature::FollowedCompanies
+    )));
     assert!(!native.permits(ApplicantPurpose::AssessmentHistory));
     assert!(!native.permits(ApplicantPurpose::PriorApplicationHistory));
     let returning = ApplicantSetupReviews::default();
@@ -122,12 +130,23 @@ fn assert_independent_readers(
             })
             .unwrap();
     } else {
-        assert!(read_returning(config, location, |_| panic!("unproved original reached return")).is_err());
+        assert!(
+            read_returning(config, location, |_| panic!(
+                "unproved original reached return"
+            ))
+            .is_err()
+        );
         assert!(matches!(
             returning.returning(config, location, NamedCheckTarget::ReturnEligibility {}),
             NamedEnrollmentResult::Held
         ));
-        assert!(native.with_hold(location, Uuid::new_v4(), &mut |_| panic!("unproved original reached public reader")).is_err());
+        assert!(
+            native
+                .with_hold(location, Uuid::new_v4(), &mut |_| panic!(
+                    "unproved original reached public reader"
+                ))
+                .is_err()
+        );
     }
 }
 
@@ -138,8 +157,11 @@ fn exact_preparation_bytes_are_required_for_the_original_warm_and_cold_receipt()
     };
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } =
-        reviews.confirm_named(&config, &location, original.review_id)
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = reviews.confirm_named(&config, &location, original.review_id)
     else {
         panic!("independent original enrollment required");
     };
@@ -149,8 +171,10 @@ fn exact_preparation_bytes_are_required_for_the_original_warm_and_cold_receipt()
     assert_eq!(original_events_before.len(), 8);
     let healthy_bytes = files.snapshot(&config, &location);
     let healthy = || {
-        assert!(matches!(reviews.check_named(&config, &location, original.review_id),
-            NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+        assert!(
+            matches!(reviews.check_named(&config, &location, original.review_id),
+            NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+        );
         assert_independent_readers(&config, &location, Some(&receipt));
         assert_eq!(files.snapshot(&config, &location), healthy_bytes);
     };
@@ -177,7 +201,13 @@ fn exact_preparation_bytes_are_required_for_the_original_warm_and_cold_receipt()
         assert_eq!(files.snapshot(&config, &location), before);
         assert!(matches!(warm, NamedEnrollmentResult::Pending { .. }));
     };
-    for variant in [&ninth, &malformed_header, &malformed_digest, &extended, &changed] {
+    for variant in [
+        &ninth,
+        &malformed_header,
+        &malformed_digest,
+        &extended,
+        &changed,
+    ] {
         held(variant);
     }
     files.write_control(&prefix);
@@ -187,8 +217,10 @@ fn exact_preparation_bytes_are_required_for_the_original_warm_and_cold_receipt()
     fs::rename(&files.published, &displaced).unwrap();
     let publication = fs::read(&displaced).unwrap();
     let absent = files.snapshot(&config, &location);
-    assert!(matches!(reviews.check_named(&config, &location, original.review_id),
-        NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: false, .. } if same == receipt));
+    assert!(
+        matches!(reviews.check_named(&config, &location, original.review_id),
+        NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: false, .. } if same == receipt)
+    );
     assert_independent_readers(&config, &location, None);
     assert_eq!(files.snapshot(&config, &location), absent);
     held(&changed);
@@ -206,8 +238,11 @@ fn an_original_digest_change_during_warm_reply_withholds_the_receipt() {
     };
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } =
-        reviews.confirm_named(&config, &location, original.review_id)
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = reviews.confirm_named(&config, &location, original.review_id)
     else {
         panic!("independent original enrollment required");
     };
@@ -229,12 +264,17 @@ fn an_original_digest_change_during_warm_reply_withholds_the_receipt() {
         files.write_control(&prefix);
     });
     assert_eq!(files.snapshot(&config, &location), healthy_bytes);
-    assert!(matches!(reviews.check_named(&config, &location, original.review_id),
-        NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+    assert!(
+        matches!(reviews.check_named(&config, &location, original.review_id),
+        NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+    );
     assert_independent_readers(&config, &location, Some(&receipt));
     assert_eq!(files.snapshot(&config, &location), healthy_bytes);
     assert!(matches!(edited, NamedEnrollmentResult::Pending { .. }));
-    assert!(matches!(changed_read, NamedEnrollmentResult::Pending { .. }));
+    assert!(matches!(
+        changed_read,
+        NamedEnrollmentResult::Pending { .. }
+    ));
     assert!(matches!(restored, NamedEnrollmentResult::Pending { .. }));
 }
 
@@ -245,8 +285,11 @@ fn an_original_settlement_change_during_warm_reply_withholds_the_receipt() {
     };
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } =
-        reviews.confirm_named(&config, &location, original.review_id)
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = reviews.confirm_named(&config, &location, original.review_id)
     else {
         panic!("independent original enrollment required");
     };
@@ -256,8 +299,10 @@ fn an_original_settlement_change_during_warm_reply_withholds_the_receipt() {
     let witness = ObjectWitness::original(&File::open(&files.published).unwrap(), false).unwrap();
     let before = files.snapshot(&config, &location);
     let healthy = || {
-        assert!(matches!(reviews.check_named(&config, &location, original.review_id),
-            NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+        assert!(
+            matches!(reviews.check_named(&config, &location, original.review_id),
+            NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+        );
         assert_eq!(files.snapshot(&config, &location), before);
     };
     healthy();
@@ -273,14 +318,19 @@ fn an_original_settlement_change_during_warm_reply_withholds_the_receipt() {
         altered[0] ^= 1;
         fs::write(&files.published, altered).unwrap();
         fs::write(&files.published, &publication).unwrap();
-        assert_eq!(ObjectWitness::original(&File::open(&files.published).unwrap(), false).unwrap(), witness);
+        assert_eq!(
+            ObjectWitness::original(&File::open(&files.published).unwrap(), false).unwrap(),
+            witness
+        );
     });
     healthy();
     fs::rename(&files.published, &displaced).unwrap();
     let absent = files.snapshot(&config, &location);
-    assert!(matches!(reviews.check_named_observed(&config, &location, original.review_id, || {
+    assert!(
+        matches!(reviews.check_named_observed(&config, &location, original.review_id, || {
         let _free = files.lock_free(&config);
-    }), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: false, .. } if same == receipt));
+    }), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: false, .. } if same == receipt)
+    );
     assert_independent_readers(&config, &location, None);
     assert_eq!(files.snapshot(&config, &location), absent);
     assert_eq!(fs::read(&displaced).unwrap(), publication);
@@ -298,12 +348,15 @@ fn failed_publication_keeps_only_the_intact_verified_warm_original() {
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let occupied = config.join("applicant-enrollment").join(PUBLISHED);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: false, .. } =
-        reviews.confirm_named_observed(&config, &location, original.review_id, |cut| {
-            if cut == Cut::BeforeSettlementStaging {
-                fs::write(&occupied, b"synthetic occupied settlement leaf").unwrap();
-            }
-        })
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: false,
+        ..
+    } = reviews.confirm_named_observed(&config, &location, original.review_id, |cut| {
+        if cut == Cut::BeforeSettlementStaging {
+            fs::write(&occupied, b"synthetic occupied settlement leaf").unwrap();
+        }
+    })
     else {
         panic!("closed original required even when publication fails");
     };
@@ -311,8 +364,10 @@ fn failed_publication_keeps_only_the_intact_verified_warm_original() {
     let prefix = fs::read(&files.control).unwrap();
     let before = files.snapshot(&config, &location);
     let healthy = || {
-        assert!(matches!(reviews.check_named(&config, &location, original.review_id),
-            NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: false, .. } if same == receipt));
+        assert!(
+            matches!(reviews.check_named(&config, &location, original.review_id),
+            NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: false, .. } if same == receipt)
+        );
         assert_independent_readers(&config, &location, None);
         assert_eq!(files.snapshot(&config, &location), before);
     };
@@ -349,8 +404,11 @@ fn compare_late_required_absence(
     };
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } =
-        reviews.confirm_named(&config, &location, original.review_id)
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = reviews.confirm_named(&config, &location, original.review_id)
     else {
         panic!("independent original enrollment required");
     };
@@ -358,8 +416,10 @@ fn compare_late_required_absence(
     let leaf = leaf(&files);
     let before = files.snapshot(&config, &location);
     let healthy = || {
-        assert!(matches!(reviews.check_named(&config, &location, original.review_id),
-            NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+        assert!(
+            matches!(reviews.check_named(&config, &location, original.review_id),
+            NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+        );
         assert_independent_readers(&config, &location, Some(&receipt));
         assert_eq!(files.snapshot(&config, &location), before);
     };
@@ -372,7 +432,9 @@ fn compare_late_required_absence(
     let occupied = files.snapshot(&config, &location);
     let fresh = reviews.check_named(&config, &location, original.review_id);
     if permits_warm_without_restart {
-        assert!(matches!(fresh, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: false, .. } if same == receipt));
+        assert!(
+            matches!(fresh, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: false, .. } if same == receipt)
+        );
     } else {
         assert!(matches!(fresh, NamedEnrollmentResult::Pending { .. }));
     }
@@ -390,8 +452,14 @@ fn compare_late_required_absence(
     assert_eq!(files.snapshot(&config, &location), before);
     healthy();
     assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
-    assert!(matches!(late, NamedEnrollmentResult::Pending { .. }), "late presence of {leaf:?}");
-    assert!(matches!(transient, NamedEnrollmentResult::Pending { .. }), "transient presence of {leaf:?}");
+    assert!(
+        matches!(late, NamedEnrollmentResult::Pending { .. }),
+        "late presence of {leaf:?}"
+    );
+    assert!(
+        matches!(transient, NamedEnrollmentResult::Pending { .. }),
+        "transient presence of {leaf:?}"
+    );
 }
 
 #[test]
@@ -401,17 +469,26 @@ fn a_late_settlement_staging_name_withholds_the_verified_warm_reply() {
 
 #[test]
 fn a_late_original_publication_pending_name_withholds_the_warm_reply() {
-    compare_late_required_absence(|files| files.control.with_file_name("original.pending"), false);
+    compare_late_required_absence(
+        |files| files.control.with_file_name("original.pending"),
+        false,
+    );
 }
 
 #[test]
 fn a_late_registry_wal_name_withholds_the_warm_reply() {
-    compare_late_required_absence(|files| files.registry.join("applicant-registry.sqlite3-wal"), false);
+    compare_late_required_absence(
+        |files| files.registry.join("applicant-registry.sqlite3-wal"),
+        false,
+    );
 }
 
 #[test]
 fn a_late_registry_shm_name_withholds_the_warm_reply() {
-    compare_late_required_absence(|files| files.registry.join("applicant-registry.sqlite3-shm"), false);
+    compare_late_required_absence(
+        |files| files.registry.join("applicant-registry.sqlite3-shm"),
+        false,
+    );
 }
 
 #[test]
@@ -421,8 +498,11 @@ fn unrelated_sibling_changes_preserve_the_verified_warm_reply() {
     };
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } =
-        reviews.confirm_named(&config, &location, original.review_id)
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = reviews.confirm_named(&config, &location, original.review_id)
     else {
         panic!("independent original enrollment required");
     };
@@ -434,18 +514,23 @@ fn unrelated_sibling_changes_preserve_the_verified_warm_reply() {
             let _free = files.lock_free(&config);
             write_late_leaf(&unrelated);
         });
-        assert!(matches!(late, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+        assert!(
+            matches!(late, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+        );
         assert_eq!(fs::read(&unrelated).unwrap(), b"synthetic late leaf");
         let occupied = files.snapshot(&config, &location);
         assert_independent_readers(&config, &location, Some(&receipt));
         assert_eq!(files.snapshot(&config, &location), occupied);
         fs::remove_file(&unrelated).unwrap();
-        let transient = reviews.check_named_observed(&config, &location, original.review_id, || {
-            let _free = files.lock_free(&config);
-            write_late_leaf(&unrelated);
-            fs::remove_file(&unrelated).unwrap();
-        });
-        assert!(matches!(transient, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+        let transient =
+            reviews.check_named_observed(&config, &location, original.review_id, || {
+                let _free = files.lock_free(&config);
+                write_late_leaf(&unrelated);
+                fs::remove_file(&unrelated).unwrap();
+            });
+        assert!(
+            matches!(transient, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+        );
         assert_eq!(files.snapshot(&config, &location), before);
     }
     assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);

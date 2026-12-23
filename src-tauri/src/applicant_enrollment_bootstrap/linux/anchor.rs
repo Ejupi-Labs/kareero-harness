@@ -15,11 +15,11 @@ mod continuity;
 mod returning;
 pub(super) mod settlement;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
+use continuity::AbsentReadNames;
 pub(super) use continuity::ExpectedDirectoryCreation;
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
 pub(crate) use returning::{FirstApplicantAuthority, ReturningSnapshot, read_returning};
-use continuity::AbsentReadNames;
 use settlement::{PublishedSettlement, PublishedSettlementContinuity};
 
 const CONTROL_DIRECTORY: &CStr = c"applicant-enrollment";
