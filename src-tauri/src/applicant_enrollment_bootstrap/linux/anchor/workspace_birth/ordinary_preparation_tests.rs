@@ -70,3 +70,21 @@ fn both_ordinary_parent_watchers_refuse_a_restored_relevant_name() {
         assert!(watcher.current().is_err());
     }
 }
+
+#[test]
+fn ordinary_feature_does_not_compile_the_disposable_actor_entry_points() {
+    let manifest = include_str!("../../../../../Cargo.toml");
+    let publisher = include_str!("ordinary.rs");
+    let controlled = include_str!("mod.rs");
+    assert!(manifest.lines().any(|line| line == "cv-inspection-workspace = []"));
+    for (source, item) in [
+        (publisher, "fn disposable_account"),
+        (publisher, "pub(super) fn ready_gate"),
+        (publisher, "pub(super) fn exercise"),
+        (controlled, "struct ProcessBoundary"),
+        (controlled, "pub(crate) fn create_for_materials"),
+        (controlled, "pub(crate) fn run_materials_creator"),
+    ] {
+        assert!(source.contains(&format!("#[cfg(test)]\n{item}")), "{item}");
+    }
+}
