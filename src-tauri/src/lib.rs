@@ -573,6 +573,7 @@ pub fn run() {
             packet_commands::preview_application_packet,
             packet_commands::save_application_packet,
             packet_commands::check_application_packet_save,
+            packet_commands::close_unfinished_packet_save,
             packet_commands::get_application_packet,
             packet_commands::export_application_packet,
             listing_review::get_pending_browser_listing,

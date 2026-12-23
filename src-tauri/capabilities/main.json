@@ -39,6 +39,7 @@
     "allow-goal-model-proposals",
     "allow-local-vacancy-assessments",
     "allow-application-packets",
+    "allow-close-unfinished-packet-save",
     "allow-reviewed-applications",
     "allow-application-followup",
     "allow-employer-exclusion-access",

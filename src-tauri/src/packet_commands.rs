@@ -1,15 +1,15 @@
 use crate::{
     application_packet::{
-        self, PacketContext, PacketDraft, PacketOperation, PacketPreview, PacketReviews,
-        PacketVersion, VersionId,
+        self, ClosePacketSave, PacketContext, PacketDraft, PacketOperation, PacketPreview,
+        PacketReviews, PacketVersion, VersionId,
     },
     packet_export::{self, ExportedFiles},
     vacancies::{GetInput, VacancyError},
     vacancy_commands::local,
 };
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
-fn dir(app: &AppHandle) -> Result<std::path::PathBuf, VacancyError> {
+use tauri::{AppHandle, Manager, Runtime, State};
+fn dir<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, VacancyError> {
     app.path()
         .app_local_data_dir()
         .map_err(|_| VacancyError::store())
@@ -49,6 +49,29 @@ pub async fn check_application_packet_save(
 ) -> Result<Option<PacketVersion>, VacancyError> {
     let root = dir(&app)?;
     local(move || application_packet::check(&root, &input)).await
+}
+#[tauri::command]
+pub async fn close_unfinished_packet_save<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ClosePacketSave, VacancyError> {
+    let invalid = VacancyError::new("invalid_packet");
+    if window.label() != "main" {
+        return Err(invalid);
+    }
+    let tauri::ipc::InvokeBody::Json(body) = request.body() else {
+        return Err(invalid);
+    };
+    // Validate the entire envelope, including any extra outer anchors.
+    let envelope = body
+        .as_object()
+        .filter(|map| map.len() == 1)
+        .ok_or(invalid)?;
+    let input: PacketOperation =
+        serde_json::from_value(envelope.get("input").ok_or(invalid)?.clone())
+            .map_err(|_| invalid)?;
+    let root = dir(window.app_handle())?;
+    local(move || application_packet::close_unfinished_save(&root, input)).await
 }
 #[tauri::command]
 pub async fn get_application_packet(
