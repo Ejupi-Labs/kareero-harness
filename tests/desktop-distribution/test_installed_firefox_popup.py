@@ -1110,6 +1110,16 @@ class FirefoxPopupControls(unittest.TestCase):
                 mutation(choices)
                 self.assertNotEqual(firefox.permission_offer(choices, VIEW, PID)[0], "live")
 
+    def test_overlapping_native_permission_choices_are_not_a_unique_pointer_target(self):
+        for offset in (0, 20, 179):
+            with self.subTest(offset=offset):
+                choices = native_permission()
+                x, y, width, height = choices[-2]["rect"]
+                choices[-1]["rect"] = (x + offset, y, width, height)
+                state, offer = firefox.permission_offer(choices, VIEW, PID)
+                self.assertEqual(state, "firefox-permission-offer-ambiguous")
+                self.assertIsNone(offer)
+
     def test_permission_return_distinguishes_live_unsettled_and_inactive_remnant(self):
         choices = native_permission()
         _, prior = firefox.permission_offer(choices, VIEW, PID)
