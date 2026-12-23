@@ -1122,6 +1122,102 @@ class FirefoxPopupControls(unittest.TestCase):
         rows[2]["empty_interfaces"] = frozenset({"Accessible", "Action", "Text", "Hypertext", "EditableText"})
         return rows if popup else rows[:3]
 
+    def fixture_surface(self, caption=MAIN_ROW[4]):
+        rows = native_permission()[:2]
+        rows[1].update(name=caption, caption=caption)
+        frame = (*rows[1]["ancestors"], ("frame", caption))
+        selected = dict(row(firefox.TITLE, "page tab", ancestors=frame), path=(0, 0, 2))
+        selected["states"].add("SELECTED")
+        web = (*frame, ("document web", firefox.TITLE))
+        return [*rows, selected, *(dict(item, path=(0, 0, 3, index)) for index, item in enumerate([
+            row(firefox.TITLE, "heading", ancestors=web), row(firefox.EMPLOYER, ancestors=web), row(firefox.EXCERPT, ancestors=web)]))]
+
+    def navigation_session(self, surfaces):
+        session = self.empty_notification_session([])
+        session.observations.extend(firefox.FIREFOX_STEPS[:2])
+        session.fixture_selected = types.MethodType(firefox.FirefoxSession.fixture_selected, session)
+        session.activate = Mock()
+        session.key = Mock()
+        session.type = Mock()
+        address = row("", "entry", focused=True, ancestors=(("frame", MAIN_ROW[4]), ("tool bar", "Navigation")))
+        session.permission_snapshot = Mock(side_effect=chain([[address]], surfaces))
+        return session
+
+    def test_fixture_waits_for_native_caption_without_repeating_navigation(self):
+        first = self.fixture_surface("Earlier page — Mozilla Firefox")
+        settled = self.fixture_surface()
+        session = self.navigation_session([first, settled])
+        with self.permission_clock():
+            session.navigate_fixture()
+        self.assertEqual(session.permission_snapshot.call_count, 3)
+        self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:3]))
+        self.assertEqual(session.key.call_args_list, [unittest.mock.call("ctrl+l", "firefox-fixture"),
+                          unittest.mock.call("Return", "firefox-fixture")])
+        session.type.assert_called_once_with(firefox.URL, "firefox-fixture")
+
+    def test_fixture_refuses_unsettled_caption_foreign_owner_duplicate_frame_and_prompt(self):
+        wrong_caption = self.fixture_surface("Earlier page — Mozilla Firefox")
+        foreign = self.fixture_surface()
+        foreign[1]["owner"] = PID + 1
+        duplicate = self.fixture_surface()
+        duplicate.append(dict(duplicate[1], path=(0, 1), native_path="/another-frame"))
+        question = [*self.fixture_surface(), *native_permission()[2:]]
+        for surface, reason in ((wrong_caption, "firefox-fixture-native-caption"),
+                                (foreign, "firefox-fixture-native-context"),
+                                (duplicate, "firefox-fixture-native-context"),
+                                (question, "firefox-fixture-native-permission")):
+            with self.subTest(reason=reason):
+                session = self.navigation_session(repeat(surface))
+                with self.permission_clock(), self.failure(reason):
+                    session.navigate_fixture()
+                self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:2]))
+                self.assertEqual(session.key.call_count, 2)
+                session.type.assert_called_once_with(firefox.URL, "firefox-fixture")
+
+    def test_preopen_phase_identifies_failed_acquisition_and_stable_native_differences(self):
+        cases = [
+            ([], self.delegated_notification(False), "first-acquisition"),
+            (self.delegated_notification(False), [], "second-acquisition"),
+        ]
+        for change, detail in (
+                (lambda rows: rows[2].update(native_path="/another-notice"), "object-changed"),
+                (lambda rows: rows[2].update(path=(0, 0, 9)), "traversal-changed"),
+                (lambda rows: rows[2].update(rect=(1, 2, 3, 4)), "presentation-changed"),
+                (lambda rows: rows.pop(2), "presence-changed"),
+                (lambda rows: rows[0].update(registration="new-registration"), "registration-changed"),
+                (lambda rows: rows.extend(self.delegated_notification()[3:]), "popup"),
+                (lambda rows: rows[2].update(empty_native=False,
+                    empty_native_reason="firefox-permission-before-empty-action"), "action")):
+            first, second = self.delegated_notification(False), self.delegated_notification(False)
+            change(second)
+            cases.append((first, second, "second-" + detail))
+        for first, second, detail in cases:
+            with self.subTest(detail=detail):
+                session = self.empty_notification_session(second)
+                session.permission_snapshot.side_effect = [first, second]
+                with self.failure("firefox-permission-preopen-" + detail), patch.object(firefox, "input_command") as send:
+                    session.capture_empty_notification_baseline()
+                self.assertIsNone(session.preopen_notification)
+                send.assert_not_called()
+
+    def test_first_menu_refuses_missing_tree_or_changed_baseline_after_one_toolbar_click(self):
+        initial = self.delegated_notification(False)
+        toolbar = dict(row("Extensions", "button", ancestors=(("application", "Firefox"),
+            ("frame", MAIN_ROW[4]), ("tool bar", "Navigation"))), path=(0, 0, 4))
+        toolbar_rows = [*initial, toolbar]
+        changed = self.delegated_notification(False)
+        changed[2]["rect"] = (1, 2, 3, 4)
+        for after, reason in (([], "firefox-permission-preopen-menu-acquisition"),
+                              (changed, "firefox-permission-preopen-menu-presentation-changed")):
+            with self.subTest(reason=reason):
+                session = self.empty_notification_session(initial)
+                session.capture_empty_notification_baseline()
+                session.permission_snapshot.side_effect = chain([toolbar_rows], repeat(after))
+                session.click = Mock()
+                with self.permission_clock(), self.failure(reason):
+                    session.open_popup()
+                session.click.assert_called_once_with(toolbar, "firefox-toolbar")
+
     def test_only_the_exact_nonlocalized_ancestor_action_can_describe_an_empty_notice(self):
         def notice(count, names=()):
             node = native_node("notification", "", {"SHOWING", "VISIBLE"})
@@ -1226,7 +1322,7 @@ class FirefoxPopupControls(unittest.TestCase):
                             self.assertEqual(firefox.permission_offer(surface, VIEW, PID)[0],
                                              firefox.PERMISSION_OFFER_AMBIGUOUS)
                         session = self.empty_notification_session(absent)
-                        with self.failure("firefox-permission-preopen-baseline"):
+                        with self.failure("firefox-permission-preopen-first-permission-fragments"):
                             session.capture_empty_notification_baseline()
                         session = self.empty_notification_session(empty)
                         with self.failure(firefox.PERMISSION_OFFER_AMBIGUOUS):
@@ -1532,13 +1628,23 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:end]))))
 
         baseline = check.FIREFOX_VISIT.index("firefox-fixture-opened") + 1
-        for reason in ("firefox-permission-preopen-baseline", "firefox-permission-preopen-action"):
+        for reason in ("firefox-permission-preopen-baseline", "firefox-permission-preopen-action",
+                       "firefox-permission-preopen-first-acquisition", "firefox-permission-preopen-second-object-changed",
+                       "firefox-permission-preopen-toolbar-context", "firefox-permission-preopen-menu-permission-fragments",
+                       "firefox-permission-preopen-menu-presentation-changed"):
             current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))
             self.assertEqual(checked(current), current)
             self.assertFalse(check.accepted(current))
             self.assertIsNone(checked(dict(current, reason=reason + " private data")))
             self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:index]))))
+            self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:baseline - 1]))))
+            self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:baseline + 1]))))
             self.assertIsNone(checked(dict(current, permissionReturn="retained")))
+        for reason in ("firefox-fixture-native-caption", "firefox-fixture-native-context", "firefox-fixture-native-permission"):
+            current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline - 1]))
+            self.assertEqual(checked(current), current)
+            self.assertIsNone(checked(dict(current, reason=reason + " private data")))
+            self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:baseline]))))
 
     def test_nonempty_silent_notification_and_partial_offer_do_not_permit_any_input(self):
         for item, reason in ((None, "empty-unconfirmed"),
