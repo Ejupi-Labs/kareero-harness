@@ -3,6 +3,7 @@
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 if sys.platform == 'linux':
     import installed_campaign_cv_window as cv
@@ -16,6 +17,68 @@ def row(key, parent, role, name='', text='', states=(), position=0):
 
 @unittest.skipUnless(sys.platform == 'linux', 'The installed keyboard actor uses Linux accessibility.')
 class KeyboardEvidence(unittest.TestCase):
+    @staticmethod
+    def owned_rows():
+        rows = [row('application', None, 'application', 'Kareero', states={'FOCUSED'}),
+                row('frame', 'application', 'frame', 'Kareero', states={'FOCUSED'}),
+                row('document', 'frame', 'document web', states={'FOCUSED'}),
+                row('form', 'document', 'section'),
+                row('heading', 'form', 'heading', 'Today'),
+                row('create', 'form', 'push button', 'Create a goal',
+                    states={'FOCUSED', 'FOCUSABLE', 'ENABLED', 'SENSITIVE'}, position=1),
+                row('label', 'form', 'label', 'Goal title', position=2),
+                row('title', 'form', 'entry', 'Goal title', states={'EDITABLE', 'FOCUSABLE', 'ENABLED', 'SENSITIVE'}, position=3)]
+        rows[-1]['label_ids'] = ('label',)
+        return [dict(item, pid=42 if item['role'] in ('application', 'frame') else 84) for item in rows]
+
+    def test_real_campaign_projection_keeps_the_application_and_only_frame_controls(self):
+        rows = self.owned_rows()
+        rows.append(dict(row('outside', 'application', 'label', 'Goal title'), pid=42))
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(return_value=(rows, (0, 0, 100, 100))))
+        journey = cv.Journey(app, Mock())
+        projected, _ = journey.snapshot()
+        self.assertEqual([item['id'] for item in projected], [item['id'] for item in rows[:-1]])
+        self.assertEqual(cv.focus_leaf(projected)['id'], 'create')
+        self.assertEqual(cv.named_buttons(projected, 'Create a goal'), [rows[5]])
+        self.assertEqual(cv.named_input(projected, 'Goal title', ('entry',)), [rows[7]])
+        self.assertEqual(cv.ancestors(cv.index_nodes(projected), rows[5]), ['form', 'document', 'frame', 'application'])
+        app.snapshot.assert_called_once_with(today=True, interactive=True)
+
+    def test_campaign_projection_refuses_full_tree_ownership_and_outside_focus_before_any_input(self):
+        for short, change in (
+                ('missing owner', lambda rows: rows.pop(0)),
+                ('wrong owner', lambda rows: rows[0].update(pid=91)),
+                ('foreign frame', lambda rows: rows[1].update(pid=91)),
+                ('other role', lambda rows: rows[1].update(role='window')),
+                ('changed actual frame parent', lambda rows: rows[1].update(actual_parent='foreign')),
+                ('repeat owner', lambda rows: rows.append(dict(rows[0], id='other-app'))),
+                ('duplicate identity', lambda rows: rows.append(dict(rows[-1]))),
+                ('cycle', lambda rows: rows[3].update(parent='title')),
+                ('missing parent', lambda rows: rows[6].update(parent='missing')),
+                ('outside focus', lambda rows: rows.append(dict(row('outside', 'application', 'push button', 'Other',
+                                                                     states={'FOCUSED'}), pid=42))),
+                ('other window', lambda rows: rows.append(dict(row('other-frame', 'application', 'frame', 'Other'), pid=42)))):
+            with self.subTest(short=short):
+                rows = self.owned_rows()
+                change(rows)
+                app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(return_value=(rows, (0, 0, 100, 100))))
+                journey = cv.Journey(app, Mock())
+                with patch.object(cv, 'command') as key, self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+                    journey.activate('Create a goal')
+                key.assert_not_called()
+
+    def test_x_keyboard_ownership_remains_required_before_each_input(self):
+        app = SimpleNamespace(window='0x002a', active=Mock())
+        journey = cv.Journey(app, Mock())
+        with patch.object(cv, 'command', return_value='43') as command:
+            with self.assertRaisesRegex(cv.WindowFailure, '^campaign-keyboard$'):
+                journey.key('Return')
+            command.assert_called_once_with('xdotool', 'getwindowfocus', reason='campaign-keyboard')
+        app.active.assert_called_once_with()
+        with patch.object(cv, 'command', side_effect=['42', '']) as command:
+            journey.key('Return')
+            self.assertEqual([entry.args[:2] for entry in command.call_args_list], [('xdotool', 'getwindowfocus'), ('xdotool', 'key')])
+
     def test_only_the_focused_actual_control_owns_the_key(self):
         tree = [row('scroll', None, 'scroll pane', states={'FOCUSED', 'FOCUSABLE'}),
                 row('document', 'scroll', 'document web', states={'FOCUSED', 'FOCUSABLE'}),

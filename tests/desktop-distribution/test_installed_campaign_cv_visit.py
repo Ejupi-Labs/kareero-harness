@@ -3,6 +3,7 @@
 import json
 import sys
 import unittest
+from types import SimpleNamespace
 
 if sys.platform == 'linux':
     import installed_campaign_cv_visit as visit
@@ -20,6 +21,18 @@ class VisitControls(unittest.TestCase):
                               (lines[:-1] + [lines[-1].replace('1 passed', '0 passed')], 0)):
             with self.assertRaises((ValueError, RuntimeError)):
                 visit.native_reply(('\n'.join(changed) + '\n').encode(), code)
+
+    def test_window_diagnostics_are_fixed_receipt_reasons(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        for reason in ('campaign-readiness', 'campaign-tree', 'campaign-keyboard'):
+            progress = visit.Progress()
+            progress.mark('birth-verified')
+            progress.reason = reason
+            receipt = visit.result(pins, progress, passed=False)
+            self.assertEqual(receipt['reason'], reason)
+            self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(dict(receipt, reason=reason + ' private value'), pins, 1)
 
     def test_observations_cannot_skip_repeat_or_extend_a_phase(self):
         observed = visit.Progress()
