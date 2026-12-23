@@ -3,6 +3,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
+import { focusWorkspaceControl } from './workspace-focus';
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
@@ -105,7 +106,8 @@ export function createCareerProfile(options: Options) {
     const active = el.ownerDocument.activeElement as HTMLElement | null;
     const oldFocus = active && el.contains(active) ? active.dataset.focus : undefined;
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] as const : null;
-    const applicationBack = button('Back to application', 'back-application', true);
+    const returnAfterSave = !!applicationReturn && view === 'list' && !draft && !!verified;
+    const applicationBack = button('Back to application', 'back-application', !returnAfterSave);
     let body = '';
     if (view === 'list') {
       const factMarkup = (f: Fact) => `<article class="profile-fact"><h2>${label(f.kind)}</h2><p class="profile-text">${escape(f.contribution)}</p><p class="profile-source"><strong>Source:</strong> ${escape(f.source)}</p><p class="supporting">Confirmed by you · Saved on this device</p>${draft ? `<button type="button" class="button button-secondary" data-profile-action="edit:${f.id}" aria-describedby="profile-draft-hint" disabled>Edit</button>` : editLoading ? `<button type="button" class="button button-secondary" data-profile-action="edit:${f.id}" data-focus="edit:${f.id}" aria-describedby="profile-edit-busy" aria-disabled="true">Edit</button>` : button('Edit','edit:'+f.id,true,'edit:'+f.id)}</article>`;
@@ -113,9 +115,10 @@ export function createCareerProfile(options: Options) {
       const state = loading ? `<p class="supporting">Refreshing confirmed facts…</p>${verifiedRow}` : unavailable ? `<div class="feedback"><p>Career profile could not be refreshed. Your saved work has not been changed.</p>${button('Try again','retry-list',true)}</div>${verifiedRow}` : facts.length ? `<div class="profile-list">${facts.map(factMarkup).join('')}</div>` : '<p class="supporting">No confirmed facts yet. Add something you have done and where it came from.</p>';
       const pending = draft ? `<div class="feedback"><p id="profile-draft-hint">Your unconfirmed draft is kept while this app is open.${attempt ? ' Its save needs attention.' : ''} Resume it to finish or discard it before editing a saved fact.</p>${button(attempt ? 'Resume and check draft' : 'Resume draft','resume',true)}</div>` : '';
       const returnAction = returning && !applicationReturn ? `<span data-applicant-return-entry${returnEntry ? '' : ' hidden'}>${button('Check a previous enrollment', 'return-applicant', true)}</span>` : '';
+      const addFact = !draft ? button('Add a fact', 'add', returnAfterSave) : '';
       const navigation = applicationReturn ? applicationBack :
         `${button('Set up writing for this workspace','applicant-setup',true)}${returnAction}${button(options.returnTo === 'cv-wording' ? 'Back to CV wording' : 'Back to Today','back',true)}`;
-      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose which confirmed facts to include when you return to your application.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${!draft ? button('Add a fact','add') : ''}${navigation}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose what to include when you return.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${returnAfterSave ? navigation + addFact : addFact + navigation}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
     } else if (view === 'applicant-return') {
       body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-return-heading">
         <h1 id="applicant-return-heading" tabindex="-1" data-focus="applicant-return-heading">Check a previous enrollment</h1>
@@ -179,7 +182,7 @@ export function createCareerProfile(options: Options) {
       body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">Set up writing for this workspace</h1>${review}</section>`;
     } else if (view === 'editor' && draft) {
       const fieldError = (key: string) => error?.field === key ? `<p class="field-error" id="profile-${key}-error">${escape(error.message)}</p>` : '';
-      body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution">What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters. You can use multiple lines.</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${applicationReturn ? applicationBack : button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
+      body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution">What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters.${applicationReturn ? '' : ' You can use multiple lines.'}</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${applicationReturn ? applicationBack : button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
     } else if (view === 'review' && draft) {
       const checked = validateFact(draft.kind, draft.contribution, draft.source);
       if (!checked.ok) return;
@@ -189,13 +192,25 @@ export function createCareerProfile(options: Options) {
     }
     el.innerHTML = body;
     if (view === 'editor' && draft) {
+      if (applicationReturn) {
+        // Keep the question in view when the application opens or resumes a fact.
+        for (const field of el.querySelectorAll<HTMLElement>('#profile-form .field')) {
+          field.dataset.focusContext = '';
+          field.querySelector('label')?.setAttribute('data-focus-identity', '');
+        }
+      }
       const contribution = el.querySelector<HTMLTextAreaElement>('#profile-contribution'); const source = el.querySelector<HTMLInputElement>('#profile-source');
       if (contribution) contribution.value = draft.contribution; if (source) source.value = draft.source;
     }
     const key = focus ?? oldFocus;
     if (key) {
       const target = Array.from(el.querySelectorAll<HTMLElement>('[data-focus]')).find(n => n.dataset.focus === key) ?? (focus ? el.querySelector<HTMLElement>('[data-focus="profile-heading"]') : null);
-      restoring = true; try { target?.focus(); } finally { restoring = false; }
+      restoring = true;
+      try {
+        if (applicationReturn && focus && target) {
+          focusWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
+        } else target?.focus();
+      } finally { restoring = false; }
       if (!focus && selection && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && selection[0] !== null && selection[1] !== null) target.setSelectionRange(selection[0], selection[1]);
     }
   }
