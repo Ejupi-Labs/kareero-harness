@@ -6,3 +6,7 @@
 4. Use small independent tests at the framed receiver, database, command and view. Document compatibility and recovery for a mixed install. Build and verify the actual pair. Existing read-only fixtures and previously linked listings remain distinct.
 
 No new permission, web request, dependency or data service is required. Roll back application code only on pre-upgrade data. Reinstall a compatible host and desktop for an upgraded inbox. Never edit the version or delete the file to recover access.
+
+## Durable evidence for an assigned listing
+
+The previous implementation lost the ability to confirm an assigned observation after 24 hours. An installed extension holding its receipt then had no way to approve the next job, even after the first was saved. Preserve the existing message shape, pairing check and identity fields. For STATUS in the ordinary validated transaction, allow a committed, linked observation past that age to return the same receipt and original committing exchange. Require the exact origin, operation, digest, valid history and a fresh status exchange. Report occupancy from that same snapshot and preserve the ordinary status exchange record. No retry grant, update to an observation, new receipt, refreshed timestamp or second delivery. Keep pre-existing pending behavior and the conservative busy path. Retain the refusal for an expired SUBMIT, future first-seen time on an assigned item, uncommitted operation, missing evidence or conflicts. No schema or pairing changes.

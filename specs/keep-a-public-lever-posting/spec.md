@@ -24,3 +24,7 @@ I can check the original result without sending again. If a different item is wa
 ## Success measures
 
 One trusted Send, one accepted posting, one desktop receipt, one exact goal and no repeat on recovery. A changed or unsupported page reaches no commit. The original linked evidence remains intact. Independently qualify the [walkthrough](quickstart.md) in both products before claiming a supported installed pair.
+
+## Return on a later day
+
+**FR-05.** After linking yesterday's job, I can use **Check review status** to recover its original receipt and find out whether there is room for a different listing. A matching committed record remains evidence of what happened while its assigned observation exists. The 24-hour limit on an attempt to deliver or retry a job still applies. Never grant a retry or treat a receipt as permission to send. A fresh explicit send is a new operation. Show another waiting job accurately and leave it alone. Unknown, uncommitted, inconsistent or unavailable evidence gives no permission to replace a previous attempt.
