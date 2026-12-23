@@ -135,7 +135,7 @@ function expectScope(control: HTMLElement, wording: string, names: string[]) {
   const details = description(control);
   expect(details).toContain(wording);
   for (const name of names) expect(details).toContain(name);
-  expect(details).toContain('Prepare local letter can use a supported direction in the selected languages.');
+  expect(details).toContain('Choose “Prepare local letter” to use a supported direction in the selected languages.');
   expect(details).toMatch(/(applicant|profile).*(goals)|goals.*(applicant|profile)/i);
 }
 function expectUnconfirmedProposal(view: View, button: HTMLElement) {
@@ -229,7 +229,7 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
     pending.resolve(result('visit-one', original, first)); await flush();
     expect(document.activeElement).toBe(view.unrelated);
     expect(view.panel.textContent).toContain('Current');
-    expect(view.panel.textContent).toContain('Saved for this applicant across goals. Prepare local letter can use a supported direction in the selected languages.');
+    expect(view.panel.textContent).toContain('Saved for this applicant across goals. Choose “Prepare local letter” to use a supported direction in the selected languages.');
     expect(view.panel.textContent).toContain('Entered by you');
     expect(view.panel.textContent).toContain(text);
     expect(view.panel.textContent).toMatch(/2026/);
@@ -257,7 +257,7 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
     const withdraw = view.button('Confirm withdrawal');
     expect(description(withdraw)).toContain(changed); expect(description(withdraw)).toContain('Swiss French');
     expect(description(withdraw)).toContain('New local letters will stop using this direction.');
-    expect(description(withdraw)).not.toContain('Prepare local letter can use');
+    expect(description(withdraw)).not.toContain('Choose “Prepare local letter” to use');
     const removal: DirectionChange = { operation: 'operation-2', action: 'withdraw', base: revised.id, text: changed, languages: ['fr-CH'] };
     api.commit.mockResolvedValueOnce(result('visit-one', removal, withdrawn, snapshot(withdrawn, [revised, first])));
     withdraw.click(); await flush();

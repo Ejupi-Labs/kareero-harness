@@ -303,7 +303,7 @@ async function compose(app: App, action: 'Add a writing preference' | 'Edit dire
   const control = app.button('Save direction');
   expect(document.activeElement).toBe(control);
   const scope = (control.getAttribute('aria-describedby') ?? '').split(/\s+/).map(key => document.getElementById(key)?.textContent ?? '').join('\n');
-  expect(scope).toContain(text); expect(scope).toContain('Prepare local letter can use a supported direction in the selected languages.');
+  expect(scope).toContain(text); expect(scope).toContain('Choose “Prepare local letter” to use a supported direction in the selected languages.');
   for (const language of languages) expect(scope).toContain(language==='it' ? 'Italian' : 'Swiss French');
 }
 const actionList = (peer: ReturnType<typeof writingWire>) => peer.requests.map(request => request.target.action);

@@ -27,8 +27,9 @@ function dateLabel(value: string) {
   return utc.slice(0, 10) + ' at ' + utc.slice(11, 19) + ' UTC';
 }
 const actionLabel = (action: DirectionChange['action']) => action === 'create' ? 'Save direction' : action === 'revise' ? 'Revise direction' : 'Withdraw direction';
-const scope = 'Saved for this applicant across goals. Kareero does not apply this direction to letters yet. Reviewed letters and career facts stay unchanged.';
-const beforeSave = 'When you save a direction, it stays with this applicant across goals. Kareero does not apply this direction to letters yet. Reviewed letters and career facts stay unchanged.';
+const preparation = 'Choose “Prepare local letter” to use a supported direction in the selected languages. Reviewed letters and career facts stay unchanged.';
+const scope = 'Saved for this applicant across goals. ' + preparation;
+const beforeSave = 'When you save a direction, it stays with this applicant across goals. ' + preparation;
 const withdrawnConflict = 'The saved direction is already withdrawn. Your requested withdrawal conflicted with that change.';
 let nextView = 0;
 
@@ -155,7 +156,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     description.append(make('p', actionLabel(value.action), 'writing-preferences-meta'), wording(value.text),
       make('p', languageNames(value.languages)));
     if (value.action === 'withdraw') {
-      description.append(make('p', 'Withdraws this saved direction for the current applicant across goals. Kareero does not apply this direction to letters yet. Reviewed letters and career facts stay unchanged.'),
+      description.append(make('p', 'Withdraws this saved direction for the current applicant across goals. New local letters will stop using this direction. Reviewed letters and career facts stay unchanged.'),
         make('p', 'The withdrawn direction stays in the original history.'));
     } else {
       description.append(make('p', beforeSave));
@@ -215,7 +216,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
       destination = resultHeading;
     }
     nodes.push(name, make('p', current?.state === 'current' ? scope : current
-      ? 'This applicant’s earlier direction remains in their history across goals. Kareero does not apply directions to letters yet.'
+      ? 'This applicant’s earlier direction remains in their history across goals. New local letters use the regular style.'
       : beforeSave));
     if (current) {
       const isOriginal = original?.id === current.id;
@@ -297,7 +298,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     const name = title('Choose your writing direction');
     const field = make('textarea'); field.id = prefix + '-wording'; field.rows = 5; field.value = draft.text;
     const fieldLabel = make('label', 'Direction'); fieldLabel.htmlFor = field.id;
-    const hint = make('p', 'Use your own words. Up to 2,000 characters, including line breaks.', 'hint'); hint.id = prefix + '-hint';
+    const hint = make('p', 'For shorter sentences, enter “Use short sentences”, “Usa frasi brevi” or “Utilisez des phrases courtes”, with or without a final period. Other wording is saved for reference. Up to 2,000 characters, including line breaks.', 'hint'); hint.id = prefix + '-hint';
     field.setAttribute('aria-describedby', hint.id);
     const choices = make('fieldset'); choices.append(make('legend', 'Languages for this direction'));
     for (const [code, label] of languages) {

@@ -15,9 +15,8 @@ import type { OpenCareerProfile } from './campaign-cv-wording-editor';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-export const LOCAL_LETTER_PREPARATION_ENABLED = false;
 
-type Options = WritingPreferenceAccess & { localLetterPreparation?: boolean; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -222,7 +221,7 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     catalogue: (goalId, before) => readMaterialHistoryPage(call, goalId, before),
     list: (goalId, before, operationId) => readMaterialPage(call, goalId, before, operationId),
     async review(input: MaterialRequest) { try { const r = await call('review_campaign_material', { input }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
-    ...((options.localLetterPreparation ?? LOCAL_LETTER_PREPARATION_ENABLED) ? {
+    ...(options.writingPreferences ? {
       async checkLocalLetter(request: MaterialRequest) {
         try {
           const response = await call('review_campaign_material', { input: { action: 'check_local_letter', request } });
@@ -233,7 +232,12 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
         try {
           const response = await call('review_campaign_material', { input: { action: 'prepare_local_letter', request, intent } });
           return object(response) ? { outcome: 'available' as const, value: response as unknown as MaterialReview } : { outcome: 'unavailable' as const };
-        } catch (reason) { return { outcome: reason === 'stale_evidence' ? 'stale' as const : 'unavailable' as const }; }
+        } catch (reason) {
+          // A changed source or direction is rejected before the material is committed.
+          // An unconfirmed write must keep its original operation and intent.
+          return reason === 'stale_revision' || reason === 'stale_evidence'
+            ? { outcome: 'stale' as const } : { outcome: 'unavailable' as const };
+        }
       },
     } : {}),
     async present(operation: MaterialOperation) { try { const r = await call('present_campaign_material', { input: { operation } }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
