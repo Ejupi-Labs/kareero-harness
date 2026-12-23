@@ -715,7 +715,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     draw();
     return next !== null;
   }
-  async function refresh(interactive: boolean) {
+  async function refresh(interactive: boolean, settleArrival = true) {
     if (reading || !alive) return false;
     const waiting = view.pendingSearch;
     // A passive poll or a check already in progress cannot clear a later loss.
@@ -763,7 +763,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
       }
       if (changed || interactive || !wasCurrent || newer) draw();
-      if (view.handback && usable() && !captured) {
+      if (settleArrival && view.handback && usable() && !captured) {
         const action = view.handback;
         delete view.handback;
         change(action);
@@ -779,7 +779,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     refreshControls();
     scheduleRead();
-    if (captured?.phase === 'waiting' && !captured.busy) beginCaptured();
+    if (settleArrival && captured?.phase === 'waiting' && !captured.busy) beginCaptured();
     return received !== null && !outdated;
   }
 
@@ -1560,7 +1560,6 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const choices = el('div', undefined, 'agent-listing-applications');
     const open = button('Application history for this listing', 'listing-application-history', () => void enter(open));
     historyPanel.append(open);
-    container.append(historyPanel, choices);
     let expanded = false;
     let signature = '';
     let sequence = 0;
@@ -1625,8 +1624,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     function render() {
       const items = candidates();
       open.hidden = !items.length;
-      if (items.length && !open.isConnected) historyPanel.append(open);
-      else if (!items.length) open.remove();
+      if (items.length && !historyPanel.isConnected) container.append(historyPanel, choices);
+      else if (!items.length) { historyPanel.remove(); choices.remove(); }
       open.setAttribute('aria-expanded', String(expanded));
       open.setAttribute('aria-label', 'Application history for this listing' + (items.length ? ' · ' + items.length + ' accepted' : ''));
       choices.hidden = !expanded || !items.length;
@@ -1686,12 +1685,24 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const top = origin.getBoundingClientRect().top;
       const waiting = observeReading();
       const ownsRead = () => owns() && attempt === sequence && waiting.current();
-      let confirmed = false;
+      let sourceConfirmed = false;
+      let sessionConfirmed = false;
       try {
-        confirmed = await checkSource() && ownsRead() && await refresh(false) && ownsRead() && await checkSource();
+        sourceConfirmed = await checkSource();
+        if (sourceConfirmed && ownsRead()) {
+          sessionConfirmed = await refresh(false, false);
+          if (sessionConfirmed && ownsRead()) sourceConfirmed = await checkSource();
+        }
       } finally { waiting.stop(); }
       if (!ownsRead()) return;
-      if (!confirmed) { note('Could not confirm the linked listing or its accepted applications.'); return; }
+      if (!sourceConfirmed) {
+        inspection.sourceUnavailable = true;
+        note('Could not confirm the linked listing for its accepted applications.');
+        render();
+        focusWorkspaceControl(detail.querySelector<HTMLElement>('[data-agent-focus="back-saved-results"]')!);
+        return;
+      }
+      if (!sessionConfirmed) { note('Could not confirm the accepted applications in the saved session.'); return; }
       const items = candidates();
       if (!requested && (items.length !== originalChoices.length || originalChoices.some(receipt => !match(receipt)))) {
         note('The earlier applications changed. Choose the current history again.');
@@ -1721,7 +1732,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const stillWaiting = () => ownsReturn() && waiting.current();
       let confirmed = false;
       try {
-        confirmed = await checkSource() && stillWaiting() && await refresh(false) && stillWaiting() && await checkSource();
+        confirmed = await checkSource() && stillWaiting() && await refresh(false, false) && stillWaiting() && await checkSource();
       } finally { waiting.stop(); }
       // A person who has taken up another task retains both their work and
       // the same available Return action for a fresh deliberate activation.
@@ -1729,7 +1740,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       end();
       if (!confirmed) {
         inspection.sourceUnavailable = true;
-        note('The linked listing is unavailable in the current saved results.');
+        note('Could not confirm the linked listing in the current saved results.');
         backToResults(inspection);
         return;
       }
