@@ -3,7 +3,7 @@
 import re
 import time
 
-from installed_workspace_window import WindowFailure, require, command, in_view, WINDOW_ROLES, BUTTON_ROLES
+from installed_workspace_window import WindowFailure, require, command, in_view, campaign_window_rows, BUTTON_ROLES
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -21,7 +21,7 @@ MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require sep
 
 def index_nodes(tree):
     index = {row['id']: row for row in tree}
-    require(len(index) == len(tree), 'campaign-window')
+    require(len(index) == len(tree), 'campaign-tree')
     return index
 
 
@@ -29,7 +29,7 @@ def ancestors(index, row):
     result = []
     parent = row['parent']
     while parent is not None:
-        require(parent in index and parent not in result and len(result) <= 55, 'campaign-window')
+        require(parent in index and parent not in result and len(result) <= 55, 'campaign-tree')
         result.append(parent)
         parent = index[parent]['parent']
     return result
@@ -210,11 +210,13 @@ class Journey:
         self.app, self.mark = app, mark
 
     def snapshot(self):
-        rows, view = self.app.snapshot(today=True, interactive=True)
-        windows = [row for row in rows if row['role'] in WINDOW_ROLES]
-        top = unique(windows, 'campaign-window')
-        require(top['name'] == 'Kareero' and top['pid'] == self.app.process.pid, 'campaign-window')
-        return [top, *children(rows, top)], view
+        try:
+            rows, view = self.app.snapshot(today=True, interactive=True)
+        except WindowFailure as error:
+            if error.reason == 'window-identity':
+                raise
+            raise WindowFailure('campaign-tree') from None
+        return campaign_window_rows(rows, self.app.process.pid), view
 
     def wait(self, test, reason, limit=15):
         deadline = time.monotonic() + limit
@@ -225,15 +227,16 @@ class Journey:
                 if result:
                     return result
             except WindowFailure as error:
-                if error.reason in ('window-identity', 'campaign-window', 'campaign-focus'):
+                if error.reason in ('window-identity', 'campaign-window', 'campaign-readiness', 'campaign-tree',
+                                    'campaign-keyboard', 'campaign-focus'):
                     raise
             time.sleep(.12)
         raise WindowFailure(reason)
 
     def owned_keyboard(self):
         self.app.active()
-        focused = command('xdotool', 'getwindowfocus', reason='campaign-window').strip()
-        require(focused.isdecimal() and int(focused) == int(self.app.window, 16), 'campaign-window')
+        focused = command('xdotool', 'getwindowfocus', reason='campaign-keyboard').strip()
+        require(focused.isdecimal() and int(focused) == int(self.app.window, 16), 'campaign-keyboard')
 
     def key(self, key):
         require(key in ('Tab', 'shift+Tab', 'Return', 'space', 'End', 'ctrl+a'), 'campaign-input')

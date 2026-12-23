@@ -31,7 +31,8 @@ REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-i
     'dialog-changed', 'choice-focus', 'choice-input', 'pre-activation', 'supervisor', 'today-window',
     'today-content', 'today-tree', 'today-control', 'today-clipped', 'window-close', 'scope-retirement',
     'application-retirement', 'window-manager-retirement', 'accessibility-unavailable',
-    'campaign-window', 'campaign-focus', 'campaign-control', 'campaign-input', 'campaign-publication',
+    'campaign-window', 'campaign-readiness', 'campaign-tree', 'campaign-keyboard',
+    'campaign-focus', 'campaign-control', 'campaign-input', 'campaign-publication',
     'campaign-draft', 'campaign-file', 'campaign-comparison', 'campaign-setup', 'campaign-history'})
 STATES = ('FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'EDITABLE')
 BUTTON_ROLES = ('push button', 'button')
@@ -129,6 +130,28 @@ def scoped_rows(rows, root, reason):
         if belongs:
             scope.append(row)
     return scope
+
+
+def campaign_window_rows(rows, owner):
+    # The complete acquisition owns the forward tree (including the verified
+    # WebKit embedding). Keep the original application as the frame's
+    # structural parent, even though its other children are not actionable.
+    reason = 'campaign-tree'
+    applications = [row for row in rows if row['role'] == 'application']
+    windows = [row for row in rows if row['role'] in WINDOW_ROLES]
+    require(len(applications) == len(windows) == 1, reason)
+    application, frame = applications[0], windows[0]
+    require(application['pid'] == owner and application['parent'] is None
+            and application['native_role'] == 'application', reason)
+    require(frame['pid'] == owner and frame['role'] == frame['native_role'] == 'frame'
+            and frame['name'] == 'Kareero' and {'VISIBLE', 'SHOWING'} <= frame['states']
+            and frame['parent'] == frame['actual_parent'] == application['id'], reason)
+    # scoped_rows validates every parent chain, including rows that will
+    # otherwise be excluded. No competing or outside focus can vanish here.
+    enclosed = scoped_rows(rows, frame, reason)
+    allowed = {application['id'], *(row['id'] for row in enclosed)}
+    require(all(row['id'] in allowed or 'FOCUSED' not in row['states'] for row in rows), reason)
+    return [application, *enclosed]
 
 
 def one_exact(rows, expected, roles, reason):
@@ -601,26 +624,31 @@ class Window:
 
     def ready_ordinary(self):
         deadline = time.monotonic() + 35
+        reason = 'campaign-readiness'
         while time.monotonic() < deadline:
             owned = self.owned_windows()
             if owned:
-                require(len(owned) == 1 and owned[0][1:] == (self.process.pid, 'Kareero'), 'campaign-window')
-                require(self.window is None or self.window == owned[0][0], 'campaign-window')
+                require(len(owned) == 1 and owned[0][1:] == (self.process.pid, 'Kareero') and
+                        (self.window is None or self.window == owned[0][0]), 'window-identity')
                 self.window, _, self.title = owned[0]
                 if self.foreground(waiting=True):
                     try:
                         rows, viewport = self.snapshot(today=True, interactive=True)
-                        landmarks = [row for row in rows if row['role'] in WINDOW_ROLES]
-                        require(len(landmarks) == 1 and landmarks[0]['name'] == 'Kareero'
-                                and landmarks[0]['pid'] == self.process.pid, 'campaign-window')
-                        title = one_exact(scoped_rows(rows, landmarks[0], 'campaign-window'), 'Today', ('heading',), 'campaign-window')
-                        require(in_view(title, viewport), 'campaign-window')
-                        return
                     except WindowFailure as error:
                         if error.reason == 'window-identity':
                             raise
+                        reason = 'campaign-tree'
+                    else:
+                        complete = campaign_window_rows(rows, self.process.pid)
+                        try:
+                            title = one_exact(complete, 'Today', ('heading',), 'campaign-readiness')
+                            require(in_view(title, viewport), 'campaign-readiness')
+                        except WindowFailure:
+                            reason = 'campaign-readiness'
+                        else:
+                            return
             time.sleep(0.15)
-        raise WindowFailure('campaign-window')
+        raise WindowFailure(reason)
 
     def close(self):
         self.key('Alt+F4')
