@@ -1,0 +1,209 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mountApplicationPacket } from './application-packet';
+import { browserAssessmentId, type BrowserListing } from './browser-listings';
+import { createCareerProfile } from './career-profile';
+import { packetAdapter, type PacketContext } from './local-packets';
+import type { Committed, Fact, ProfileAdapter } from './local-profile-facts';
+
+const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const timestamp = '2026-12-01T10:20:30.000Z';
+const goalId = id(1), goalTitle = 'River research', title = 'Water quality assistant';
+const description = 'Mapped the stream network for twelve field stations.';
+const source = 'Field notebook, November';
+const reason = 'I want to bring the field notes into the lab.\nThe full river matters to me.';
+const capture: BrowserListing = {
+  commitReceiptId: id(2), operationId: id(3), payloadSha256: 'c'.repeat(64),
+  payload: {
+    schemaVersion: 1, title, employer: 'Juniper River Laboratory', observedAt: timestamp,
+    excerpt: 'Collect samples and maintain the laboratory index.',
+    source: { kind: 'odoo-recruitment', origin: 'https://example.test', listingId: 'listing-42',
+      originalUrl: 'https://example.test/jobs/water-quality' },
+  },
+};
+const listing = { goalId, listingId: id(4), title, employer: null, excerpt: 'Compare river samples.',
+  url: 'https://work.example/jobs/river', enteredAt: timestamp };
+const savedFact: Fact = { id: id(5), revision: id(5), kind: 'project', contribution: description,
+  source, confirmedAt: timestamp };
+const commit: Committed = { outcome: 'committed', currentFact: savedFact,
+  receipt: { requestId: id(5), factId: id(5), resultRevision: id(5), baseRevision: null, confirmedAt: timestamp } };
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+const cleanup: Array<() => void> = [];
+afterEach(() => {
+  cleanup.splice(0).forEach(stop => stop());
+  localStorage.clear();
+  document.getSelection()?.removeAllRanges();
+  document.body.replaceChildren();
+});
+
+function click(root: HTMLElement, label: string) {
+  const button = [...root.querySelectorAll('button')].find(item => item.textContent === label);
+  if (!button) throw new Error('Missing button ' + label);
+  button.focus();
+  button.click();
+  return button;
+}
+
+function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  input.focus();
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+async function setup(browser = false, first: Fact[] = []) {
+  const host = document.body.appendChild(document.createElement('main'));
+  const scope = { goalId, vacancyId: browser ? browserAssessmentId(capture) : 'manual:' + listing.listingId };
+  const selection = { ...scope, postingIndex: null, revision: 'a'.repeat(64) };
+  const evidence = { ...scope, goalTitle, listingTitle: title, observedAt: timestamp, postingIndex: null,
+    advertisedType: null, lastCheckedAt: null, source: null };
+  const original: PacketContext = { postings: [{ selection,
+    source: browser
+      ? { ...evidence, provider: 'Browser', listingId: capture.payload.source.listingId,
+          referenceState: 'attached', browserObservation: capture }
+      : { ...evidence, provider: 'Manual', listingId: listing.listingId, referenceState: 'entered',
+          manualObservation: listing } }], facts: first, history: [] };
+  let facts = first;
+  const confirm = vi.fn<ProfileAdapter['confirm']>(async () => { facts = [savedFact]; return commit; });
+  const check = vi.fn<ProfileAdapter['check']>(async () => { facts = [savedFact]; return commit; });
+  const back = vi.fn();
+  const profile = createCareerProfile({ onBack: back, makeId: () => id(5), applicantEnrollment: null,
+    adapter: { confirm, check, list: async () => ({ ok: true, value: facts }), get: vi.fn() } });
+  const context = vi.fn(async () => structuredClone({ ...original, facts }));
+  const command = vi.fn(async (name: string, _args?: unknown) => {
+    if (name === 'get_packet_context') return context();
+    throw new Error('Unexpected packet write');
+  });
+  const api = packetAdapter(command);
+  const packet = mountApplicationPacket(host, scope, back, api, undefined,
+    browser ? { origin: 'goal', listing: capture, goalTitle } : undefined, undefined, undefined, profile);
+  cleanup.push(() => { packet.dispose(); profile.dispose(); });
+  await flush();
+  const button = (label: string) => click(host, label);
+  const field = (label: string) => {
+    const control = [...host.querySelectorAll('label')].find(item => item.textContent === label)?.control;
+    if (!(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement))
+      throw new Error('Missing question ' + label);
+    return control;
+  };
+  function answers() {
+    type(field('Name (optional)'), 'River Stone');
+    type(field('Contact details (optional)'), 'River\nLab');
+    type(field('Why are you applying?'), reason);
+    field('I approve this motivation for the letter').click();
+  }
+  function unchanged() {
+    expect(field('Name (optional)').value).toBe('River Stone');
+    expect(field('Contact details (optional)').value).toBe('River\nLab');
+    expect(field('Why are you applying?').value).toBe(reason);
+    expect((field('I approve this motivation for the letter') as HTMLInputElement).checked).toBe(true);
+  }
+  function reviewFact() {
+    button('Add a career fact');
+    type(host.querySelector<HTMLTextAreaElement>('#profile-contribution')!, description);
+    type(host.querySelector<HTMLInputElement>('#profile-source')!, source);
+    button('Review fact');
+  }
+  return { host, scope, profile, packet, command, context, original, back, confirm, check,
+    button, field, answers, unchanged, reviewFact };
+}
+
+describe.each([false, true])('First career fact while preparing a local application, Browser %s', browser => {
+  it('lets me return without saving, finish the same fact and decide whether to use it', async () => {
+    const v = await setup(browser);
+    const add = [...v.host.querySelectorAll('button')].find(b => b.textContent === 'Add a career fact')!;
+    expect(add.compareDocumentPosition(v.field('Name (optional)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    v.answers();
+    v.button('Add a career fact');
+    expect(v.host.textContent).toContain(title);
+    expect(v.host.textContent).toContain(goalTitle);
+    expect(v.host.textContent).not.toContain('Set up writing for this workspace');
+    type(v.host.querySelector<HTMLTextAreaElement>('#profile-contribution')!, description);
+    v.button('Back to application');
+    await flush();
+    v.unchanged();
+    expect(v.confirm).not.toHaveBeenCalled();
+    expect(document.activeElement?.textContent).toBe('Add a career fact');
+    v.button('Add a career fact');
+    expect(v.host.querySelector<HTMLTextAreaElement>('#profile-contribution')!.value).toBe(description);
+    type(v.host.querySelector<HTMLInputElement>('#profile-source')!, source);
+    v.button('Review fact');
+    expect(v.confirm).not.toHaveBeenCalled();
+    v.button('Confirm and save');
+    await flush();
+    v.button('Back to application');
+    await flush();
+    expect(v.confirm).toHaveBeenCalledTimes(1);
+    expect(v.confirm.mock.calls[0][0]).toEqual({ requestId: id(5), factId: null, expectedRevision: null,
+      contribution: description, source, kind: 'project' });
+    v.unchanged();
+    const include = v.field('Include ' + description);
+    expect(document.activeElement).toBe(include);
+    expect((include as HTMLInputElement).checked).toBe(false);
+    expect(v.host.textContent).not.toContain('CV wording');
+    include.click();
+    expect(v.field('CV wording').value).toBe(description);
+    expect(v.field('Cover letter wording').value).toBe(description);
+    expect(v.back).not.toHaveBeenCalled();
+    expect(v.command.mock.calls.map(args => args[0])).toEqual(Array(3).fill('get_packet_context'));
+    expect(localStorage.length).toBe(0);
+  });
+
+  it.each(['unavailable', 'history', 'posting', 'pending'])('keeps the original answers on %s', async problem => {
+    const v = await setup(browser);
+    v.answers();
+    v.reviewFact();
+    v.button('Confirm and save');
+    await flush();
+    const marker = 'application-packet-pending.' + goalId + '.' + v.scope.vacancyId;
+    if (problem === 'unavailable') v.context.mockRejectedValueOnce(new Error('offline'));
+    if (problem === 'history') v.context.mockResolvedValueOnce({ ...v.original, facts: [savedFact],
+      history: [{ version: 1, operationId: id(9), savedAt: timestamp }] });
+    if (problem === 'posting') {
+      const current = structuredClone(v.original);
+      current.postings[0].selection.revision = 'b'.repeat(64);
+      current.facts = [savedFact];
+      v.context.mockResolvedValueOnce(current);
+    }
+    if (problem === 'pending') localStorage.setItem(marker, 'unreadable');
+    v.button('Back to application');
+    await flush();
+    v.unchanged();
+    expect(v.host.textContent).not.toContain('Include ' + description);
+    expect(v.host.textContent).toContain('Check career facts again');
+    if (problem === 'pending') expect(localStorage.getItem(marker)).toBe('unreadable');
+    if (problem === 'unavailable') {
+      v.button('Check career facts again');
+      await flush();
+      expect((v.field('Include ' + description) as HTMLInputElement).checked).toBe(false);
+      v.unchanged();
+    }
+    expect(v.confirm).toHaveBeenCalledTimes(1);
+    expect(v.command.mock.calls.every(args => args[0] === 'get_packet_context')).toBe(true);
+  });
+
+  it('leaves the normal prepared editor alone when there is already a fact', async () => {
+    const v = await setup(browser, [savedFact]);
+    expect(v.host.textContent).not.toContain('Add a career fact');
+    expect((v.field('Include ' + description) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('keeps a later edit and the caret if the profile refresh returns late', async () => {
+    const v = await setup(browser);
+    v.answers();
+    v.button('Add a career fact');
+    let resolve!: (value: PacketContext) => void;
+    v.context.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    v.button('Back to application');
+    const input = v.field('Why are you applying?');
+    type(input, 'I have a better answer.');
+    input.setSelectionRange(3, 10);
+    resolve({ ...v.original, facts: [savedFact] });
+    await flush();
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('I have a better answer.');
+    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 10]);
+    expect((v.field('I approve this motivation for the letter') as HTMLInputElement).checked).toBe(false);
+    expect(v.host.textContent).not.toContain('Include ' + description);
+    expect(v.host.textContent).toContain('Check career facts again');
+  });
+});
