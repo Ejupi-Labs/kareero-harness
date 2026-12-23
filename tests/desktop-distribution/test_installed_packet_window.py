@@ -55,6 +55,24 @@ def record(name, role="paragraph", rect=(10, 10, 500, 35), states=ENABLED, text=
 
 
 class Observations(unittest.TestCase):
+    def test_opening_failure_reports_only_fixed_visible_states(self):
+        for label, reason in [
+            ("Your place was kept. Choose the action again to continue.", "packet-open-moved"),
+            ("The listing or saved versions could not be verified. Load the packet again or go back.",
+             "packet-open-unverified"),
+            ("Loading the listing and saved versions…", "packet-open-loading"),
+            ("Check this save", "packet-open-pending"),
+            ("Read save status again", "packet-open-unreadable"),
+            ("Load packet", "packet-open-reload"),
+            ("A private listing title", "packet-open-editor"),
+        ]:
+            with self.subTest(reason=reason):
+                self.assertEqual(window.opening_failure([record("", text=label)]), reason)
+                self.assertEqual(window.opening_failure([record(label, states=set())]), "packet-open-editor")
+        self.assertEqual(window.opening_failure([
+            record("Load packet"), record("Your place was kept. Choose the action again to continue.")
+        ]), "packet-open-moved")
+
     def test_exact_focusable_webkit_summary_is_only_a_disclosure(self):
         manual = "Entered manually, 1 linked"
         evidence = "Evidence used in this version"

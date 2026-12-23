@@ -53,7 +53,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture(acknowledgement?: Promise<void>) {
+function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>) {
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
   let review: Reviewed | undefined;
@@ -94,6 +94,7 @@ function fixture(acknowledgement?: Promise<void>) {
         return structuredClone(next);
       }
       case 'get_packet_context': {
+        if (opening) await opening;
         const item = itemFor(input);
         if (unavailable && item === original) throw { code: 'store_unavailable' };
         return { postings: [choiceFor(item)], facts: [fact], history: committed && item === original
@@ -259,6 +260,38 @@ async function reviewEnteredPair(first: View) {
   expect(packet(first).textContent).toContain(letterText);
   expect(calls('save_application_packet')).toHaveLength(0);
 }
+
+it.each(surface)('opens an entered packet from %s with focus on the new heading during loading', async entry => {
+  let loaded!: () => void;
+  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const view = f.mount();
+  await enter(view, entry, original);
+  expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+  loaded();
+  await flush();
+  expect(button(packet(view), 'Review CV and cover letter')).toBeTruthy();
+  expect(calls('get_packet_context')).toHaveLength(1);
+  expect(calls('save_application_packet')).toHaveLength(0);
+  expect(f.unexpectedEffects).toEqual([]);
+});
+
+it.each(surface)('keeps a later keyboard move while opening an entered packet from %s', async entry => {
+  let loaded!: () => void;
+  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const view = f.mount();
+  await enter(view, entry, original);
+  const back = button(packet(view), 'Back to listing');
+  back.focus();
+  loaded();
+  await flush();
+  expect(document.activeElement).toBe(back);
+  expect(packet(view).querySelector('[role=status]')?.textContent).toContain('Your place was kept.');
+  await activate(button(packet(view), 'Load packet'));
+  expect(button(packet(view), 'Review CV and cover letter')).toBeTruthy();
+  expect(calls('get_packet_context')).toHaveLength(2);
+  expect(calls('save_application_packet')).toHaveLength(0);
+  expect(f.unexpectedEffects).toEqual([]);
+});
 
 it.each(['workspace reveal', 'later scroll'] as const)('settles an entered save after the pending heading moves into view and a %s', async mode => {
   let acknowledge!: () => void;
