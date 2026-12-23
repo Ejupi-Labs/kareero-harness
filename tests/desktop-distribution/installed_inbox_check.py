@@ -100,7 +100,7 @@ FIREFOX_EMPTY_NATIVE_REASONS = frozenset("firefox-permission-before-empty-" + de
 ))
 FIREFOX_EMPTY_PRESENTATION_REASONS = frozenset("firefox-permission-before-" + detail for detail in (
     "empty-visibility", "empty-focus", "empty-geometry", "empty-presentation-name",
-    "empty-presentation-text", "empty-presentation-description",
+    "empty-presentation-text", "empty-presentation-description", "empty-baseline",
     "popup-missing", "popup-visibility", "popup-identity", "popup-geometry", "popup-reviewed",
     "popup-source", "popup-history", "popup-allow-choice", "popup-send-choice", "popup-title", "popup-timestamp",
 ))
@@ -116,8 +116,9 @@ FIREFOX_PENDING_OFFER = frozenset({
     "firefox-permission-offer-clipped", "firefox-permission-offer-disabled",
     "firefox-permission-offer-unconfirmed",
 })
+FIREFOX_PREOPEN = frozenset({"firefox-permission-preopen-baseline", "firefox-permission-preopen-action"})
 FIREFOX_FAILURES = {
-    *FIREFOX_PENDING_OFFER,
+    *FIREFOX_PENDING_OFFER, *FIREFOX_PREOPEN,
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
     "firefox-file-picker-presentation-owner", "firefox-file-picker-dialog-owner",
@@ -383,6 +384,9 @@ def checked_result(data, pins, status, *, documents=False, firefox_assets=None):
     if firefox_assets is not None:
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PENDING_OFFER
                 and (not steps or steps[-1] != 'firefox-listing-reviewed')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PREOPEN
+                and (not steps or steps[-1] != 'firefox-fixture-opened')):
             return None
         track = data['permissionReturn']
         if 'firefox-local-delivery-allowed' in steps:
