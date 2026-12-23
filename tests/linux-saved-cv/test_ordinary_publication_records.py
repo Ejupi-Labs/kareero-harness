@@ -109,6 +109,77 @@ class RecordRefusals(unittest.TestCase):
                 with self.assertRaises(observe.Refusal):
                     records.verify_records(UID, PATH, witnesses, first, second, immutable, materials, (3, 3))
 
+    def test_setup_marks_only_the_selected_file_and_the_same_generation_on_disk(self):
+        from contextlib import closing
+        from types import SimpleNamespace
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        import ordinary_publication as publication
+
+        entries, chain, terminal, _, _ = specimen()
+        parent_chain, parent_terminal = b"".join(chain), b"".join(terminal)
+        prior = {publication.CHAIN: entries["chain"], publication.TERMINAL: entries["terminal"]}
+        current = dict(prior)
+        inspection = {}
+        for index, (field, leaf) in enumerate((
+            ("child", publication.INSPECTION_CHILD),
+            ("provision", publication.INSPECTION_PROVISION),
+            ("ledger", publication.INSPECTION_LEDGER),
+        ), start=40):
+            directory = field == "child"
+            entry = observe.Entry(directory, 12, index, 0o700 if directory else 0o600,
+                                  1, 0, "", (3, bytes((index, 0))))
+            current[leaf] = entry
+            inspection[field] = {"device": 12, "inode": index, "handle_type": 3, "handle": [index, 0]}
+        operation = "11111111-2233-4455-8877-444444444444"
+        generation = "55555555-4444-4333-8777-111111111111"
+        other = "77777777-4444-4333-8777-111111111111"
+        selected = sha(b"selected, restored version")
+        for ordinal, phase in [(3, "setup_reserved"), (4, "setup_settled")]:
+            extra = dict(phase=phase, ordinal=ordinal, setupOperationId=operation, generation=generation,
+                         bindingDigest=selected, inspection=inspection if ordinal == 4 else None)
+            chain.append(framed(dict(json.loads(chain[2][9:]), previousDigest=sha(chain[-1]), **extra)))
+            prefix = b"".join(chain)
+            terminal.append(framed(dict(json.loads(terminal[2][9:]), previousDigest=sha(terminal[-1]),
+                                        chainLength=len(prefix), chainDigest=sha(prefix), **extra)))
+        provision = dict(version=1, generation=generation, ledger=[[12, 40], [12, 42]],
+                         provision=[[12, 40], [12, 41]])
+        contents = {publication.CHAIN: b"".join(chain), publication.TERMINAL: b"".join(terminal),
+                    publication.INSPECTION_PROVISION: as_bytes(provision)}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ledger = root / publication.INSPECTION_LEDGER
+            ledger.parent.mkdir(parents=True)
+            with closing(sqlite3.connect(ledger)) as db:
+                db.executescript("""
+                    PRAGMA application_id=0x4b434943;
+                    PRAGMA user_version=1;
+                    CREATE TABLE inspection_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,reservations INTEGER NOT NULL CHECK(reservations>=0),first_operation TEXT) STRICT;
+                    CREATE TABLE inspection_reservations(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,attempt TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,digest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (0,1,2))) STRICT;
+                    CREATE INDEX inspection_reservations_by_file ON inspection_reservations(file_version,ordinal);
+                """)
+                db.execute("INSERT INTO inspection_profile VALUES(1,?,0,NULL)", (generation,))
+                db.commit()
+
+            case = SimpleNamespace(root=root, read=lambda leaf, limit: contents[leaf][:limit])
+
+            def check(binding):
+                return publication.verify_inspection(case, prior, current, parent_chain, parent_terminal, binding)
+
+            self.assertEqual(check(selected), generation)
+            with self.assertRaisesRegex(observe.Refusal, "INSPECTION_RECORDS"):
+                check(sha(b"earlier, equal bytes but separate save"))
+            contents[publication.INSPECTION_PROVISION] = as_bytes(dict(provision, generation=other))
+            with self.assertRaisesRegex(observe.Refusal, "INSPECTION_RECORDS"):
+                check(selected)
+            contents[publication.INSPECTION_PROVISION] = as_bytes(provision)
+            with closing(sqlite3.connect(ledger)) as db:
+                db.execute("UPDATE inspection_profile SET generation=?", (other,))
+                db.commit()
+            with self.assertRaisesRegex(observe.Refusal, "INSPECTION_RECORDS"):
+                check(selected)
+
     def test_framing_controls(self):
         good = framed({"ordinal": 0})
         self.assertEqual(records.split_frames(good, 1), [({"ordinal": 0}, good)])
