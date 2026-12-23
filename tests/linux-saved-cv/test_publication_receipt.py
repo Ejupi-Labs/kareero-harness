@@ -1,0 +1,125 @@
+"""Require the complete account exercise and retain all previously checked workspaces."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+import native_scope
+import observe
+import receipt
+
+
+class PublicationReceiptTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "observer.json"
+        self.original = {
+            "schema": "linux-saved-cv-v1", "outcome": "PASS", "case": "COMPLETE", "refusal": "NONE",
+            "parents": 8, "actors": 107, "successfulWorkspaces": 2, "controlledClaims": 6,
+            "ordinaryClaims": 2, "interruptionWorkspaces": 12, "coldReads": 51,
+            "executableSha256": "e" * 64,
+        }
+        self.complete = {
+            **self.original, "schema": "linux-saved-cv-v2", "ordinaryCases": 59,
+            "ordinaryActors": 122, "ordinaryColdReads": 59, "ordinaryInterruptions": 42,
+            "ordinaryColdConfirmed": 9, "ordinaryMoves": 3, "ordinarySyncBoundaries": 8,
+        }
+
+    def publish(self, observed, status=0):
+        self.path.write_text(json.dumps(observed))
+        argv = ["receipt.py", str(self.path), "a" * 40, "b" * 40, "e" * 64, "OBSERVATION", str(status)]
+        with patch.object(receipt.sys, "argv", argv), redirect_stdout(StringIO()) as output:
+            result = receipt.main()
+        return result, json.loads(output.getvalue())
+
+    def test_require_the_new_exercise_in_addition_to_the_original_observations(self):
+        status, result = self.publish(self.complete)
+        self.assertEqual(status, 0)
+        self.assertEqual(result, dict(self.complete, candidate="a" * 40, tree="b" * 40, workflow="Checks"))
+        status, result = self.publish(self.original)
+        self.assertEqual(status, 1)
+        self.assertEqual(result["outcome"], "INCOMPLETE")
+        self.assertEqual(receipt.observed(self.path, "e" * 64), self.original)
+
+    def test_wrong_count_missing_evidence_and_unclean_exit_never_pass(self):
+        for key, value in self.complete.items():
+            if type(value) is int:
+                for wrong in (value + 1, value - 1, True):
+                    with self.subTest(key=key, wrong=wrong):
+                        self.assertEqual(self.publish({**self.complete, key: wrong})[0], 1)
+                self.assertEqual(self.publish({k: v for k, v in self.complete.items() if k != key})[0], 1)
+        self.assertEqual(self.publish(self.complete, status=1)[0], 1)
+        for changed in ({"case": "ORDINARY_PUBLICATION"}, {"refusal": "ORDINARY_ACTOR"},
+                        {"schema": "linux-saved-cv-v1"}, {"path": "/private/unknown"}):
+            self.assertEqual(self.publish({**self.complete, **changed})[0], 1)
+
+    def test_disclose_only_closed_ordinary_failure_categories(self):
+        failed = dict(self.complete, outcome="INCOMPLETE", case="ORDINARY_PUBLICATION",
+                      refusal="ORDINARY_CATALOGUE", ordinaryColdReads=1)
+        status, result = self.publish(failed, status=1)
+        self.assertEqual(status, 1)
+        self.assertEqual(result["refusal"], "ORDINARY_CATALOGUE")
+        self.assertEqual(result["ordinaryColdReads"], 1)
+        status, result = self.publish(dict(failed, refusal="/private/detail"), status=1)
+        self.assertEqual((status, result["refusal"]), (1, "REPORT"))
+        self.assertNotIn("/private", str(result))
+
+
+class RetainedWorkspacesTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.scope = str(uuid.uuid4())
+        self.original = self.home / (observe.SCOPE_PREFIX + self.scope)
+        self.original.mkdir(mode=0o700)
+        self.specimens = {".kareero-catalogue-" + str(uuid.uuid4()) for _ in range(59)}
+        for leaf in self.specimens:
+            (self.home / leaf).mkdir(mode=0o700)
+
+    def test_exact_disjoint_inventory_and_reverification_of_earlier_originals(self):
+        with patch.object(observe, "snapshot", return_value={"entry": 18}) as snapshot:
+            observe.verify_retained(self.home, os.getuid(), {self.scope: {"entry": 18}}, self.specimens)
+            snapshot.assert_called_once_with(self.original, os.getuid(), physical=True)
+            with self.assertRaises(observe.Refusal):
+                observe.verify_retained(self.home, os.getuid(), {self.scope: {"entry": 19}}, self.specimens)
+
+    def test_refuse_an_extra_leaf_missing_specimen_or_substituted_path(self):
+        with patch.object(observe, "snapshot", return_value={}):
+            def refuses():
+                with self.assertRaises(observe.Refusal):
+                    observe.verify_retained(self.home, os.getuid(), {self.scope: {}}, self.specimens)
+
+            extra = self.home / "extra"
+            extra.mkdir(mode=0o700)
+            refuses()
+            extra.rmdir()
+            specimen = self.home / next(iter(self.specimens))
+            specimen.rmdir()
+            refuses()
+            specimen.symlink_to(self.original, target_is_directory=True)
+            refuses()
+
+    def test_only_the_fixed_root_owned_account_marker_is_valid(self):
+        marker = self.home / "ordinary-publication-account"
+        marker.write_bytes(b"61001\n")
+        marker.chmod(0o444)
+        if os.getuid() == 0:
+            native_scope.require_ordinary_marker(marker, 61001)
+        for uid in (0, 61002):
+            with self.assertRaises(ValueError):
+                native_scope.require_ordinary_marker(marker, uid)
+        marker.chmod(0o644)
+        with self.assertRaises(ValueError):
+            native_scope.require_ordinary_marker(marker, 61001)
+        marker.chmod(0o444)
+        os.link(marker, self.home / "second")
+        with self.assertRaises(ValueError):
+            native_scope.require_ordinary_marker(marker, 61001)
