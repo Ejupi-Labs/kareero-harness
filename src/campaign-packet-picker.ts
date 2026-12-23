@@ -101,7 +101,8 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
       const active = doc.activeElement;
       // A full refresh will replace the previous list. Preserve a connected
       // focus anchor before that read, but never reclaim a later reader.
-      if (active instanceof HTMLButtonElement && list.contains(active) && live(active) &&
+      if (active instanceof HTMLButtonElement && list.contains(active) && current() &&
+          !active.closest('[hidden], [inert], [aria-hidden="true"]') &&
           doc.getSelection()?.isCollapsed !== false && reading.checkpoint()()) {
         refresh.focus({ preventScroll: true });
       }
@@ -281,30 +282,30 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
           || (reply.nextBefore !== null && (!isGoalId(reply.nextBefore) || (before !== null && cursors.has(reply.nextBefore))))) throw new Error();
       const ids = reply.candidates.map(item => item.assessmentId);
       if (new Set(ids).size !== ids.length || (before !== null && ids.some(id => seen.has(id)))) throw new Error();
-      const candidates = reply.candidates;
-      const nextBefore = reply.nextBefore;
-      function publish() {
-        if (!current()) return;
-        if (before === null) { list.replaceChildren(); seen.clear(); cursors.clear(); }
-        for (const item of candidates) {
-          seen.add(item.assessmentId);
-          const row = doc.createElement('li');
-          const { authority, tenant, postingId } = item.officialIdentity;
-          const label = [item.title, item.organization, `Publication ${authority} / ${tenant} / ${postingId}`].filter(Boolean).join(' · ');
-          const control = action(label, () => void adopt(item, control));
-          row.append(control);
-          list.append(row);
-        }
-        cursor = nextBefore;
-        if (cursor) cursors.add(cursor);
+      if (before === null && list.childElementCount && reading.isReading()) {
+        // Preserve the text being read but retire its old actions. This
+        // response must never replace that text after the person releases it.
+        for (const control of list.querySelectorAll('button')) retired.add(control);
+        cursor = null;
         busy = false;
-        draw(seen.size > 0 ? 'Choose an assessed vacancy to review its documents.'
-          : cursor ? 'No eligible assessments on this page.' : 'No eligible assessments for this goal.');
+        draw('Refresh assessments again when you are ready to read the current choices.');
+        return;
       }
-      // A full refresh retires its previous rows. Preserve any connected
-      // selection or primary press until reading ends, with the old actions
-      // still disabled and no second native request.
-      if (before !== null || !list.childElementCount || !reading.defer(publish)) publish();
+      if (before === null) { list.replaceChildren(); seen.clear(); cursors.clear(); }
+      for (const item of reply.candidates) {
+        seen.add(item.assessmentId);
+        const row = doc.createElement('li');
+        const { authority, tenant, postingId } = item.officialIdentity;
+        const label = [item.title, item.organization, `Publication ${authority} / ${tenant} / ${postingId}`].filter(Boolean).join(' · ');
+        const control = action(label, () => void adopt(item, control));
+        row.append(control);
+        list.append(row);
+      }
+      cursor = reply.nextBefore;
+      if (cursor) cursors.add(cursor);
+      busy = false;
+      draw(seen.size > 0 ? 'Choose an assessed vacancy to review its documents.'
+        : cursor ? 'No eligible assessments on this page.' : 'No eligible assessments for this goal.');
     } catch {
       if (!current()) return;
       busy = false;

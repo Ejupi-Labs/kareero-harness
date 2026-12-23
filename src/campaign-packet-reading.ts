@@ -89,6 +89,7 @@ export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: K
   }, { signal: owner.signal });
 
   return {
+    isReading: reading,
     checkpoint() {
       const current = changes, active = doc.activeElement;
       const initial = scroll = captureDocumentScroll(doc);
