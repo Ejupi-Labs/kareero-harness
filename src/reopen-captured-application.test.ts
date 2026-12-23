@@ -597,8 +597,16 @@ describe('finishing a public Browser application after the save acknowledgement 
     const peer = publicApplicationPeer(); installPeer(peer);
     localStorage.setItem(marker, JSON.stringify(originalOperation));
     const view = mount(peer);
-    await openPublicApplication(view, entry);
-    expect(view.root.textContent).toContain('Synthetic Manual Workshop');
+    await view.openGoal();
+    const manualShelf = view.root.querySelector('.manual-shelf');
+    expect(manualShelf?.textContent).toContain('Synthetic Manual Workshop');
+    expect(manualShelf?.textContent).toContain(publicOriginal.payload.title);
+    if (entry === 'Direct') await press(button(view.directRow(publicOriginal), resume));
+    else {
+      await press(button(view.root, 'Open agent session'));
+      expect(view.agentRow(publicOriginal)).toBeTruthy();
+      await press(button(view.materials(), resume));
+    }
     expect(view.panel().textContent).toContain(publicOriginal.payload.title);
     await press(button(view.panel(), 'Check this save'));
     expect(button(view.panel(), 'Retry the same save')).toBeTruthy();
