@@ -184,3 +184,34 @@ input follows it. The installed acceptance still requires the regular native
 Firefox debugging page to load the paired XPI and the complete popup-to-goal
 journey above. A simulated accessibility tree or standalone GTK example
 cannot qualify that journey.
+
+### Use the title of the active file window
+
+The native dialog can contain an embedded file chooser. Its widget name
+can describe browsing files. Treat this as the same nested GTK case only
+when the active outer dialog and its single inactive file chooser have a
+complete native ancestry, distinct native paths and no competing window.
+Require matching nonempty exact approved titles on the X window and the
+outer dialog, with the original transient, keyboard owner and focus.
+The widget is not another window. Its description can neither authorize
+the dialog nor override a missing title. Refuse an embedded name that is
+a different recognized selection title, an active inner widget, a changed
+widget identity or focus outside the inner chooser. Preserve the previous
+rules when either surface alone supplies the title and for every other
+shape. Check all native controls before typing, including after Ctrl+L.
+
+Keep each exact title check internal. If the file choice fails, identify
+duplicate or malformed X properties, disagreement between the X properties,
+a changed window-list title, disagreement with the window list, disagreement
+with the outer accessible title, an ineligible inner title, missing titles or
+an unrecognized title with separate fixed categories. Never emit a caption,
+substring, file location, captured character data or arbitrary diagnostic
+field. Distinguish an exact known title with extra characters from a wholly
+unknown one only for refusal. No trimming, prefix acceptance or fuzzy
+matching. Require disagreement to stop before further input.
+
+Exercise a labelled embedded browser in both native shapes, a changed
+title before location entry, conflicting known titles, a second active
+widget, malformed properties, no titles and a hidden or displaced focus.
+Keep the paired extension, authenticated receiver, real temporary load
+action, popup, earlier goal, retirement and cold history checks unchanged.
