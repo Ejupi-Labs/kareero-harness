@@ -72,3 +72,29 @@ and result only. Never publish raw accessibility trees, user records, absolute
 paths, profile contents or captured keystrokes. Fail closed if retirement
 cannot be confirmed. Keep the ARM64 paired witness and independent accessibility
 and failure journeys separate.
+
+## Choose the paired file in Firefox
+
+After the visible **Load Temporary Add-on** action, wait for a single active
+native file chooser. Require a second Firefox-owned dialog transient for the
+original Firefox window, with the same process start, active window and
+keyboard focus. An external portal, a content document, a second dialog or a
+different owner cannot receive input.
+
+The desktop can expose the chooser caption on the window, the accessible
+dialog or both. Require the expected file selection caption on at least one.
+Reject conflicting captions. Verify the visible native file chooser role
+(or a named dialog with file chooser contents) and the focus within it.
+Do not require the entire decorated outer window to fit inside its own client
+rectangle. Require a unique focused, enabled and fully visible location field
+inside the native chooser after **Ctrl+L**. Before typing check its owner again.
+Require exact location readback for the verified staged archive before pressing
+**Enter**. Keep the same temporary add-on identity, initial zero count and
+loaded count of one. No alternate loader or programmatic grant.
+
+Exercise delayed presentation, missing accessibility caption, an outer frame
+larger than the client area, wrong parent, conflicting title, an underlying
+web field, wrong or changed focus, duplicate fields and changed readback.
+Report a bounded phase for missing dialog, owner, accessible chooser, location,
+readback or dismissal. Never include a filename, title, screen contents or
+a typed path in the public failure.
