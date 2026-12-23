@@ -52,10 +52,17 @@ class FileWriterActor(first.WriterActor):
                 'RESERVATION_SEQUENCE')
         self.reply()
         self.marker('WRITER ROUTE ' + actual)
+        if actual != 'published-owner':
+            self.marker('WRITER BEFORE store-open')
+            self.marker('WRITER BEFORE store-begin')
+            if blocked:
+                self.marker('WRITER BLOCKED StoreUnavailable')
+                self.attest()
+                return
+            self.marker('WRITER HELD store-begin')
+        require(not blocked, 'RESERVATION_SEQUENCE')
         self.marker('WRITER BEFORE draft-file-begin')
-        self.marker('WRITER BLOCKED StoreUnavailable' if blocked else 'WRITER HELD draft-file-begin')
-        if blocked:
-            self.attest()
+        self.marker('WRITER HELD draft-file-begin')
 
     def saved(self):
         fields = self.nonempty().split(' ')
@@ -188,11 +195,19 @@ def certificates(case, inventory, count):
                               expected_operations=count)
 
 
+def with_new_operation(before):
+    """The one new subdirectory adds its parent link on the original filesystem."""
+    directory = before[publication.MATERIALS]
+    require(directory.directory)
+    return {**before, publication.MATERIALS: directory._replace(links=directory.links + 1)}
+
+
 def verify_completed(case, before, prepared_rows, old_documents, old_origins, old_certificates, draft, operation, actual, digest, route):
     current = case.snapshot()
     directory = publication.MATERIALS + '/' + operation
     extra = (directory, *(directory + '/' + phase for phase in observe.PHASES)) if actual == 'published-owner' else ()
-    first.unchanged_files(before, current, changed=(ORIGINAL, DOCUMENTS), added=extra)
+    first.unchanged_files(with_new_operation(before) if extra else before, current,
+                          changed=(ORIGINAL, DOCUMENTS), added=extra)
     require(current[ORIGINAL] != before[ORIGINAL] and current[DOCUMENTS] != before[DOCUMENTS])
     materials = first.materials_rows(case)
     documents, origins = documents_on_disk(case)
@@ -220,18 +235,30 @@ def require_parent_holds(actor, case, inventory, access):
         first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access=access)
 
 
-def watch_events(movement, case, allowed, evidence_watch=None):
+def watch_events(movement, case, allowed, evidence_watch=None, *, created_directory=None):
     watch_by_leaf = {}
+    folder = None
+    created = False
     for leaf, masks in allowed.items():
         parent, name = leaf.rsplit('/', 1)
-        watch_by_leaf[(movement.add(case.root / parent, publication.WATCH_MASK | publication.IN_MODIFY |
-                                     publication.IN_CLOSE_WRITE), name.encode())] = masks
+        key = (movement.add(case.root / parent, publication.WATCH_MASK | publication.IN_MODIFY |
+                            publication.IN_CLOSE_WRITE), name.encode())
+        watch_by_leaf[key] = masks
+        if leaf == created_directory:
+            folder = key
     evidence = []
     for watch, mask, cookie, leaf in movement.drain():
         if watch == evidence_watch:
             evidence.append((mask, cookie, leaf))
         else:
             require(cookie == 0 and mask in watch_by_leaf.get((watch, leaf), ()))
+            if (watch, leaf) == folder:
+                if mask == publication.IN_CREATE | publication.IN_ISDIR:
+                    require(not created)
+                    created = True
+                else:
+                    require(created)
+    require(created_directory is None or created)
     if evidence_watch is not None:
         for phase in observe.PHASES:
             name = phase.encode()
@@ -291,11 +318,12 @@ def save_completion(run, case, movement, writer, prepared, actual, route, *, aft
         first.require_actor_inode(writer, case, ORIGINAL, before[ORIGINAL])
         directory = publication.MATERIALS + '/' + operation
         held = case.snapshot()
-        first.unchanged_files(before, held, added=(directory,))
+        first.unchanged_files(with_new_operation(before), held, added=(directory,))
         require(held[directory].directory and not observe.direct(held, directory))
         watch_events(movement, case, {directory: {publication.IN_CREATE | publication.IN_ISDIR,
                                                   publication.IN_ATTRIB | publication.IN_ISDIR},
-                                      ORIGINAL: first.CLOSE, **source_events(route, 'after-held' if after_held else 'whole')})
+                                      ORIGINAL: first.CLOSE, **source_events(route, 'after-held' if after_held else 'whole')},
+                     created_directory=directory)
         evidence_watch = movement.add(case.root / directory, publication.WATCH_MASK | publication.IN_MODIFY |
                                       publication.IN_CLOSE_WRITE)
         movement.quiet()

@@ -1059,8 +1059,12 @@ pub(super) fn qualify_later_file(root: &Path, receipts: &[ExportReceipt], route:
     reservation_writer_arm(root, order == "writer-first");
     let mut result = action();
     let boundaries = reservation_writer_finish();
+    // The published winner borrows an already qualified marker handle.
+    // The ordinary path opens the store and checks the schema before the claim.
+    let completed = if route == "published-file" { (1, 1) } else { (3, 2) };
     if order == "guard-first" {
-        assert!(matches!(&result, Err(Error::StoreUnavailable)) && boundaries == (1, 0));
+        // A held owner leaves the published dispatcher on the ordinary fallback.
+        assert!(matches!(&result, Err(Error::StoreUnavailable)) && boundaries == (2, 0));
         assert_eq!(fs::read(&material).unwrap(), before);
         assert!(check_file(root, input.clone()).unwrap().document.is_none());
         reservation_writer_pause("WRITER BLOCKED StoreUnavailable");
@@ -1069,9 +1073,9 @@ pub(super) fn qualify_later_file(root: &Path, receipts: &[ExportReceipt], route:
         prepare();
         reservation_writer_arm(root, false);
         result = action();
-        assert_eq!(reservation_writer_finish(), (1, 1));
+        assert_eq!(reservation_writer_finish(), completed);
     } else {
-        assert_eq!(boundaries, (1, 1));
+        assert_eq!(boundaries, completed);
     }
     let saved = result.expect("the actual later Word Save must complete");
     assert_receipt(&input, &next, &saved);

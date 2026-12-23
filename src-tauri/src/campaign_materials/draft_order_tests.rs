@@ -4231,7 +4231,13 @@ pub(crate) fn reservation_writer_point(root: &Path, point: &str, connection: Opt
                     && crate::career_document_db::reserved_byte_held(writer.identity.1)
             );
             writer.acquired += 1;
-            if writer.pause_first && writer.acquired == 1 {
+            // A direct file Save first acquires and releases the store's
+            // schema transaction. Hold the later claim itself for this order.
+            let chosen = match writer.file_route {
+                Some(_) => point == "draft-file-begin",
+                None => writer.acquired == 1,
+            };
+            if writer.pause_first && chosen {
                 reservation_writer_pause(&format!("WRITER HELD {point}"));
             } else {
                 println!("WRITER HELD {point}");
