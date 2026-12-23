@@ -215,3 +215,49 @@ title before location entry, conflicting known titles, a second active
 widget, malformed properties, no titles and a hidden or displaced focus.
 Keep the paired extension, authenticated receiver, real temporary load
 action, popup, earlier goal, retirement and cold history checks unchanged.
+
+### Bind the nested chooser to the visible temporary load action
+
+Allow one further native recognition case. Immediately before the single
+activation of **Load Temporary Add-on**, verify the selected
+`about:debugging#/runtime/this-firefox` document, zero temporary extensions,
+the unique enabled and visible load control, and the absence of a preexisting
+chooser. Retain the original Firefox X window, executable, PID, generation
+and sole accessibility registration. Require the newly active chooser to
+be the independently verified transient of that same window after the
+activation. A changed principal, preexisting or replaced chooser, competing
+window or uncertain transition stops the journey.
+
+In this case require a complete active outer native file chooser or dialog
+with exactly one inactive embedded file browser on distinct, stable native
+paths. Require complete roots, ancestry, descendants and focus evidence as
+above. Require nonempty raw titles from the X properties, window list and
+outer accessible chooser to agree exactly. With all these observations, the
+agreed title serves as an additional continuity witness regardless of its
+wording. Pin the first title through the presentation, all input checks and
+dismissal. Refuse missing, malformed, conflicting or changing titles. Preserve
+the exact approved title rules for the other previously accepted shapes and
+the existing controls on embedded widget names. Accept no title by substring,
+trimming, inferred suffix or a learned list.
+
+Before **Ctrl+L**, require unique, visible keyboard focus on the embedded
+file table. Observe focus transfer to the unique fully visible, enabled,
+focused, focusable and editable non-search location on that same native
+chain. Recheck the window, registration, native paths, raw title agreement
+and focus before typing and before **Enter**. Require the complete raw
+location to equal the verified staged XPI path. Confirm dismissal of that
+chooser, return to the original debugging document, and exactly one loaded
+temporary extension with the reviewed ID and name. Keep the existing popup,
+permission grant, single Send, original receipt across restarts, earlier-goal
+exclusivity, unpairing and retirement requirements.
+
+Test the complete positive nested shape with an otherwise unrecognized
+agreed title. Exercise absent or changed pre-activation evidence,
+nonzero initial add-on count, a second or replaced chooser, each title
+disagreement or loss, sibling or hidden focus, an active embedded widget,
+a web document or portal, a failed table-to-location transition and changed
+path readback. Require the corresponding fixed refusal phase and zero
+further input from the refused observation. Retain the prior positive and
+negative controls, including refusal of an unrecognized title on every shape
+outside this narrowly bound case. A separate installed demonstration must
+still complete the real regular Firefox journey above.
