@@ -7,3 +7,4 @@
 - [ ] T005 Reproduce the missing actions and provenance in both entry points. Add accessible local controls, shared editors, pending, recovery and return behavior. Preserve manual inspection and the Agent session. FR-01 through FR-06.
 - [ ] T006 Run [the walkthrough](quickstart.md), checks and independent reviews on the exact integrated candidate. Record remaining installed and release scope.
 - [ ] T007 Verify the [cold offline route on installed Linux](installed-linux.md) with the actual packaged desktop, guarded input, storage comparisons and both exported Word documents.
+- [ ] T008 Reproduce a review that expires before commit on restart. Serialize explicit closure against the real final insert and verify both orders, idempotency, exact scope and private storage failures. Exercise both entry points, late results, the existing retry and previous history, then independently verify the integrated candidate. FR-04, FR-05 and FR-06.

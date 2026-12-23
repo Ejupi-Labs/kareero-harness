@@ -11,3 +11,7 @@ Build from the current desktop on [main](https://github.com/Ejupi-Labs/kareero-h
 ## Delivery order
 
 Review specification first. Keep native evidence, native delivery guards and renderer work isolated. Agree one owner for each changed source. Integrate the delivery guard before making a manual packet available. Retain failing controls, exact clean build and check results, independent review and platform evidence. [Tasks](tasks.md) name the expected checks.
+
+## Close a save whose review was interrupted
+
+Add a separate main-window action for a linked, manually entered job. Check remains read-only. Serialize closure and the last authorization to insert a manual version under the same immediate packet transaction. Keep a small private record of definitively closed operations separate from the existing packet database. No migration of old databases, saved versions, operation hashes or recovery slots. Reuse native scope checks and validated readback, both desktop editors and their status and focus handling. See [the conflict cases and commit order](contracts/recover-document-save.md#close-an-unfinished-save).
