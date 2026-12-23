@@ -10,7 +10,10 @@ use crate::applicant_enrollment_bootstrap::linux::{
 use original_export::{Milestone, check_origin, verify};
 use std::{
     io::Write,
-    os::{fd::AsRawFd, unix::fs::{MetadataExt, OpenOptionsExt}},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
     path::PathBuf,
 };
 
@@ -23,8 +26,12 @@ const INPUT: &str = "test-request.json";
 
 fn put(root: &Path, leaf: &str, value: &impl Serialize) {
     // These are synthetic inputs to the public lookup route, never native authority.
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(root.join(leaf)).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(leaf))
+        .unwrap();
     file.write_all(&serde_json::to_vec(value).unwrap()).unwrap();
     file.sync_all().unwrap();
     fs::File::open(root).unwrap().sync_all().unwrap();
@@ -37,7 +44,10 @@ fn get<T: DeserializeOwned>(root: &Path, leaf: &str) -> T {
 }
 
 fn control(owner: &MaterialsOwner<'_>) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}/saved-cv-materials", owner.configuration().as_raw_fd()))
+    PathBuf::from(format!(
+        "/proc/self/fd/{}/saved-cv-materials",
+        owner.configuration().as_raw_fd()
+    ))
 }
 
 type Snapshot = Vec<(PathBuf, u64, u64, u32, Vec<u8>)>;
@@ -48,7 +58,11 @@ fn inventory(root: &Path) -> Snapshot {
             let path = entry.unwrap().path();
             let stat = fs::symlink_metadata(&path).unwrap();
             assert!(stat.is_file() || stat.is_dir());
-            let bytes = if stat.is_file() { fs::read(&path).unwrap() } else { Vec::new() };
+            let bytes = if stat.is_file() {
+                fs::read(&path).unwrap()
+            } else {
+                Vec::new()
+            };
             result.push((path.clone(), stat.dev(), stat.ino(), stat.mode(), bytes));
             if stat.is_dir() {
                 walk(&path, result);
@@ -67,8 +81,14 @@ fn assert_passive(owner: &MaterialsOwner<'_>, read: impl FnOnce()) {
     let files = inventory(owner.workspace());
     let controls = inventory(&control(owner));
     read();
-    assert!(files == inventory(owner.workspace()), "a read changed the workspace");
-    assert!(controls == inventory(&control(owner)), "a read changed Materials evidence");
+    assert!(
+        files == inventory(owner.workspace()),
+        "a read changed the workspace"
+    );
+    assert!(
+        controls == inventory(&control(owner)),
+        "a read changed Materials evidence"
+    );
 }
 
 // Execute only after the issuer has admitted this child, with the original
@@ -81,7 +101,9 @@ fn lose_response(owner: &MaterialsOwner<'_>, step: Milestone) {
     let (reviews, input) = journeys::first(owner, false);
     put(owner.workspace(), INPUT, &input);
     let _ = original_export::save_observed(owner, &reviews, input, &|now| {
-        if now == step { stop_here(now); }
+        if now == step {
+            stop_here(now);
+        }
     });
     panic!("expected an interrupted Save");
 }
@@ -98,28 +120,44 @@ fn check_after_loss(owner: &MaterialsOwner<'_>, step: Milestone) {
     if !matches!(step, Imported | Completed) {
         // The SQLite journal may need recovery after interruption. Never initiate it.
         assert!(!answer.is_ok_and(|check| check.document.is_some()));
-        assert!(!control(owner).join(input.revision.operation_id.to_string())
-            .join("completed.json").exists());
+        assert!(
+            !control(owner)
+                .join(input.revision.operation_id.to_string())
+                .join("completed.json")
+                .exists()
+        );
         return;
     }
     let receipt = ExportReceipt {
         binding: input.binding(),
         revision: input.revision.clone(),
         document: answer.unwrap().document.expect("the original Word file"),
-        origin: FileOrigin::Generated { review: input.revision.clone() },
+        origin: FileOrigin::Generated {
+            review: input.revision.clone(),
+        },
     };
-    assert_eq!(verify(owner, SavedCvEntry::Receipt(&receipt)).is_ok(), step == Completed);
+    assert_eq!(
+        verify(owner, SavedCvEntry::Receipt(&receipt)).is_ok(),
+        step == Completed
+    );
     let (again, proof) = original_export::save(owner, &Reviews::default(), input);
     assert!(again.is_ok_and(|saved| saved.document == receipt.document));
     assert_eq!(proof.is_ok(), step == Completed);
-    assert_eq!(verify(owner, SavedCvEntry::Receipt(&receipt)).is_ok(), step == Completed);
+    assert_eq!(
+        verify(owner, SavedCvEntry::Receipt(&receipt)).is_ok(),
+        step == Completed
+    );
 }
 
 fn swap(path: &Path) {
     let bytes = fs::read(path).unwrap();
     fs::rename(path, path.with_extension("prior")).unwrap();
-    let mut copy = fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(path).unwrap();
+    let mut copy = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
     copy.write_all(&bytes).unwrap();
     copy.sync_all().unwrap();
 }
@@ -160,23 +198,44 @@ fn controlled_case(scope: Uuid, case: &str) -> Result<(), Unconfirmed> {
                 "empty" | "earlier" => {
                     let path = root.join(crate::campaign_materials::FILE);
                     if detail == "empty" {
-                        fs::OpenOptions::new().create_new(true).mode(0o600).write(true)
-                            .open(path).unwrap().sync_all().unwrap();
+                        fs::OpenOptions::new()
+                            .create_new(true)
+                            .mode(0o600)
+                            .write(true)
+                            .open(path)
+                            .unwrap()
+                            .sync_all()
+                            .unwrap();
                     } else {
                         drop(store(root, true).unwrap().unwrap());
                     }
-                    assert_passive(owner, || assert!(original_export::create(owner, fresh).is_err()));
+                    assert_passive(owner, || {
+                        assert!(original_export::create(owner, fresh).is_err())
+                    });
                     assert!(check_origin(owner).is_err());
                     return Ok(());
                 }
                 "race" => {
                     let result = original_export::create_observed(owner, fresh, &|step| {
-                        if step != Milestone::ReservedStore { return; }
-                        fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-                            .open(root.join(crate::campaign_materials::FILE)).unwrap().sync_all().unwrap();
+                        if step != Milestone::ReservedStore {
+                            return;
+                        }
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(root.join(crate::campaign_materials::FILE))
+                            .unwrap()
+                            .sync_all()
+                            .unwrap();
                     });
                     assert!(result.is_err());
-                    assert_eq!(fs::metadata(root.join(crate::campaign_materials::FILE)).unwrap().len(), 0);
+                    assert_eq!(
+                        fs::metadata(root.join(crate::campaign_materials::FILE))
+                            .unwrap()
+                            .len(),
+                        0
+                    );
                     assert!(check_origin(owner).is_err());
                     return Ok(());
                 }
@@ -190,7 +249,9 @@ fn controlled_case(scope: Uuid, case: &str) -> Result<(), Unconfirmed> {
                     let step = Milestone::named(name).ok_or(Unconfirmed)?;
                     if step.during_creation() {
                         let _ = original_export::create_observed(owner, fresh, &|now| {
-                            if now == step { stop_here(now); }
+                            if now == step {
+                                stop_here(now);
+                            }
                         });
                         panic!("expected an interrupted store establishment");
                     }
@@ -237,15 +298,21 @@ fn controlled_actor() {
 
 fn actor(scope: Uuid, case: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", ACTOR, "--ignored", "--nocapture"])
-        .env(SCOPE, scope.to_string()).env(EXERCISE, case);
+    command
+        .args(["--exact", ACTOR, "--ignored", "--nocapture"])
+        .env(SCOPE, scope.to_string())
+        .env(EXERCISE, case);
     command
 }
 
 fn assert_finished(output: Output) {
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout)
-        .matches("ORIGINAL_MATERIALS_CASE_COMPLETE").count(), 1);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .matches("ORIGINAL_MATERIALS_CASE_COMPLETE")
+            .count(),
+        1
+    );
 }
 
 fn start(case: &str, interrupted: bool) -> Uuid {
@@ -286,7 +353,13 @@ fn earlier_files_and_an_exclusive_create_winner_do_not_become_originals() {
 #[test]
 #[ignore = "requires a disposable nonroot Linux fixture with independently inspected disk evidence"]
 fn replacements_and_incomplete_records_stay_unconfirmed_after_restart() {
-    for change in ["another-file", "copied-publication", "missing-publication", "altered-claim", "no-origin"] {
+    for change in [
+        "another-file",
+        "copied-publication",
+        "missing-publication",
+        "altered-claim",
+        "no-origin",
+    ] {
         let scope = start("campaign", false);
         cold(scope, "recover/before-change");
         cold(scope, &format!("replace/{change}"));

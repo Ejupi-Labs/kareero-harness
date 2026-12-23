@@ -1903,7 +1903,10 @@ fn save_file_at_commit(
     clock: impl FnOnce() -> i64,
 ) -> Result<ExportReceipt, Error> {
     save_with_claim(
-        reviews, root, input, clock,
+        reviews,
+        root,
+        input,
+        clock,
         #[cfg(all(test, target_os = "linux"))]
         None,
     )
@@ -1914,8 +1917,9 @@ fn save_with_claim(
     root: &Path,
     input: ExportInput,
     clock: impl FnOnce() -> i64,
-    #[cfg(all(test, target_os = "linux"))]
-    mut trace: Option<&mut original_export::WinningSave<'_, '_>>,
+    #[cfg(all(test, target_os = "linux"))] mut trace: Option<
+        &mut original_export::WinningSave<'_, '_>,
+    >,
 ) -> Result<ExportReceipt, Error> {
     validate_export(&input)?;
     match file_claim(root, &input)? {
@@ -1965,7 +1969,8 @@ fn save_with_claim(
         }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(controlled) = trace.as_deref_mut() {
-            controlled.reserve(&tx, &marker.witness, &input, &frozen)
+            controlled
+                .reserve(&tx, &marker.witness, &input, &frozen)
                 .map_err(|_| Error::StoreUnavailable)?;
         }
         let changed = tx.execute(
@@ -1988,7 +1993,8 @@ fn save_with_claim(
             .map_err(|_| Error::StoreUnavailable)?;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(controlled) = trace.as_deref() {
-            controlled.pending(&tx, &marker.witness, &input)
+            controlled
+                .pending(&tx, &marker.witness, &input)
                 .map_err(|_| Error::StoreUnavailable)?;
         }
         commit_with_live_authority(&tx, expires_at, clock)?;

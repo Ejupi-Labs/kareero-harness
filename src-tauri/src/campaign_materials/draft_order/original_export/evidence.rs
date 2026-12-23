@@ -5,16 +5,22 @@ use crate::applicant_enrollment_bootstrap::linux::{
     ObjectWitness, Unconfirmed,
     anchor::workspace_birth::{MaterialsOwner, MaterialsWorkspace},
 };
-use std::{collections::BTreeMap, ffi::{CStr, CString}, fs::File};
+use std::{
+    collections::BTreeMap,
+    ffi::{CStr, CString},
+    fs::File,
+};
 use uuid::Uuid;
 
 mod records;
 mod storage;
-use records::{ExportBinding, MAX_OPERATIONS, Phase, Publication, ZERO_DIGEST, operation_name, ordered_head};
+use records::{
+    ExportBinding, MAX_OPERATIONS, Phase, Publication, ZERO_DIGEST, operation_name, ordered_head,
+};
 use storage::{
-    CLAIMED, COMPLETED, CONTROL, ORIGIN_RESERVED, ORIGIN_SETTLED, RESERVED, Names,
-    directory_current, exact_names, named_witness, names, new_directory,
-    open_directory, publish, read_publication, sidecars_absent, store_absent,
+    CLAIMED, COMPLETED, CONTROL, Names, ORIGIN_RESERVED, ORIGIN_SETTLED, RESERVED,
+    directory_current, exact_names, named_witness, names, new_directory, open_directory, publish,
+    read_publication, sidecars_absent, store_absent,
 };
 
 pub(super) use storage::{checked_close, store_current};
@@ -23,7 +29,9 @@ pub(super) fn create_store(owner: &MaterialsOwner<'_>) -> Result<File, Unconfirm
     require_writer(owner)?;
     store_absent(owner.directory())?;
     Ok(storage::open_child(
-        owner.directory(), storage::STORE, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+        owner.directory(),
+        storage::STORE,
+        libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
     )?)
 }
 
@@ -40,14 +48,21 @@ struct Control<'a, 'scope> {
 }
 
 impl<'a, 'scope> Control<'a, 'scope> {
-    fn open(owner: &'a MaterialsOwner<'scope>, expected: Option<&ObjectWitness>) -> Result<Self, Unconfirmed> {
+    fn open(
+        owner: &'a MaterialsOwner<'scope>,
+        expected: Option<&ObjectWitness>,
+    ) -> Result<Self, Unconfirmed> {
         owner.recheck()?;
         let (directory, witness) = open_directory(owner.configuration(), CONTROL)?;
         if expected.is_some_and(|expected| expected != &witness) {
             return Err(Unconfirmed);
         }
         owner.observe_materials_original(&directory, false)?;
-        let control = Self { owner, directory, witness };
+        let control = Self {
+            owner,
+            directory,
+            witness,
+        };
         control.current()?;
         Ok(control)
     }
@@ -57,14 +72,23 @@ impl<'a, 'scope> Control<'a, 'scope> {
         store_absent(owner.directory())?;
         let (directory, witness) = new_directory(owner.configuration(), CONTROL)?;
         owner.observe_materials_original(&directory, false)?;
-        let control = Self { owner, directory, witness };
+        let control = Self {
+            owner,
+            directory,
+            witness,
+        };
         control.current()?;
         Ok(control)
     }
 
     fn current(&self) -> Result<(), Unconfirmed> {
         self.owner.recheck()?;
-        directory_current(self.owner.configuration(), CONTROL, &self.directory, &self.witness)?;
+        directory_current(
+            self.owner.configuration(),
+            CONTROL,
+            &self.directory,
+            &self.witness,
+        )?;
         self.owner.recheck()
     }
 
@@ -91,10 +115,23 @@ impl<'a, 'scope> Control<'a, 'scope> {
         guard: impl Fn() -> Result<(), Unconfirmed>,
     ) -> Result<Publication, Unconfirmed> {
         self.writer()?;
-        publish(directory, name, self.owner, &self.witness, predecessor, phase, guard)
+        publish(
+            directory,
+            name,
+            self.owner,
+            &self.witness,
+            predecessor,
+            phase,
+            guard,
+        )
     }
 
-    fn operation_current(&self, name: &CStr, directory: &File, witness: &ObjectWitness) -> Result<(), Unconfirmed> {
+    fn operation_current(
+        &self,
+        name: &CStr,
+        directory: &File,
+        witness: &ObjectWitness,
+    ) -> Result<(), Unconfirmed> {
         self.current()?;
         directory_current(&self.directory, name, directory, witness)
     }
@@ -115,7 +152,9 @@ impl<'a, 'scope> Control<'a, 'scope> {
         } else {
             open_directory(&self.directory, &name)?
         };
-        let result = self.owner.observe_materials_original(&directory, false)
+        let result = self
+            .owner
+            .observe_materials_original(&directory, false)
             .and_then(|_| action(&name, &directory, &witness));
         let current = self.operation_current(&name, &directory, &witness);
         let closed = checked_close(directory);
@@ -167,20 +206,32 @@ impl OriginReservation {
             };
             guard()?;
             let reserved = control.write(
-                &control.directory, ORIGIN_RESERVED, ZERO_DIGEST,
-                Phase::OriginReserved { operation: Uuid::new_v4() }, guard,
+                &control.directory,
+                ORIGIN_RESERVED,
+                ZERO_DIGEST,
+                Phase::OriginReserved {
+                    operation: Uuid::new_v4(),
+                },
+                guard,
             )?;
             exact_names(&control.directory, &[ORIGIN_RESERVED])?;
             if control.read(&control.directory, ORIGIN_RESERVED)? != reserved {
                 return Err(Unconfirmed);
             }
             guard()?;
-            Ok(Self { control: control.witness.clone(), reserved })
+            Ok(Self {
+                control: control.witness.clone(),
+                reserved,
+            })
         })();
         control.finish(result)
     }
 
-    pub(super) fn settle(self, owner: &MaterialsOwner<'_>, store: &ObjectWitness) -> Result<(), Unconfirmed> {
+    pub(super) fn settle(
+        self,
+        owner: &MaterialsOwner<'_>,
+        store: &ObjectWitness,
+    ) -> Result<(), Unconfirmed> {
         require_writer(owner)?;
         let control = Control::open(owner, Some(&self.control))?;
         let result = (|| {
@@ -199,11 +250,22 @@ impl OriginReservation {
             };
             guard()?;
             let settled = control.write(
-                &control.directory, ORIGIN_SETTLED, &self.reserved.digest,
-                Phase::OriginSettled { operation: *operation, store: store.clone() }, guard,
+                &control.directory,
+                ORIGIN_SETTLED,
+                &self.reserved.digest,
+                Phase::OriginSettled {
+                    operation: *operation,
+                    store: store.clone(),
+                },
+                guard,
             )?;
             exact_names(&control.directory, &[ORIGIN_RESERVED, ORIGIN_SETTLED])?;
-            if Origin::read(&control, store)? != (Origin { reserved: self.reserved.clone(), settled }) {
+            if Origin::read(&control, store)?
+                != (Origin {
+                    reserved: self.reserved.clone(),
+                    settled,
+                })
+            {
                 return Err(Unconfirmed);
             }
             guard()
@@ -227,7 +289,11 @@ impl Origin {
         };
         if reserved.record.predecessor != ZERO_DIGEST
             || settled.record.predecessor != reserved.digest
-            || settled.record.phase != (Phase::OriginSettled { operation: *operation, store: store.clone() })
+            || settled.record.phase
+                != (Phase::OriginSettled {
+                    operation: *operation,
+                    store: store.clone(),
+                })
         {
             return Err(Unconfirmed);
         }
@@ -269,7 +335,12 @@ impl OperationEvidence {
         self.completed.as_ref().ok_or(Unconfirmed)
     }
 
-    fn read(control: &Control<'_, '_>, store: &ObjectWitness, id: Uuid, stage: Stage) -> Result<Self, Unconfirmed> {
+    fn read(
+        control: &Control<'_, '_>,
+        store: &ObjectWitness,
+        id: Uuid,
+        stage: Stage,
+    ) -> Result<Self, Unconfirmed> {
         control.with_operation(id, false, |_, directory, witness| {
             let wanted: &[Names] = match stage {
                 Stage::Reserved => &[RESERVED],
@@ -281,16 +352,25 @@ impl OperationEvidence {
             let Phase::ExportReserved { binding } = &reserved.record.phase else {
                 return Err(Unconfirmed);
             };
-            if &binding.store != store || &binding.directory != witness || binding.claim.operation() != id {
+            if &binding.store != store
+                || &binding.directory != witness
+                || binding.claim.operation() != id
+            {
                 return Err(Unconfirmed);
             }
             let mut proof = Self {
-                binding: binding.clone(), reserved, claimed: None, completed: None,
+                binding: binding.clone(),
+                reserved,
+                claimed: None,
+                completed: None,
             };
             if matches!(stage, Stage::Claimed | Stage::Completed) {
                 let claimed = control.read(directory, CLAIMED)?;
                 if claimed.record.predecessor != proof.reserved.digest
-                    || claimed.record.phase != (Phase::ExportClaimed { binding: proof.binding.clone() })
+                    || claimed.record.phase
+                        != (Phase::ExportClaimed {
+                            binding: proof.binding.clone(),
+                        })
                 {
                     return Err(Unconfirmed);
                 }
@@ -322,14 +402,26 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(control: &Control<'_, '_>, store: &ObjectWitness, active: Option<&OperationEvidence>) -> Result<Self, Unconfirmed> {
+    fn read(
+        control: &Control<'_, '_>,
+        store: &ObjectWitness,
+        active: Option<&OperationEvidence>,
+    ) -> Result<Self, Unconfirmed> {
         control.store(store)?;
         let origin = Origin::read(control, store)?;
         let inventory = names(&control.directory, MAX_OPERATIONS + 2)?;
         let mut operations = inventory.clone();
-        if !operations.remove(ORIGIN_RESERVED.final_name.to_str().map_err(|_| Unconfirmed)?)
-            || !operations.remove(ORIGIN_SETTLED.final_name.to_str().map_err(|_| Unconfirmed)?)
-        {
+        if !operations.remove(
+            ORIGIN_RESERVED
+                .final_name
+                .to_str()
+                .map_err(|_| Unconfirmed)?,
+        ) || !operations.remove(
+            ORIGIN_SETTLED
+                .final_name
+                .to_str()
+                .map_err(|_| Unconfirmed)?,
+        ) {
             return Err(Unconfirmed);
         }
         let mut completed = BTreeMap::new();
@@ -337,7 +429,9 @@ impl Snapshot {
         for name in operations {
             let id = operation_name(&name)?;
             if let Some(active) = active.filter(|active| active.id() == id) {
-                if active.completed.is_some() || OperationEvidence::read(control, store, id, active.stage())? != *active {
+                if active.completed.is_some()
+                    || OperationEvidence::read(control, store, id, active.stage())? != *active
+                {
                     return Err(Unconfirmed);
                 }
                 observed_active = true;
@@ -349,9 +443,15 @@ impl Snapshot {
         if observed_active != active.is_some() {
             return Err(Unconfirmed);
         }
-        let links = completed.values().map(|proof| {
-            Ok((proof.reserved.record.predecessor.as_str(), proof.terminal()?.digest.as_str()))
-        }).collect::<Result<Vec<_>, Unconfirmed>>()?;
+        let links = completed
+            .values()
+            .map(|proof| {
+                Ok((
+                    proof.reserved.record.predecessor.as_str(),
+                    proof.terminal()?.digest.as_str(),
+                ))
+            })
+            .collect::<Result<Vec<_>, Unconfirmed>>()?;
         let head = ordered_head(&origin.settled.digest, links)?;
         if active.is_some_and(|proof| proof.reserved.record.predecessor != head)
             || names(&control.directory, MAX_OPERATIONS + 2)? != inventory
@@ -360,18 +460,33 @@ impl Snapshot {
             return Err(Unconfirmed);
         }
         control.store(store)?;
-        Ok(Self { origin, head, completed })
+        Ok(Self {
+            origin,
+            head,
+            completed,
+        })
     }
 
-    fn verify_head(&self, control: &Control<'_, '_>, store: &ObjectWitness) -> Result<(), Unconfirmed> {
+    fn verify_head(
+        &self,
+        control: &Control<'_, '_>,
+        store: &ObjectWitness,
+    ) -> Result<(), Unconfirmed> {
         control.store(store)?;
         if Origin::read(control, store)? != self.origin {
             return Err(Unconfirmed);
         }
         if self.head != self.origin.settled.digest {
-            let prior = self.completed.values().find(|proof| {
-                proof.completed.as_ref().is_some_and(|terminal| terminal.digest == self.head)
-            }).ok_or(Unconfirmed)?;
+            let prior = self
+                .completed
+                .values()
+                .find(|proof| {
+                    proof
+                        .completed
+                        .as_ref()
+                        .is_some_and(|terminal| terminal.digest == self.head)
+                })
+                .ok_or(Unconfirmed)?;
             if OperationEvidence::read(control, store, prior.id(), Stage::Completed)? != *prior {
                 return Err(Unconfirmed);
             }
@@ -392,28 +507,45 @@ pub(super) struct ExportLedger {
 }
 
 impl ExportLedger {
-    pub(super) fn open(owner: &MaterialsOwner<'_>, store: &ObjectWitness) -> Result<Self, Unconfirmed> {
+    pub(super) fn open(
+        owner: &MaterialsOwner<'_>,
+        store: &ObjectWitness,
+    ) -> Result<Self, Unconfirmed> {
         let control = Control::open(owner, None)?;
         let result = Snapshot::read(&control, store, None).map(|snapshot| Self {
-            store: store.clone(), control: control.witness.clone(), snapshot,
-            active: None, poisoned: false,
+            store: store.clone(),
+            control: control.witness.clone(),
+            snapshot,
+            active: None,
+            poisoned: false,
         });
         control.finish(result)
     }
 
-    fn refresh(&self, control: &Control<'_, '_>, active: Option<&OperationEvidence>) -> Result<(), Unconfirmed> {
+    fn refresh(
+        &self,
+        control: &Control<'_, '_>,
+        active: Option<&OperationEvidence>,
+    ) -> Result<(), Unconfirmed> {
         if Snapshot::read(control, &self.store, active)? != self.snapshot {
             return Err(Unconfirmed);
         }
         Ok(())
     }
 
-    pub(super) fn reserve(&mut self, owner: &MaterialsOwner<'_>, claim: &ClaimBinding) -> Result<(), Unconfirmed> {
+    pub(super) fn reserve(
+        &mut self,
+        owner: &MaterialsOwner<'_>,
+        claim: &ClaimBinding,
+    ) -> Result<(), Unconfirmed> {
         require_writer(owner)?;
         let id = claim.operation();
         operation_name(&id.to_string())?;
-        if self.poisoned || self.active.is_some() || !claim.valid()
-            || self.snapshot.completed.contains_key(&id) || self.snapshot.completed.len() >= MAX_OPERATIONS
+        if self.poisoned
+            || self.active.is_some()
+            || !claim.valid()
+            || self.snapshot.completed.contains_key(&id)
+            || self.snapshot.completed.len() >= MAX_OPERATIONS
         {
             return Err(Unconfirmed);
         }
@@ -423,7 +555,9 @@ impl ExportLedger {
             self.refresh(&control, None)?;
             let active = control.with_operation(id, true, |name, directory, witness| {
                 let binding = ExportBinding {
-                    store: self.store.clone(), directory: witness.clone(), claim: claim.clone(),
+                    store: self.store.clone(),
+                    directory: witness.clone(),
+                    claim: claim.clone(),
                 };
                 let guard = || {
                     control.writer()?;
@@ -432,11 +566,21 @@ impl ExportLedger {
                 };
                 exact_names(directory, &[])?;
                 let reserved = control.write(
-                    directory, RESERVED, &self.snapshot.head,
-                    Phase::ExportReserved { binding: binding.clone() }, guard,
+                    directory,
+                    RESERVED,
+                    &self.snapshot.head,
+                    Phase::ExportReserved {
+                        binding: binding.clone(),
+                    },
+                    guard,
                 )?;
                 exact_names(directory, &[RESERVED])?;
-                Ok(OperationEvidence { binding, reserved, claimed: None, completed: None })
+                Ok(OperationEvidence {
+                    binding,
+                    reserved,
+                    claimed: None,
+                    completed: None,
+                })
             })?;
             self.refresh(&control, Some(&active))?;
             Ok(active)
@@ -446,7 +590,11 @@ impl ExportLedger {
         Ok(())
     }
 
-    pub(super) fn claimed(&mut self, owner: &MaterialsOwner<'_>, claim: &ClaimBinding) -> Result<(), Unconfirmed> {
+    pub(super) fn claimed(
+        &mut self,
+        owner: &MaterialsOwner<'_>,
+        claim: &ClaimBinding,
+    ) -> Result<(), Unconfirmed> {
         require_writer(owner)?;
         let old = self.active.as_ref().ok_or(Unconfirmed)?;
         if self.poisoned || old.claimed.is_some() || &old.binding.claim != claim || !claim.valid() {
@@ -461,14 +609,21 @@ impl ExportLedger {
                     control.writer()?;
                     control.operation_current(name, directory, witness)?;
                     self.snapshot.verify_head(&control, &self.store)?;
-                    if witness != &old.binding.directory || control.read(directory, RESERVED)? != old.reserved {
+                    if witness != &old.binding.directory
+                        || control.read(directory, RESERVED)? != old.reserved
+                    {
                         return Err(Unconfirmed);
                     }
                     Ok(())
                 };
                 control.write(
-                    directory, CLAIMED, &old.reserved.digest,
-                    Phase::ExportClaimed { binding: old.binding.clone() }, guard,
+                    directory,
+                    CLAIMED,
+                    &old.reserved.digest,
+                    Phase::ExportClaimed {
+                        binding: old.binding.clone(),
+                    },
+                    guard,
                 )
             })?;
             let mut active = old.clone();
@@ -481,39 +636,56 @@ impl ExportLedger {
         Ok(())
     }
 
-    pub(super) fn complete(&mut self, owner: &MaterialsOwner<'_>, claim: &ClaimBinding, file: &FileBinding) -> Result<(), Unconfirmed> {
+    pub(super) fn complete(
+        &mut self,
+        owner: &MaterialsOwner<'_>,
+        claim: &ClaimBinding,
+        file: &FileBinding,
+    ) -> Result<(), Unconfirmed> {
         require_writer(owner)?;
         let old = self.active.as_ref().ok_or(Unconfirmed)?;
         let claimed = old.claimed.as_ref().ok_or(Unconfirmed)?;
-        if self.poisoned || &old.binding.claim != claim || !claim.valid() || !file.valid_for(claim) {
+        if self.poisoned || &old.binding.claim != claim || !claim.valid() || !file.valid_for(claim)
+        {
             return Err(Unconfirmed);
         }
         self.poisoned = true;
         let control = Control::open(owner, Some(&self.control))?;
         let result = (|| {
             self.refresh(&control, Some(old))?;
-            let completed = control.with_operation(old.id(), false, |name, directory, witness| {
-                let guard = || {
-                    control.writer()?;
-                    control.operation_current(name, directory, witness)?;
-                    self.snapshot.verify_head(&control, &self.store)?;
-                    if witness != &old.binding.directory || control.read(directory, RESERVED)? != old.reserved
-                        || control.read(directory, CLAIMED)? != *claimed
-                    {
-                        return Err(Unconfirmed);
-                    }
-                    Ok(())
-                };
-                control.write(
-                    directory, COMPLETED, &claimed.digest,
-                    Phase::ExportCompleted { binding: old.binding.clone(), file: file.clone() }, guard,
-                )
-            })?;
+            let completed =
+                control.with_operation(old.id(), false, |name, directory, witness| {
+                    let guard = || {
+                        control.writer()?;
+                        control.operation_current(name, directory, witness)?;
+                        self.snapshot.verify_head(&control, &self.store)?;
+                        if witness != &old.binding.directory
+                            || control.read(directory, RESERVED)? != old.reserved
+                            || control.read(directory, CLAIMED)? != *claimed
+                        {
+                            return Err(Unconfirmed);
+                        }
+                        Ok(())
+                    };
+                    control.write(
+                        directory,
+                        COMPLETED,
+                        &claimed.digest,
+                        Phase::ExportCompleted {
+                            binding: old.binding.clone(),
+                            file: file.clone(),
+                        },
+                        guard,
+                    )
+                })?;
             let mut expected = self.snapshot.clone();
             let mut operation = old.clone();
             expected.head = completed.digest.clone();
             operation.completed = Some(completed);
-            if expected.completed.insert(operation.id(), operation).is_some()
+            if expected
+                .completed
+                .insert(operation.id(), operation)
+                .is_some()
                 || Snapshot::read(&control, &self.store, None)? != expected
             {
                 return Err(Unconfirmed);
@@ -526,15 +698,28 @@ impl ExportLedger {
         Ok(())
     }
 
-    pub(super) fn verify(&self, owner: &MaterialsOwner<'_>, claim: &ClaimBinding, file: &FileBinding) -> Result<(), Unconfirmed> {
+    pub(super) fn verify(
+        &self,
+        owner: &MaterialsOwner<'_>,
+        claim: &ClaimBinding,
+        file: &FileBinding,
+    ) -> Result<(), Unconfirmed> {
         if self.poisoned || self.active.is_some() || !claim.valid() || !file.valid_for(claim) {
             return Err(Unconfirmed);
         }
         let control = Control::open(owner, Some(&self.control))?;
         let result = (|| {
             self.refresh(&control, None)?;
-            let proof = self.snapshot.completed.get(&claim.operation()).ok_or(Unconfirmed)?;
-            let Phase::ExportCompleted { binding, file: saved } = &proof.terminal()?.record.phase else {
+            let proof = self
+                .snapshot
+                .completed
+                .get(&claim.operation())
+                .ok_or(Unconfirmed)?;
+            let Phase::ExportCompleted {
+                binding,
+                file: saved,
+            } = &proof.terminal()?.record.phase
+            else {
                 return Err(Unconfirmed);
             };
             if &binding.claim != claim || saved != file {

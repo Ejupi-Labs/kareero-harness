@@ -1,7 +1,7 @@
 //! Relative, owner-only evidence I/O. Never reopen the SQLite writer itself.
+use super::records::{MAX_RECORD, Phase, Publication, Record, canonical, decode};
 use super::{MaterialsOwner, ObjectWitness, Unconfirmed};
 use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsDirectoryCreation;
-use super::records::{MAX_RECORD, Phase, Publication, Record, canonical, decode};
 use std::{
     collections::BTreeSet,
     ffi::CStr,
@@ -93,7 +93,11 @@ pub(super) fn store_absent(workspace: &File) -> Result<(), Unconfirmed> {
     sidecars_absent(workspace)
 }
 
-pub(super) fn named_witness(parent: &File, name: &CStr, directory: bool) -> Result<ObjectWitness, Unconfirmed> {
+pub(super) fn named_witness(
+    parent: &File,
+    name: &CStr,
+    directory: bool,
+) -> Result<ObjectWitness, Unconfirmed> {
     // O_PATH only observes the object. No SQLite data descriptor is opened or closed.
     let child = open_child(parent, name, libc::O_PATH)?;
     let witness = ObjectWitness::original(&child, directory);
@@ -103,7 +107,10 @@ pub(super) fn named_witness(parent: &File, name: &CStr, directory: bool) -> Resu
     Ok(witness)
 }
 
-pub(in super::super) fn store_current(owner: &MaterialsOwner<'_>, original: &ObjectWitness) -> Result<(), Unconfirmed> {
+pub(in super::super) fn store_current(
+    owner: &MaterialsOwner<'_>,
+    original: &ObjectWitness,
+) -> Result<(), Unconfirmed> {
     let workspace = owner.directory();
     let child = open_child(workspace, STORE, libc::O_PATH)?;
     let current = (|| {
@@ -136,14 +143,20 @@ pub(super) fn directory_current(
     Ok(())
 }
 
-pub(super) fn open_directory(parent: &File, name: &CStr) -> Result<(File, ObjectWitness), Unconfirmed> {
+pub(super) fn open_directory(
+    parent: &File,
+    name: &CStr,
+) -> Result<(File, ObjectWitness), Unconfirmed> {
     let child = open_child(parent, name, libc::O_DIRECTORY | libc::O_RDONLY)?;
     let witness = ObjectWitness::original(&child, true)?;
     directory_current(parent, name, &child, &witness)?;
     Ok((child, witness))
 }
 
-pub(super) fn new_directory(parent: &File, name: &CStr) -> Result<(File, ObjectWitness), Unconfirmed> {
+pub(super) fn new_directory(
+    parent: &File,
+    name: &CStr,
+) -> Result<(File, ObjectWitness), Unconfirmed> {
     let mut creation = MaterialsDirectoryCreation::observe(parent, name)?;
     absent(parent, name)?;
     // SAFETY: the name is native and the held parent descriptor is live.
@@ -177,7 +190,12 @@ pub(super) fn names(directory: &File, limit: usize) -> Result<BTreeSet<String>, 
 pub(super) fn exact_names(directory: &File, expected: &[Names]) -> Result<(), Unconfirmed> {
     let expected = expected
         .iter()
-        .map(|name| name.final_name.to_str().map(str::to_owned).map_err(|_| Unconfirmed))
+        .map(|name| {
+            name.final_name
+                .to_str()
+                .map(str::to_owned)
+                .map_err(|_| Unconfirmed)
+        })
         .collect::<Result<BTreeSet<_>, _>>()?;
     if names(directory, expected.len())? != expected {
         return Err(Unconfirmed);
@@ -211,7 +229,9 @@ fn read_record(
             return Err(Unconfirmed);
         }
         let mut bytes = Vec::new();
-        (&reader).take(MAX_RECORD as u64 + 1).read_to_end(&mut bytes)?;
+        (&reader)
+            .take(MAX_RECORD as u64 + 1)
+            .read_to_end(&mut bytes)?;
         let record: Record = decode(&bytes)?;
         if !record.valid(owner.binding(), control, &witness)
             || ObjectWitness::original(&reader, false)? != witness
@@ -250,7 +270,13 @@ pub(super) fn publish(
     )?;
     let written = (|| {
         let witness = ObjectWitness::original(&writer, false)?;
-        let record = Record::new(owner.binding(), control, witness.clone(), predecessor, phase);
+        let record = Record::new(
+            owner.binding(),
+            control,
+            witness.clone(),
+            predecessor,
+            phase,
+        );
         if !record.valid(owner.binding(), control, &witness) {
             return Err(Unconfirmed);
         }

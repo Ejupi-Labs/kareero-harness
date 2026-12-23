@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 pub(super) const MAX_RECORD: usize = 16 * 1024;
 pub(super) const MAX_OPERATIONS: usize = 1024;
-pub(super) const ZERO_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub(super) const ZERO_DIGEST: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
 const PURPOSE: &str = "saved-cv-materials-original-export";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -21,11 +22,23 @@ pub(super) struct ExportBinding {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Phase {
-    OriginReserved { operation: Uuid },
-    OriginSettled { operation: Uuid, store: ObjectWitness },
-    ExportReserved { binding: ExportBinding },
-    ExportClaimed { binding: ExportBinding },
-    ExportCompleted { binding: ExportBinding, file: FileBinding },
+    OriginReserved {
+        operation: Uuid,
+    },
+    OriginSettled {
+        operation: Uuid,
+        store: ObjectWitness,
+    },
+    ExportReserved {
+        binding: ExportBinding,
+    },
+    ExportClaimed {
+        binding: ExportBinding,
+    },
+    ExportCompleted {
+        binding: ExportBinding,
+        file: FileBinding,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,7 +118,9 @@ impl Publication {
 
 fn valid_digest(digest: &str) -> bool {
     digest.len() == 64
-        && digest.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn valid_operation(id: Uuid) -> bool {
@@ -191,7 +206,10 @@ mod tests {
             raw.replacen("\"version\":1,", "", 1),
             format!("{raw}\n"),
             format!("\u{feff}{raw}"),
-            raw.replace(&fixture.operation.to_string(), &fixture.operation.simple().to_string()),
+            raw.replace(
+                &fixture.operation.to_string(),
+                &fixture.operation.simple().to_string(),
+            ),
         ] {
             assert!(decode::<Fixture>(variant.as_bytes()).is_err());
         }
@@ -202,7 +220,10 @@ mod tests {
     #[test]
     fn complete_operation_chain_requires_every_unique_predecessor() {
         // This is a structure-only fixture; physical custody is checked in the native guest.
-        assert_eq!(ordered_head("origin", [("next", "final"), ("origin", "next")]).unwrap(), "final");
+        assert_eq!(
+            ordered_head("origin", [("next", "final"), ("origin", "next")]).unwrap(),
+            "final"
+        );
         assert_eq!(ordered_head("origin", []).unwrap(), "origin");
         assert!(ordered_head("origin", [("next", "final")]).is_err());
         assert!(ordered_head("origin", [("origin", "next"), ("origin", "final")]).is_err());

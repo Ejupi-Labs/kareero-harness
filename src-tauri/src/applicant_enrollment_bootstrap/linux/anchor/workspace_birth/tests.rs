@@ -133,7 +133,8 @@ fn controlled_actor() {
             }
             if create_sibling {
                 assert!(writable);
-                let mut creation = MaterialsDirectoryCreation::observe(owner.configuration(), MATERIALS_CONTROL)?;
+                let mut creation =
+                    MaterialsDirectoryCreation::observe(owner.configuration(), MATERIALS_CONTROL)?;
                 let control = mkdir(owner.configuration(), MATERIALS_CONTROL)?;
                 creation.confirm()?;
                 owner.observe_materials_original(&control, false)?;
@@ -1362,51 +1363,75 @@ fn materials_callback_requires_complete_birth_and_unchanged_control_inventory() 
     for stop in [None, Some(Step::Reserved), Some(Step::ChainSettled)] {
         let fixture = Fixture::new();
         if let Some(step) = stop {
-            assert!(fixture.creator(true, true, Some(step), None, None).result().is_none());
+            assert!(
+                fixture
+                    .creator(true, true, Some(step), None, None)
+                    .result()
+                    .is_none()
+            );
         }
         let before = fixture.snapshot();
         for writable in [false, true] {
             // If the callback is entered despite the missing settlement the
             // unexpected MaterialsHeld event makes the assertion below fail.
-            assert!(Actor::start(|_| Request::Materials {
-                scope: fixture.scope,
-                writable,
-                pause: true,
-                create_sibling: false,
-            }).result().is_none());
+            assert!(
+                Actor::start(|_| Request::Materials {
+                    scope: fixture.scope,
+                    writable,
+                    pause: true,
+                    create_sibling: false,
+                })
+                .result()
+                .is_none()
+            );
         }
         assert_eq!(fixture.snapshot(), before);
     }
 
     let fixture = Fixture::new();
-    let born = fixture.creator(true, true, None, None, None).result().unwrap();
-    assert_eq!(Actor::start(|_| Request::Materials {
-        scope: fixture.scope,
-        writable: true,
-        pause: false,
-        create_sibling: true,
-    }).result(), Some(born.clone()));
+    let born = fixture
+        .creator(true, true, None, None, None)
+        .result()
+        .unwrap();
+    assert_eq!(
+        Actor::start(|_| Request::Materials {
+            scope: fixture.scope,
+            writable: true,
+            pause: false,
+            create_sibling: true,
+        })
+        .result(),
+        Some(born.clone())
+    );
     let configuration = File::open(fixture.root.join("configuration")).unwrap();
     exact_names(&configuration, &[CONTROL, c"saved-cv-materials"]).unwrap();
     let control = File::open(fixture.control()).unwrap();
     exact_names(&control, &[CHAIN, TERMINAL, ORIGIN]).unwrap();
     assert_eq!(fixture.verify(), Some(born.clone()));
-    assert_eq!(Actor::start(|_| Request::Materials {
-        scope: fixture.scope,
-        writable: false,
-        pause: false,
-        create_sibling: false,
-    }).result(), Some(born));
+    assert_eq!(
+        Actor::start(|_| Request::Materials {
+            scope: fixture.scope,
+            writable: false,
+            pause: false,
+            create_sibling: false,
+        })
+        .result(),
+        Some(born)
+    );
 
     checked_close(mkdir(&control, c"saved-cv-materials").unwrap()).unwrap();
     let before = fixture.snapshot();
     assert!(fixture.verify().is_none());
-    assert!(Actor::start(|_| Request::Materials {
-        scope: fixture.scope,
-        writable: true,
-        pause: true,
-        create_sibling: false,
-    }).result().is_none());
+    assert!(
+        Actor::start(|_| Request::Materials {
+            scope: fixture.scope,
+            writable: true,
+            pause: true,
+            create_sibling: false,
+        })
+        .result()
+        .is_none()
+    );
     assert_eq!(fixture.snapshot(), before);
 }
 
@@ -1414,13 +1439,18 @@ fn materials_callback_requires_complete_birth_and_unchanged_control_inventory() 
 #[ignore = "requires independent controlled nonroot fixture admission and native handle filesystem"]
 fn materials_callback_holds_both_parents_and_refuses_observed_loss() {
     let fixture = Fixture::new();
-    let born = fixture.creator(true, true, None, None, None).result().unwrap();
-    let actor = |writable, pause| Actor::start(|_| Request::Materials {
-        scope: fixture.scope,
-        writable,
-        pause,
-        create_sibling: false,
-    });
+    let born = fixture
+        .creator(true, true, None, None, None)
+        .result()
+        .unwrap();
+    let actor = |writable, pause| {
+        Actor::start(|_| Request::Materials {
+            scope: fixture.scope,
+            writable,
+            pause,
+            create_sibling: false,
+        })
+    };
     let mut reader = actor(false, true);
     assert!(matches!(reader.event(), Reply::MaterialsHeld));
     assert!(lock_parent(&fixture.owner.config, true).is_err());
@@ -1460,7 +1490,8 @@ fn materials_callback_holds_both_parents_and_refuses_observed_loss() {
 #[test]
 #[ignore = "controlled creator subprocess only"]
 fn materials_creator_actor() {
-    let scope = Uuid::parse_str(&std::env::var("KAREERO_MATERIALS_CREATOR_TEST_SCOPE").unwrap()).unwrap();
+    let scope =
+        Uuid::parse_str(&std::env::var("KAREERO_MATERIALS_CREATOR_TEST_SCOPE").unwrap()).unwrap();
     let mode = std::env::var("KAREERO_MATERIALS_CREATOR_TEST_MODE").unwrap();
     let writable = mode != "reader";
     let fresh = create_for_materials(scope).unwrap();
@@ -1480,8 +1511,13 @@ fn materials_creator_actor() {
             "lost_control" => {
                 checked_close(mkdir(owner.configuration(), MATERIALS_CONTROL)?)?;
                 if unsafe {
-                    libc::unlinkat(owner.configuration().as_raw_fd(), MATERIALS_CONTROL.as_ptr(), libc::AT_REMOVEDIR)
-                } != 0 {
+                    libc::unlinkat(
+                        owner.configuration().as_raw_fd(),
+                        MATERIALS_CONTROL.as_ptr(),
+                        libc::AT_REMOVEDIR,
+                    )
+                } != 0
+                {
                     return Err(Unconfirmed);
                 }
             }
@@ -1489,8 +1525,12 @@ fn materials_creator_actor() {
             _ => panic!("unknown controlled case"),
         }
         fresh.verify(owner)
-    }).is_ok();
-    assert_eq!(verified, matches!(mode.as_str(), "writer" | "unrelated_file"));
+    })
+    .is_ok();
+    assert_eq!(
+        verified,
+        matches!(mode.as_str(), "writer" | "unrelated_file")
+    );
     // The consumed native fixture lease never yields a second capability.
     assert!(create_for_materials(scope).is_err());
     println!("MATERIALS_CREATOR_TEST_COMPLETE");
@@ -1499,7 +1539,14 @@ fn materials_creator_actor() {
 #[test]
 #[ignore = "requires independent controlled nonroot fixture admission and native handle filesystem"]
 fn fresh_workspace_authority_is_issued_to_the_creator_and_requires_a_writer() {
-    for mode in ["writer", "reader", "lost_database", "lost_sidecar", "lost_control", "unrelated_file"] {
+    for mode in [
+        "writer",
+        "reader",
+        "lost_database",
+        "lost_sidecar",
+        "lost_control",
+        "unrelated_file",
+    ] {
         let scope = Uuid::new_v4();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args([
@@ -1511,7 +1558,16 @@ fn fresh_workspace_authority_is_issued_to_the_creator_and_requires_a_writer() {
             .env("KAREERO_MATERIALS_CREATOR_TEST_MODE", mode);
         let output = run_materials_creator(scope, &mut command).unwrap();
         assert!(output.status.success());
-        assert!(String::from_utf8_lossy(&output.stdout).contains("MATERIALS_CREATOR_TEST_COMPLETE"));
-        assert!(Actor::start(|_| Request::Verify { scope, pause: false }).result().is_some());
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("MATERIALS_CREATOR_TEST_COMPLETE")
+        );
+        assert!(
+            Actor::start(|_| Request::Verify {
+                scope,
+                pause: false
+            })
+            .result()
+            .is_some()
+        );
     }
 }

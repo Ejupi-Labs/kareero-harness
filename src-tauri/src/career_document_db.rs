@@ -225,10 +225,15 @@ fn open_guarded(
         _ => return Err(VacancyError::store()),
     }
     connect_bound(
-        root, leaf, writable, create, guard,
+        root,
+        leaf,
+        writable,
+        create,
+        guard,
         #[cfg(all(test, target_os = "linux"))]
         None,
-    ).map(Some)
+    )
+    .map(Some)
 }
 
 /// Use the ordinary pager on a file the controlled owner still holds after
@@ -239,7 +244,9 @@ pub(crate) fn connect_new_materials(
     leaf: &'static str,
     original: &std::fs::File,
 ) -> Result<BoundDatabase, VacancyError> {
-    let guard = MATERIALS_LOCK.try_lock().map_err(|_| VacancyError::store())?;
+    let guard = MATERIALS_LOCK
+        .try_lock()
+        .map_err(|_| VacancyError::store())?;
     connect_bound(root, leaf, true, true, guard, Some(original))
 }
 
@@ -256,7 +263,9 @@ fn connect_bound(
     #[cfg(all(test, target_os = "linux"))]
     if let Some(first) = original {
         check_read_snapshot(&witness, root, leaf)?;
-        if !witness.matches_handle(first).map_err(|_| VacancyError::store())?
+        if !witness
+            .matches_handle(first)
+            .map_err(|_| VacancyError::store())?
             || first.metadata().map_err(|_| VacancyError::store())?.len() != 0
         {
             return Err(VacancyError::store());

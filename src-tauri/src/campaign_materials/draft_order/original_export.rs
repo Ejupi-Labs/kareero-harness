@@ -1,11 +1,11 @@
 //! The independent record follows the original file, the winning Save
 //! transaction and the exact generated document. No page is credited here.
-use super::*;
 use super::super::{
-    BoundDatabase, FILE, Reviews, StoredDocument, StoreKind, filename, initialize_materials,
+    BoundDatabase, FILE, Reviews, StoreKind, StoredDocument, filename,
     historical_inspection::original::{original_handle, reserved_byte_held},
-    schema_version,
+    initialize_materials, schema_version,
 };
+use super::*;
 use crate::{
     applicant_enrollment_bootstrap::linux::{
         ObjectWitness, Unconfirmed,
@@ -39,18 +39,35 @@ pub(super) enum Milestone {
 
 impl Milestone {
     pub(super) const ALL: [Self; 12] = [
-        Self::BeforeStoreReservation, Self::ReservedStore, Self::CreatedStore, Self::InitializedStore,
-        Self::StoreSettled, Self::BeforeClaim, Self::ReservedClaim, Self::PendingCommit, Self::Committed,
-        Self::Claimed, Self::Imported, Self::Completed,
+        Self::BeforeStoreReservation,
+        Self::ReservedStore,
+        Self::CreatedStore,
+        Self::InitializedStore,
+        Self::StoreSettled,
+        Self::BeforeClaim,
+        Self::ReservedClaim,
+        Self::PendingCommit,
+        Self::Committed,
+        Self::Claimed,
+        Self::Imported,
+        Self::Completed,
     ];
 
     pub(super) fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|step| format!("{step:?}") == name)
+        Self::ALL
+            .into_iter()
+            .find(|step| format!("{step:?}") == name)
     }
 
     pub(super) fn during_creation(self) -> bool {
-        matches!(self, Self::BeforeStoreReservation | Self::ReservedStore | Self::CreatedStore |
-            Self::InitializedStore | Self::StoreSettled)
+        matches!(
+            self,
+            Self::BeforeStoreReservation
+                | Self::ReservedStore
+                | Self::CreatedStore
+                | Self::InitializedStore
+                | Self::StoreSettled
+        )
     }
 }
 
@@ -93,7 +110,8 @@ fn initialize(
     observe(Milestone::CreatedStore);
     evidence::store_current(owner, &original)?;
     require(first.metadata()?.len() == 0)?;
-    let mut bound = career_document_db::connect_new_materials(root, FILE, first).map_err(|_| Unconfirmed)?;
+    let mut bound =
+        career_document_db::connect_new_materials(root, FILE, first).map_err(|_| Unconfirmed)?;
     let named = &bound.witness;
     let intact = |db: &Connection| {
         evidence::store_current(owner, &original)?;
@@ -101,11 +119,18 @@ fn initialize(
         career_document_db::check_binding(named, root, FILE).map_err(|_| Unconfirmed)
     };
     intact(&bound.db)?;
-    let tx = bound.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| Unconfirmed)?;
+    let tx = bound
+        .db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| Unconfirmed)?;
     let (_, identity) = named.witness().map_err(|_| Unconfirmed)?;
     intact(&tx)?;
-    require(!tx.is_autocommit() && reserved_byte_held(identity)
-        && first.metadata()?.len() == 0 && schema_version(&tx).map_err(|_| Unconfirmed)? == (0, 0, 0))?;
+    require(
+        !tx.is_autocommit()
+            && reserved_byte_held(identity)
+            && first.metadata()?.len() == 0
+            && schema_version(&tx).map_err(|_| Unconfirmed)? == (0, 0, 0),
+    )?;
     initialize_materials(&tx).map_err(|_| Unconfirmed)?;
     storage_schema::recognize(&tx).map_err(|_| Unconfirmed)?;
     intact(&tx)?;
@@ -151,14 +176,17 @@ impl Original {
     fn settled(&self, owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed> {
         let named = StoreFile::bind(owner.workspace(), FILE, true).map_err(|_| Unconfirmed)?;
         self.binding(owner, &named)?;
-        career_document_db::check_read_snapshot(&named, owner.workspace(), FILE).map_err(|_| Unconfirmed)
+        career_document_db::check_read_snapshot(&named, owner.workspace(), FILE)
+            .map_err(|_| Unconfirmed)
     }
 }
 
 pub(super) fn check_origin(owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed> {
     let original = Original::open(owner)?;
     let _ = ExportLedger::open(owner, &original.object)?;
-    let bound = store(owner.workspace(), false).map_err(|_| Unconfirmed)?.ok_or(Unconfirmed)?;
+    let bound = store(owner.workspace(), false)
+        .map_err(|_| Unconfirmed)?
+        .ok_or(Unconfirmed)?;
     original.binding(owner, &bound.witness)?;
     require(original_handle(&bound.db))?;
     bound.db.close().map_err(|_| Unconfirmed)?;
@@ -180,20 +208,29 @@ struct ClaimBinding {
 impl ClaimBinding {
     fn new(input: &ExportInput, stored: &Stored) -> Result<Self, Unconfirmed> {
         validate_export(input).map_err(|_| Unconfirmed)?;
-        let goal = Uuid::parse_str(&input.scope.context.selection.goal_id).map_err(|_| Unconfirmed)?;
-        let frozen_source = evidence_digest(&(&input.scope, &stored.draft)).map_err(|_| Unconfirmed)?;
+        let goal =
+            Uuid::parse_str(&input.scope.context.selection.goal_id).map_err(|_| Unconfirmed)?;
+        let frozen_source =
+            evidence_digest(&(&input.scope, &stored.draft)).map_err(|_| Unconfirmed)?;
         let result = Self {
-            goal, draft: input.draft_id, review: input.revision.clone(), frozen_source,
+            goal,
+            draft: input.draft_id,
+            review: input.revision.clone(),
+            frozen_source,
             import_token: sha256(stored.token.as_bytes()),
             content: stored.digest.clone(),
             bytes: stored.bytes.len().try_into().map_err(|_| Unconfirmed)?,
         };
-        require(result.valid() && !stored.token.is_empty() && sha256(&stored.bytes) == result.content)?;
+        require(
+            result.valid() && !stored.token.is_empty() && sha256(&stored.bytes) == result.content,
+        )?;
         Ok(result)
     }
 
     fn from_claim(db: &Connection, input: &ExportInput) -> Result<Self, Unconfirmed> {
-        let stored = claimed_export(db, input).map_err(|_| Unconfirmed)?.ok_or(Unconfirmed)?;
+        let stored = claimed_export(db, input)
+            .map_err(|_| Unconfirmed)?
+            .ok_or(Unconfirmed)?;
         Self::new(input, &stored)
     }
 
@@ -202,9 +239,13 @@ impl ClaimBinding {
     }
 
     fn valid(&self) -> bool {
-        valid_id(self.goal) && valid_id(self.draft) && validate_operation(&self.review).is_ok()
-            && digest_text(&self.frozen_source) && digest_text(&self.import_token)
-            && digest_text(&self.content) && (1..=512 * 1024).contains(&self.bytes)
+        valid_id(self.goal)
+            && valid_id(self.draft)
+            && validate_operation(&self.review).is_ok()
+            && digest_text(&self.frozen_source)
+            && digest_text(&self.import_token)
+            && digest_text(&self.content)
+            && (1..=512 * 1024).contains(&self.bytes)
     }
 }
 
@@ -219,13 +260,18 @@ struct FileBinding {
 impl FileBinding {
     fn valid_for(&self, claim: &ClaimBinding) -> bool {
         let file = &self.document;
-        self.operation == claim.operation() && digest_text(&self.saved_lineage)
-            && file.filename == filename(&Kind::Cv) && file.format == "docx"
-            && file.interpretation == "document" && file.byte_length == claim.bytes
-            && file.content_digest == claim.content && file.parent_version_id.is_none()
+        self.operation == claim.operation()
+            && digest_text(&self.saved_lineage)
+            && file.filename == filename(&Kind::Cv)
+            && file.format == "docx"
+            && file.interpretation == "document"
+            && file.byte_length == claim.bytes
+            && file.content_digest == claim.content
+            && file.parent_version_id.is_none()
             && Uuid::parse_str(&file.file_version_id).is_ok_and(valid_id)
-            && file.duplicate_of.as_ref().is_none_or(|id| id != &file.file_version_id
-                && Uuid::parse_str(id).is_ok_and(valid_id))
+            && file.duplicate_of.as_ref().is_none_or(|id| {
+                id != &file.file_version_id && Uuid::parse_str(id).is_ok_and(valid_id)
+            })
     }
 }
 
@@ -241,7 +287,9 @@ fn resolve(
     let saved = historical_file::read_saved_cv(root, entry, true).map_err(|_| Unconfirmed)?;
     original.settled(owner)?;
     let claim = read_with_store(root, |db, named| {
-        original.binding(owner, named).map_err(|_| Error::StoreUnavailable)?;
+        original
+            .binding(owner, named)
+            .map_err(|_| Error::StoreUnavailable)?;
         if !original_handle(db) {
             return Err(Error::StoreUnavailable);
         }
@@ -253,30 +301,41 @@ fn resolve(
             },
             SavedCvEntry::History { anchor, .. } => {
                 let draft = draft_for_history(db, anchor)?.ok_or(Error::ReviewUnavailable)?;
-                ExportInput { scope: draft.scope, draft_id: draft.id, revision: anchor.review.clone() }
+                ExportInput {
+                    scope: draft.scope,
+                    draft_id: draft.id,
+                    revision: anchor.review.clone(),
+                }
             }
         };
         let result = ClaimBinding::from_claim(db, &input).map_err(|_| Error::ReviewUnavailable)?;
-        original.binding(owner, named).map_err(|_| Error::StoreUnavailable)?;
+        original
+            .binding(owner, named)
+            .map_err(|_| Error::StoreUnavailable)?;
         Ok(result)
-    }).map_err(|_| Unconfirmed)?.ok_or(Unconfirmed)?;
+    })
+    .map_err(|_| Unconfirmed)?
+    .ok_or(Unconfirmed)?;
     let document = match entry {
         SavedCvEntry::Receipt(receipt) => &receipt.document,
         SavedCvEntry::History { document, .. } => document,
     };
     let binding = saved.version.binding();
     let content = saved.content.as_ref().ok_or(Unconfirmed)?;
-    require(binding.valid()
-        && binding.file_version_id == document.file_version_id
-        && binding.review.operation_id == claim.operation().to_string()
-        && binding.review.review_digest == claim.review.review_digest
-        && binding.opportunity.goal_id == claim.goal.to_string()
-        && matches!(&binding.lineage, SavedLineage::Draft { draft_id, .. } if draft_id == &claim.draft.to_string())
-        && sha256(saved.token.as_bytes()) == claim.import_token
-        && sha256(&content.bytes) == claim.content
-        && content.bytes.len() == claim.bytes as usize)?;
+    require(
+        binding.valid()
+            && binding.file_version_id == document.file_version_id
+            && binding.review.operation_id == claim.operation().to_string()
+            && binding.review.review_digest == claim.review.review_digest
+            && binding.opportunity.goal_id == claim.goal.to_string()
+            && matches!(&binding.lineage, SavedLineage::Draft { draft_id, .. } if draft_id == &claim.draft.to_string())
+            && sha256(saved.token.as_bytes()) == claim.import_token
+            && sha256(&content.bytes) == claim.content
+            && content.bytes.len() == claim.bytes as usize,
+    )?;
     let file = FileBinding {
-        operation: claim.operation(), document: document.clone(),
+        operation: claim.operation(),
+        document: document.clone(),
         saved_lineage: evidence_digest(binding).map_err(|_| Unconfirmed)?,
     };
     require(file.valid_for(&claim))?;
@@ -314,7 +373,8 @@ impl WinningSave<'_, '_> {
         }
         let root = self.owner.workspace();
         let marker = career_document_db::open_for_reservation(root, FILE, StoreKind::Materials)
-            .map_err(|_| Error::StoreUnavailable)?.ok_or(Error::StoreUnavailable)?;
+            .map_err(|_| Error::StoreUnavailable)?
+            .ok_or(Error::StoreUnavailable)?;
         if !original_handle(&marker.db) || !storage_schema::recognize(&marker.db)?.has_cv_drafts() {
             return Err(Error::StoreUnavailable);
         }
@@ -322,20 +382,37 @@ impl WinningSave<'_, '_> {
         Ok(marker)
     }
 
-    fn exclusive(&self, original: &Original, db: &Connection, named: &StoreFile) -> Result<(), Unconfirmed> {
+    fn exclusive(
+        &self,
+        original: &Original,
+        db: &Connection,
+        named: &StoreFile,
+    ) -> Result<(), Unconfirmed> {
         original.binding(self.owner, named)?;
-        require(self.owner.writable() && !db.is_autocommit() && original_handle(db)
-            && reserved_byte_held(original.current.1))
+        require(
+            self.owner.writable()
+                && !db.is_autocommit()
+                && original_handle(db)
+                && reserved_byte_held(original.current.1),
+        )
     }
 
     pub(super) fn reserve(
-        &mut self, db: &Connection, named: &StoreFile, input: &ExportInput, stored: &Stored,
+        &mut self,
+        db: &Connection,
+        named: &StoreFile,
+        input: &ExportInput,
+        stored: &Stored,
     ) -> Result<(), Unconfirmed> {
         (self.observe)(Milestone::BeforeClaim);
         let original = Original::open(self.owner)?;
         self.exclusive(&original, db, named)?;
-        require(self.reserved.is_none() && !stored.save_attempted
-            && !has_exact_file_claim(db, input.draft_id, &input.revision).map_err(|_| Unconfirmed)?)?;
+        require(
+            self.reserved.is_none()
+                && !stored.save_attempted
+                && !has_exact_file_claim(db, input.draft_id, &input.revision)
+                    .map_err(|_| Unconfirmed)?,
+        )?;
         let claim = ClaimBinding::new(input, stored)?;
         let mut ledger = ExportLedger::open(self.owner, &original.object)?;
         ledger.reserve(self.owner, &claim)?;
@@ -346,7 +423,10 @@ impl WinningSave<'_, '_> {
     }
 
     pub(super) fn pending(
-        &self, db: &Connection, named: &StoreFile, input: &ExportInput,
+        &self,
+        db: &Connection,
+        named: &StoreFile,
+        input: &ExportInput,
     ) -> Result<(), Unconfirmed> {
         let (original, _, expected) = self.reserved.as_ref().ok_or(Unconfirmed)?;
         self.exclusive(original, db, named)?;
@@ -356,7 +436,9 @@ impl WinningSave<'_, '_> {
     }
 
     pub(super) fn committed(
-        &mut self, mut marker: BoundDatabase, input: &ExportInput,
+        &mut self,
+        mut marker: BoundDatabase,
+        input: &ExportInput,
     ) -> Result<(), Unconfirmed> {
         (self.observe)(Milestone::Committed);
         let (original, ledger, expected) = self.reserved.as_mut().ok_or(Unconfirmed)?;
@@ -398,7 +480,11 @@ impl WinningSave<'_, '_> {
 
 type SaveResult = (Result<ExportReceipt, Error>, Result<(), Unconfirmed>);
 
-pub(super) fn save(owner: &MaterialsOwner<'_>, reviews: &Reviews, input: ExportInput) -> SaveResult {
+pub(super) fn save(
+    owner: &MaterialsOwner<'_>,
+    reviews: &Reviews,
+    input: ExportInput,
+) -> SaveResult {
     save_observed(owner, reviews, input, &|_| {})
 }
 
@@ -411,8 +497,23 @@ pub(super) fn save_observed(
     if owner.recheck().is_err() {
         return (Err(Error::StoreUnavailable), Err(Unconfirmed));
     }
-    let mut trace = WinningSave { owner, observe, reserved: None, claimed: false, imported: false };
-    let receipt = save_with_claim(reviews, owner.workspace(), input, crate::campaign::now, Some(&mut trace));
-    let proof = receipt.as_ref().map_err(|_| Unconfirmed).and_then(|saved| trace.finish(saved));
+    let mut trace = WinningSave {
+        owner,
+        observe,
+        reserved: None,
+        claimed: false,
+        imported: false,
+    };
+    let receipt = save_with_claim(
+        reviews,
+        owner.workspace(),
+        input,
+        crate::campaign::now,
+        Some(&mut trace),
+    );
+    let proof = receipt
+        .as_ref()
+        .map_err(|_| Unconfirmed)
+        .and_then(|saved| trace.finish(saved));
     (receipt, proof)
 }

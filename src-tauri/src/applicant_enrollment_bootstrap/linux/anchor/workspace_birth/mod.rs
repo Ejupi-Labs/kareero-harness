@@ -601,14 +601,8 @@ impl MaterialsWorkspace {
         terminal: &[u8],
     ) -> Result<Self, Unconfirmed> {
         let originals = objects.identities(parents);
-        let verified = Publication::verify(
-            &originals,
-            origin_bytes,
-            chain,
-            terminal,
-            workspace,
-            origin,
-        )?;
+        let verified =
+            Publication::verify(&originals, origin_bytes, chain, terminal, workspace, origin)?;
         Ok(Self {
             account_uid: originals.account_uid,
             operation_id: verified.operation_id,
@@ -1052,8 +1046,12 @@ impl HeldSettlement {
             true,
         )?;
         self.objects.endpoints(&self.chain, &self.terminal)?;
-        if read_bytes(&self.objects.control, ORIGIN, &self.binding.origin, MAX_ORIGIN)?
-            != self.origin_bytes
+        if read_bytes(
+            &self.objects.control,
+            ORIGIN,
+            &self.binding.origin,
+            MAX_ORIGIN,
+        )? != self.origin_bytes
         {
             return Err(Unconfirmed);
         }
@@ -1116,7 +1114,12 @@ impl MaterialsOwner<'_> {
         immutable: bool,
     ) -> Result<(), Unconfirmed> {
         self.recheck()?;
-        if self.parents.continuity.observe(original, immutable).is_err() {
+        if self
+            .parents
+            .continuity
+            .observe(original, immutable)
+            .is_err()
+        {
             self.refused.set(true);
             return Err(Unconfirmed);
         }
@@ -1268,8 +1271,8 @@ fn prepare_scope(scope: Uuid) -> Result<Parents, Unconfirmed> {
     }
     let account = HeldPath::account_home(&home)?;
     let root = scope_root(&home, scope);
-    let name = CString::new(root.file_name().ok_or(Unconfirmed)?.as_bytes())
-        .map_err(|_| Unconfirmed)?;
+    let name =
+        CString::new(root.file_name().ok_or(Unconfirmed)?.as_bytes()).map_err(|_| Unconfirmed)?;
     account.recheck()?;
     let directory = mkdir(account.last(), &name)?;
     let root_witness = ObjectWitness::original(&directory, true)?;
