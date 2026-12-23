@@ -205,6 +205,7 @@ def controls(tree, name, roles):
         # exact summaries are eligible. Tab must still reach a unique, visible
         # control and opening it must reveal the corresponding saved evidence.
         if name in ("From your browser, 2 linked", "Local capture receipt",
+                    "Original listing", "Evidence used in this version",
                     "From your browser, No browser listings linked to this goal."):
             found.extend(node for node in tree if node["role"] == "unknown"
                          and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]

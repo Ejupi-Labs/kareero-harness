@@ -3,7 +3,8 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 ]]; then exit 2; fi
+if [[ $# != 4 && ( $# != 5 || ${5:-} != documents ) ]]; then exit 2; fi
+extra_sources=()
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
 revision=$3
@@ -31,6 +32,11 @@ PY
 read -r archive_sha desktop_sha receiver_sha <<<"$package_pins"
 test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha" --receiverSha256 "$receiver_sha")
+
+if [[ $# == 5 ]]; then
+    pins+=(--documents)
+    extra_sources=(installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py)
+fi
 
 reports=$(mktemp -d "${RUNNER_TEMP:?}/kareero-inbox-reports.XXXXXXXXXX")
 trap 'rm -rf -- "$reports"' EXIT
@@ -89,7 +95,7 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    for source in installed_inbox_check.py installed_desktop_window.py installed_inbox_window.py installed_inbox_receipts.py linux_package_smoke.py linux_installed.py; do
+    for source in installed_inbox_check.py installed_desktop_window.py installed_inbox_window.py installed_inbox_receipts.py linux_package_smoke.py linux_installed.py "${extra_sources[@]}"; do
         sudo -n install -m 0440 -g "$account" "$driver/$source" "$stage/$source"
     done
     sudo -n install -m 0440 -g "$account" "$archive" "$stage/$(basename "$archive")"
