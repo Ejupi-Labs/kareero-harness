@@ -78,6 +78,31 @@ it('does not import a current winner from a conflict or allow a stale earlier ch
   expect(await reader.revisions(source, null)).toEqual({ choices: [], nextBefore: null });
 });
 
+it('does not consume another catalogue page or revision cursor after the reader leaves that step', async () => {
+  const { reader, source, catalogue, call, row } = fixture();
+  const rows = Array.from({ length: 20 }, (_, i) => ({ review: letter(21 - i) }));
+  const cursor = source.operation.operationId;
+  catalogue.mockResolvedValueOnce({ outcome: 'available', value: { items: rows, nextBefore: cursor } });
+  expect((await reader.list(null))?.nextBefore).toBe(cursor);
+  const empty = { outcome: 'available' as const, value: { items: [], nextBefore: null } };
+  catalogue.mockResolvedValueOnce(empty).mockResolvedValueOnce(empty);
+  const more = reader.list(cursor);
+  reader.cancelPending();
+  expect(await more).toBeNull();
+  expect((await reader.list(cursor))?.letters).toEqual([]);
+
+  const saves = [row, ...Array.from({ length: 9 }, (_, i) => ({
+    ...row, requestId: fixtureId(600 + i), outcome: { status: 'retired' },
+  }))];
+  call.mockResolvedValueOnce({ goal, original: source.operation, saves, nextBefore: '32' });
+  expect((await reader.revisions(source, null))?.nextBefore).toBe('32');
+  const next = reader.revisions(source, '32');
+  reader.cancelPending();
+  expect(await next).toBeNull();
+  call.mockResolvedValueOnce({ goal, original: source.operation, saves: [], nextBefore: null });
+  expect((await reader.revisions(source, '32'))?.choices).toEqual([]);
+});
+
 it('rejects unsolicited or nonadvancing catalogue and history cursors', async () => {
   const { reader, source, catalogue, call } = fixture();
   expect(await reader.list(fixtureId(99))).toBeNull();

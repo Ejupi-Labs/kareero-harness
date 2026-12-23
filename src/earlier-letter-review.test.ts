@@ -33,7 +33,7 @@ afterEach(() => { for (const dispose of active.splice(0)) dispose(); document.bo
 
 function setup(options: Partial<Parameters<typeof mountCampaignLetterEditor>[1]> = {}) {
   const host = document.body.appendChild(document.createElement('main'));
-  const reader = { list: vi.fn<EarlierLetterReader['list']>(async () => ({ letters: [source], nextBefore: null })),
+  const reader = { cancelPending: vi.fn(), list: vi.fn<EarlierLetterReader['list']>(async () => ({ letters: [source], nextBefore: null })),
     revisions: vi.fn<EarlierLetterReader['revisions']>(async () => ({ choices: [choice], nextBefore: null })),
     recheck: vi.fn<EarlierLetterReader['recheck']>(async () => true) };
   const checkEmptyLetter = vi.fn(async () => true);
@@ -64,6 +64,7 @@ it('reviews the exact earlier revision, inserts selected sections once, then und
   expect(ui.host.textContent).toContain(exactWording.motivation);
   expect(ui.boxes()).toHaveLength(2);
   expect(ui.boxes().every(box => !box.checked)).toBe(true);
+  expect(ui.boxes().map(box => box.labels?.[0].textContent)).toEqual(['Use this opening', 'Use this motivation']);
   expect(ui.button(use)?.getAttribute('aria-disabled')).toBe('true');
   ui.boxes()[0].click(); ui.boxes()[1].click();
   await ui.click(use);
@@ -89,6 +90,7 @@ it('reviews the exact earlier revision, inserts selected sections once, then und
   expect(ui.button('Save letter draft')?.getAttribute('aria-disabled')).toBe('true');
   await ui.review();
   expect(ui.boxes().every(box => !box.checked)).toBe(true);
+  expect(ui.boxes().map(box => box.labels?.[0].textContent)).toEqual(['Use this opening', 'Use this motivation']);
   ui.boxes()[1].click();
   await ui.click(use);
   await ui.click('Save letter draft');
@@ -168,6 +170,64 @@ it('cancels a delayed revision read and retains the actual opener focus', async 
   expect(ui.button(revision.id)).toBeUndefined();
   expect(document.activeElement).toBe(ui.button(opener));
   expect(ui.words()).toEqual(['', '', '']);
+});
+
+it.each(['blur', 'wheel', 'selection'])('leaves the comparison open after %s while the destination is being checked', async interaction => {
+  const ui = setup();
+  await ui.review();
+  ui.boxes()[0].click();
+  const proof = deferred<boolean>();
+  ui.checkEmptyLetter.mockReturnValueOnce(proof.promise);
+  await ui.click(use);
+  const selection = document.getSelection()!;
+  try {
+    if (interaction === 'blur') window.dispatchEvent(new Event('blur'));
+    else if (interaction === 'wheel') ui.host.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+    else {
+      const range = document.createRange();
+      range.selectNodeContents(ui.host.querySelector('.earlier-letter-section p')!);
+      selection.removeAllRanges(); selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    proof.resolve(true); await flush();
+    expect(ui.words()).toEqual(['', '', '']);
+    expect(ui.boxes()[0].checked).toBe(true);
+    expect(ui.button(use)?.getAttribute('aria-disabled')).toBe('false');
+    if (interaction === 'selection') expect(selection.toString()).toBe(exactWording.opening);
+  } finally { selection.removeAllRanges(); }
+  await ui.click(use);
+  expect(ui.words()).toEqual([exactWording.opening, '', '']);
+  expect(ui.save).not.toHaveBeenCalled();
+});
+
+it('keeps already read letters and revisions usable when returning from another step during pagination', async () => {
+  const ui = setup();
+  const letters = deferred<Awaited<ReturnType<EarlierLetterReader['list']>>>();
+  const revisions = deferred<Awaited<ReturnType<EarlierLetterReader['revisions']>>>();
+  ui.reader.list.mockResolvedValueOnce({ letters: [source], nextBefore: id(87) }).mockReturnValueOnce(letters.promise);
+  ui.reader.revisions.mockResolvedValueOnce({ choices: [choice], nextBefore: '32' }).mockReturnValueOnce(revisions.promise);
+  await ui.click(opener);
+  await ui.click('More earlier letters');
+  ui.reader.cancelPending.mockClear();
+  await ui.click(source.operation.operationId);
+  expect(ui.reader.cancelPending).toHaveBeenCalled();
+  letters.resolve({ letters: [], nextBefore: null }); await flush();
+  await ui.click('Earlier revisions');
+  ui.reader.cancelPending.mockClear();
+  await ui.click(revision.id);
+  expect(ui.reader.cancelPending).toHaveBeenCalled();
+  revisions.resolve({ choices: [], nextBefore: null }); await flush();
+  await ui.click('Back to revisions');
+  ui.reader.revisions.mockResolvedValueOnce(null);
+  await ui.click('Earlier revisions');
+  expect(ui.reader.revisions).toHaveBeenLastCalledWith(source, '32');
+  expect(document.activeElement).toBe(ui.button('Try again'));
+  await ui.click('Back to earlier letters');
+  ui.reader.list.mockResolvedValueOnce(null);
+  await ui.click('More earlier letters');
+  expect(ui.reader.list).toHaveBeenLastCalledWith(id(87));
+  expect(document.activeElement).toBe(ui.button('Try again'));
+  expect(ui.save).not.toHaveBeenCalled();
 });
 
 it('has no earlier-wording action on a read-only or revised target', () => {
