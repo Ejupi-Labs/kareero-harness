@@ -396,8 +396,7 @@ pub(crate) fn require_delivery_vacancy(vacancy: &str) -> Result<(), VacancyError
 }
 
 pub(crate) fn require_delivery_evidence(source: &EvidenceSource) -> Result<(), VacancyError> {
-    require_delivery_vacancy(&source.vacancy_id)?;
-    if source.provider == "Manual" {
+    if crate::vacancy_assessment::is_manual_source(source) {
         return Err(error("manual_listing_read_only"));
     }
     Ok(())
