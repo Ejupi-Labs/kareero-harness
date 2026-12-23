@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 from installed_inbox_check import CheckFailure, require
 
@@ -230,6 +230,89 @@ class FirefoxPopupControls(unittest.TestCase):
         duplicate["states"] = duplicate["states"] - {"FOCUSED"}
         self.assertIsNone(firefox.picker_location(firefox.accessible_picker([*stable, duplicate], (FILE_TITLE,), VIEW), VIEW))
         self.assertEqual(firefox.picker_location(firefox.accessible_picker(stable, (FILE_TITLE,), VIEW), VIEW), stable[1])
+
+    def test_native_tree_discards_a_good_field_when_a_later_observation_fails(self):
+        def native_node(role, name, states, children=()):
+            node = Mock()
+            node.getRoleName.return_value = role
+            node.name = name
+            node.description = ""
+            node.getState.return_value.contains.side_effect = states.__contains__
+            node.childCount = len(children)
+            node.getChildAtIndex.side_effect = list(children)
+            node.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(x=20, y=30, width=350, height=30)
+            node.getAttributes.return_value = []
+            node.queryText.return_value.characterCount = 0
+            node.queryText.return_value.getText.return_value = ""
+            node.get_process_id.return_value = PID
+            return node
+
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        field = native_node("entry", "Location:", visible | {"FOCUSED", "FOCUSABLE", "EDITABLE"})
+        sibling = native_node("label", "Other", visible)
+        chooser = native_node("file chooser", FILE_TITLE, visible | {"ACTIVE"}, [field, sibling])
+        application = native_node("application", "Firefox", visible, [chooser])
+        desktop = native_node("desktop frame", "Desktop", visible, [application])
+        registry = Mock()
+        registry.getDesktop.return_value = desktop
+        constants = {"STATE_" + name: name for name in firefox.STATES}
+        with patch.multiple(firefox.pyatspi, create=True, Registry=registry, DESKTOP_COORDS=0,
+                            RELATION_LABELLED_BY=1, **constants), \
+             patch.object(firefox, "normalize", side_effect=lambda text: " ".join(text.split())), \
+             patch.object(firefox, "get_text", return_value=""), patch.object(firefox, "relations", return_value=""):
+            complete = firefox.firefox_tree(PID, chooser_only=True)
+            self.assertIsNotNone(firefox.picker_location(firefox.accessible_picker(complete, (FILE_TITLE,), VIEW), VIEW))
+            for failure in ("sibling", "state", "name"):
+                chooser.getChildAtIndex.side_effect = [field, sibling]
+                application.getChildAtIndex.side_effect = [chooser]
+                desktop.getChildAtIndex.side_effect = [application]
+                sibling.getState.side_effect = None
+                if failure == "sibling":
+                    chooser.getChildAtIndex.side_effect = [field, RuntimeError("unavailable sibling")]
+                elif failure == "state":
+                    sibling.getState.side_effect = RuntimeError("unavailable state")
+                if failure == "name":
+                    with patch.object(type(sibling), "name", new_callable=PropertyMock, create=True) as name:
+                        name.side_effect = RuntimeError("unavailable name")
+                        self.assertIsNone(firefox.firefox_tree(PID, chooser_only=True))
+                else:
+                    with self.subTest(failure=failure):
+                        self.assertIsNone(firefox.firefox_tree(PID, chooser_only=True))
+
+    def test_hidden_outer_chooser_cannot_be_authorized_by_the_showing_inner(self):
+        rows = nested_picker(location=True)
+        rows[1]["name"] = ""
+        rows[2]["ancestors"] = (*rows[2]["ancestors"][:-1], ("file chooser", ""))
+        rows[-1]["ancestors"] = (*rows[-1]["ancestors"][:-1], ("file chooser", ""))
+        rows[0]["states"].discard("SHOWING")
+        rows[-1]["states"].discard("EDITABLE")
+        self.assertIsNone(firefox.accessible_picker(rows, (FILE_TITLE,), VIEW))
+        self.assertIsNone(firefox.accessible_picker(rows[1:], (FILE_TITLE,), VIEW))
+        rows[0]["states"].add("SHOWING")
+        rows[-1]["states"].add("EDITABLE")
+        recovered = firefox.accessible_picker(rows, (FILE_TITLE,), VIEW)
+        self.assertEqual(firefox.picker_location(recovered, VIEW), rows[-1])
+        pinned = firefox.picker_identity(recovered)
+        rows[0]["states"].discard("SHOWING")
+        with self.failure("firefox-file-picker-shape"):
+            firefox.accessible_picker(rows, (FILE_TITLE,), VIEW, pinned)
+
+    def test_incomplete_native_observation_waits_before_typing_and_return(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.wait_for_picker = Mock(return_value=PICKER)
+        session.picker_owner = Mock(return_value=(PICKER, (FILE_TITLE,)))
+        session.process = Mock(pid=PID)
+        session.window_viewport = Mock(return_value=VIEW)
+        session.wait_for_location = Mock()
+        session.wait_for_dismissal = Mock()
+        complete = picker_rows(FILE_TITLE)
+        for observations, issued in (([complete, None], ["key"]), ([complete, complete, None], ["key", "type"])):
+            with self.subTest(issued=issued), patch.object(firefox, "firefox_tree", side_effect=[*observations, None]), \
+                 patch.object(firefox.time, "monotonic", side_effect=[0, 0, *([0] * (len(observations) - 1)), 0, 30]), \
+                 patch.object(firefox.time, "sleep"), patch.object(firefox, "input_command") as input_call:
+                with self.failure("firefox-file-picker-accessible"):
+                    session.load_file()
+                self.assertEqual([call.args[1] for call in input_call.call_args_list], issued)
 
     def test_one_active_gtk_chooser_contains_an_inactive_browsing_widget(self):
         before = nested_picker()
