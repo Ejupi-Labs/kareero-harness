@@ -432,7 +432,7 @@ class Window:
         raise CheckFailure(reason)
 
     def focused_in_view(self, name, roles, reason, checked=False, value=None):
-        form = any(reason.startswith(prefix) for prefix in ("packet-fact-", "capture-fact-", "packet-motivation-",
+        form = any(reason.startswith(prefix) for prefix in ("first-fact-field-", "packet-fact-", "capture-fact-", "packet-motivation-",
                     "capture-packet-motivation-", "capture-packet-approval-", "packet-cv-wording-",
                     "packet-letter-wording-", "capture-packet-wording-"))
         def choices(rows):

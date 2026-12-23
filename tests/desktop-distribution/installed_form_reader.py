@@ -210,6 +210,10 @@ def read_form(pid, generation):
             if required:
                 raise
             return ""
+        if required:
+            if not isinstance(value, str) or len(value) != count:
+                raise ValueError("reader-text")
+            return value
         return normalize(value)
 
     def flags(node):
@@ -339,7 +343,7 @@ def read_form(pid, generation):
                 or set(current_states) & KEYBOARD_STATES != set(record["states"]) & KEYBOARD_STATES
                 or parent is not None and parent.getChildAtIndex(position) != node):
             raise ValueError("reader-tree")
-        if record["labelled_by"] and {"FOCUSED", "FOCUSABLE"} <= set(current_states):
+        if record["labelled_by"]:
             if (current_states != record["states"] or normalize(node.name) != record["name"]
                     or text(node, required="EDITABLE" in current_states) != record["text"]
                     or label(node) != record["labelled_by"]):
