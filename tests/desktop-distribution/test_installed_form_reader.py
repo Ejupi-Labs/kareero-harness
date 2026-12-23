@@ -495,6 +495,46 @@ class FormReaderTests(unittest.TestCase):
         self.assertEqual(child.wait.call_count, 2)
         self.assertEqual(window.active.call_count, 2)
 
+    def test_first_fact_return_child_failure_reports_only_fixed_diagnostics_after_retirement(self):
+        for payload, reason in (
+                (b'reader-fault:bridge-final', 'first-fact-return-empty-reader-bridge-final'),
+                (b'reader-fault:tree-final', 'first-fact-return-empty-reader-tree-final'),
+                (b'reader-fault:private applicant text', 'first-fact-return-empty-reader-unclassified'),
+                (b'reader-fault:bridge-final\nextra', 'first-fact-return-empty-reader-unclassified')):
+            with self.subTest(payload=payload):
+                window = Mock()
+                window.process.pid = 123
+                window.generation = '42'
+                child = Mock(pid=456)
+                child.wait.return_value = 1
+                child.poll.return_value = 1
+
+                def start(args, **kwargs):
+                    kwargs['stdout'].write(payload)
+                    return child
+
+                with reader.form_observation(window, diagnostic='first-fact-return-empty-reader'), \
+                        patch.object(reader.subprocess, 'Popen', side_effect=start), \
+                        patch.object(reader, 'group_gone', return_value=True) as retired, \
+                        self.assertRaisesRegex(ValueError, '^' + reason + '$'):
+                    reader.fresh_snapshot(window, require)
+                retired.assert_called()
+                self.assertEqual(window.active.call_count, 2)
+
+    def test_diagnostic_child_message_contains_no_exception_text_or_native_data(self):
+        self.assertEqual(reader.failure_message(ValueError('reader-tree-final')), b'reader-fault:tree-final')
+        self.assertEqual(reader.failure_message(RuntimeError('Applicant name and source')), b'reader-fault:unclassified')
+        self.assertEqual(reader.failure_message(ValueError('reader-tree-final', 'Applicant name')), b'reader-fault:unclassified')
+
+    def test_first_fact_diagnostic_context_restores_the_original_reader_scope(self):
+        window = SimpleNamespace(_form_observation=False)
+        with reader.form_observation(window, diagnostic='first-fact-return-answers-reader'):
+            self.assertTrue(window._form_observation)
+            with reader.form_observation(window):
+                self.assertEqual(window._form_diagnostic, 'first-fact-return-answers-reader')
+        self.assertFalse(window._form_observation)
+        self.assertIsNone(getattr(window, '_form_diagnostic', None))
+
     def test_exact_choice_with_missing_state_wins_over_a_different_focused_checkbox(self):
         window = Mock()
         heard = choice("I approve this motivation for the letter")
