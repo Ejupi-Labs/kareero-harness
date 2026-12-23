@@ -1,6 +1,10 @@
 """Admit only the complete observed toolbar transfer and four desktop visits."""
 
 import copy
+import json
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
 import unittest
 
 import installed_inbox_check as check
@@ -64,3 +68,53 @@ class FirefoxReceiptTests(unittest.TestCase):
         self.assertFalse(check.accepted(self.result))
         self.result['reason'] = 'unbounded reason'
         self.assertIsNone(self.verify(self.result))
+
+
+class FirefoxTransferTests(unittest.TestCase):
+    def setUp(self):
+        import installed_firefox_visit
+        self.visit = installed_firefox_visit
+        self.temps = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temps.cleanup)
+        self.home = Path(self.temps.name)
+        self.workspace = self.home / '.local/share/com.ejupilabs.kareero'
+
+    def test_refuse_an_occupied_firefox_native_slot_before_pairing(self):
+        manifest = self.home / '.mozilla/native-messaging-hosts/com.ejupilabs.kareero.listing.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.symlink_to(self.home / 'nowhere')
+        with patch.object(self.visit, 'command') as run:
+            with self.assertRaisesRegex(check.CheckFailure, 'firefox-native-conflict'):
+                with self.visit.paired(self.home, self.workspace, 'b' * 64):
+                    self.fail('unexpected pairing')
+            run.assert_not_called()
+        self.assertTrue(manifest.is_symlink())
+
+    def test_the_manifest_must_authorize_only_the_reviewed_extension_and_actual_host(self):
+        host = self.workspace / 'native-messaging/kareero-listing-host'
+        expected = {'name': 'com.ejupilabs.kareero.listing', 'description': 'Review a browser listing in Kareero',
+                    'type': 'stdio', 'path': str(host), 'allowed_extensions': ['listing-inbox@kareero.org']}
+        self.assertTrue(self.visit.firefox_manifest(json.dumps(expected).encode(), host))
+        for change in ({'path': '/alternate'}, {'allowed_extensions': ['listing-inbox@kareero.org', 'other@invalid']},
+                       {'allowed_origins': ['*']}, {'name': 'com.ejupilabs.kareero'}):
+            self.assertFalse(self.visit.firefox_manifest(json.dumps({**expected, **change}).encode(), host))
+        self.assertFalse(self.visit.firefox_manifest(
+            (json.dumps(expected)[:-1] + ', "type":"stdio"}').encode(), host))
+
+    def test_an_empty_selection_or_another_destination_cannot_link(self):
+        from installed_inbox_receipts import GOAL, OTHER_GOAL
+        self.assertTrue(self.visit.exact_selection({'selected': [GOAL]}))
+        self.assertTrue(self.visit.exact_selection({'text': GOAL, 'selected': []}))
+        for candidate in ({}, {'selected': []}, {'selected': [OTHER_GOAL], 'text': GOAL},
+                          {'selected': [GOAL, OTHER_GOAL]}, {'text': 'Destination · ' + GOAL}):
+            self.assertFalse(self.visit.exact_selection(candidate))
+
+    def test_no_implicit_retry_or_record_drift_after_a_lost_receipt(self):
+        from installed_inbox_receipts import VerificationError
+        with patch.object(self.visit, 'cold_listing', side_effect=VerificationError('private detail')) as cold:
+            with self.assertRaisesRegex(check.CheckFailure, '^firefox-records$'):
+                self.visit.verify_closed(self.workspace, (), 'instant')
+            cold.assert_called_once()
+        with patch.object(self.visit, 'cold_listing', return_value=((), 'c' * 64)):
+            with self.assertRaisesRegex(check.CheckFailure, 'record-drift'):
+                self.visit.verify_closed(self.workspace, (), 'instant', linked=True, expected='a' * 64)
