@@ -4,6 +4,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import tempfile
@@ -67,7 +68,7 @@ class FirefoxAssetControls(unittest.TestCase):
             with patch.object(assets, 'checked_fixture') as fixture:
                 with patch.object(assets, 'git', side_effect=replies):
                     assets.checked_source(checkout)
-                fixture.assert_called_once_with(checkout)
+                fixture.assert_not_called()
                 for index, replacement in ((0, b'/other'), (1, b'0' * 40), (2, b'0' * 40),
                                            (3, b' M src/listing.mjs'), (4, b'S src/listing.mjs')):
                     altered = list(replies)
@@ -180,6 +181,83 @@ class FirefoxAssetControls(unittest.TestCase):
             xpi.return_value = 'd' * 64
             with self.failure():
                 assets.verify_staged(stage, browser, pins)
+
+    def test_stock_launcher_resolves_only_the_matching_verified_package_files(self):
+        header = b'\x7fELF\x02\x01\x01' + b'\0' * 9 + b'\x03\x00\x3e\x00'
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            installation, bin_dir = root / 'lib/firefox', root / 'bin'
+            installation.mkdir(parents=True)
+            bin_dir.mkdir()
+            launcher, image = bin_dir / 'firefox', installation / 'firefox'
+            app, alias = installation / 'application.ini', installation / 'firefox-bin'
+            for path, data in ((launcher, b'#!/bin/sh\nexec /usr/lib/firefox/firefox "$@"\n'),
+                               (image, header), (app, native_metadata())):
+                path.write_bytes(data)
+                path.chmod(0o700 if path != app else 0o600)
+
+            def proof():
+                members = {launcher, image, app}
+                if alias.exists():
+                    members.add(alias)
+                return assets.StockPackage('162.0', members, {path: hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+                                                              for path in members})
+
+            with patch.object(assets, 'STOCK_DIRECTORY', installation), patch.object(assets, 'STOCK_ENTRY', launcher), \
+                 patch.object(assets, 'rooted_directory'), patch.object(assets, 'rooted_file', side_effect=lambda path, mode=None: path), \
+                 patch.object(assets, 'package_proof', return_value=proof()) as installed:
+                self.assertEqual(assets.resolve_firefox(launcher), image)
+                self.assertEqual(assets.checked_firefox(image)['firefoxSha256'], assets.sha(header))
+                unrelated = bin_dir / 'unrelated'
+                unrelated.write_bytes(launcher.read_bytes())
+                unrelated.chmod(0o700)
+                with self.assertRaises(CheckFailure):
+                    assets.resolve_firefox(unrelated)
+                launcher.write_bytes(b'#!/bin/sh\nfalse\n')
+                with self.assertRaisesRegex(CheckFailure, '^firefox-assets-program$'):
+                    assets.resolve_firefox(launcher)
+                launcher.write_bytes(b'#!/bin/sh\nexec /usr/lib/firefox/firefox "$@"\n')
+                image.write_bytes(header + b'changed')
+                with self.assertRaisesRegex(CheckFailure, '^firefox-assets-program$'):
+                    assets.resolve_firefox(launcher)
+                image.write_bytes(header)
+                app.write_bytes(native_metadata('163.0'))
+                with self.assertRaisesRegex(CheckFailure, '^firefox-assets-metadata$'):
+                    assets.resolve_firefox(launcher)
+                installed.return_value = proof()
+                with self.assertRaisesRegex(CheckFailure, '^firefox-assets-metadata$'):
+                    assets.resolve_firefox(launcher)
+                app.write_bytes(native_metadata())
+                os.link(image, alias)
+                installed.return_value = proof()
+                self.assertEqual(assets.resolve_firefox(launcher), image)
+                os.link(image, root / 'unowned-alias')
+                with self.assertRaisesRegex(CheckFailure, '^firefox-assets-program$'):
+                    assets.resolve_firefox(launcher)
+
+    def test_package_version_rejects_confined_downgraded_and_prerelease_versions(self):
+        self.assertEqual(assets.package_version('162.0+build1-0ubuntu0.26.04.1~mt1'), '162.0')
+        for value in ('1:1snap1-0ubuntu5', '152.0+build1-0ubuntu1', '162.0a1-0ubuntu1', '162.0esr-0ubuntu1', 'other'):
+            with self.assertRaisesRegex(CheckFailure, '^firefox-assets-program$'):
+                assets.package_version(value)
+
+    def test_prelaunch_failure_reason_is_bounded_to_the_failed_input_phase(self):
+        pins = expected_pins()
+        browser_keys = ('firefoxVersion', 'firefoxBuildId', 'firefoxApplicationSha256', 'firefoxSha256')
+        inputs = (Path('/synthetic/addon'), Path('/synthetic') / assets.XPI,
+                  Path('/synthetic/node'), Path('/synthetic/firefox'))
+        with patch.multiple(assets, checked_source=unittest.mock.Mock(), checked_fixture=unittest.mock.Mock(),
+                            checked_xpi=unittest.mock.Mock(return_value=pins['xpiSha256']),
+                            checked_node=unittest.mock.Mock(return_value=pins['nodeSha256']),
+                            checked_firefox=unittest.mock.Mock(return_value={key: pins[key] for key in browser_keys})):
+            self.assertEqual(assets.collect_assets(*inputs), pins)
+            for name, phase in (('checked_source', 'source'), ('checked_fixture', 'fixture'), ('checked_xpi', 'xpi'),
+                                ('checked_node', 'node'), ('checked_firefox', 'program')):
+                method = getattr(assets, name)
+                method.side_effect = CheckFailure('private value')
+                with self.assertRaisesRegex(CheckFailure, '^firefox-assets-' + phase + '$'):
+                    assets.collect_assets(*inputs)
+                method.side_effect = None
 
 
 if __name__ == '__main__':
