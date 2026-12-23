@@ -30,25 +30,12 @@ fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
         None,
         wording("Dear selection committee", "My personal revision", "Kind regards"),
     );
-    // Model an already committed save from the verified original owner.
     let saved = prepared_letter::with_original(Some(config), root, &operation, |access| {
-        let retained = access.lookup(root, &operation)?.unwrap();
-        let order = draft_order::MaterialsWrite::for_first_draft(root)?;
-        draft_order::write_with_commit(
-            root,
-            &order,
-            |db| {
-                assert!(access.lookup_in(db, &operation)?.unwrap() == retained);
-                assert!(admit(db, &input)?.is_none());
-                let result = append(db, &input)?;
-                access.recheck()?;
-                Ok((result, None))
-            },
-            crate::campaign::now,
-        )
+        save_with_access(root, input.clone(), access)
     })
     .unwrap();
-    assert!(matches!(saved.outcome, Outcome::Saved { .. }));
+    assert!(matches!(&saved.outcome, Outcome::Saved { .. }));
+    let saved = serde_json::to_value(saved).unwrap();
 
     owner::withdraw(&applicant, &direction, Uuid::new_v4()).unwrap();
     let catalogue = root.join(crate::campaign_materials::FILE);
@@ -74,5 +61,32 @@ fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
     };
     assert!(recovery::check(root, query()).is_err());
     assert!(recovery::continue_save(root, query()).is_err());
+
+    prepared_letter::with_original(Some(config), root, &operation, |access| {
+        assert_eq!(serde_json::to_value(save_with_access(root, input.clone(), access)?).unwrap(), saved);
+        let history = standalone_letter::read_history_with_access(
+            root,
+            HistoryAnchor { goal, original: operation.clone() },
+            access,
+        )?;
+        assert!(history.local_letter.is_some());
+        let active = standalone_letter::read_active_with_access(root, input.anchor.clone(), access)?;
+        let OriginalLetter::Editable { draft_revision: Some(revision), .. } = active else {
+            panic!("the same applicant should reopen the personal revision");
+        };
+        assert_eq!(revision.wording, input.wording);
+        let history = recovery::history_with_access(root, recovery::History {
+            goal,
+            original: operation.clone(),
+            before: None,
+        }, access)?;
+        assert_eq!(serde_json::to_value(history).unwrap()["saves"], json!([saved]));
+        let checked = serde_json::to_value(recovery::check_with_access(root, query(), access)?).unwrap();
+        let continued = serde_json::to_value(recovery::continue_save_with_access(root, query(), access)?).unwrap();
+        assert_eq!(checked["result"]["save"], saved);
+        assert_eq!(continued, checked);
+        Ok(())
+    }).unwrap();
+
     assert_eq!(fs::read(catalogue).unwrap(), frozen);
 }

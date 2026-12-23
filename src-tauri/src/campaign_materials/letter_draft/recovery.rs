@@ -23,6 +23,18 @@ pub(crate) struct Request {
     pub wording: Wording,
 }
 
+impl History {
+    pub(crate) fn original_operation(&self) -> &Operation {
+        &self.original
+    }
+}
+
+impl Request {
+    pub(crate) fn original_operation(&self) -> &Operation {
+        &self.original
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Page {
@@ -46,15 +58,20 @@ pub(crate) enum Check {
     },
 }
 
-fn scoped_original(root: &Path, goal: Uuid, original: &Operation) -> Result<Draft, Error> {
+fn scoped_original(
+    root: &Path,
+    goal: Uuid,
+    original: &Operation,
+    access: OriginalAccess<'_>,
+) -> Result<Stored, Error> {
     validate_operation(original)?;
-    let retained = lookup(root, original)?.ok_or(Error::ReviewUnavailable)?;
+    let retained = access.lookup(root, original)?.ok_or(Error::ReviewUnavailable)?;
     if retained.draft.request.kind != Kind::Letter
         || retained.draft.request.selection.goal_id != goal.to_string()
     {
         return Err(Error::ReviewUnavailable);
     }
-    Ok(retained.draft)
+    Ok(retained)
 }
 
 fn retained_input(
@@ -100,8 +117,17 @@ fn retained_input(
     Ok(Some(input))
 }
 
+#[cfg(test)]
 pub(crate) fn history(root: &Path, query: History) -> Result<Page, Error> {
-    let draft = scoped_original(root, query.goal, &query.original)?;
+    history_with_access(root, query, OriginalAccess::plain())
+}
+
+pub(crate) fn history_with_access(
+    root: &Path,
+    query: History,
+    access: OriginalAccess<'_>,
+) -> Result<Page, Error> {
+    let retained = scoped_original(root, query.goal, &query.original, access)?;
     let before = query
         .before
         .map(|value| {
@@ -113,6 +139,7 @@ pub(crate) fn history(root: &Path, query: History) -> Result<Page, Error> {
         })
         .transpose()?;
     let (saves, next_before) = super::super::draft_order::read(root, |db| {
+        recheck_retained_in(db, &query.original, &retained, access)?;
         if !storage_schema::recognize(db)?.has_letter_drafts() { return Ok((Vec::new(), None)); }
         let mut stmt = db.prepare("SELECT admission,CASE WHEN length(CAST(request AS BLOB))=36 THEN request END
             FROM letter_draft_saves WHERE original=?1 AND (?2 IS NULL OR admission<?2) ORDER BY admission DESC LIMIT ?3")
@@ -126,13 +153,14 @@ pub(crate) fn history(root: &Path, query: History) -> Result<Page, Error> {
             if admission <= 0 { return Err(Error::StoreUnavailable); }
             if saves.len() == PAGE_SIZE { return Ok((saves, last)); }
             let id = Uuid::parse_str(&request).map_err(|_| Error::StoreUnavailable)?;
-            let input = retained_input(db, &query.original, &draft, id)?.ok_or(Error::StoreUnavailable)?;
-            let status = recorded_status(db, &input)?.ok_or(Error::StoreUnavailable)?;
+            let input = retained_input(db, &query.original, &retained.draft, id)?.ok_or(Error::StoreUnavailable)?;
+            let status = recorded_status(db, &input, access)?.ok_or(Error::StoreUnavailable)?;
             saves.push(result(db, &input, &status)?);
             last = Some(admission.to_string());
         }
         Ok((saves, None))
     })?.unwrap_or_default();
+    access.recheck()?;
     Ok(Page {
         original: query.original,
         goal: query.goal,
@@ -144,15 +172,17 @@ pub(crate) fn history(root: &Path, query: History) -> Result<Page, Error> {
 fn exact(
     db: &Connection,
     query: &Request,
-    draft: &Draft,
+    retained: &Stored,
+    access: OriginalAccess<'_>,
 ) -> Result<Option<(SaveInput, Status)>, Error> {
-    let Some(input) = retained_input(db, &query.original, draft, query.request_id)? else {
+    recheck_retained_in(db, &query.original, retained, access)?;
+    let Some(input) = retained_input(db, &query.original, &retained.draft, query.request_id)? else {
         return Ok(None);
     };
     if input.expected_parent != query.expected_parent || input.wording != query.wording {
         return Err(Error::RequestConflict);
     }
-    let status = recorded_status(db, &input)?.ok_or(Error::StoreUnavailable)?;
+    let status = recorded_status(db, &input, access)?.ok_or(Error::StoreUnavailable)?;
     Ok(Some((input, status)))
 }
 
@@ -163,9 +193,15 @@ fn current_parent(db: &Connection, input: &SaveInput) -> Result<bool, Error> {
     )
 }
 
-fn passive(root: &Path, query: &Request, draft: &Draft, prove: bool) -> Result<Check, Error> {
-    Ok(super::super::draft_order::read(root, |db| {
-        let Some((input, status)) = exact(db, query, draft)? else {
+fn passive(
+    root: &Path,
+    query: &Request,
+    retained: &Stored,
+    prove: bool,
+    access: OriginalAccess<'_>,
+) -> Result<Check, Error> {
+    let result = super::super::draft_order::read(root, |db| {
+        let Some((input, status)) = exact(db, query, retained, access)? else {
             return Ok(Check::Unobserved);
         };
         let can_continue =
@@ -175,17 +211,23 @@ fn passive(root: &Path, query: &Request, draft: &Draft, prove: bool) -> Result<C
             can_continue,
         })
     })?
-    .unwrap_or(Check::Unobserved))
+    .unwrap_or(Check::Unobserved);
+    access.recheck()?;
+    Ok(result)
 }
 
-fn original_for_request(root: &Path, query: &Request) -> Result<Draft, Error> {
+fn original_for_request(
+    root: &Path,
+    query: &Request,
+    access: OriginalAccess<'_>,
+) -> Result<Stored, Error> {
     if !valid_id(query.request_id)
         || query.expected_parent.is_some_and(|id| !valid_id(id))
         || !query.wording.valid()
     {
         return Err(Error::InvalidRequest);
     }
-    scoped_original(root, query.goal, &query.original)
+    scoped_original(root, query.goal, &query.original, access)
 }
 
 #[derive(Serialize)]
@@ -194,31 +236,49 @@ pub(crate) struct Reply {
     result: Check,
 }
 
+#[cfg(test)]
 pub(crate) fn check(root: &Path, query: Request) -> Result<Reply, Error> {
-    let draft = original_for_request(root, &query)?;
-    let result = with_current(root, &draft, |expires_at| {
-        let reply = passive(root, &query, &draft, true)?;
+    check_with_access(root, query, OriginalAccess::plain())
+}
+
+pub(crate) fn check_with_access(
+    root: &Path,
+    query: Request,
+    access: OriginalAccess<'_>,
+) -> Result<Reply, Error> {
+    let retained = original_for_request(root, &query, access)?;
+    let result = with_current(root, &retained.draft, |expires_at| {
+        let reply = passive(root, &query, &retained, true, access)?;
         if expires_at <= crate::campaign::now() {
             return Err(Error::StaleEvidence);
         }
         Ok(reply)
     })
-    .or_else(|_| passive(root, &query, &draft, false))?;
+    .or_else(|_| passive(root, &query, &retained, false, access))?;
     Ok(Reply {
         input: query,
         result,
     })
 }
 
+#[cfg(test)]
 pub(crate) fn continue_save(root: &Path, query: Request) -> Result<Reply, Error> {
-    let draft = original_for_request(root, &query)?;
+    continue_save_with_access(root, query, OriginalAccess::plain())
+}
+
+pub(crate) fn continue_save_with_access(
+    root: &Path,
+    query: Request,
+    access: OriginalAccess<'_>,
+) -> Result<Reply, Error> {
+    let retained = original_for_request(root, &query, access)?;
     let pending = super::super::draft_order::read(root, |db| {
-        Ok(exact(db, &query, &draft)?
+        Ok(exact(db, &query, &retained, access)?
             .and_then(|(input, status)| matches!(status, Status::Pending).then_some(input)))
     })?
     .flatten();
     let Some(input) = pending else {
-        let result = passive(root, &query, &draft, false)?;
+        let result = passive(root, &query, &retained, false, access)?;
         return Ok(Reply {
             input: query,
             result,
@@ -227,14 +287,14 @@ pub(crate) fn continue_save(root: &Path, query: Request) -> Result<Reply, Error>
     let attempt = with_admitted_original(
         root,
         &input,
-        &draft,
+        &retained,
         |db| {
-            let (retained, status) = exact(db, &query, &draft)?.ok_or(Error::StoreUnavailable)?;
+            let (retained, status) = exact(db, &query, &retained, access)?.ok_or(Error::StoreUnavailable)?;
             if retained != input {
                 return Err(Error::RequestConflict);
             }
             let save = if matches!(status, Status::Pending) && current_parent(db, &input)? {
-                append(db, &input)?
+                append(db, &input, access)?
             } else {
                 result(db, &input, &status)?
             };
@@ -244,8 +304,9 @@ pub(crate) fn continue_save(root: &Path, query: Request) -> Result<Reply, Error>
             })
         },
         crate::campaign::now,
+        access,
     );
-    let result = attempt.or_else(|_| passive(root, &query, &draft, false))?;
+    let result = attempt.or_else(|_| passive(root, &query, &retained, false, access))?;
     Ok(Reply {
         input: query,
         result,

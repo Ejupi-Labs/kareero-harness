@@ -1,7 +1,7 @@
 //! Read an exact retained Cover letter without accepting a selection or writing a draft.
 use super::{
-    Draft, Error, Kind, Operation, Review, State, Stored, filename, lookup,
-    materialize_from_source, review_state,
+    Draft, Error, Kind, Operation, Review, State, Stored, filename,
+    materialize_from_source, prepared_letter::OriginalAccess, review_state,
 };
 use crate::{
     campaign,
@@ -133,6 +133,10 @@ fn original_review(root: &Path, operation: Operation, stored: Stored) -> Review 
 }
 
 impl ActiveAnchor {
+    pub(crate) fn original_operation(&self) -> &Operation {
+        &self.original
+    }
+
     pub(super) fn matches(&self, retained: &Draft) -> bool {
         let current = &retained.request;
         if current.assessment_id != self.assessment || current.selection != self.selection {
@@ -146,6 +150,12 @@ impl ActiveAnchor {
                 current.panta_context_id == Some(panta_context_id) && current.campaign_id.is_none()
             }
         }
+    }
+}
+
+impl HistoryAnchor {
+    pub(crate) fn original_operation(&self) -> &Operation {
+        &self.original
     }
 }
 
@@ -188,15 +198,26 @@ pub(super) fn with_current<T>(
 
 /// Used by both the direct shortlist and Agent. A matching original may be
 /// shown held when current evidence changes. A crossed request cannot read it.
+#[cfg(test)]
 pub(crate) fn read_active(root: &Path, anchor: ActiveAnchor) -> Result<OriginalLetter, Error> {
-    let retained = lookup(root, &anchor.original)?.ok_or(Error::ReviewUnavailable)?;
+    read_active_with_access(root, anchor, OriginalAccess::plain())
+}
+
+pub(crate) fn read_active_with_access(
+    root: &Path,
+    anchor: ActiveAnchor,
+    access: OriginalAccess<'_>,
+) -> Result<OriginalLetter, Error> {
+    let retained = access
+        .lookup(root, &anchor.original)?
+        .ok_or(Error::ReviewUnavailable)?;
     if retained.draft.request.kind != Kind::Letter || !anchor.matches(&retained.draft) {
         return Err(Error::ReviewUnavailable);
     }
     let authority = with_current(root, &retained.draft, |_| {
-        super::letter_draft::head(root, &anchor.original)
+        super::letter_draft::head_with_access(root, &anchor.original, access)
     });
-    let original = Box::new(original_review(root, anchor.original, retained));
+    let original = Box::new(review_with_access(root, anchor.original, retained, access)?);
     Ok(match authority {
         Ok(draft_revision) => OriginalLetter::Editable {
             original,
@@ -208,14 +229,44 @@ pub(crate) fn read_active(root: &Path, anchor: ActiveAnchor) -> Result<OriginalL
 
 /// History resolves this operation within its original goal without using
 /// current eligibility or offering authority to write.
+#[cfg(test)]
 pub(crate) fn read_history(root: &Path, anchor: HistoryAnchor) -> Result<Review, Error> {
-    let retained = lookup(root, &anchor.original)?.ok_or(Error::ReviewUnavailable)?;
+    read_history_with_access(root, anchor, OriginalAccess::plain())
+}
+
+pub(crate) fn read_history_with_access(
+    root: &Path,
+    anchor: HistoryAnchor,
+    access: OriginalAccess<'_>,
+) -> Result<Review, Error> {
+    let retained = access
+        .lookup(root, &anchor.original)?
+        .ok_or(Error::ReviewUnavailable)?;
     if retained.draft.request.kind != Kind::Letter
         || retained.draft.request.selection.goal_id != anchor.goal.to_string()
     {
         return Err(Error::ReviewUnavailable);
     }
-    Ok(original_review(root, anchor.original, retained))
+    review_with_access(root, anchor.original, retained, access)
+}
+
+fn review_with_access(
+    root: &Path,
+    operation: Operation,
+    retained: Stored,
+    access: OriginalAccess<'_>,
+) -> Result<Review, Error> {
+    let review = original_review(root, operation, retained);
+    // Current vacancy evidence can cease to authorize an edit. Losing the
+    // original applicant's custody cannot authorize even a held preview.
+    let current = access
+        .lookup(root, &review.operation)?
+        .ok_or(Error::ReviewUnavailable)?;
+    if current.draft != review.draft || current.local_letter != review.local_letter {
+        return Err(Error::ReviewUnavailable);
+    }
+    access.recheck()?;
+    Ok(review)
 }
 
 #[cfg(test)]
@@ -224,7 +275,7 @@ pub(super) mod tests {
     use crate::{
         campaign::draft_order_fixture,
         campaign_document_packet::Scope,
-        campaign_materials::{FactChoice, NarrativeChoice, Request, Reviews},
+        campaign_materials::{FactChoice, NarrativeChoice, Request, Reviews, lookup},
         career_documents::{DocumentStore, inspect},
         goal_store::GoalStore,
         goals::CreateGoalInput,
