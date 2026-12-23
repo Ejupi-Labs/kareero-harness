@@ -1971,7 +1971,7 @@ async function chooseSavedOpening(entry: typeof paths[number][0], vacancy: typeo
   const revision = authoredRevision(source.operation, wording);
   const recorded = reply(input, source.operation, { status: 'saved', revision });
   const targetHistory = { goal: goal.id, original, saves: [], nextBefore: null };
-  app.readCatalog.mockResolvedValue({ reviews: [app.cv, app.selected, source], nextBefore: null });
+  app.readCatalog.mockResolvedValue({ reviews: [source, app.cv, app.selected], nextBefore: null });
   app.readHistory.mockImplementation(async op => op === source.operation.operationId ? [source] : []);
   app.recoverDraft.mockImplementation(async (command, args) => {
     const read = args?.input as { original: MaterialReview['operation'] };
@@ -2003,7 +2003,8 @@ it.each(paths)('takes only one saved section into a different %s %s vacancy and 
   await app.activate(app.button('Use selected wording'));
   const wording = { ...blankWording, opening: app.input.wording.opening };
   expect(Array.from(app.host.querySelectorAll('textarea'), area => area.value)).toEqual([wording.opening, '', '']);
-  expect(app.openingReads.mock.calls.slice(-2)).toEqual([letterRead(vacancy, app.original), letterRead(vacancy, app.original)]);
+  expect(app.native.mock.calls.slice(app.before).filter(([name]) => name === 'read_campaign_standalone_letter'))
+    .toEqual([letterRead(vacancy, app.original), letterRead(vacancy, app.original)]);
   const targetRead = { input: { goal: goal.id, original: app.original, before: null } };
   expect(app.recoverDraft.mock.calls).toEqual([
     ['read_campaign_letter_draft_saves', targetRead],
