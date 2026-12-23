@@ -362,6 +362,26 @@ describe('continuing the exact captured Word attachment pair', () => {
     expect(f.changes).not.toHaveBeenCalled();
   });
 
+  it('keeps the unfinished email here while Gmail account information is unavailable', async () => {
+    const f = setup();
+    f.mount(); await flush();
+    f.compose();
+    f.setChoices(null);
+    await f.click('Check session');
+    noForm(f);
+    const area = f.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain('Kareero could not check your Gmail accounts.');
+    expect(area.querySelector('.agent-held-email')?.textContent).toContain(draftAction.body);
+    expect(f.button('Go to Connections')).toBeUndefined();
+    await f.click('Open Connections');
+    expect(f.connections).not.toHaveBeenCalled();
+    f.setChoices({ models: [], accounts: [account] });
+    await f.click('Check session');
+    expect(['account', 'recipient', 'subject', 'message'].map(name => f.field(name)?.value))
+      .toEqual([account.generation, draftAction.recipient, draftAction.subject, draftAction.body]);
+    expect(f.changes).not.toHaveBeenCalled();
+  });
+
   it('keeps an uncertain review from becoming a successful match by its title alone', async () => {
     const f = setup(); f.mount(); await flush();
     f.compose();
