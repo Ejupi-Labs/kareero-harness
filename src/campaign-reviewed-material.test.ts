@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCampaignReviewedMaterial, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
+import { createCampaignReviewedMaterial, type LetterRead, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
 import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
 import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
@@ -1242,6 +1242,94 @@ describe('deliberate local Campaign letter preparation', () => {
       expect(app.control('save')).toBeTruthy();
       expect(app.control('edit-letter')).toBeTruthy();
       expect(app.service.save).not.toHaveBeenCalled(); expect(app.service.review).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  function retainedLocalLetter() {
+    const original = localValue({ ...context, operationId: operation.operationId, kind: 'letter', language: 'it',
+      facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null }) as MaterialReview;
+    return { ...original, state: 'saved' as const, document: { ...saved, duplicateOf: null } };
+  }
+  async function localHistory(readLetter: LetterRead) {
+    const original = retainedLocalLetter();
+    const app = setup(context, { readLetter, writingPreferences: writingPreferenceFixture().adapter });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [original], nextBefore: null } });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    const open = () => app.control<HTMLButtonElement>(`open-${original.operation.operationId}`);
+    expect(open()).toBeTruthy();
+    return { ...app, original, open };
+  }
+  function expectLocalWithheld(app: Awaited<ReturnType<typeof localHistory>>) {
+    expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+    expect(app.root.textContent).not.toContain('Vi sottopongo la mia candidatura.');
+    expect(app.root.textContent).not.toContain(fact.contribution + ' · Fact');
+    expect(app.control('edit-letter')).toBeNull();
+    expect(app.open().getAttribute('aria-disabled')).not.toBe('true');
+    const feedback = app.open().parentElement?.querySelector('[data-letter-open-feedback]');
+    expect(feedback?.textContent).toContain('could not be verified');
+    expect(feedback?.textContent).toContain('Choose Open');
+    expect(app.open().getAttribute('aria-describedby')).toBe(feedback?.id);
+  }
+  it.each(['missing', 'refused', 'crossed operation', 'crossed local projection'] as const)(
+    'withholds a cached local letter on a %s original read and permits exact authorized retry', async failure => {
+      const read = vi.fn<LetterRead>();
+      const app = await localHistory(read);
+      try {
+        const crossed = structuredClone(app.original);
+        if (failure === 'crossed operation') {
+          crossed.operation.operationId = id(94);
+          crossed.draft.request.operationId = crossed.operation.operationId;
+        } else crossed.localLetter!.letter.passages[0].segments[0].text = 'Changed local text.';
+        if (failure === 'missing') read.mockResolvedValueOnce(null);
+        else if (failure === 'refused') read.mockRejectedValueOnce(new Error('Original applicant unavailable'));
+        else read.mockResolvedValueOnce({ status: 'editable', original: crossed });
+        app.open().focus(); app.open().click(); await flush();
+        expectLocalWithheld(app);
+        expect(document.activeElement).toBe(app.open());
+        expect(read).toHaveBeenLastCalledWith(context, app.original.operation);
+        expect(app.service.present).not.toHaveBeenCalled();
+        // Current opportunity evidence can legitimately be held after the
+        // original applicant's historical proof has been verified afresh.
+        read.mockResolvedValueOnce({ status: 'held', original: app.original });
+        app.open().click(); await flush();
+        expect(app.root.querySelector('[data-material-focus="review-heading"]')?.textContent).toBe('Saved document');
+        expect([...app.root.querySelectorAll('.local-letter-passage')].map(node => node.textContent)).toEqual([
+          'Vi sottopongo la mia candidatura.', 'Vi propongo questo contributo:', fact.contribution,
+        ]);
+        expect(app.root.textContent).toContain('Editing is held.');
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(app.service.save).not.toHaveBeenCalled();
+      } finally { app.view.dispose(); }
+    });
+
+  it('withholds the denied local history result without moving a later field focus', async () => {
+    let settle!: (result: null) => void;
+    const read = vi.fn<LetterRead>().mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+    const app = await localHistory(read);
+    try {
+      app.open().focus(); app.open().click(); await flush();
+      const field = app.control<HTMLInputElement>('language'); field.focus();
+      field.setSelectionRange(0, 0);
+      settle(null); await flush();
+      expectLocalWithheld(app);
+      expect(document.activeElement).toBe(field);
+      expect(app.control('language')).toBe(field);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally { app.view.dispose(); }
+  });
+
+  it('withdraws a previously displayed local preview when the fresh Edit read refuses', async () => {
+    const read = vi.fn<LetterRead>();
+    const app = await localHistory(read);
+    try {
+      read.mockResolvedValueOnce({ status: 'editable', original: app.original });
+      app.open().click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')).not.toBeNull();
+      read.mockResolvedValueOnce(null);
+      const edit = app.control<HTMLButtonElement>('edit-letter'); edit.focus(); edit.click(); await flush();
+      expectLocalWithheld(app);
+      expect(document.activeElement).toBe(app.open());
+      expect(read).toHaveBeenCalledTimes(2);
     } finally { app.view.dispose(); }
   });
 
