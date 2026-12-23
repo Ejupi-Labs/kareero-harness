@@ -1,5 +1,5 @@
 //! All platforms validate the same IPC input before deciding whether the original reader is available.
-use crate::vacancy_assessment::matching::FactRef;
+use crate::vacancy_assessment::matching::{FactRef, MatchingPlan};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -39,7 +39,7 @@ pub(crate) struct Preview {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct CompletenessConfirmation {
+pub(crate) struct CompletenessConfirmation {
     pub(super) criterion: String,
     pub(super) selected_facts: Vec<FactRef>,
 }
@@ -83,6 +83,40 @@ pub(crate) enum Read {
     Preview(Preview),
     Check { original: AssessInput },
     History { continuation: Option<HistoryCursor> },
+}
+
+/// Personal decisions have a separate child-scoped command. None of these
+/// requests can supply an actor, applicant, goal, storage path or grant.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Other platforms refuse the typed personal request"
+    )
+)]
+#[derive(Clone, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Personal {
+    Facts {
+        reference: String,
+    },
+    Review {
+        reference: String,
+        criteria: MatchingPlan,
+        completeness: Vec<CompletenessConfirmation>,
+    },
+    Retire {
+        original: AssessInput,
+    },
+    Assess {
+        original: AssessInput,
+    },
+    Check {
+        original: AssessInput,
+    },
+    History {
+        continuation: Option<HistoryCursor>,
+    },
 }
 
 #[cfg(test)]

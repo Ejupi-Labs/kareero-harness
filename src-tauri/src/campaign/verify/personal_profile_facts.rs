@@ -1,3 +1,121 @@
+//! Read confirmed contributions only for the applicant who requested this assessment.
+//! Keep the original file under observation between the offer, review, and decision.
+use crate::{
+    applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity,
+    campaign::{Error, Result},
+    profile_fact_store::confirmed_for_opening,
+    profile_facts::ProfileFact,
+    saved_goal_entries::{HeldSavedGoal, Unavailable},
+};
+use private_sqlite::{PrivateStore, read_snapshot_with_file_check};
+use std::{
+    fs::{File, OpenOptions},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::fs::OpenOptionsExt,
+    },
+    path::{Path, PathBuf},
+};
+
+const FILE: &str = "career-profile.sqlite3";
+
+#[derive(Clone)]
+pub(super) struct OriginalFacts(OriginalContinuity);
+
+impl OriginalFacts {
+    pub(super) fn current(&self) -> bool {
+        self.0.current()
+    }
+}
+
+pub(super) fn with_current<T>(
+    held: &HeldSavedGoal<'_>,
+    action: impl FnOnce(&[ProfileFact], &dyn Fn() -> Result<()>, OriginalFacts) -> Result<T>,
+) -> Result<T> {
+    if !held.assessment_facts_allowed {
+        return Err(Error::ReviewUnavailable);
+    }
+    read(
+        held.profile,
+        held.original_profile,
+        || held.check_current(),
+        action,
+    )
+}
+
+fn read<T>(
+    profile: &Path,
+    original: &File,
+    current: impl Fn() -> std::result::Result<(), Unavailable>,
+    action: impl FnOnce(&[ProfileFact], &dyn Fn() -> Result<()>, OriginalFacts) -> Result<T>,
+) -> Result<T> {
+    let unavailable = |_| Error::StoreUnavailable;
+    current().map_err(unavailable)?;
+    let parent_path = profile.parent().ok_or(Error::StoreUnavailable)?;
+    let parent = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(parent_path)
+        .map_err(|_| Error::StoreUnavailable)?;
+    let watch = OriginalContinuity::new().map_err(|_| Error::StoreUnavailable)?;
+    for directory in [&parent, original] {
+        watch
+            .observe(directory, false)
+            .map_err(|_| Error::StoreUnavailable)?;
+    }
+    let path = PathBuf::from("/proc/self/fd")
+        .join(original.as_raw_fd().to_string())
+        .join(FILE);
+    let main = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| Error::StoreUnavailable)?;
+    let metadata = main.metadata().map_err(|_| Error::StoreUnavailable)?;
+    if !metadata.is_file() || metadata.len() > 32 * 1024 * 1024 {
+        return Err(Error::StoreUnavailable);
+    }
+    watch
+        .observe_database(&main)
+        .map_err(|_| Error::StoreUnavailable)?;
+    let store = PrivateStore {
+        root_path: parent_path,
+        root: parent.as_fd(),
+        directory_name: profile
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::StoreUnavailable)?,
+        directory: original.as_fd(),
+        leaf_name: FILE,
+        leaf: main.as_fd(),
+    };
+    let live = || watch.current() && current().is_ok();
+    // Failure on release can follow a successful publication in another store.
+    // The caller must check that operation before considering another decision.
+    let mut could_have_saved = false;
+    let result: std::result::Result<Result<T>, Unavailable> =
+        read_snapshot_with_file_check(store, live, |db, verify| {
+            let facts = confirmed_for_opening(db).map_err(|_| Unavailable)?;
+            let check = || {
+                verify().map_err(|_| Error::StoreUnavailable)?;
+                live().then_some(()).ok_or(Error::StaleEvidence)
+            };
+            check().map_err(|_| Unavailable)?;
+            let outcome = action(&facts, &check, OriginalFacts(watch.clone()));
+            could_have_saved =
+                outcome.is_ok() || matches!(&outcome, Err(Error::WriteOutcomeUnknown));
+            check().map_err(|_| Unavailable)?;
+            Ok(outcome)
+        });
+    result.map_err(|_| {
+        if could_have_saved {
+            Error::WriteOutcomeUnknown
+        } else {
+            Error::StoreUnavailable
+        }
+    })?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
