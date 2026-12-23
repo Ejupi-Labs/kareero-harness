@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import copy
 from pathlib import Path
 import tempfile
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -11,6 +12,7 @@ from unittest.mock import Mock, patch
 import installed_panta_cv_check as check
 import installed_panta_cv_records as records
 from installed_panta_cv_producer import ProducerFailure
+from installed_desktop_package import CheckFailure
 import installed_sourced_cv_check as campaign
 
 
@@ -106,6 +108,87 @@ class PantaCheckControls(unittest.TestCase):
                 self.assertIsNone(receipt['seedSha256'])
                 self.assertIsNone(receipt['confirmedSha256'])
                 self.assertIsNone(receipt['historySha256'])
+
+
+    def test_exact_native_seed_and_observed_file_are_checked_between_distinct_normal_lifetimes(self):
+        stage = Path(check.__file__).resolve().parent
+        args = SimpleNamespace(archive=stage / 'archive.tar.gz', package_receipt=stage / 'package.json')
+        version, length = '00000000-0000-4000-8000-000000000091', 4321
+        native_seed = SimpleNamespace(receipt={'private': True}, digest='b' * 64)
+        confirmed = SimpleNamespace(digest='c' * 64)
+        for failure in (False, True):
+            with self.subTest(failed_history_retirement=failure), tempfile.TemporaryDirectory() as name:
+                base = Path(name).resolve()
+                env = {'XDG_DATA_HOME': str(base / 'data'), 'XDG_CONFIG_HOME': str(base / 'config')}
+                (base / 'data').mkdir()
+                receipt = check.new_receipt(self.pins)
+                events = []
+                first, second = SimpleNamespace(viewport=check.DESKTOP), SimpleNamespace(viewport=check.DESKTOP)
+                first.close = Mock(side_effect=lambda: events.append('retired-first'))
+                def finish_history():
+                    if failure:
+                        raise CheckFailure('window-close')
+                    events.append('retired-second')
+                second.close = Mock(side_effect=finish_history)
+                class Desktop:
+                    def __init__(self, launcher, digest, sample):
+                        self.past_processes = set()
+                    def __enter__(self):
+                        events.append('desktop-start')
+                        return self
+                    def __exit__(self, *exc):
+                        events.append('desktop-retired')
+                    def launch(self):
+                        number = len(self.past_processes) + 1
+                        self.past_processes.add(number)
+                        return nullcontext(first if number == 1 else second)
+                def prepare(window, seed_receipt, mark):
+                    self.assertIs(window, first)
+                    self.assertIs(seed_receipt, native_seed.receipt)
+                    for step in check.PREPARE_STEPS:
+                        mark(step)
+                    return version, length
+                def reopen(window, seed_receipt, cold, mark):
+                    self.assertIs(window, second)
+                    self.assertIs(seed_receipt, native_seed.receipt)
+                    self.assertIs(cold, confirmed)
+                    for step in check.REOPEN_STEPS:
+                        mark(step)
+                def certify(*args):
+                    events.append('seed-certified')
+                    return native_seed
+                def confirm(*args):
+                    events.append('file-confirmed')
+                    return confirmed
+                def history(*args):
+                    events.append('history-compared')
+                    return confirmed.digest
+                modules = {'installed_desktop_window': SimpleNamespace(Desktop=Desktop),
+                           'installed_panta_cv_window': SimpleNamespace(prepare=prepare, reopen=reopen)}
+                with patch.dict(sys.modules, modules), patch.dict(check.os.environ, env, clear=True), \
+                        patch.object(check, 'account_preflight', return_value=stage / 'home'), \
+                        patch.object(check, 'input_digest', return_value=self.pins['driverSha256']), \
+                        patch.object(check, 'observe_resources', return_value=nullcontext(Mock())), \
+                        patch.object(check, 'install_package', return_value=(Path('/launcher'), Path('/receiver'))), \
+                        patch.object(check, 'installed_identity', return_value=('identity',)), \
+                        patch.object(check, 'private_object'), patch.object(check, 'desktop_preferences'), \
+                        patch.object(check, 'produce', return_value={'private': True}), \
+                        patch.object(check, 'read_seed', side_effect=certify), patch.object(check, 'current_grant'), \
+                        patch.object(check, 'read_confirmed', side_effect=confirm) as closed, \
+                        patch.object(check, 'read_history', side_effect=history) as preserved:
+                    if failure:
+                        with self.assertRaises(CheckFailure):
+                            check.prove_route(args, self.pins, receipt)
+                        preserved.assert_not_called()
+                        self.assertEqual(receipt['observations'][-1], check.REOPEN_STEPS[-1])
+                    else:
+                        check.prove_route(args, self.pins, receipt)
+                        preserved.assert_called_once_with(base / 'data' / check.APPLICATION, confirmed)
+                        self.assertEqual(check.checked_result(receipt, self.pins, 0), receipt)
+                    closed.assert_called_once_with(base / 'data' / check.APPLICATION, native_seed, version, length)
+                expected = ['seed-certified', 'desktop-start', 'retired-first', 'file-confirmed']
+                expected += ['desktop-retired'] if failure else ['retired-second', 'desktop-retired', 'history-compared']
+                self.assertEqual(events, expected)
 
 
 if __name__ == '__main__':
