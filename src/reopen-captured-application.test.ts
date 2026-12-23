@@ -250,13 +250,17 @@ describe('continuing from a saved Browser application to the ordinary email form
       return structuredClone({ packet: version2, attachments: files });
     });
     let linked: (() => Promise<BrowserListing[]>) | undefined;
+    let packetRead: ((command: string, value: unknown) => Promise<unknown>) | undefined;
     const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
       if (command === 'get_goal_browser_listings' && linked && args?.goalId === goal.id) return linked();
-      return command === 'get_captured_packet_attachments' ? read(args) : peer.native(command, args);
+      if (command === 'get_captured_packet_attachments') return read(args);
+      const value = await peer.native(command, args);
+      return packetRead && ['get_packet_context', 'get_application_packet'].includes(command) ? packetRead(command, value) : value;
     });
     const access = { ...peer, native };
     const external = installPeer(access);
-    return { access, external, read, onReturn: (lookup: () => Promise<BrowserListing[]>) => { linked = lookup; } };
+    return { access, external, read, onReturn: (lookup: () => Promise<BrowserListing[]>) => { linked = lookup; },
+      onPacketRead: (lookup: typeof packetRead) => { packetRead = lookup; } };
   }
   async function openPair(view: ReturnType<typeof mount>, origin: 'goal' | 'agent') {
     await view.openGoal();
@@ -323,6 +327,76 @@ describe('continuing from a saved Browser application to the ordinary email form
       else expect(view.root.textContent).toContain('The previously opened Browser listing could not be matched.');
       expect(access.unexpected).toEqual([]);
     });
+  it.each(['goal', 'agent'] as const)('returns to the same current Word pair from %s with no Gmail account', async origin => {
+    const { access, external, read } = withAttachments();
+    const view = mount(access);
+    await openPair(view, origin);
+    const ordinary = button(view.panel(), 'Back to saved version');
+    await press(ordinary);
+    const cvHeading = [...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
+    expect(cvHeading.compareDocumentPosition(button(view.panel(), 'Review Word attachments')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await press(button(view.panel(), 'Review Word attachments'));
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    const chosen = access.session();
+    const readCount = read.mock.calls.length;
+    const contextCount = access.requestsBy('get_packet_context').length;
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    const reviewAgain = button(view.panel(), 'Review Word attachments');
+    expect(view.panel().textContent).toContain('Returned to saved Version 2.');
+    expect(document.activeElement).toBe(reviewAgain);
+    const returnedCV = [...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
+    expect(reviewAgain.compareDocumentPosition(returnedCV) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reviewAgain.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true }))).toBe(false);
+    await settle();
+    expect(read).toHaveBeenCalledTimes(readCount);
+    expect(access.requestsBy('get_packet_context')).toHaveLength(contextCount + 1);
+    expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1], getRequest(version2)[1]]);
+    await press(reviewAgain);
+    expect(read).toHaveBeenCalledTimes(readCount + 1);
+    for (const file of files) expect(view.panel().textContent).toContain(file.sha256);
+    await press(button(view.panel(), 'Back to saved version'));
+    assertSaved(view, version2);
+    const afterReview = button(view.panel(), 'Review Word attachments');
+    expect(document.activeElement).toBe(afterReview);
+    expect(afterReview.compareDocumentPosition([...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(access.session()).toEqual(chosen);
+    expect(access.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(access.requestsBy('save_application_packet')).toEqual([]);
+    expect(access.requestsBy('export_application_packet')).toEqual([]);
+    expect(access.saved()).toEqual([version1, version2]);
+    expect(access.unexpected).toEqual([]);
+    expect(external.fetch).not.toHaveBeenCalled();
+  });
+  it.each(['get_packet_context', 'get_application_packet'] as const)('does not claim the handback after new reading intent during %s', async held => {
+    const { access, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'agent');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    let finish!: () => void;
+    onPacketRead(async (command, value) => {
+      if (command === held) await new Promise<void>(resolve => { finish = resolve; });
+      return value;
+    });
+    await press(button(view.root, 'Return to saved documents'));
+    expect(finish).toBeTypeOf('function');
+    const panel = view.panel();
+    const reader = panel.querySelector<HTMLElement>('h2')!;
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(reader);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    finish();
+    await settle();
+    expect(selection.toString()).toBe(reader.textContent);
+    expect(view.panel()).toBe(panel);
+    expect(panel.textContent).not.toContain('Returned to saved Version 2.');
+    expect(buttons(panel, 'Review Word attachments')).toHaveLength(0);
+    selection.removeAllRanges();
+  });
   it.each(['goal', 'agent'] as const)('uses just the confirmed pair from %s for a blank message without reviewing or sending', async origin => {
     const { access, external, read } = withAttachments();
     const prior = access.session();
