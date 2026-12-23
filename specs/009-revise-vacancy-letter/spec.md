@@ -43,4 +43,15 @@ If either Save reply is unavailable, I can find its own **Check this draft save*
 
 ## Boundaries
 
-The landed [campaign material contract](../career-campaign-documents/contracts/generated-campaign-materials.md) supplies typed provenance and retained originals. Independent written approval and separate dispatch are required. Shared editor implementation, storage and migration, native guarded proof and lock order, historical adapter and IPC/capability interfaces await agreement on an independently reviewed exact #38 assembly. Rich formatting, additional starting points, agent proposals, learned voice, attached-letter inspection and delivery remain separate.
+The landed [campaign material contract](../career-campaign-documents/contracts/generated-campaign-materials.md) supplies typed provenance and retained originals. Independent written approval and separate dispatch are required. Shared editor implementation, storage and migration, native guarded proof and lock order, historical adapter and IPC/capability interfaces await agreement on an independently reviewed exact #38 assembly. Apart from the earlier-letter edit below, additional starting points, rich formatting, agent proposals, learned voice, attached-letter inspection and delivery remain separate.
+
+## Start a new vacancy letter from an earlier letter
+
+### User story 4 · Choose earlier wording (P1)
+
+When I prepare a letter for another vacancy in the same goal, I can review a saved revision and bring my chosen opening, motivation or closing into this letter. I can correct an old name, undo the entire insertion or continue without it.
+
+- **FR-008 · One deliberate edit.** Extend the previous starting-point boundary only for [wording from another letter](contracts/earlier-wording.md). In a fresh editable letter, use the existing goal's authorized document history on request. Identify two different postings and an exact saved revision. Recheck both before inserting the selected sections as one unsaved edit. Never copy a factual record, source excerpt, file or approval. Keep FR-001 through FR-007.
+- **SC-005** Use two same-title vacancies, a second goal and an older revision. Compare the source and destination, choose two sections, undo, repeat, change a name, explicitly save and reopen from the other entry. Confirm that only the target draft changed and that delayed reads cannot overwrite typing. Repeat with Direct and Agent reversed.
+
+The saved record describes a local document. This action neither verifies the present person's identity nor learns a writing preference. It grants no broader history access.
