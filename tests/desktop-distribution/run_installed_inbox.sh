@@ -53,8 +53,9 @@ elif [[ $# == 6 ]]; then
     [[ "$output" == /* && "$output" == "$(realpath -e "$output")" && -d "$output" ]]
     extension="$output/addon"
     xpi="$output/paired/kareero-firefox-paired.xpi"
-    node=$(realpath -e "$(command -v node)" 2>/dev/null) || { echo 'firefox-assets' >&2; exit 1; }
-    firefox=$(realpath -e "$(command -v firefox)" 2>/dev/null) || { echo 'firefox-assets' >&2; exit 1; }
+    node=$(realpath -e "$(command -v node)" 2>/dev/null) || { echo 'firefox-assets-node' >&2; exit 1; }
+    firefox_command=$(command -v firefox) || { echo 'firefox-assets-program' >&2; exit 1; }
+    firefox=$(python3 -B "$driver/installed_firefox_assets.py" resolve-firefox "$firefox_command")
     firefox_assets=$(python3 -B "$driver/installed_firefox_assets.py" "$extension" "$xpi" "$node" "$firefox")
     pins+=(--firefox-assets "$firefox_assets")
     run_options=(--firefox "$firefox")

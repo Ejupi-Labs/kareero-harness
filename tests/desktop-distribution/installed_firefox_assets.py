@@ -2,6 +2,8 @@
 """Bind the reviewed Firefox package, the native executables and the fixture."""
 
 import configparser
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import io
@@ -15,7 +17,7 @@ import sys
 import zipfile
 import zlib
 
-from installed_inbox_check import CheckFailure, bound_file, bounded_bytes, exact_hex, require, sha
+from installed_inbox_check import CheckFailure, bound_file, bounded_bytes, exact_hex, file_identity, require, sha
 from linux_package_smoke import git
 
 
@@ -46,6 +48,22 @@ MAX_XPI_EXPANDED = 32 * 1024 * 1024
 MAX_EXECUTABLE = 256 * 1024 * 1024
 MAX_METADATA = 128 * 1024
 REASON = 'firefox-assets'
+PRELAUNCH_FAILURES = {REASON, *(REASON + '-' + phase for phase in ('source', 'fixture', 'xpi', 'node', 'program', 'metadata'))}
+STOCK_ENTRY = Path('/usr/bin/firefox')
+STOCK_DIRECTORY = Path('/usr/lib/firefox')
+
+
+@contextmanager
+def asset_phase(name):
+    try:
+        yield
+    except CheckFailure as failure:
+        if failure.reason in PRELAUNCH_FAILURES - {REASON}:
+            raise
+        raise CheckFailure(REASON + '-' + name) from None
+    except (OSError, ValueError, KeyError, TypeError, configparser.Error, zipfile.BadZipFile,
+            RuntimeError, EOFError, zlib.error, subprocess.SubprocessError):
+        raise CheckFailure(REASON + '-' + name) from None
 
 
 def unique(pairs):
@@ -95,7 +113,6 @@ def checked_source(checkout):
             and git(checkout, 'rev-parse', revision + '^{tree}').decode().strip() == REVIEWED['extensionTree']
             and not git(checkout, 'status', '--porcelain', '--untracked-files=all')
             and all(line.startswith('H ') for line in git(checkout, 'ls-files', '-v').decode().splitlines()), REASON)
-    checked_fixture(checkout)
 
 
 def checked_fixture(root):
@@ -199,20 +216,165 @@ def build_metadata(raw):
     return {'firefoxVersion': version, 'firefoxBuildId': build, 'firefoxApplicationSha256': sha(raw)}
 
 
-def checked_firefox(firefox):
-    require(firefox.is_absolute(), REASON)
-    image = firefox.resolve(strict=True)
-    require(image.name == 'firefox' and not {'snap', 'snapd', 'flatpak'} & set(image.parts), REASON)
+def browser_environment(firefox):
+    require(firefox.is_absolute() and not {'snap', 'snapd', 'flatpak'} & set(firefox.parts), REASON)
     require(not any(os.environ.get(key) for key in ('SNAP', 'SNAP_NAME', 'FLATPAK_ID'))
             and os.environ.get('GTK_USE_PORTAL', '0') in ('', '0')
             and not any(os.environ.get(key) for key in ('MOZ_DISABLE_CONTENT_SANDBOX', 'MOZ_DISABLE_RDD_SANDBOX',
                                                          'MOZ_DISABLE_SOCKET_PROCESS_SANDBOX', 'MOZ_DISABLE_GPU_SANDBOX')),
             REASON)
-    for directory in image.parents:
+
+
+@dataclass(frozen=True)
+class StockPackage:
+    version: str
+    members: set
+    checksums: dict
+
+
+def package_version(value):
+    match = re.fullmatch(r'(?:[0-9]+:)?([1-9][0-9]{2,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?)(?:[+~-][0-9A-Za-z.+~:-]+)?', value)
+    require(match is not None and valid_version(match.group(1)), 'firefox-assets-program')
+    return match.group(1)
+
+
+def dpkg_query(*args):
+    result = subprocess.run(['/usr/bin/dpkg-query', *args], capture_output=True, check=True, timeout=10,
+                            env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'})
+    require(0 < len(result.stdout) <= MAX_METADATA, REASON)
+    return result.stdout.decode('utf-8')
+
+
+def package_proof():
+    status = dpkg_query('-W', '-f=${binary:Package}\t${Architecture}\t${db:Status-Status}\t${Version}\n', 'firefox')
+    parts = status.rstrip('\n').split('\t')
+    require(len(parts) == 4 and parts[0] in ('firefox', 'firefox:amd64') and parts[1:3] == ['amd64', 'installed'], REASON)
+    version = package_version(parts[3])
+    members = {Path(path) for path in dpkg_query('-L', parts[0]).splitlines()}
+    manifest = Path('/var/lib/dpkg/info') / (parts[0] + '.md5sums')
+    for directory in manifest.parents:
         rooted_directory(directory)
-    executable = checked_elf(rooted_file(image))
-    metadata = build_metadata(bounded_bytes(rooted_file(image.parent / 'application.ini'), MAX_METADATA))
-    return {'firefoxSha256': executable, **metadata}
+    checksums = {}
+    for line in bounded_bytes(rooted_file(manifest), MAX_METADATA).decode('utf-8').splitlines():
+        match = re.fullmatch(r'([a-f0-9]{32})  (\S.*)', line)
+        require(match is not None, REASON)
+        relative = Path(match.group(2))
+        require(not relative.is_absolute() and '..' not in relative.parts, REASON)
+        path = Path('/') / relative
+        require(path not in checksums, REASON)
+        checksums[path] = match.group(1)
+    return StockPackage(version, members, checksums)
+
+
+def stock_paths():
+    return {STOCK_ENTRY, *(STOCK_DIRECTORY / name for name in ('firefox', 'firefox-bin', 'firefox.sh'))}
+
+
+def stock_terminal(path, package):
+    # A launcher alias may only lead through known, package-owned locations.
+    for _ in range(len(stock_paths())):
+        require(path in stock_paths() and path in package.members, REASON)
+        for directory in path.parents:
+            rooted_directory(directory)
+        info = path.lstat()
+        if not stat.S_ISLNK(info.st_mode):
+            require(os.access(path, os.X_OK), REASON)
+            return rooted_file(path)
+        require(info.st_uid == 0, REASON)
+        link = Path(os.readlink(path))
+        path = Path(os.path.normpath(path.parent / link))
+    raise CheckFailure(REASON)
+
+
+def package_bytes(path, package, limit):
+    require(path in package.members and path in package.checksums, REASON)
+    data = bounded_bytes(rooted_file(path), limit)
+    require(hashlib.md5(data, usedforsecurity=False).hexdigest() == package.checksums[path], REASON)
+    return data
+
+
+def packaged_elf(path, package):
+    images = {STOCK_DIRECTORY / 'firefox', STOCK_DIRECTORY / 'firefox-bin'}
+    require(path in images and path in package.members and path in package.checksums and os.access(path, os.X_OK), REASON)
+    info = rooted_file(path).lstat()
+    alias = None
+    if info.st_nlink == 2:
+        # Mozilla's two fixed installed image names may be the same inode.
+        # Both package entries and their checksums must identify precisely these two links.
+        alias = next(iter(images - {path}))
+        require(alias in package.members and package.checksums.get(alias) == package.checksums[path]
+                and file_identity(rooted_file(alias).lstat()) == file_identity(info), REASON)
+    else:
+        require(info.st_nlink == 1, REASON)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        require(file_identity(info) == file_identity(os.fstat(stream.fileno())) and 20 <= info.st_size <= MAX_EXECUTABLE, REASON)
+        header = stream.read(20)
+        require(len(header) == 20 and header[:7] == b'\x7fELF\x02\x01\x01'
+                and int.from_bytes(header[16:18], 'little') in (2, 3)
+                and int.from_bytes(header[18:20], 'little') == 62, REASON)
+        sha_digest = hashlib.sha256(header)
+        md5_digest = hashlib.md5(header, usedforsecurity=False)
+        count = len(header)
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            count += len(block)
+            require(count <= info.st_size, REASON)
+            sha_digest.update(block)
+            md5_digest.update(block)
+        require(count == info.st_size and md5_digest.hexdigest() == package.checksums[path]
+                and file_identity(info) == file_identity(os.fstat(stream.fileno())) == file_identity(path.lstat())
+                and (alias is None or file_identity(alias.lstat()) == file_identity(info)), REASON)
+    return sha_digest.hexdigest()
+
+
+def elf_prefix(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        return stream.read(4) == b'\x7fELF'
+
+
+def stock_image(entry, package):
+    terminal = stock_terminal(entry, package)
+    image = stock_terminal(STOCK_DIRECTORY / 'firefox', package)
+    if not elf_prefix(image):
+        require(package_bytes(image, package, MAX_METADATA).startswith(b'#!'), REASON)
+        image = stock_terminal(STOCK_DIRECTORY / 'firefox-bin', package)
+    if terminal != image and not os.path.samefile(terminal, image):
+        require(terminal in stock_paths() - {STOCK_DIRECTORY / 'firefox-bin'}
+                and package_bytes(terminal, package, MAX_METADATA).startswith(b'#!'), REASON)
+    return image, packaged_elf(image, package)
+
+
+def measured_firefox(firefox, allow_launcher=False):
+    package = None
+    with asset_phase('program'):
+        browser_environment(firefox)
+        for directory in firefox.parents:
+            rooted_directory(directory)
+        image = firefox.resolve(strict=True)
+        browser_environment(image)
+        if firefox in stock_paths() or image in stock_paths():
+            require(firefox in stock_paths() or (elf_prefix(rooted_file(image)) and firefox.lstat().st_uid == 0), REASON)
+            package = package_proof()
+            image, executable = stock_image(firefox if firefox in stock_paths() else image, package)
+        else:
+            require(image.name == 'firefox', REASON)
+            for directory in image.parents:
+                rooted_directory(directory)
+            executable = checked_elf(rooted_file(image))
+        require(allow_launcher or firefox == image, REASON)
+    with asset_phase('metadata'):
+        application = image.parent / 'application.ini'
+        metadata = build_metadata(package_bytes(application, package, MAX_METADATA) if package else
+                                  bounded_bytes(rooted_file(application), MAX_METADATA))
+        require(package is None or metadata['firefoxVersion'] == package.version, REASON)
+    return image, {'firefoxSha256': executable, **metadata}
+
+
+def resolve_firefox(firefox):
+    return measured_firefox(firefox, allow_launcher=True)[0]
+
+
+def checked_firefox(firefox):
+    return measured_firefox(firefox)[1]
 
 
 def checked_node(node):
@@ -224,9 +386,17 @@ def checked_node(node):
 
 def collect_assets(checkout, xpi, node, firefox):
     require(all(path.is_absolute() for path in (checkout, xpi, node, firefox)) and xpi.name == XPI, REASON)
-    checked_source(checkout)
-    pins = {**REVIEWED, 'xpiSha256': checked_xpi(xpi), 'nodeSha256': checked_node(node),
-            **checked_firefox(firefox)}
+    with asset_phase('source'):
+        checked_source(checkout)
+    with asset_phase('fixture'):
+        checked_fixture(checkout)
+    with asset_phase('xpi'):
+        xpi_sha = checked_xpi(xpi)
+    with asset_phase('node'):
+        node_sha = checked_node(node)
+    with asset_phase('program'):
+        measured = checked_firefox(firefox)
+    pins = {**REVIEWED, 'xpiSha256': xpi_sha, 'nodeSha256': node_sha, **measured}
     return parse_assets(json.dumps(pins))
 
 
@@ -249,11 +419,17 @@ def verify_staged(stage, firefox, pins):
 
 def main(argv):
     try:
+        if len(argv) == 2 and argv[0] == 'resolve-firefox':
+            print(resolve_firefox(Path(argv[1])))
+            return 0
         require(len(argv) == 4, REASON)
         pins = collect_assets(*(Path(argument) for argument in argv))
         print(json.dumps(pins, sort_keys=True, separators=(',', ':')))
         return 0
-    except (CheckFailure, OSError, ValueError, KeyError, TypeError, configparser.Error, zipfile.BadZipFile,
+    except CheckFailure as failure:
+        print(failure.reason if failure.reason in PRELAUNCH_FAILURES else REASON, file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError, configparser.Error, zipfile.BadZipFile,
             RuntimeError, EOFError, zlib.error, subprocess.SubprocessError):
         print(REASON, file=sys.stderr)
         return 1
