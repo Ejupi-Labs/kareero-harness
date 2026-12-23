@@ -262,7 +262,8 @@ fn old_status_does_not_grant_retries_or_recover_unrelated_or_inconsistent_histor
             )
             .unwrap();
         let db = database(path);
-        db.execute("UPDATE operations SET first_seen=0", []).unwrap();
+        db.execute("UPDATE operations SET first_seen=0", [])
+            .unwrap();
 
         for reply in [
             receive(&inbox, CHROME, &check(&blocked_operation, &digest)),
