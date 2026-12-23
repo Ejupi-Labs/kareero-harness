@@ -7,7 +7,7 @@ use crate::{
 use serde_json::json;
 
 fn ordered_id(position: u128) -> Uuid {
-    Uuid::from_u128(0x00000000_0000_4000_8000_000000000000_u128 + position)
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000_u128 + position)
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn a_personal_letter_without_custody_is_a_redacted_row_and_a_valid_cursor() {
     let mut expected_ordinaries = fixture.originals.iter().map(|(op, _)| op.clone())
         .chain(std::iter::once(fixture.cv.clone()))
         .chain(created.iter().skip(1).cloned()).collect::<Vec<_>>();
-    expected_ordinaries.sort_by(|left, right| right.operation_id.cmp(&left.operation_id));
+    expected_ordinaries.sort_by_key(|operation| std::cmp::Reverse(operation.operation_id));
     for (row, operation) in snapshot["reviews"].as_array().unwrap()[..19].iter().zip(expected_ordinaries) {
         assert_eq!(row["operation"], json!(operation));
         assert!(row.get("draft").is_some());
@@ -65,5 +65,45 @@ fn a_personal_letter_without_custody_is_a_redacted_row_and_a_valid_cursor() {
         Err(Error::ReviewUnavailable)
     ));
     assert!(reviews.catalogue(root, Uuid::new_v4(), Some(personal.operation.operation_id)).is_err());
-    assert_eq!(std::fs::read(catalogue).unwrap(), before);
+    assert_eq!(std::fs::read(&catalogue).unwrap(), before);
+
+    let qualified = || reviews.catalogue_with_applicant(Some(config), root, goal, None).unwrap();
+    let page = qualified();
+    assert_eq!(page.next_before, Some(personal.operation.operation_id));
+    let complete = page.complete().unwrap();
+    assert_eq!(complete.reviews.len(), 20);
+    assert_eq!(json!(complete.reviews[19]), json!(personal));
+    assert_eq!(std::fs::read(&catalogue).unwrap(), before);
+
+    let original_digest: String = {
+        let bound = store(root, true).unwrap().unwrap();
+        let original = bound.db.query_row(
+            "SELECT draft_digest FROM material_reviews WHERE operation=?",
+            [personal.operation.operation_id.to_string()],
+            |row| row.get(0),
+        ).unwrap();
+        bound.db.execute(
+            "UPDATE material_reviews SET draft_digest=? WHERE operation=?",
+            params!["0".repeat(64), personal.operation.operation_id.to_string()],
+        ).unwrap();
+        original
+    };
+    let altered = std::fs::read(&catalogue).unwrap();
+    let held = serde_json::to_value(qualified()).unwrap();
+    assert_eq!(held, snapshot);
+    assert_eq!(std::fs::read(&catalogue).unwrap(), altered);
+    {
+        let bound = store(root, true).unwrap().unwrap();
+        bound.db.execute(
+            "UPDATE material_reviews SET draft_digest=? WHERE operation=?",
+            params![original_digest, personal.operation.operation_id.to_string()],
+        ).unwrap();
+    }
+    let restored = serde_json::to_value(qualified().complete().unwrap()).unwrap();
+    assert_eq!(restored["reviews"][19], json!(personal));
+
+    owner::retire(&applicant);
+    let retired = std::fs::read(&catalogue).unwrap();
+    assert_eq!(serde_json::to_value(qualified()).unwrap(), snapshot);
+    assert_eq!(std::fs::read(catalogue).unwrap(), retired);
 }
