@@ -93,6 +93,7 @@ type ListingInspection = {
   preparation?: { dispose(): void };
   cancelPreparationRead?: () => void;
   browserPersonal?: boolean;
+  sourceUnavailable?: boolean;
 };
 
 function isLocalSearch(request: Request): request is SavedSearchRequest {
@@ -335,6 +336,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   searchGuide.id = 'agent-saved-hint';
   terms.setAttribute('aria-describedby', searchGuide.id);
   terms.addEventListener('input', () => {
+    if (activePersonalPreparation()) { terms.value = view.terms ?? ''; return; }
     view.terms = terms.value;
     if (terms.hasAttribute('aria-invalid') && validSearchTerms(trimUnicodeWhitespace(terms.value))) {
       terms.removeAttribute('aria-invalid');
@@ -574,12 +576,15 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (disabled) control.setAttribute('aria-disabled', 'true');
     else control.removeAttribute('aria-disabled');
   }
+  function activePersonalPreparation() {
+    return !!(listingInspection?.browserPersonal && listingInspection.preparation);
+  }
   function usable() {
-    return alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch && !captured?.busy &&
+    return !activePersonalPreparation() && alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch && !captured?.busy &&
       captured?.phase !== 'uncertain-use' && captured?.phase !== 'uncertain-review';
   }
   function canRetrySearch() {
-    return current && !mutating && !reading && savedSearchFeedback?.kind === 'unconfirmed'
+    return !activePersonalPreparation() && current && !mutating && !reading && savedSearchFeedback?.kind === 'unconfirmed'
       && savedSearchFeedback.checked && view.pendingSearch?.request.expectedRevision === snapshot?.revision;
   }
   function selected(state = snapshot) { return state?.context.selectedVacancy ?? null; }
@@ -782,6 +787,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     Object.assign(mailDraft, { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' });
   }
   function canLeave() {
+    if (activePersonalPreparation()) {
+      const message = 'Return from the current application or assessment before leaving this session.';
+      listingInspection!.message.textContent = message;
+      setStatus(message, true);
+      return false;
+    }
     const held = captured?.busy || captured?.phase === 'uncertain-use' || captured?.phase === 'uncertain-review';
     // Any child tool can be followed by Today or Settings. Keep the sole
     // in-memory draft here until the person clears it or reviews its message.
@@ -1071,6 +1082,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   async function performSearch(request: SavedSearchRequest, returning?: SavedSearchAttempt, control?: HTMLElement) {
+    if (activePersonalPreparation()) return;
     const query = request.mutation.action.terms;
     const initiating = doc.activeElement;
     const origin = !returning && initiating instanceof HTMLElement && searchArea.contains(initiating) ? initiating : null;
@@ -1156,6 +1168,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   async function perform(request: Request) {
+    if (activePersonalPreparation()) return;
     const { mutation } = request;
     const before = snapshot;
     const submittedMailBinding = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'review_application' && before
@@ -1382,7 +1395,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       Array.from(savedItems.querySelectorAll<HTMLButtonElement>('[data-agent-focus]'))
         .find(button => button.dataset.agentFocus === control.dataset.agentFocus);
     const currentRow = shownVacancies().find(row => row.id === item.id);
-    if (!original || !currentRow || !sameSummary(item, currentRow)) {
+    if (inspection.sourceUnavailable || !original || !currentRow || !sameSummary(item, currentRow)) {
       focusWorkspaceControl(savedHeading, response);
       return;
     }
@@ -1531,6 +1544,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
 
     function refuse(outcome: 'missing' | 'changed', waiting: boolean) {
+      inspection.sourceUnavailable = true;
       contents.remove();
       detailBack.hidden = false;
       presentEvidence(inspection, undefined, outcome === 'changed');
@@ -1538,12 +1552,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
 
     function lostResult(waiting: boolean) {
+      setStatus('The saved listing is unavailable in the current results.');
       if (waiting || detail.contains(doc.activeElement)) backToResults(inspection);
       else closeInspection();
     }
 
     async function prepare(kind: 'assessment' | 'packet', origin: HTMLButtonElement) {
-      if (!ownsInspection() || checking || inspection.preparation || !contents.contains(origin) || contents.hidden) return;
+      if (!ownsInspection() || checking || inspection.preparation || !usable() || !contents.contains(origin) || contents.hidden) return;
       if (!sameResult()) { lostResult(true); return; }
       checking = true;
       block(assess, true); block(packet, true);
@@ -1557,6 +1572,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (!sameResult()) { lostResult(stayed); return; }
       if (outcome !== 'current') { refuse(outcome, stayed); return; }
       block(assess, false); block(packet, false);
+      if (!usable()) { update('Check the current saved session before opening the listing.'); return; }
       update('Saved listing loaded.');
       if (!stayed) return;
 
@@ -1582,6 +1598,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         const stayed = waiting() && ownFocus;
         checking = false;
         if (!ownsInspection()) return;
+        draw();
         if (!sameResult()) { lostResult(stayed); return; }
         if (outcome !== 'current') { refuse(outcome, stayed); return; }
         contents.hidden = false;
@@ -1602,7 +1619,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       } catch {
         editor.remove();
         refuse('changed', true);
+        return;
       }
+      draw();
     }
     const assess = button('Assess for this goal', 'browser-assess-' + retained.commitReceiptId, () => { void prepare('assessment', assess); });
     const packet = button('Prepare or reopen CV and letter', 'browser-packet-' + retained.commitReceiptId, () => { void prepare('packet', packet); });
@@ -1934,6 +1953,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function drawSavedResults(focusResult = false) {
     const state = snapshot;
     block(searchButton, !usable());
+    terms.readOnly = activePersonalPreparation();
+    block(terms, activePersonalPreparation());
     saved.hidden = !state && !openSavedSearch;
     block(chooseSource, !state);
     sourceOptions.hidden = !state || !view.choosingSource;
@@ -2505,7 +2526,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     refreshControls();
     drawHistory();
     drawSavedResults(focusSearchResult);
-    if (listingInspection?.preparation &&
+    if (listingInspection?.preparation && !listingInspection.browserPersonal &&
       !shownVacancies().some(row => sameSummary(listingInspection!.item, row))) {
       const ownedFocus = detail.contains(doc.activeElement);
       closeInspection();
@@ -2516,7 +2537,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       recovery.replaceChildren();
       const request = retryLocal;
       if (request) recovery.append(actions(button('Retry the same local action', 'retry-local',
-        () => { if (current && !mutating && retryLocal === request) void perform(request); }, false, !current || mutating)));
+        () => { if (current && !mutating && retryLocal === request) void perform(request); }, false, !current || mutating || activePersonalPreparation())));
     }, check);
     preserveFocus(work, () => {
       if (snapshot) drawWork(snapshot);
