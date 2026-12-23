@@ -23,10 +23,14 @@ def compact(value):
 
 AT = "2026-04-20T08:30:45.123Z"
 LATER = "2026-04-20T08:31:45.123Z"
-GOAL_ID, LISTING_ID, FACT_ID, REVISION, ASSESSMENT, PACKET, SEARCH, EVENT = map(identifier, range(1, 9))
+GOAL_ID, LISTING_ID, FACT_ID, ASSESSMENT, PACKET, SEARCH, EVENT = map(identifier, range(1, 8))
+REVISION = FACT_ID
 VACANCY = "manual:" + LISTING_ID
 MEMBERS = ("[Content_Types].xml", "_rels/.rels", "word/styles.xml", "word/_rels/document.xml.rels", "word/document.xml")
 WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+RELATIONSHIPS = "http://schemas.openxmlformats.org/package/2006/relationships"
+RELATIONSHIP_TYPES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+CONTENT_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
 STYLES = {"title": "Title", "heading": "Heading1", "body": "Normal"}
 
 
@@ -141,9 +145,20 @@ class Fixture:
         document = (f'<w:document xmlns:w="{WORD}"><w:body>{body}<w:sectPr>'
                     '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" '
                     'w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>')
+        parts = {
+            "[Content_Types].xml": (f'<Types xmlns="{CONTENT_TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" '
+                'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'),
+            "_rels/.rels": f'<Relationships xmlns="{RELATIONSHIPS}"><Relationship Id="rId1" Type="{RELATIONSHIP_TYPES}/officeDocument" Target="word/document.xml"/></Relationships>',
+            "word/_rels/document.xml.rels": f'<Relationships xmlns="{RELATIONSHIPS}"><Relationship Id="rId1" Type="{RELATIONSHIP_TYPES}/styles" Target="styles.xml"/></Relationships>',
+            "word/styles.xml": '<w:styles xmlns:w="' + WORD + '"><w:docDefaults/>' + ''.join(
+                f'<w:style w:type="paragraph" w:styleId="{name}"/>' for name in STYLES.values()) + '</w:styles>',
+            "word/document.xml": document,
+        }
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as archive:
             for name in MEMBERS:
-                archive.writestr(name, document if name == "word/document.xml" else "<fixture/>")
+                archive.writestr(name, parts[name])
             if extra:
                 archive.writestr(extra, "unexpected")
         path.chmod(0o600)
@@ -155,6 +170,7 @@ class InstalledPacketRecordsTests(unittest.TestCase):
             fixture = Fixture(Path(temporary))
             first = snapshot(fixture.root)
             self.assertEqual((first.assessment_time, first.packet_time), (LATER, LATER))
+            self.assertEqual(first.listing_id, LISTING_ID)
             self.assertEqual(snapshot(fixture.root), first)
             fixture.agent_search()
             fixture.export()
