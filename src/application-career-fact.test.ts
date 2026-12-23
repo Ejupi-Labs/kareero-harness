@@ -181,6 +181,62 @@ describe.each([false, true])('First career fact while preparing a local applicat
     expect(v.command.mock.calls.every(args => args[0] === 'get_packet_context')).toBe(true);
   });
 
+  it('resumes the original uncertain confirmation and checks it once without retrying', async () => {
+    const v = await setup(browser);
+    v.answers();
+    v.confirm.mockResolvedValueOnce({ outcome: 'failure', code: 'save_outcome_unknown', settled: false });
+    v.reviewFact();
+    v.button('Confirm and save');
+    await flush();
+    v.button('Back to application');
+    await flush();
+    v.unchanged();
+    v.button('Add a career fact');
+    v.button('Check save');
+    await flush();
+    v.button('Back to application');
+    await flush();
+    expect(v.confirm).toHaveBeenCalledTimes(1);
+    expect(v.check).toHaveBeenCalledTimes(1);
+    expect(v.check.mock.calls[0][0]).toEqual(v.confirm.mock.calls[0][0]);
+    expect((v.field('Include ' + description) as HTMLInputElement).checked).toBe(false);
+    v.unchanged();
+  });
+
+  it('retains the profile draft after leaving and retires the application return', async () => {
+    const v = await setup(browser);
+    v.answers();
+    v.button('Add a career fact');
+    type(v.host.querySelector<HTMLTextAreaElement>('#profile-contribution')!, description);
+    const old = v.host.querySelector<HTMLButtonElement>('[data-profile-action="back-application"]')!;
+    v.packet.dispose();
+    v.host.replaceChildren();
+    v.profile.mount(v.host);
+    old.click();
+    await flush();
+    expect(v.context).toHaveBeenCalledTimes(1);
+    expect(v.host.textContent).not.toContain('Back to application');
+    expect(v.host.querySelector<HTMLTextAreaElement>('#profile-contribution')!.value).toBe(description);
+    expect(v.back).not.toHaveBeenCalled();
+  });
+
+  it('ignores a refresh after this visit finishes', async () => {
+    const v = await setup(browser);
+    v.button('Add a career fact');
+    let resolve!: (value: PacketContext) => void;
+    v.context.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    v.button('Back to application');
+    v.packet.dispose();
+    const later = document.createElement('button');
+    later.textContent = 'Another goal';
+    v.host.replaceChildren(later);
+    later.focus();
+    resolve({ ...v.original, facts: [savedFact] });
+    await flush();
+    expect(v.host.textContent).toBe('Another goal');
+    expect(document.activeElement).toBe(later);
+  });
+
   it('leaves the normal prepared editor alone when there is already a fact', async () => {
     const v = await setup(browser, [savedFact]);
     expect(v.host.textContent).not.toContain('Add a career fact');
