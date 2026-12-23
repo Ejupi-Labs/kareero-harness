@@ -133,6 +133,35 @@ class DesktopControls(unittest.TestCase):
             with self.assertRaisesRegex(CheckFailure, "^window-identity$"):
                 driver.identity()
 
+    def test_qualified_close_distinguishes_failure_without_issuing_another_key(self):
+        for reason in ('window-close-timeout', 'window-close-exit', 'window-close-group',
+                       'window-close-descendants', 'window-close-image', 'complete'):
+            with self.subTest(reason=reason):
+                driver = object.__new__(window.Window)
+                driver.process = Mock(pid=4242)
+                driver.process.wait.return_value = 5 if reason == 'window-close-exit' else 0
+                if reason == 'window-close-timeout':
+                    driver.process.wait.side_effect = window.subprocess.TimeoutExpired('synthetic', 18)
+                driver.image = Mock()
+                driver.image.read_bytes.side_effect = [b'original', b'changed' if reason == 'window-close-image' else b'original']
+                driver.digest = window.sha(b'original')
+                driver.active, driver.key = Mock(), Mock()
+                driver.descendants, driver.closed = set(), False
+                with patch.multiple(window, owned_descendants=Mock(return_value=set()),
+                                    group_gone=Mock(return_value=reason != 'window-close-group'),
+                                    descendants_gone=Mock(return_value=reason != 'window-close-descendants')), \
+                        patch.object(window.time, 'monotonic', side_effect=[0, 9]):
+                    if reason == 'complete':
+                        driver.close(qualified=True)
+                        self.assertTrue(driver.closed)
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, '^' + reason + '$'):
+                            driver.close(qualified=True)
+                        self.assertFalse(driver.closed)
+                driver.active.assert_called_once_with()
+                self.assertEqual(driver.key.call_count, 1)
+                driver.process.wait.assert_called_once_with(timeout=18)
+
     def test_closed_desktop_requires_a_new_launch(self):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as work:

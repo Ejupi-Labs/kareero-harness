@@ -55,6 +55,37 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             del broken['observations'][index]
             self.assertIsNone(check.checked_result(broken, self.pins, 0, **options))
 
+    def test_handback_mode_requires_original_pair_twice_and_distinct_close_evidence(self):
+        options = dict(first_fact_attachment_handback=True)
+        route = check.new_receipt(self.pins, **options)
+        _, steps, failures = check.contract(False, False, **options)
+        self.assertEqual(route['schema'], 'installed-browser-first-fact-attachment-handback-v1')
+        at = steps.index('attachment-no-account') + 1
+        self.assertEqual(steps[:at], check.FIRST_FACT_ATTACHMENT_STEPS[:at])
+        self.assertEqual(steps[at:], ('attachment-handback-focus', 'attachment-handback-version',
+            'attachment-handback-pair-matched', 'attachment-handback-returned', 'third-window-closed',
+            'original-selection-and-files-verified', 'scope-retired'))
+        route.update(outcome='PASS', reason='complete', observations=list(steps),
+                     viewports=[{'width': 960, 'height': 700}] * 3, recordsSha256='b' * 64)
+        self.assertEqual(check.checked_result(route, self.pins, 0, **options), route)
+        self.assertIsNone(check.checked_result(route, self.pins, 0, first_fact_attachments=True))
+        for index in range(at, at + 4):
+            for broken in (list(steps[:index] + steps[index+1:]), list(steps[:index] + steps[index:]),
+                           list(steps[:index] + steps[index:index+1] + steps[index:])):
+                if broken != list(steps):
+                    self.assertIsNone(check.checked_result({**route, 'observations': broken}, self.pins, 0, **options))
+        crossed = list(steps)
+        crossed[at:at+2] = reversed(crossed[at:at+2])
+        self.assertIsNone(check.checked_result({**route, 'observations': crossed}, self.pins, 0, **options))
+        for reason in ('window-close-timeout', 'window-close-exit', 'window-close-group',
+                       'window-close-descendants', 'window-close-image'):
+            self.assertIn(reason, failures)
+            self.assertNotIn(reason, check.contract(False, False, first_fact_attachments=True)[2])
+            failed = {**route, 'outcome': 'FAIL', 'reason': reason, 'observations': list(steps[:at+4])}
+            self.assertEqual(check.checked_result(failed, self.pins, 0, **options), failed)
+            self.assertFalse(check.accepted(failed))
+            self.assertIsNone(check.checked_result({**failed, 'observations': list(steps[:at+5])}, self.pins, 0, **options))
+
     def test_first_fact_reader_failures_require_the_exact_unconfirmed_draft_prefix(self):
         from installed_form_reader import FIRST_FACT_READER_FAILURES
         options = dict(first_fact_attachments=True)

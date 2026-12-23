@@ -272,6 +272,30 @@ class CapturedAttachmentControls(unittest.TestCase):
             driver.click.assert_not_called()
             mark.assert_not_called()
 
+    def test_handback_checks_focus_before_navigation_and_reads_the_original_pair_again(self):
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        driver, mark = Mock(), Mock()
+        with patch.multiple(capture, packet_identity=Mock(), packet_time=Mock(return_value=ORIGINAL.packet_time),
+                            read_attachment_pair=Mock()):
+            capture.return_to_saved_pair(driver, FIRST, second, ORIGINAL, FILES, mark)
+            self.assertEqual([item.args[0] for item in driver.click.call_args_list],
+                             ["Review Word attachments", "Back to saved version"])
+            driver.key.assert_called_once_with("Return", "attachment-handback-focus")
+            self.assertLess(driver.method_calls.index(call.focused_in_view("Return to saved documents", capture.BUTTONS,
+                "attachment-handback-focus")), driver.method_calls.index(call.key("Return", "attachment-handback-focus")))
+            self.assertLess(driver.method_calls.index(call.focused_in_view("Review Word attachments", capture.BUTTONS,
+                "attachment-handback-focus")), driver.method_calls.index(call.click("Review Word attachments", "attachment-handback-pair")))
+            capture.read_attachment_pair.assert_called_once_with(driver, ORIGINAL, FILES)
+            self.assertEqual(mark.call_args_list, [call(step) for step in capture.HANDBACK_STEPS])
+            driver.reset_mock()
+            mark.reset_mock()
+            driver.focused_in_view.side_effect = CheckFailure("attachment-handback-focus")
+            with self.assertRaises(CheckFailure):
+                capture.return_to_saved_pair(driver, FIRST, second, ORIGINAL, FILES, mark)
+            driver.key.assert_not_called()
+            driver.click.assert_not_called()
+            mark.assert_not_called()
+
     def test_requires_the_connections_action_in_the_document_review(self):
         from unittest.mock import Mock
         window = Mock()
