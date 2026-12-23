@@ -93,3 +93,26 @@ version, letter replacement, malformed or extra records, focused target,
 missing or reordered stages, failed process retirement and exact result
 validation. Reuse shared readers where the contracts agree. Keep the two
 publication decoders and the positive evidence for each route distinct.
+
+## Read each saved paragraph together with its source
+
+In Agent and again in cold History, open Compare once from the already
+confirmed file. Require its exact matching status, the same version,
+the return control, all five separate paragraphs and their source details.
+Identify the unique ordered list of saved passages after that result and
+before Text sources. Each of its five items owns exactly one complete
+text and the following source caption. Read the actual read-only text
+even when WebKit represents a caption as a paragraph or exposes a
+paragraph's text as a separate child. Treat identical ancestor/descendant
+projections of the same words as one only with proven containment. Do
+not combine text across items or collapse repeated paragraphs. Require
+each exact pair to come into view and verify both source identities and
+revisions in order. Retain the independent closed-file and draft checks.
+
+Refuse missing, conflicting, additional, editable, mixed or reordered text,
+ambiguous ownership and clipped or incomplete passages. Keep the same
+time, input and observation limits. Distinguish activation, match status,
+list shape, paragraph, attribution, source details and incomplete viewing
+by fixed failure categories without emitting user data. Include controls
+for alternate child roles, duplicate words in one passage, repeated real
+occurrences, wrong sources, missing passages and an unrelated list.
