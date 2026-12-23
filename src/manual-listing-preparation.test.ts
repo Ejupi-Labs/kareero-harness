@@ -49,7 +49,7 @@ it('admits only goal-qualified canonical manual evidence in both editors', async
 });
 it('reveals the entire posting excerpt on the open goal without pulling a reader back after Tab', async () => {
   const host = root();
-  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: enteredAt };
+  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: '2026-12-01T10:20:30.000000Z' };
   const adapter = createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal);
   invoke.mockImplementation(async (command: string) => {
     if (command === 'list_assessment_postings') return [choice];
