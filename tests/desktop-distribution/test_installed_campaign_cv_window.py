@@ -50,6 +50,49 @@ class KeyboardEvidence(unittest.TestCase):
                 dict(row('review', 'item', 'push button', 'Review documents for this vacancy', position=1, states=states),
                      description=context, description_ids=('caption',))]
 
+    @staticmethod
+    def shortlist_rows():
+        context = 'Goal · Employer unknown · https://example.test/one'
+        states = {'FOCUSABLE', 'ENABLED', 'SENSITIVE'}
+        return [row('application', None, 'application'), row('frame', 'application', 'frame'),
+                row('document', 'frame', 'document web'), row('section', 'document', 'section'),
+                row('heading', 'section', 'heading', 'Campaign shortlist'),
+                row('list', 'section', 'list', position=1), row('item', 'list', 'list item'),
+                row('title', 'item', 'heading', cv.ROLE),
+                row('caption', 'item', 'paragraph', text=context, position=1),
+                dict(row('prepare', 'item', 'push button', 'Prepare application', position=2, states=states),
+                     description=context, description_ids=('caption',))]
+
+    def test_shortlist_identifies_exact_related_row_even_when_another_action_exists(self):
+        rows = self.shortlist_rows()
+        rows += [row('other', 'list', 'list item', position=1),
+                 row('other-title', 'other', 'heading', cv.ROLE),
+                 row('other-caption', 'other', 'paragraph', text='Goal · Other · https://example.test/two', position=1),
+                 dict(row('other-prepare', 'other', 'push button', 'Prepare application', position=2,
+                          states={'FOCUSABLE', 'ENABLED', 'SENSITIVE'}),
+                      description='Goal · Other · https://example.test/two', description_ids=('other-caption',))]
+        context = 'Goal · Employer unknown · https://example.test/one'
+        self.assertEqual([x['id'] for x in cv.publication_control(rows, 'Prepare application', context, shortlist=True)], ['prepare'])
+
+    def test_shortlist_requires_the_caption_related_to_the_same_action(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        for change in (lambda rows: rows[-1].update(description_ids=()),
+                       lambda rows: rows[-1].update(description='different'),
+                       lambda rows: rows[-2].update(parent='section', actual_parent='section')):
+            with self.subTest(change=change):
+                rows = self.shortlist_rows()
+                change(rows)
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+                    cv.publication_control(rows, 'Prepare application', context, shortlist=True)
+
+    def test_shortlist_can_identify_a_visible_but_offscreen_row_before_reading(self):
+        rows = self.shortlist_rows()
+        for item in rows[6:]:
+            item['states'].discard('SHOWING')
+            item['rect'] = (5, 250, 50, 20)
+        context = 'Goal · Employer unknown · https://example.test/one'
+        self.assertEqual([x['id'] for x in cv.publication_control(rows, 'Prepare application', context, shortlist=True)], ['prepare'])
+
     def test_selected_publication_requires_its_separate_exact_related_caption(self):
         context = 'Inspector · greenhouse / synthetic / 42'
         action = 'Review documents for this vacancy'
