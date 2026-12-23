@@ -484,7 +484,7 @@ function versionWithFirstFact(fact: Fact): Saved {
   return saved;
 }
 
-function publicApplicationPeer(fromEmptyProfile = false) {
+function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = false) {
   const base = capturedApplicationPeer();
   const captures = [publicOriginal, publicNeighbor, publicOther];
   const frozen = [finishedOriginal, publicVersion(base.namesakeVersion, publicNeighbor), publicVersion(secondGoalVersion, publicOther)];
@@ -535,6 +535,16 @@ function publicApplicationPeer(fromEmptyProfile = false) {
       }
       case 'update_goal_agent_session': {
         const request = args?.input as { goalId: string; expectedRevision: number; requestId: string; action: { kind: string; vacancyId: string } };
+        if (allowSavedSearch && request.action.kind === 'search_saved_vacancies') {
+          expect(request).toEqual({ goalId: goal.id, expectedRevision: state.revision, requestId,
+            action: { kind: 'search_saved_vacancies', terms: '' } });
+          state = { ...state, revision: state.revision + 1,
+            events: [...state.events, { id: requestId, kind: 'vacancies_searched',
+              detail: 'The search covered saved vacancies for this goal.', createdAt: publicOriginal.payload.observedAt }],
+            vacancies: [...state.vacancies].sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt)
+              || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) };
+          return structuredClone(state);
+        }
         if (request.action.kind === 'use_reviewed_packet') {
           expect(request).toEqual({ goalId: goal.id, expectedRevision: state.revision, requestId,
             action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: finishedOriginal.operation.operationId } });
@@ -629,6 +639,92 @@ function assertFirstCapturedAnswers(view: ReturnType<typeof mount>) {
   expect(field(panel, 'Why are you applying?').value).toBe(draft1.narrative);
   expect(checkbox(panel, 'I approve this motivation for the letter').checked).toBe(true);
 }
+
+it('holds real application and first-fact answers through attempted Search and workspace exits, then returns deliberately', async () => {
+  const peer = publicApplicationPeer(true, true);
+  installPeer(peer);
+  const first = mount(peer);
+  await first.openGoal();
+  await press(button(first.root, 'Search saved vacancies'));
+  const search = action(first.root, '[data-agent-focus="search-saved"]');
+  await press(search);
+  const chosen = peer.session();
+  const original = first.agentRow(publicOriginal);
+  await press(button(original, 'View browser listing'));
+  const inspection = first.root.querySelector<HTMLElement>('.agent-listing-detail')!;
+  await press(button(inspection, resume));
+  const editor = first.panel();
+  const project = facts[0], wording = draft1.facts[1];
+  setText(editor, 'Name (optional)', draft1.name);
+  setText(editor, 'Contact details (optional)', draft1.contact);
+  setText(editor, 'Why are you applying?', draft1.narrative);
+  tick(editor, 'I approve this motivation for the letter');
+
+  async function attemptUnconfirmedExits() {
+    search.click();
+    first.root.querySelector('#agent-saved-terms')!.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
+    }));
+    first.root.querySelector('#agent-saved-terms')!.dispatchEvent(new KeyboardEvent('keyup', {
+      key: 'Enter', code: 'Enter', bubbles: true,
+    }));
+    action(first.root, '[data-agent-focus="back"]').click();
+    action(first.root, '[data-action="today"]').click();
+    action(first.root, '[data-action="settings"]').click();
+    await settle();
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(peer.session()).toEqual(chosen);
+    expect(peer.requestsBy('confirm_profile_fact')).toEqual([]);
+  }
+
+  await attemptUnconfirmedExits();
+  expect(first.panel()).toBe(editor);
+  assertFirstCapturedAnswers(first);
+  await press(button(editor, 'Add a career fact'));
+  const profileVisit = first.root.querySelector<HTMLElement>('.application-fact-visit')!;
+  setText(profileVisit, 'What did you do?', project.contribution);
+  await attemptUnconfirmedExits();
+  expect(first.root.querySelector('.application-fact-visit')).toBe(profileVisit);
+  expect(field(profileVisit, 'What did you do?').value).toBe(project.contribution);
+  await press(button(first.root, 'Back to application'));
+  assertFirstCapturedAnswers(first);
+
+  await press(button(first.panel(), 'Add a career fact'));
+  expect(field(first.root, 'What did you do?').value).toBe(project.contribution);
+  setText(first.root, 'Source reference', project.source);
+  await press(button(first.root, 'Review fact'));
+  await press(button(first.root, 'Confirm and save'));
+  const confirmed = peer.confirmedFact()!;
+  await press(button(first.root, 'Back to application'));
+  assertFirstCapturedAnswers(first);
+  tick(first.panel(), 'Include ' + project.contribution);
+  const words = factFields(first.panel(), project.contribution);
+  setText(words, 'CV wording', wording.cv);
+  setText(words, 'Cover letter wording', wording.letter);
+  tick(words, 'I confirm my revised wording matches this fact');
+  const expected = versionWithFirstFact(confirmed);
+  await press(button(first.panel(), review));
+  assertDocuments(first.panel(), expected);
+  await press(button(first.panel(), save));
+  assertSaved(first, expected, goal, publicOriginal);
+  await press(button(first.panel(), 'Back to listing'));
+  expect(document.activeElement).toBe(button(inspection, resume));
+  await press(button(inspection, 'Back to saved results'));
+  expect(document.activeElement).toBe(button(first.agentRow(publicOriginal), 'View browser listing'));
+  await press(button(first.agentRow(publicOriginal), 'View browser listing'));
+  await press(button(inspection, resume));
+  assertHistoryFirst(first.panel(), expected);
+  await press(historyRow(first.panel(), expected));
+  assertSaved(first, expected, goal, publicOriginal);
+  await press(button(first.panel(), 'Back to listing'));
+  await press(button(inspection, 'Back to saved results'));
+  expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+  expect(peer.session()).toEqual(chosen);
+  expect(peer.saved()).toEqual([expected]);
+  expect(peer.requestsBy('confirm_profile_fact')).toHaveLength(1);
+  expect(peer.requestsBy('preview_application_packet')).toHaveLength(1);
+  expect(peer.requestsBy('save_application_packet')).toHaveLength(1);
+});
 
 it.each(['Direct', 'Agent'] as const)('confirms the first career fact in a %s Browser application and reopens the exact saved pair elsewhere', async entry => {
   const peer = publicApplicationPeer(true);

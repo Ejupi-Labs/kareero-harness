@@ -1866,15 +1866,16 @@ describe('inspecting local saved vacancies from the current session', () => {
       expect(view.root.textContent).toMatch(/unavailable|could not read|saved result/i);
       const back = [...view.root.querySelectorAll('button')].find(button => button.textContent === 'Back to saved results');
       if (back) back.click();
-      expect(document.activeElement).toBe(changed === 'source missing' ? original : view.root.querySelector('#agent-saved-results'));
+      expect(document.activeElement).toBe(view.root.querySelector('#agent-saved-results'));
     } finally { install.mockRestore(); }
   });
 
-  it('disposes the personal Browser packet and returns to results if its current summary is removed', async () => {
+  it('holds the personal Browser packet until deliberate Back when its current summary is removed', async () => {
     const view = await opened();
     const retire = vi.fn();
-    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(host => {
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
       const field = document.createElement('input'); host.append(field); field.focus();
+      const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
       return { dispose: retire };
     });
     try {
@@ -1883,10 +1884,33 @@ describe('inspecting local saved vacancies from the current session', () => {
       expect(install).toHaveBeenCalledTimes(1);
       view.native.mockResolvedValueOnce({ ...view.state, revision: 4, vacancies: [manualVacancy] });
       view.button('Check session').click(); await flush();
+      expect(retire).not.toHaveBeenCalled();
+      expect(view.root.querySelector('.agent-listing-detail input')).not.toBeNull();
+      const exit = view.button('Back to listing'); exit.focus(); exit.click(); await flush();
       expect(retire).toHaveBeenCalledOnce();
       expect(document.activeElement).toBe(view.root.querySelector('#agent-saved-results'));
       expect(view.root.querySelector('.agent-listing-detail')?.hasAttribute('hidden')).toBe(true);
       expect(view.native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session']);
+    } finally { install.mockRestore(); }
+  });
+
+  it('explains a source lost during personal preparation and returns to the results heading', async () => {
+    const view = await opened();
+    const retire = vi.fn();
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
+      const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
+      return { dispose: retire };
+    });
+    try {
+      view.button('View browser listing').click(); await flush();
+      view.button('Prepare or reopen CV and letter').click(); await flush();
+      view.forGoal.mockResolvedValueOnce([]);
+      const exit = view.button('Back to listing'); exit.focus(); exit.click(); await flush();
+      expect(retire).toHaveBeenCalledOnce();
+      expect(view.root.querySelector('.agent-listing-detail')?.textContent).toContain('Listing unavailable in this goal.');
+      view.button('Back to saved results').click();
+      expect(document.activeElement).toBe(view.root.querySelector('#agent-saved-results'));
+      expect(view.native).not.toHaveBeenCalled();
     } finally { install.mockRestore(); }
   });
 
