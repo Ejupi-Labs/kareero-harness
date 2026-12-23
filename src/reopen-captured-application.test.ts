@@ -520,7 +520,7 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
   };
   const reservations: (string | null)[] = [];
   let attachmentReply = () => structuredClone({ packet: expectedOriginal, attachments: publicFiles }) as unknown;
-  let linkedReply = () => structuredClone([publicNeighbor, publicOriginal]);
+  let linkedReply: () => BrowserListing[] | Promise<BrowserListing[]> = () => structuredClone([publicNeighbor, publicOriginal]);
   const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
     calls.push([command, structuredClone(args)]);
     const input = args?.input as AssessmentScope;
@@ -653,11 +653,12 @@ function assertFirstCapturedAnswers(view: ReturnType<typeof mount>) {
 }
 
 describe('continuing from the personal saved-search packet into the local attachment decision', () => {
-  async function openPair(peer: ReturnType<typeof publicApplicationPeer>) {
-    const view = mount(peer);
+  async function openPair(peer: ReturnType<typeof publicApplicationPeer>, beforeInspection?: (view: ReturnType<typeof mount>) => void) {
+    const view = mount(peer, !!beforeInspection);
     await view.openGoal();
     await press(button(view.root, 'Search saved vacancies'));
     await press(button(view.root, 'Search saved vacancies'));
+    beforeInspection?.(view);
     const row = view.agentRow(publicOriginal);
     await press(button(row, 'View browser listing'));
     const detail = view.root.querySelector<HTMLElement>('.agent-listing-detail')!;
@@ -723,6 +724,50 @@ describe('continuing from the personal saved-search packet into the local attach
     await press(button(area, 'Return to saved documents'));
     expect(view.panel()).toBe(packet);
     expect(document.activeElement).toBe(next);
+  });
+
+  it('can return from a refused invitation while preserving a competing email draft', async () => {
+    const peer = publicApplicationPeer(false, true, 'other');
+    installPeer(peer);
+    const { view, next, packet } = await openPair(peer, view => {
+      const account = view.root.querySelector<HTMLSelectElement>('#agent-account')!;
+      account.value = 'current-account';
+      account.dispatchEvent(new Event('change', { bubbles: true }));
+      setText(view.root, 'Recipient email', 'other@synthetic.example');
+      setText(view.root, 'Subject', 'Different application');
+      setText(view.root, 'Message', 'Keep the earlier message with the other material.');
+    });
+    const before = peer.session();
+    await press(next);
+    const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain('An unfinished application is held for other materials.');
+    expect(buttons(area, 'Use these reviewed documents')).toHaveLength(0);
+    expect(area.querySelector('#agent-recipient')).toBeNull();
+    await press(button(area, 'Return to saved documents'));
+    expect(view.panel()).toBe(packet);
+    expect(field(view.root, 'Recipient email').value).toBe('other@synthetic.example');
+    expect(field(view.root, 'Subject').value).toBe('Different application');
+    expect(field(view.root, 'Message').value).toBe('Keep the earlier message with the other material.');
+    expect(peer.session()).toEqual(before);
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+  });
+
+  it('retires a delayed invitation when the person deliberately returns to the saved version', async () => {
+    const peer = publicApplicationPeer(false, true, 'other');
+    installPeer(peer);
+    const { view, next, packet } = await openPair(peer);
+    let resolve!: (rows: BrowserListing[]) => void;
+    const pending = new Promise<BrowserListing[]>(done => { resolve = done; });
+    peer.linkedWith(() => pending);
+    next.focus(); next.click();
+    await settle();
+    await press(button(packet, 'Back to saved version'));
+    assertSaved(view, finishedOriginal, goal, publicOriginal);
+    resolve([publicNeighbor, publicOriginal]);
+    await settle();
+    expect(view.root.querySelector('.agent-captured-mail')).toBeNull();
+    assertSaved(view, finishedOriginal, goal, publicOriginal);
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
   });
 
   it('refuses a changed linked source before moving from the current personal comparison', async () => {
