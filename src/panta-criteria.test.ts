@@ -104,6 +104,175 @@ function mount(data: ReturnType<typeof fixture>, goalId = goal.id) {
 const commands = (data: ReturnType<typeof fixture>, name: string) => data.retained.mock.calls.filter(([cmd]) => cmd === name);
 const providerOperations = (data: ReturnType<typeof fixture>) => data.provider.mock.calls.map(([cmd]) => cmd).filter(cmd => cmd !== 'list_goal_vacancies');
 
+function compactComparison(view: ReturnType<typeof mount>) {
+  const panel = view.root.querySelector<HTMLElement>('#saved-panta-criteria')!;
+  const trigger = view.button('Saved criteria');
+  const heading = panel.querySelector<HTMLElement>('h3')!;
+  const status = panel.querySelector<HTMLElement>('[role=status]')!;
+  let pageY = 0;
+  const scroller = document.scrollingElement ?? document.documentElement;
+  const oldTop = scroller.scrollTop;
+  vi.stubGlobal('scrollY', pageY);
+  vi.stubGlobal('innerHeight', 480);
+  const at = (top: number) => {
+    pageY = top;
+    vi.stubGlobal('scrollY', top);
+    scroller.scrollTop = top;
+  };
+  const readBounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const box = (top: number, height: number) => new DOMRect(20, top - pageY, 500, height);
+    if (this === trigger) return box(390, 52);
+    if (panel.hidden) return new DOMRect();
+    if (this === heading) return box(480, 60);
+    if (this === status) return box(552, status.textContent?.startsWith('Checking') ? 32 : 92);
+    if (this === panel) return box(480, 1240);
+    // The title and answer fit, even though the entire saved comparison extends well below the viewport.
+    if (panel.contains(this) && this.contains(heading) && this.contains(status)) return box(480, 164);
+    return new DOMRect();
+  });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((destination: number | ScrollToOptions, y?: number) => {
+    const top = typeof destination === 'number' ? y : destination.top;
+    if (top !== undefined) at(top);
+  });
+  cleanups.push(() => {
+    scroll.mockRestore(); readBounds.mockRestore(); vi.unstubAllGlobals(); scroller.scrollTop = oldTop;
+    document.getSelection()?.removeAllRanges();
+  });
+  const move = (top: number) => { at(top); window.dispatchEvent(new Event('scroll')); };
+  const visible = (element: HTMLElement) => {
+    const box = element.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(10);
+    expect(box.bottom).toBeLessThanOrEqual(470);
+  };
+  return { panel, trigger, heading, status, scroll, move, visible, position: () => pageY };
+}
+
+it.each(['direct', 'agent'] as const)('keeps the active comparison and the returned local answer in reach through the %s form', async route => {
+  const data = fixture(); const view = mount(data); await view.open(route); view.enter(first);
+  const compact = compactComparison(view);
+  const pending = deferred(); data.retained.mockImplementationOnce(async () => pending.promise);
+  view.click('Saved criteria'); await flush();
+  expect(document.activeElement).toBe(compact.trigger);
+  compact.visible(compact.trigger); compact.visible(compact.heading); compact.visible(compact.status);
+  pending.resolve(initial()); await flush();
+  expect(compact.status.textContent).toContain('checked');
+  expect(document.activeElement).toBe(compact.trigger);
+  compact.visible(compact.trigger); compact.visible(compact.heading); compact.visible(compact.status);
+  expect(compact.panel.getBoundingClientRect().bottom).toBeGreaterThan(480);
+  expect(view.values()).toEqual(first);
+  expect(view.button('Save current criteria').disabled).toBe(false);
+  compact.scroll.mockClear();
+  view.click('Save current criteria'); compact.move(820); view.click('Confirm save'); await flush();
+  expect(document.activeElement).toBe(compact.heading);
+  expect(compact.status.textContent).toContain('Criteria saved');
+  compact.visible(compact.heading); compact.visible(compact.status);
+  expect(compact.scroll).toHaveBeenCalled();
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  for (const [action, confirmation, answer] of [
+    ['Check saved criteria again', null, 'checked'],
+    ['Save current criteria', 'Confirm save', 'Criteria saved'],
+    ['Remove saved criteria', 'Confirm removal', 'Criteria removed'],
+  ] as const) {
+    if (confirmation === 'Confirm save') view.enter(second);
+    if (confirmation) view.click(action);
+    compact.move(820); view.click(confirmation ?? action); await flush();
+    expect(document.activeElement).toBe(compact.heading);
+    expect(compact.status.textContent).toContain(answer);
+    compact.visible(compact.heading); compact.visible(compact.status);
+  }
+  expect(view.values()).toEqual(second);
+  expect(data.records.get(goal.id)?.criteria).toBeNull();
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(3);
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(2);
+  expect(providerOperations(data)).toEqual([]);
+});
+
+it.each(['scroll', 'scroll away and back', 'focus away and back', 'edit', 'selection', 'caret', 'close'] as const)(
+  'honors later %s while waiting for the local comparison', async intent => {
+    const data = fixture(); data.records.set(goal.id, saved());
+    const view = mount(data); await view.open('agent'); view.enter(second);
+    const compact = compactComparison(view);
+    const pending = deferred(); data.retained.mockImplementationOnce(async () => pending.promise);
+    view.click('Saved criteria'); await flush();
+    const terms = view.controls().terms;
+    const original = compact.position();
+    if (intent === 'scroll') compact.move(original + 210);
+    if (intent === 'scroll away and back') { compact.move(original + 210); compact.move(original); }
+    if (intent === 'focus away and back') { terms.focus(); compact.trigger.focus(); }
+    if (intent === 'edit') view.enter({ ...second, terms: 'warehouse supervisor' });
+    if (intent === 'selection') {
+      const text = compact.heading.firstChild!;
+      document.getSelection()!.setBaseAndExtent(text, 0, text, 5);
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    if (intent === 'caret') terms.setSelectionRange(2, 6, 'backward');
+    if (intent === 'close') view.click('Cancel');
+    await flush();
+    const page = compact.position(), focused = document.activeElement, values = view.values();
+    const selection = document.getSelection()?.toString();
+    const caret = [terms.selectionStart, terms.selectionEnd, terms.selectionDirection];
+    compact.scroll.mockClear();
+    pending.resolve(saved()); await flush();
+    expect(compact.scroll).not.toHaveBeenCalled();
+    expect(compact.position()).toBe(page);
+    expect(document.activeElement).toBe(focused);
+    expect(view.values()).toEqual(values);
+    expect(document.getSelection()?.toString()).toBe(selection);
+    expect([terms.selectionStart, terms.selectionEnd, terms.selectionDirection]).toEqual(caret);
+    expect(compact.panel.hidden).toBe(intent === 'close');
+    if (intent !== 'close') expect(compact.status.textContent).toContain('checked');
+    expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+    expect(providerOperations(data)).toEqual([]);
+  },
+);
+
+it('reveals an undisturbed refusal and an uncertain save without repeating a local mutation', async () => {
+  const data = fixture(); const view = mount(data); await view.open('agent'); view.enter(first);
+  const compact = compactComparison(view);
+  const failure = deferred(); data.retained.mockImplementationOnce(async () => { await failure.promise; throw 'unavailable'; });
+  view.click('Saved criteria'); await flush(); failure.resolve(null); await flush();
+  expect(compact.status.textContent).toContain('could not be checked');
+  expect(document.activeElement).toBe(compact.trigger);
+  compact.visible(compact.trigger); compact.visible(compact.heading); compact.visible(compact.status);
+  compact.move(820); view.click('Check saved criteria again'); await flush();
+  view.click('Save current criteria');
+  const lost = deferred(); data.retained.mockImplementationOnce(async (_cmd, args) => {
+    const input = args?.input as { requestId: string; criteria: VacancyBrief };
+    data.records.set(goal.id, saved(input.criteria, goal.id, id(18), input.requestId));
+    await lost.promise; throw 'unknown';
+  });
+  compact.move(820); view.click('Confirm save'); await flush(); lost.resolve(null); await flush();
+  expect(compact.status.textContent).toContain('could not confirm');
+  expect(document.activeElement).toBe(compact.heading);
+  compact.visible(compact.heading); compact.visible(compact.status);
+  compact.move(820); view.click('Check saved criteria again'); await flush();
+  expect(compact.status.textContent).toContain('earlier change is confirmed');
+  compact.visible(compact.heading); compact.visible(compact.status);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(3);
+  expect(view.values()).toEqual(first);
+  expect(providerOperations(data)).toEqual([]);
+});
+
+it('keeps a confirmed fill from taking the reader back after movement during its recheck', async () => {
+  const data = fixture(); data.records.set(goal.id, saved());
+  const view = mount(data); await view.open('agent'); view.enter(second);
+  const compact = compactComparison(view);
+  view.click('Saved criteria'); await flush(); view.click('Fill form');
+  const pending = deferred(); data.retained.mockImplementationOnce(async () => pending.promise);
+  compact.move(820); view.click('Confirm fill'); await flush();
+  compact.move(compact.position() + 210);
+  const page = compact.position(), focus = document.activeElement;
+  compact.scroll.mockClear(); pending.resolve(saved()); await flush();
+  expect(compact.scroll).not.toHaveBeenCalled();
+  expect(compact.position()).toBe(page);
+  expect(document.activeElement).toBe(focus);
+  expect(view.values()).toEqual(second);
+  expect(compact.status.textContent).toContain('form has stayed as it is');
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+  expect(providerOperations(data)).toEqual([]);
+});
+
 it('keeps criteria private across independent Direct and person-operated Agent mounts, requires explicit use and allows removal', async () => {
   const data = fixture();
   const view = mount(data); await view.open();
