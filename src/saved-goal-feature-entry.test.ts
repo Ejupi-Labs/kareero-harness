@@ -128,7 +128,7 @@ it('opens application history only from the saved goal and returns using the exa
 });
 
 it('retires a delayed native document-history move after the new owner was withdrawn', async () => {
-  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+  vi.stubGlobal('window', { __KAREERO_CV_INSPECTION_RECORDS__: true });
   const delayed = deferred<string>();
   const started = deferred<void>();
   const call = vi.fn<Invoke>(async command => {
@@ -145,5 +145,5 @@ it('retires a delayed native document-history move after the new owner was withd
     delayed.resolve(id(3));
     expect(await history.ready()).toBe(false);
     expect(call).toHaveBeenCalledWith('leave_saved_goal_entry', request(id(3)));
-  } finally { Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__'); }
+  } finally { vi.unstubAllGlobals(); }
 });
