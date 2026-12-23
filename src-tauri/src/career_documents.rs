@@ -1164,6 +1164,17 @@ impl DocumentStore {
         file_version_id: &str,
         content_digest: &str,
     ) -> Result<(Option<String>, String), VacancyError> {
+        self.with_narrative_version(file_version_id,content_digest,|filename,text,_| (filename,text))
+    }
+
+    /// Keep a verified Provided version open for a synchronous material claim.
+    /// No lock is retained while an applicant is reading or choosing an excerpt.
+    pub(crate) fn with_narrative_version<T>(
+        &self,
+        file_version_id:&str,
+        content_digest:&str,
+        action:impl FnOnce(Option<String>,String,&dyn Fn()->Result<(),VacancyError>)->T,
+    )->Result<T, VacancyError> {
         if !valid_uuid(file_version_id) || !valid_digest(content_digest) {
             return Err(refused());
         }
@@ -1186,9 +1197,12 @@ impl DocumentStore {
             return Err(conflict());
         }
         let text = String::from_utf8(bytes).map_err(|_| conflict())?;
+        let recheck=|| career_document_db::check_binding(&bound.witness,&bound.root,bound.leaf);
+        recheck()?;
+        let result=action(filename,text,&recheck);
         tx.commit()?;
         bound.recheck()?;
-        Ok((filename, text))
+        Ok(result)
     }
 
     /// Resolve a retained document's import operation only after checking its exact bytes.
