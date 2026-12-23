@@ -70,6 +70,10 @@ mknod -m 0666 "$jail/dev/random" c 1 8
 mknod -m 0666 "$jail/dev/urandom" c 1 9
 ln -s /proc/self/fd "$jail/dev/fd"
 scope_phase ACCOUNT_SETUP
+# The ignored catalogue actor requires this fixed account marker after privilege drop.
+( set -C; printf '%s\n' "$uid" >"$fixed/ordinary-publication-account" )
+chmod 0444 "$fixed/ordinary-publication-account"
+[[ $(stat -c '%u:%g:%a:%h' -- "$fixed/ordinary-publication-account") == 0:0:444:1 ]]
 install -d -o "$uid" -g "$gid" -m 0700 "$fixed/home" "$fixed/observation"
 
 cat > "$jail/etc/passwd" <<EOF

@@ -966,6 +966,25 @@ def run_parent(observation):
         process.wait(timeout=5)
 
 
+PUBLICATION_PREFIX = ".kareero-catalogue-"
+PUBLICATION_COUNTS = (
+    "ordinaryCases", "ordinaryActors", "ordinaryColdReads", "ordinaryInterruptions",
+    "ordinaryColdConfirmed", "ordinaryMoves", "ordinarySyncBoundaries",
+)
+
+
+def verify_retained(home, uid, retained, specimens):
+    require(type(specimens) is set and len(specimens) == 59, "ORDINARY_COUNTS")
+    for name in specimens:
+        require(name.startswith(PUBLICATION_PREFIX) and canonical_uuid(name.removeprefix(PUBLICATION_PREFIX)),
+                "ORDINARY_STATE")
+        private_directory(home / name, uid)
+    expected = {SCOPE_PREFIX + scope for scope in retained} | specimens
+    require({path.name for path in home.iterdir()} == expected, "ORDINARY_STATE")
+    for scope, inventory in retained.items():
+        unchanged(inventory, snapshot(home / (SCOPE_PREFIX + scope), uid, physical=True))
+
+
 def run(args, report):
     namespaces = isolation(args.executable, args.home, args.gate, args.uid, args.gid)
     identity = installed_image(args.executable, args.digest)
@@ -993,6 +1012,12 @@ def run(args, report):
     require((report["parents"], report["actors"], report["coldReads"], report["successfulWorkspaces"],
              report["controlledClaims"], report["ordinaryClaims"], report["interruptionWorkspaces"])
             == (8, 107, 51, 2, 6, 2, 12), "COUNTS")
+    # Keep the original account proof intact before visiting separate ordinary XDG roots.
+    report["case"] = "ORDINARY_PUBLICATION"
+    import ordinary_publication
+    specimens = ordinary_publication.run(args, identity, namespaces, report)
+    verify_retained(args.home, args.uid, retained, specimens)
+    require(installed_image(args.executable, args.digest) == identity, "IMAGE")
     report.update(outcome="PASS", case="COMPLETE", refusal="NONE")
 
 
@@ -1005,7 +1030,7 @@ def main():
     parser.add_argument("--gid", type=int, required=True)
     parser.add_argument("--digest", required=True)
     args = parser.parse_args()
-    report = {"schema": "linux-saved-cv-v1", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
+    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v2", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
               "executableSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
     try:

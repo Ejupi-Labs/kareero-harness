@@ -8,7 +8,17 @@ import sys
 from case_results import CASES as PARENT_CASES
 
 
-SCHEMA = "linux-saved-cv-v1"
+ORIGINAL_SCHEMA = "linux-saved-cv-v1"
+SCHEMA = "linux-saved-cv-v2"
+PUBLICATION_EXPECTED = {
+    "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
+    "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
+    "ordinaryMoves": 3, "ordinarySyncBoundaries": 8,
+}
+PUBLICATION_REFUSALS = {
+    "ORDINARY_GATE", "ORDINARY_ACTOR", "ORDINARY_SEQUENCE", "ORDINARY_RECORDS", "ORDINARY_MOVE",
+    "ORDINARY_CATALOGUE", "ORDINARY_STATE", "ORDINARY_RETIREMENT", "ORDINARY_COUNTS",
+}
 REFUSALS = {
     "NONE", "ISOLATION", "IMAGE", "PARENT", "ACTOR", "SEQUENCE", "DISK", "COUNTS", "LIMIT", "INCOMPLETE",
     "CANDIDATE", "CONTROLS", "BUILD", "ARTIFACT", "STAGE", "CREDENTIALS", "NSS", "NATIVE_HANDLES",
@@ -27,7 +37,8 @@ COUNTS = (
     "parents", "actors", "successfulWorkspaces", "controlledClaims",
     "ordinaryClaims", "interruptionWorkspaces", "coldReads",
 )
-FIELDS = {"schema", "outcome", "case", "refusal", "executableSha256", *COUNTS}
+IDENTITY = {"schema", "outcome", "case", "refusal", "executableSha256"}
+CURRENT_COUNTS = (*COUNTS, *PUBLICATION_EXPECTED)
 
 
 def unique_fields(pairs):
@@ -49,7 +60,7 @@ def fallback(phase, executable):
     return {
         "schema": SCHEMA, "outcome": "INCOMPLETE", "case": "SETUP",
         "refusal": phase if phase in REFUSALS - {"NONE"} else "REPORT",
-        "executableSha256": executable, **dict.fromkeys(COUNTS, 0),
+        "executableSha256": executable, **dict.fromkeys(CURRENT_COUNTS, 0),
     }
 
 
@@ -59,11 +70,17 @@ def observed(path: Path, executable):
     if len(data) > 4096:
         raise ValueError("excessive observation report")
     result = json.loads(data, object_pairs_hook=unique_fields)
+    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, ORIGINAL_SCHEMA):
+        raise ValueError("unrecognized observation schema")
+    current = result["schema"] == SCHEMA
+    counts = CURRENT_COUNTS if current else COUNTS
+    cases = CASE_NAMES | {"ORDINARY_PUBLICATION"} if current else CASE_NAMES
+    refusals = REFUSALS | PUBLICATION_REFUSALS if current else REFUSALS
     if (
-        set(result) != FIELDS or result["schema"] != SCHEMA
+        set(result) != IDENTITY | set(counts)
         or result["executableSha256"] != executable or executable is None
-        or result["case"] not in CASE_NAMES or result["refusal"] not in REFUSALS
-        or any(type(result[key]) is not int or not 0 <= result[key] <= 10000 for key in COUNTS)
+        or result["case"] not in cases or result["refusal"] not in refusals
+        or any(type(result[key]) is not int or not 0 <= result[key] <= 10000 for key in counts)
     ):
         raise ValueError("unexpected observation report")
     if result["outcome"] == "PASS":
@@ -72,6 +89,8 @@ def observed(path: Path, executable):
             "successfulWorkspaces": 2, "controlledClaims": 6,
             "ordinaryClaims": 2, "interruptionWorkspaces": 12,
         }
+        if current:
+            expected.update(PUBLICATION_EXPECTED)
         if (
             result["case"] != "COMPLETE" or result["refusal"] != "NONE"
             or any(result[k] != expected[k] for k in expected)
@@ -93,6 +112,8 @@ def main():
     if phase == "OBSERVATION":
         try:
             result = observed(Path(raw), executable)
+            if result["schema"] != SCHEMA:
+                raise ValueError("historical observation cannot qualify this build")
             if result["outcome"] == "PASS" and status != "0":
                 result = fallback("INCOMPLETE", executable)
         except (ValueError, KeyError, TypeError, OSError):

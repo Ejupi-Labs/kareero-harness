@@ -179,6 +179,14 @@ def require_private_paths():
     require(not Path("/home").exists() and not Path("/root").exists())
 
 
+def require_ordinary_marker(path, uid):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0
+            and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o444)
+    expected = f"{uid}\n".encode("ascii")
+    require(uid == 61001 and info.st_size == len(expected) and path.read_bytes() == expected)
+
+
 def require_account_configuration():
     require(Path("/etc/nsswitch.conf").read_text() == "passwd: files\ngroup: files\nshadow: files\n")
     for leaf in ("passwd", "group", "nsswitch.conf"):
@@ -213,6 +221,7 @@ def main():
         (97, require_network, ()),
         (98, require_private_paths, ()),
         (99, require_account_configuration, ()),
+        (99, require_ordinary_marker, (SCOPE / "ordinary-publication-account", uid)),
         (92, native_home, (uid, gid)),
         (93, require_image, (digest,)),
         (94, require_handles, (uid, gid)),
