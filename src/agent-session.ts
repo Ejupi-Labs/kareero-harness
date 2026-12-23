@@ -1558,7 +1558,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function listingApplicationHistory(inspection: ListingInspection, listing: BrowserListing, container: HTMLElement) {
     const historyPanel = el('div', undefined, 'actions');
     const choices = el('div', undefined, 'agent-listing-applications');
-    const open = button('Application history for this listing', 'listing-application-history', () => void enter());
+    const open = button('Application history for this listing', 'listing-application-history', () => void enter(open));
     historyPanel.append(open);
     container.append(historyPanel, choices);
     let expanded = false;
@@ -1582,7 +1582,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (!current || !snapshot || !sourceCurrent() || inspection.sourceUnavailable) return [];
       return snapshot.applications.filter(item => item.review.vacancyId === inspection.item.id &&
         item.review.vacancyTitle === inspection.item.title && !item.review.campaignMail && receiptFor(item))
-        .sort((a, b) => b.receipt!.settledAt.localeCompare(a.receipt!.settledAt) || a.id.localeCompare(b.id));
+        .sort((a, b) => {
+          const time = (item: AgentApplication) => item.receipt!.settledAt;
+          const fraction = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? '').padEnd(9, '0');
+          return Date.parse(time(b)) - Date.parse(time(a)) ||
+            fraction(time(b)).localeCompare(fraction(time(a))) || a.id.localeCompare(b.id);
+        });
     }
     function match(receipt: Acceptance) {
       return candidates().find(item => {
@@ -1635,7 +1640,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
             const receipt = receiptFor(item)!;
             const label = [item.review.recipient, item.review.accountLabel, item.review.subject,
               'Reviewed version ' + item.review.packetVersion, receipt.settledAt, receipt.providerRef].join(' · ');
-            return button(label, 'listing-application-' + item.id, () => void enter(receipt));
+            const choice = button(label, 'listing-application-' + item.id, () => void enter(choice, receipt));
+            return choice;
           }));
         }, open);
       }
@@ -1643,7 +1649,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const accepted = match(active.receipt);
       const target = accepted && heading(accepted);
       if (!owns()) { end(); return; }
-      if (!target) note('The earlier application could not be confirmed. Return to the saved listing.');
+      if (!target && inspection.message.textContent !== 'The earlier application could not be confirmed. Return to the saved listing.') {
+        note('The earlier application could not be confirmed. Return to the saved listing.');
+      }
       const parent = target?.parentElement ?? applicationList.parentElement;
       if (!returnControl?.isConnected || returnControl.parentElement !== parent) {
         returnControl?.remove();
@@ -1653,15 +1661,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       }
     }
 
-    async function enter(requested?: Acceptance) {
-      if (!owns() || open.hidden || active) return;
-      const origin = requested ? [...choices.querySelectorAll<HTMLButtonElement>('[data-agent-focus]')]
-        .find(node => node.dataset.agentFocus === 'listing-application-' + requested.applicationId) : open;
-      if (!origin || !acceptsInput(origin)) return;
-      const originalChoices = candidates().map(item => receiptFor(item)!);
-      const attempt = ++sequence;
-      const originalFocus = doc.activeElement;
-      const top = origin.getBoundingClientRect().top;
+    function observeReading() {
+      const focus = doc.activeElement;
       const reading = position.capture();
       const controller = new AbortController();
       let changed = false;
@@ -1670,11 +1671,25 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         doc.addEventListener(event, interrupt, { capture: true, signal: controller.signal });
       doc.addEventListener('keydown', event => { if (!heldRetryEvents.has(event)) interrupt(); },
         { capture: true, signal: controller.signal });
-      const ownsRead = () => owns() && attempt === sequence && !changed && doc.activeElement === originalFocus && reading();
+      return {
+        current: () => !changed && doc.activeElement === focus && reading(),
+        stop: () => controller.abort(),
+      };
+    }
+
+    async function enter(origin: HTMLButtonElement, requested?: Acceptance) {
+      if (!owns() || open.hidden || active || !acceptsInput(origin) ||
+          (requested ? !choices.contains(origin) || origin.dataset.agentFocus !== 'listing-application-' + requested.applicationId || !match(requested)
+            : origin !== open)) return;
+      const originalChoices = candidates().map(item => receiptFor(item)!);
+      const attempt = ++sequence;
+      const top = origin.getBoundingClientRect().top;
+      const waiting = observeReading();
+      const ownsRead = () => owns() && attempt === sequence && waiting.current();
       let confirmed = false;
       try {
         confirmed = await checkSource() && ownsRead() && await refresh(false) && ownsRead() && await checkSource();
-      } finally { controller.abort(); }
+      } finally { waiting.stop(); }
       if (!ownsRead()) return;
       if (!confirmed) { note('Could not confirm the linked listing or its accepted applications.'); return; }
       const items = candidates();
@@ -1701,26 +1716,25 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const visit = active;
       if (!visit || !owns()) return;
       const attempt = ++sequence;
-      const focus = doc.activeElement;
-      const reading = position.capture();
+      const waiting = observeReading();
       const ownsReturn = () => owns() && active === visit && sequence === attempt;
-      const initialSource = await checkSource();
-      if (!ownsReturn()) return;
-      const sessionConfirmed = initialSource && await refresh(false);
-      if (!ownsReturn()) return;
-      const confirmed = sessionConfirmed && await checkSource();
-      if (!ownsReturn()) return;
-      const waiting = doc.activeElement === focus && reading();
+      const stillWaiting = () => ownsReturn() && waiting.current();
+      let confirmed = false;
+      try {
+        confirmed = await checkSource() && stillWaiting() && await refresh(false) && stillWaiting() && await checkSource();
+      } finally { waiting.stop(); }
+      // A person who has taken up another task retains both their work and
+      // the same available Return action for a fresh deliberate activation.
+      if (!stillWaiting()) return;
       end();
       if (!confirmed) {
         inspection.sourceUnavailable = true;
         note('The linked listing is unavailable in the current saved results.');
-        if (waiting) backToResults(inspection);
-        else closeInspection();
+        backToResults(inspection);
         return;
       }
       if (!match(visit.receipt)) note('The earlier application could not be confirmed. Return to the saved listing.');
-      if (waiting) restoreOrigin(visit);
+      restoreOrigin(visit);
     }
 
     inspection.applicationHistory = {
