@@ -566,11 +566,15 @@ fn docx(draft: &Draft) -> Result<Vec<u8>, Error> {
 }
 
 fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
+    #[cfg(all(test, target_os = "linux"))]
+    if write { draft_order::tests::reservation_writer_point(root, "store-open", None); }
     let Some(mut bound) = career_document_db::open(root, FILE, write, StoreKind::Materials)
         .map_err(|_| Error::StoreUnavailable)?
     else {
         return Ok(None);
     };
+    #[cfg(all(test, target_os = "linux"))]
+    if write { draft_order::tests::reservation_writer_point(root, "store-begin", None); }
     let tx = bound
         .db
         .transaction_with_behavior(if write {
@@ -579,6 +583,8 @@ fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
             TransactionBehavior::Deferred
         })
         .map_err(|_| Error::StoreUnavailable)?;
+    #[cfg(all(test, target_os = "linux"))]
+    if write { draft_order::tests::reservation_writer_point(root, "store-begin", Some(&tx)); }
     let (app, version, count) = schema_version(&tx)?;
     if write && (app, version, count) == (0, 0, 0) {
         initialize_materials(&tx)?;

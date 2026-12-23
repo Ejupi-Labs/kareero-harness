@@ -4160,3 +4160,31 @@ fn reservation_writer_finish() -> (usize, usize) {
         (writer.before, writer.acquired)
     })
 }
+
+// Called only by real domain write entry points. No synthetic SQL actor can
+// issue the acquired marker on their behalf.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_writer_point(root: &Path, point: &str, connection: Option<&Connection>) {
+    use std::io::Write;
+    RESERVATION_WRITER.with(|writer| {
+        let mut writer = writer.borrow_mut();
+        let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else { return; };
+        if let Some(connection) = connection {
+            let witness = crate::store_file::StoreFile::bind(root, super::super::FILE, true).unwrap().witness().unwrap();
+            assert!(crate::career_document_db::original_handle(connection)
+                && !connection.is_autocommit()
+                && crate::career_document_db::reserved_byte_held(witness.1));
+            writer.acquired += 1;
+            if writer.pause_first && writer.acquired == 1 {
+                reservation_writer_pause(&format!("WRITER HELD {point}"));
+            } else {
+                println!("WRITER HELD {point}");
+                std::io::stdout().flush().unwrap();
+            }
+        } else {
+            writer.before += 1;
+            println!("WRITER BEFORE {point}");
+            std::io::stdout().flush().unwrap();
+        }
+    });
+}

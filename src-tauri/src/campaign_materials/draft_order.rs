@@ -1982,10 +1982,14 @@ fn save_with_claim(
         };
         #[cfg(not(all(target_os = "linux", any(test, feature = "cv-inspection-workspace"))))]
         let mut marker = ordinary()?;
+        #[cfg(all(test, target_os = "linux"))]
+        tests::reservation_writer_point(root, "draft-file-begin", None);
         let tx = marker
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::StoreUnavailable)?;
+        #[cfg(all(test, target_os = "linux"))]
+        tests::reservation_writer_point(root, "draft-file-begin", Some(&tx));
         let frozen = current_export(&tx, &input)?;
         if frozen.save_attempted || &frozen.draft != selected {
             return Err(Error::ReviewUnavailable);

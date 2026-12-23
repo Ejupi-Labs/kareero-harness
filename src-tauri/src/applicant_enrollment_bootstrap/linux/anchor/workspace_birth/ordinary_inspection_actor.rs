@@ -158,6 +158,7 @@ fn first_reservation_actor() {
     use std::cell::RefCell;
 
     require_disposable_publication_account().unwrap();
+    pause("ready", None);
     let root = dirs::data_local_dir().unwrap().join("com.ejupilabs.kareero");
     let receipts: Vec<Value> =
         serde_json::from_reader(std::fs::File::open(root.join("test-receipts.json")).unwrap())

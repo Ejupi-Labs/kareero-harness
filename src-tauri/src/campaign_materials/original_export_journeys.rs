@@ -764,7 +764,7 @@ pub(super) fn issue_published(root: &Path, panta: bool) -> Vec<ExportReceipt> {
 /// Separate current writer process on the same positively published original.
 /// Preparation is completed before announcing readiness to the supervisor.
 pub(super) fn qualify_writer(root: &Path, receipts: &[ExportReceipt], route: &str, order: &str) {
-    use super::{reservation_writer_arm, reservation_writer_finish, reservation_writer_ready};
+    use super::{reservation_writer_arm, reservation_writer_finish, reservation_writer_pause, reservation_writer_ready};
     let receipt = receipts.last().unwrap();
     let current = read_draft(root, ReadInput {
         context: receipt.binding.scope.context.clone(),
@@ -774,8 +774,8 @@ pub(super) fn qualify_writer(root: &Path, receipts: &[ExportReceipt], route: &st
     let reviews = Reviews::default();
     let mut generic = current.review.draft.request.clone();
     generic.operation_id = Some(Uuid::new_v4());
-    let action: Box<dyn FnOnce() -> Result<(), Error>> = match route {
-        "review" => Box::new(|| reviews.review(root, generic).map(|_| ())),
+    let action: Box<dyn Fn() -> Result<(), Error> + '_> = match route {
+        "review" => Box::new(|| reviews.review(root, generic.clone()).map(|_| ())),
         "legacy-file" => {
             let reviewed = reviews.review(root, generic).unwrap();
             reviews.present(root, &reviewed.operation).unwrap();
@@ -783,7 +783,7 @@ pub(super) fn qualify_writer(root: &Path, receipts: &[ExportReceipt], route: &st
         }
         "draft-stage" => {
             let input = request(&current, current.head.order.iter().rev().cloned().collect());
-            Box::new(move || stage(root, input).map(|_| ()))
+            Box::new(move || stage(root, input.clone()).map(|_| ()))
         }
         "draft-save" => {
             let input = request(&current, current.head.order.iter().rev().cloned().collect());
@@ -799,9 +799,57 @@ pub(super) fn qualify_writer(root: &Path, receipts: &[ExportReceipt], route: &st
             assert!(file.document.is_none());
             present_file(&reviews, root, input.clone()).unwrap();
             Box::new(move || {
-                if route == "published-file" { save_file_with_published_owner(&reviews, root, input) }
-                else { save_file(&reviews, root, input) }
+                if route == "published-file" { save_file_with_published_owner(&reviews, root, input.clone()) }
+                else { save_file(&reviews, root, input.clone()) }
             }.map(|_| ()))
+        }
+        "letter-draft" | "letter-file" => {
+            use super::super::super::{letter_draft, standalone_letter::{ActiveAnchor, Vacancy}};
+            generic.kind = Kind::Letter;
+            let reviewed = reviews.review(root, generic).unwrap();
+            let request = &reviewed.draft.request;
+            let vacancy = match (request.campaign_id, request.panta_context_id) {
+                (Some(campaign_id), None) => Vacancy::Campaign { campaign_id },
+                (None, Some(panta_context_id)) => Vacancy::Panta { panta_context_id },
+                _ => panic!("expected one retained source"),
+            };
+            let anchor = ActiveAnchor { vacancy, assessment: request.assessment_id,
+                selection: request.selection.clone(), original: reviewed.operation };
+            let input: letter_draft::SaveInput = serde_json::from_value(json!({
+                "anchor": anchor, "requestId": Uuid::new_v4(), "expectedParent": null,
+                "wording": {"opening": "Synthetic reviewed opening", "motivation": "", "closing": ""}
+            })).unwrap();
+            if route == "letter-draft" {
+                Box::new(move || letter_draft::save(root, input.clone()).map(|result| {
+                    assert_eq!(serde_json::to_value(result).unwrap()["outcome"]["status"], "saved");
+                }))
+            } else {
+                use letter_draft::file::{self, FileSaveInput, ReviewInput, presentation::{ActiveView, Presentations}};
+                let saved = serde_json::to_value(letter_draft::save(root, input).unwrap()).unwrap();
+                assert_eq!(saved["outcome"]["status"], "saved");
+                let selected = json!({"anchor":anchor,"revisionId":saved["outcome"]["revision"]["id"]});
+                let selected_input: ReviewInput = serde_json::from_value(selected.clone()).unwrap();
+                let views = Presentations::default();
+                let generation = Uuid::new_v4();
+                views.set_active(Some(ActiveView {
+                    applicant: Uuid::new_v4(), generation, window: "main".into(), root: root.to_owned(),
+                    profile: StoreFile::bind(root, super::super::super::FILE, true).unwrap().witness().unwrap().0,
+                })).unwrap();
+                views.allow_controlled_presentation();
+                let id = Uuid::new_v4();
+                let continuing = std::cell::Cell::new(false);
+                Box::new(move || {
+                    let shown = serde_json::to_value(views.review(root, "main", Some(generation), Some(Uuid::new_v4()), selected_input.clone())?).unwrap();
+                    assert_eq!(shown["canSave"], true);
+                    let token = serde_json::from_value(shown["presentation"].clone()).unwrap();
+                    let input: FileSaveInput = serde_json::from_value(json!({
+                        "review":selected,"requestId":id,"reviewDigest":shown["file"]["reviewDigest"]
+                    })).unwrap();
+                    let result = file::save_presented(root, &views, "main", Some(token), input, continuing.replace(true))?;
+                    if serde_json::to_value(result).unwrap()["status"] == "saved" { Ok(()) }
+                    else { Err(Error::ReviewUnavailable) }
+                })
+            }
         }
         _ => panic!("unknown reservation writer route"),
     };
@@ -817,6 +865,12 @@ pub(super) fn qualify_writer(root: &Path, receipts: &[ExportReceipt], route: &st
     if order == "guard-first" {
         assert!(result.is_err() && boundaries.1 == 0 && before == after,
             "held original must exclude the actual writer without changing Materials");
+        reservation_writer_pause("WRITER BLOCKED");
+        reservation_writer_arm(root, false);
+        let recovered = action();
+        let released = reservation_writer_finish();
+        assert!(recovered.is_ok() && released.1 > 0 && fs::read(&material).unwrap() != before,
+            "the same native writer must be able to commit only after release");
     } else {
         assert!(matches!(order, "baseline" | "writer-first"));
         assert!(result.is_ok() && boundaries.1 > 0 && before != after,
