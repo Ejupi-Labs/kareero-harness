@@ -1,17 +1,37 @@
 //! Protected native direction binding for a deliberately composed Campaign letter.
-use super::{FactChoice, Kind, NarrativeChoice, Request, local_letter::{self, Direction, Language, LocalLetter}, text, valid_id};
+use super::{
+    FactChoice, Kind, NarrativeChoice, Request,
+    local_letter::{self, Direction, Language, LocalLetter},
+    text, valid_id,
+};
 #[cfg(target_os = "linux")]
 use super::{RECORD_LIMIT, local_letter::Applicability};
 #[cfg(target_os = "linux")]
-use crate::applicant_enrollment_bootstrap::linux::{Unconfirmed, anchor::{HeldWritingOwner, WritingAccess, with_protected_writing, writing_store::{self, DirectionRevision, DirectionRevisionState, ReleasedWritingStore, WritingStoreRequest, WritingStoreState}}};
-use crate::{assessment_store, campaign::Error, profile_facts::ProfileFact, vacancy_assessment::{EvidenceSource, Selection}};
+use crate::applicant_enrollment_bootstrap::linux::{
+    Unconfirmed,
+    anchor::{
+        HeldWritingOwner, WritingAccess, with_protected_writing,
+        writing_store::{
+            self, DirectionRevision, DirectionRevisionState, ReleasedWritingStore,
+            WritingStoreRequest, WritingStoreState,
+        },
+    },
+};
+use crate::{
+    assessment_store,
+    campaign::Error,
+    profile_facts::ProfileFact,
+    vacancy_assessment::{EvidenceSource, Selection},
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Version { V1 }
+enum Version {
+    V1,
+}
 
 /// The renderer may echo this request-specific opaque expectation. It does
 /// not identify an applicant, establish authority or contain preference text.
@@ -34,21 +54,48 @@ struct RevisionIdentity {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "state",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 enum DirectionEvidence {
     VerifiedEmpty,
-    Confirmed { identity: RevisionIdentity, instruction: String, languages: Vec<Language> },
-    Withdrawn { identity: RevisionIdentity },
+    Confirmed {
+        identity: RevisionIdentity,
+        instruction: String,
+        languages: Vec<Language>,
+    },
+    Withdrawn {
+        identity: RevisionIdentity,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "state",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub(crate) enum PublicDirection {
     VerifiedEmpty,
-    Withdrawn { source_reference: String },
-    LanguageExcluded { source_reference: String, languages: Vec<Language> },
-    UnsupportedDirection { source_reference: String, languages: Vec<Language> },
-    Applied { source_reference: String, languages: Vec<Language> },
+    Withdrawn {
+        source_reference: String,
+    },
+    LanguageExcluded {
+        source_reference: String,
+        languages: Vec<Language>,
+    },
+    UnsupportedDirection {
+        source_reference: String,
+        languages: Vec<Language>,
+    },
+    Applied {
+        source_reference: String,
+        languages: Vec<Language>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -69,13 +116,21 @@ pub(crate) struct Proof {
 }
 
 impl Proof {
-    pub(crate) fn intent(&self) -> &Intent { &self.intent }
-    pub(crate) fn letter(&self) -> &LocalLetter { &self.letter }
+    pub(crate) fn intent(&self) -> &Intent {
+        &self.intent
+    }
+    pub(crate) fn letter(&self) -> &LocalLetter {
+        &self.letter
+    }
 
     /// Check the private stored pair's shape and deterministic body before it
     /// is considered for recovery. This alone neither verifies the original
     /// applicant nor grants read or write authority; use `with_historical`.
-    pub(crate) fn validate_content(&self, intent: &Intent, inputs: Inputs<'_>) -> Result<(), Error> {
+    pub(crate) fn validate_content(
+        &self,
+        intent: &Intent,
+        inputs: Inputs<'_>,
+    ) -> Result<(), Error> {
         if &self.intent != intent || !digest_shape(&intent.expected) {
             return Err(Error::ReviewUnavailable);
         }
@@ -127,10 +182,16 @@ impl DirectionEvidence {
         };
         match (revision.state, &revision.content) {
             (DirectionRevisionState::Confirmed, Some(content)) => {
-                let languages = content.languages.iter()
+                let languages = content
+                    .languages
+                    .iter()
                     .map(|language| Language::from_tag(language).map_err(|_| Unconfirmed))
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(Self::Confirmed { identity, instruction: content.wording.clone(), languages })
+                Ok(Self::Confirmed {
+                    identity,
+                    instruction: content.wording.clone(),
+                    languages,
+                })
             }
             (DirectionRevisionState::Withdrawn, None) => Ok(Self::Withdrawn { identity }),
             _ => Err(Unconfirmed),
@@ -141,7 +202,14 @@ impl DirectionEvidence {
         match self {
             Self::VerifiedEmpty => Direction::VerifiedEmpty,
             Self::Withdrawn { .. } => Direction::Withdrawn,
-            Self::Confirmed { instruction, languages, .. } => Direction::Confirmed { instruction, languages },
+            Self::Confirmed {
+                instruction,
+                languages,
+                ..
+            } => Direction::Confirmed {
+                instruction,
+                languages,
+            },
         }
     }
 
@@ -157,11 +225,47 @@ impl DirectionEvidence {
     fn public(&self, language: Language) -> Result<PublicDirection, Error> {
         let applicability = self.direction().applicability(language)?;
         match (self, applicability) {
-            (Self::VerifiedEmpty, Applicability::VerifiedEmpty) => Ok(PublicDirection::VerifiedEmpty),
-            (Self::Withdrawn { identity }, Applicability::Withdrawn) => Ok(PublicDirection::Withdrawn { source_reference: identity.reference() }),
-            (Self::Confirmed { identity, languages, .. }, Applicability::Applied) => Ok(PublicDirection::Applied { source_reference: identity.reference(), languages: languages.clone() }),
-            (Self::Confirmed { identity, languages, .. }, Applicability::LanguageExcluded) => Ok(PublicDirection::LanguageExcluded { source_reference: identity.reference(), languages: languages.clone() }),
-            (Self::Confirmed { identity, languages, .. }, Applicability::UnsupportedDirection) => Ok(PublicDirection::UnsupportedDirection { source_reference: identity.reference(), languages: languages.clone() }),
+            (Self::VerifiedEmpty, Applicability::VerifiedEmpty) => {
+                Ok(PublicDirection::VerifiedEmpty)
+            }
+            (Self::Withdrawn { identity }, Applicability::Withdrawn) => {
+                Ok(PublicDirection::Withdrawn {
+                    source_reference: identity.reference(),
+                })
+            }
+            (
+                Self::Confirmed {
+                    identity,
+                    languages,
+                    ..
+                },
+                Applicability::Applied,
+            ) => Ok(PublicDirection::Applied {
+                source_reference: identity.reference(),
+                languages: languages.clone(),
+            }),
+            (
+                Self::Confirmed {
+                    identity,
+                    languages,
+                    ..
+                },
+                Applicability::LanguageExcluded,
+            ) => Ok(PublicDirection::LanguageExcluded {
+                source_reference: identity.reference(),
+                languages: languages.clone(),
+            }),
+            (
+                Self::Confirmed {
+                    identity,
+                    languages,
+                    ..
+                },
+                Applicability::UnsupportedDirection,
+            ) => Ok(PublicDirection::UnsupportedDirection {
+                source_reference: identity.reference(),
+                languages: languages.clone(),
+            }),
             _ => Err(Error::ReviewUnavailable),
         }
     }
@@ -172,7 +276,10 @@ fn canonical_id(value: &str) -> bool {
 }
 
 fn digest_shape(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn decode_digest<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -180,7 +287,9 @@ fn decode_digest<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D
     if digest_shape(&value) {
         Ok(value)
     } else {
-        Err(serde::de::Error::custom("invalid local preparation expectation"))
+        Err(serde::de::Error::custom(
+            "invalid local preparation expectation",
+        ))
     }
 }
 
@@ -203,10 +312,20 @@ struct BoundInput<'a> {
 impl Inputs<'_> {
     fn bound<'a>(&'a self, direction: &'a DirectionEvidence) -> Result<BoundInput<'a>, Error> {
         let request = self.request;
-        let operation = request.operation_id.filter(|operation| valid_id(*operation)).ok_or(Error::ReviewUnavailable)?;
-        let campaign = request.campaign_id.filter(|campaign| valid_id(*campaign)).ok_or(Error::ReviewUnavailable)?;
+        let operation = request
+            .operation_id
+            .filter(|operation| valid_id(*operation))
+            .ok_or(Error::ReviewUnavailable)?;
+        let campaign = request
+            .campaign_id
+            .filter(|campaign| valid_id(*campaign))
+            .ok_or(Error::ReviewUnavailable)?;
         let selection = &request.selection;
-        let official = self.source.official_source.as_ref().ok_or(Error::ReviewUnavailable)?;
+        let official = self
+            .source
+            .official_source
+            .as_ref()
+            .ok_or(Error::ReviewUnavailable)?;
         Language::from_tag(&request.language)?;
         if request.kind != Kind::Letter
             || !direction.valid_identity()
@@ -226,8 +345,16 @@ impl Inputs<'_> {
             || !text(&official.tenant, 255)
             || !text(&official.posting_id, 255)
             || !valid_id(official.verification_id)
-            || [&official.response_sha256, &official.content_sha256, &official.text_sha256].into_iter().any(|digest| !digest_shape(digest))
-            || assessment_store::evidence_revision(self.source).map_err(|_| Error::StoreUnavailable)? != selection.revision
+            || [
+                &official.response_sha256,
+                &official.content_sha256,
+                &official.text_sha256,
+            ]
+            .into_iter()
+            .any(|digest| !digest_shape(digest))
+            || assessment_store::evidence_revision(self.source)
+                .map_err(|_| Error::StoreUnavailable)?
+                != selection.revision
             || self.facts.is_empty()
             || self.facts.len() > 32
             || self.facts.len() != request.facts.len()
@@ -236,9 +363,13 @@ impl Inputs<'_> {
         }
         let mut seen = HashSet::new();
         for (choice, fact) in request.facts.iter().zip(self.facts) {
-            if choice.id != fact.id || choice.revision != fact.revision || choice.wording != fact.contribution
-                || !canonical_id(&fact.id) || !canonical_id(&fact.revision)
-                || !seen.insert(&fact.id) || !text(&fact.contribution, 2000)
+            if choice.id != fact.id
+                || choice.revision != fact.revision
+                || choice.wording != fact.contribution
+                || !canonical_id(&fact.id)
+                || !canonical_id(&fact.revision)
+                || !seen.insert(&fact.id)
+                || !text(&fact.contribution, 2000)
                 || !matches!(fact.kind.as_str(), "project" | "employment")
                 || fact.source.is_empty()
             {
@@ -246,26 +377,45 @@ impl Inputs<'_> {
             }
         }
         if let Some(literal) = &request.narrative
-            && (!canonical_id(&literal.file_version_id) || !digest_shape(&literal.content_digest) || !text(&literal.excerpt, 2400))
+            && (!canonical_id(&literal.file_version_id)
+                || !digest_shape(&literal.content_digest)
+                || !text(&literal.excerpt, 2400))
         {
             return Err(Error::ReviewUnavailable);
         }
         Ok(BoundInput {
-            version: Version::V1, operation, campaign, assessment: request.assessment_id,
-            selection, language: &request.language, choices: &request.facts, narrative: &request.narrative,
-            source: self.source, facts: self.facts, direction,
+            version: Version::V1,
+            operation,
+            campaign,
+            assessment: request.assessment_id,
+            selection,
+            language: &request.language,
+            choices: &request.facts,
+            narrative: &request.narrative,
+            source: self.source,
+            facts: self.facts,
+            direction,
         })
     }
 
     fn compose(self, direction: &DirectionEvidence) -> Result<LocalLetter, Error> {
-        local_letter::compose(&self.request.language, &self.source.listing_title, &self.request.facts,
-            self.facts, self.request.narrative.as_ref(), direction.direction())
+        local_letter::compose(
+            &self.request.language,
+            &self.source.listing_title,
+            &self.request.facts,
+            self.facts,
+            self.request.narrative.as_ref(),
+            direction.direction(),
+        )
     }
 }
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Mode { Current, Historical }
+enum Mode {
+    Current,
+    Historical,
+}
 
 /// The guard is lent only inside the original shared writing-owner callback.
 /// Its retained continuity monitors also detect momentary substitution of a
@@ -287,9 +437,15 @@ impl Guard<'_> {
         if bytes.len() > RECORD_LIMIT {
             return Err(Error::ReviewUnavailable);
         }
-        let expected = self.released.local_preparation_binding(&bytes).map_err(|_| Error::ReviewUnavailable)?;
+        let expected = self
+            .released
+            .local_preparation_binding(&bytes)
+            .map_err(|_| Error::ReviewUnavailable)?;
         self.recheck()?;
-        Ok(Intent { version: Version::V1, expected })
+        Ok(Intent {
+            version: Version::V1,
+            expected,
+        })
     }
 
     pub(crate) fn expect(&self, inputs: Inputs<'_>) -> Result<Expected, Error> {
@@ -299,7 +455,9 @@ impl Guard<'_> {
         // Preflight determines applicability and binds the reviewed inputs.
         // The actual letter is produced only by a deliberately admitted call.
         let intent = self.binding(inputs)?;
-        let direction = self.direction.public(Language::from_tag(&inputs.request.language)?)?;
+        let direction = self
+            .direction
+            .public(Language::from_tag(&inputs.request.language)?)?;
         Ok(Expected { intent, direction })
     }
 
@@ -309,7 +467,11 @@ impl Guard<'_> {
         }
         let letter = inputs.compose(&self.direction)?;
         self.recheck()?;
-        Ok(Proof { intent: intent.clone(), direction: self.direction.clone(), letter })
+        Ok(Proof {
+            intent: intent.clone(),
+            direction: self.direction.clone(),
+            letter,
+        })
     }
 
     fn verify(&self, proof: &Proof, inputs: Inputs<'_>) -> Result<PublicDirection, Error> {
@@ -320,7 +482,9 @@ impl Guard<'_> {
             return Err(Error::ReviewUnavailable);
         }
         proof.validate_content(&proof.intent, inputs)?;
-        let direction = self.direction.public(Language::from_tag(&inputs.request.language)?)?;
+        let direction = self
+            .direction
+            .public(Language::from_tag(&inputs.request.language)?)?;
         self.recheck()?;
         Ok(direction)
     }
@@ -343,14 +507,19 @@ fn with_direction<T>(
 ) -> Result<T, Error> {
     with_protected_writing(config, root, WritingAccess::Read, |owner| {
         let query = match historical.and_then(DirectionEvidence::identity) {
-            Some(identity) => WritingStoreRequest::Source { direction: identity.direction, revision: identity.revision },
+            Some(identity) => WritingStoreRequest::Source {
+                direction: identity.direction,
+                revision: identity.revision,
+            },
             None => WritingStoreRequest::Open,
         };
         let released = writing_store::prepare(owner, query, |_| Ok(()))?.release(owner)?;
         let observation = released.observation()?;
         let (mode, direction) = match historical {
             None => {
-                if observation.outcome != WritingStoreState::Open || observation.snapshot.pending.is_some() {
+                if observation.outcome != WritingStoreState::Open
+                    || observation.snapshot.pending.is_some()
+                {
                     return Err(Unconfirmed);
                 }
                 let direction = match &observation.snapshot.current {
@@ -359,13 +528,17 @@ fn with_direction<T>(
                 };
                 (Mode::Current, direction)
             }
-            Some(DirectionEvidence::VerifiedEmpty) if observation.outcome == WritingStoreState::Open => {
+            Some(DirectionEvidence::VerifiedEmpty)
+                if observation.outcome == WritingStoreState::Open =>
+            {
                 // The verified initialized ledger establishes original genesis
                 // even after later revisions. Today's head is never selected.
                 (Mode::Historical, DirectionEvidence::VerifiedEmpty)
             }
             Some(expected) => {
-                let WritingStoreState::Source(original) = &observation.outcome else { return Err(Unconfirmed); };
+                let WritingStoreState::Source(original) = &observation.outcome else {
+                    return Err(Unconfirmed);
+                };
                 let direction = DirectionEvidence::from_revision(original)?;
                 if &direction != expected {
                     return Err(Unconfirmed);
@@ -373,12 +546,18 @@ fn with_direction<T>(
                 (Mode::Historical, direction)
             }
         };
-        let guard = Guard { owner, released, direction, mode };
+        let guard = Guard {
+            owner,
+            released,
+            direction,
+            mode,
+        };
         guard.recheck().map_err(|_| Unconfirmed)?;
         let result = action(&guard);
         guard.recheck().map_err(|_| Unconfirmed)?;
         Ok(result)
-    }).map_err(|_| Error::ReviewUnavailable)?
+    })
+    .map_err(|_| Error::ReviewUnavailable)?
 }
 
 /// The callback holds the shared native owner through the caller's material

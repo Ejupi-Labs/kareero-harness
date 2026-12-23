@@ -459,7 +459,13 @@ pub(crate) struct ReleasedWritingStore {
     fresh: StoreProof,
     // Kept private: only a purpose- and input-specific binding may leave the
     // original protected store. Staged local preparation has no ordinary caller yet.
-    #[cfg_attr(not(test), allow(dead_code, reason = "protected local preparation has no ordinary caller yet"))]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "protected local preparation has no ordinary caller yet"
+        )
+    )]
     identity: OwnerRecord,
 }
 
@@ -501,7 +507,13 @@ impl ReleasedWritingStore {
         self.current().then_some(self.result).ok_or(Unconfirmed)
     }
 
-    #[cfg_attr(not(test), allow(dead_code, reason = "protected local preparation has no ordinary caller yet"))]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "protected local preparation has no ordinary caller yet"
+        )
+    )]
     pub(crate) fn observation(&self) -> Result<&WritingStoreObservation, Unconfirmed> {
         self.current().then_some(&self.result).ok_or(Unconfirmed)
     }
@@ -509,7 +521,13 @@ impl ReleasedWritingStore {
     /// A fixed-length, domain-specific commitment for one exact preparation.
     /// The private store-scope digest includes the original applicant and
     /// physical storage witness. It is never a separate value in a reply.
-    #[cfg_attr(not(test), allow(dead_code, reason = "protected local preparation has no ordinary caller yet"))]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "protected local preparation has no ordinary caller yet"
+        )
+    )]
     pub(crate) fn local_preparation_binding(&self, input: &[u8]) -> Result<String, Unconfirmed> {
         if !self.current() {
             return Err(Unconfirmed);

@@ -1,10 +1,10 @@
 //! A deliberately prepared Campaign letter uses the material operation's one
 //! durable row. Only the original applicant can project its private evidence.
-use super::*;
 use super::local_letter::LocalLetter;
 use super::local_letter_preparation::{
     self as preparation, Expected, Inputs, Intent, Proof, PublicDirection,
 };
+use super::*;
 use rusqlite::Connection;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -77,12 +77,14 @@ impl Frozen {
         if draft.request.operation_id != Some(operation.operation_id)
             || draft.authored_wording.is_some()
             || draft.section_membership.is_some()
-            || draft.paragraphs != deterministic_paragraphs(&draft.request, &draft.source, &draft.facts)?
+            || draft.paragraphs
+                != deterministic_paragraphs(&draft.request, &draft.source, &draft.facts)?
             || digest(&(self, content_digest))? != operation.review_digest
         {
             return Err(Error::StoreUnavailable);
         }
-        self.proof.validate_content(self.proof.intent(), inputs(draft))
+        self.proof
+            .validate_content(self.proof.intent(), inputs(draft))
     }
 }
 
@@ -139,7 +141,10 @@ impl OriginalAccess<'_> {
         let Some(mut bound) = store(root, false)? else {
             return Ok(None);
         };
-        let tx = bound.db.transaction().map_err(|_| Error::StoreUnavailable)?;
+        let tx = bound
+            .db
+            .transaction()
+            .map_err(|_| Error::StoreUnavailable)?;
         let result = self.lookup_in(&tx, operation)?;
         tx.commit().map_err(|_| Error::StoreUnavailable)?;
         bound.recheck().map_err(|_| Error::StoreUnavailable)?;
@@ -149,32 +154,32 @@ impl OriginalAccess<'_> {
 
 /// Verify both sides before authorizing a read. The parser for a legacy
 /// source-only Draft cannot deserialize this envelope as an ordinary row.
-fn read_in(
-    db: &Connection,
-    operation: &Operation,
-) -> Result<Option<(Stored, Proof)>, Error> {
+fn read_in(db: &Connection, operation: &Operation) -> Result<Option<(Stored, Proof)>, Error> {
     validate_operation(operation)?;
-    let Some((goal,token,record,bytes,content_digest,attempted,draft_digest)) =
-        material_row(db,operation)? else {return Ok(None)};
+    let Some((goal, token, record, bytes, content_digest, attempted, draft_digest)) =
+        material_row(db, operation)?
+    else {
+        return Ok(None);
+    };
     let frozen: Frozen = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
     if frozen.encode()? != record
         || frozen.source_draft.request.selection.goal_id != goal
         || digest(&frozen)? != draft_digest
-        || Uuid::parse_str(&token).map_or(true,|id| !valid_id(id) || id.to_string() != token)
+        || Uuid::parse_str(&token).map_or(true, |id| !valid_id(id) || id.to_string() != token)
         || !(0..=1).contains(&attempted)
     {
         return Err(Error::StoreUnavailable);
     }
-    frozen.verify(operation,&content_digest)?;
+    frozen.verify(operation, &content_digest)?;
     if bytes != original_bytes(frozen.proof.letter())? {
         return Err(Error::StoreUnavailable);
     }
-    let inspected = career_documents::inspect(filename(&Kind::Letter),bytes.clone())
+    let inspected = career_documents::inspect(filename(&Kind::Letter), bytes.clone())
         .map_err(|_| Error::StoreUnavailable)?;
     if inspected.metadata().content_digest != content_digest {
         return Err(Error::StoreUnavailable);
     }
-    let stored=Stored {
+    let stored = Stored {
         draft: frozen.source_draft,
         token,
         bytes,
@@ -182,8 +187,8 @@ fn read_in(
         save_attempted: attempted == 1,
         local_letter: None,
     };
-    verify_ordinary(db,operation,&stored)?;
-    Ok(Some((stored,frozen.proof)))
+    verify_ordinary(db, operation, &stored)?;
+    Ok(Some((stored, frozen.proof)))
 }
 
 /// Check the recorded operation before asking which direction is current.
@@ -196,78 +201,112 @@ pub(crate) fn with_original<T>(
 ) -> Result<T, Error> {
     validate_operation(operation)?;
     let frozen = if let Some(mut bound) = store(root, false)? {
-        let tx = bound.db.transaction().map_err(|_| Error::StoreUnavailable)?;
+        let tx = bound
+            .db
+            .transaction()
+            .map_err(|_| Error::StoreUnavailable)?;
         let local = is_local(&tx, operation)?;
-        let row= if local {
-            Some(read_in(&tx,operation)?.ok_or(Error::StoreUnavailable)?)
-        } else {None};
+        let row = if local {
+            Some(read_in(&tx, operation)?.ok_or(Error::StoreUnavailable)?)
+        } else {
+            None
+        };
         tx.commit().map_err(|_| Error::StoreUnavailable)?;
         bound.recheck().map_err(|_| Error::StoreUnavailable)?;
         row
-    } else {None};
-    let Some((stored,proof)) = frozen else {
+    } else {
+        None
+    };
+    let Some((stored, proof)) = frozen else {
         return use_access(OriginalAccess::plain());
     };
-    let config=config.ok_or(Error::ReviewUnavailable)?;
-    preparation::with_historical(config,root,&proof,inputs(&stored.draft),|guard,direction| {
-        let projection=Projection{letter:proof.letter().clone(),direction:direction.clone()};
-        let access=OriginalAccess(Some(Authorized {
-            operation,
-            projection:&projection,
-            recheck:&||guard.recheck(),
-        }));
-        let result=use_access(access)?;
-        access.recheck()?;
-        Ok(result)
-    })
+    let config = config.ok_or(Error::ReviewUnavailable)?;
+    preparation::with_historical(
+        config,
+        root,
+        &proof,
+        inputs(&stored.draft),
+        |guard, direction| {
+            let projection = Projection {
+                letter: proof.letter().clone(),
+                direction: direction.clone(),
+            };
+            let access = OriginalAccess(Some(Authorized {
+                operation,
+                projection: &projection,
+                recheck: &|| guard.recheck(),
+            }));
+            let result = use_access(access)?;
+            access.recheck()?;
+            Ok(result)
+        },
+    )
 }
 
 /// The marker is only a routing hint. A selected record still needs its exact
 /// shape, typed digest, original operation and protected proof verified.
-pub(super) fn is_local(db: &Connection, operation: &Operation)->Result<bool,Error> {
+pub(super) fn is_local(db: &Connection, operation: &Operation) -> Result<bool, Error> {
     let record:Option<String>=db.query_row(
         "SELECT record FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(record AS BLOB))<=?",
         params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32],
         |row|row.get(0),
     ).optional().map_err(|_|Error::StoreUnavailable)?;
-    let Some(record)=record else {return Ok(false)};
-    let envelope:Value=serde_json::from_str(&record).map_err(|_|Error::StoreUnavailable)?;
+    let Some(record) = record else {
+        return Ok(false);
+    };
+    let envelope: Value = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
     Ok(envelope.get("localLetterRecord").is_some())
 }
 
-fn existing(root:&Path,request:&Request)->Result<Option<Operation>,Error> {
-    let id=request.operation_id.filter(|id| valid_id(*id)).ok_or(Error::ReviewUnavailable)?;
-    if !matches!(request.scope()?,Scope::Campaign(_)) || request.kind != Kind::Letter {
+fn existing(root: &Path, request: &Request) -> Result<Option<Operation>, Error> {
+    let id = request
+        .operation_id
+        .filter(|id| valid_id(*id))
+        .ok_or(Error::ReviewUnavailable)?;
+    if !matches!(request.scope()?, Scope::Campaign(_)) || request.kind != Kind::Letter {
         return Err(Error::ReviewUnavailable);
     }
-    let Some(bound)=store(root,false)? else {return Ok(None)};
-    let result=operation_in_goal(&bound.db,&request.selection.goal_id,id)?;
-    bound.recheck().map_err(|_|Error::StoreUnavailable)?;
+    let Some(bound) = store(root, false)? else {
+        return Ok(None);
+    };
+    let result = operation_in_goal(&bound.db, &request.selection.goal_id, id)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
     Ok(result)
 }
 
 fn with_sources<T>(
-    root:&Path,
-    request:&Request,
-    action:impl FnOnce(Draft,i64)->Result<T,Error>,
-)->Result<T,Error> {
+    root: &Path,
+    request: &Request,
+    action: impl FnOnce(Draft, i64) -> Result<T, Error>,
+) -> Result<T, Error> {
     with_verified_draft_source(
-        root,request.scope()?,request.assessment_id,&request.selection,None,
-        |eligibility,source,facts,expires_at|{
-            let draft=materialize_from_source(
-                root,request,eligibility,facts,Error::StaleRevision,||Ok(source)
+        root,
+        request.scope()?,
+        request.assessment_id,
+        &request.selection,
+        None,
+        |eligibility, source, facts, expires_at| {
+            let draft = materialize_from_source(
+                root,
+                request,
+                eligibility,
+                facts,
+                Error::StaleRevision,
+                || Ok(source),
             )?;
             require_current_authorization(Some(expires_at))?;
-            action(draft,expires_at)
-        }
+            action(draft, expires_at)
+        },
     )
 }
 
-pub(crate) fn expected(config:&Path,root:&Path,request:&Request)->Result<Expected,Error>{
-    if existing(root,request)?.is_some() {return Err(Error::ReviewUnavailable)}
-    preparation::with_current(config,root,|guard|{
-        with_sources(root,request,|draft,expires_at|{
-            let expected=guard.expect(inputs(&draft))?;
+pub(crate) fn expected(config: &Path, root: &Path, request: &Request) -> Result<Expected, Error> {
+    if existing(root, request)?.is_some() {
+        return Err(Error::ReviewUnavailable);
+    }
+    preparation::with_current(config, root, |guard| {
+        with_sources(root, request, |draft, expires_at| {
+            let expected = guard.expect(inputs(&draft))?;
             require_current_authorization(Some(expires_at))?;
             Ok(expected)
         })
@@ -277,176 +316,247 @@ pub(crate) fn expected(config:&Path,root:&Path,request:&Request)->Result<Expecte
 /// Material locks always precede the document read. Keep the immutable
 /// Provided version open until the caller has committed its material row.
 fn with_excerpt<T>(
-    root:&Path,request:&Request,
-    action:impl FnOnce(&dyn Fn()->Result<(),Error>)->Result<T,Error>
-)->Result<T,Error>{
-    let Some(literal)=&request.narrative else {return action(&||Ok(()))};
-    DocumentStore::new(root).with_narrative_version(
-        &literal.file_version_id,&literal.content_digest,
-        |_,text,recheck|{
-            let normalized=text.replace("\r\n","\n").replace('\r',"\n");
-            if !normalized.contains(&literal.excerpt){return Err(Error::StaleRevision)}
-            action(&||recheck().map_err(|_|Error::StoreUnavailable))
-        }
-    ).map_err(|err| if err.code=="document_conflict" {Error::StaleRevision} else {Error::StoreUnavailable})?
+    root: &Path,
+    request: &Request,
+    action: impl FnOnce(&dyn Fn() -> Result<(), Error>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let Some(literal) = &request.narrative else {
+        return action(&|| Ok(()));
+    };
+    DocumentStore::new(root)
+        .with_narrative_version(
+            &literal.file_version_id,
+            &literal.content_digest,
+            |_, text, recheck| {
+                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                if !normalized.contains(&literal.excerpt) {
+                    return Err(Error::StaleRevision);
+                }
+                action(&|| recheck().map_err(|_| Error::StoreUnavailable))
+            },
+        )
+        .map_err(|err| {
+            if err.code == "document_conflict" {
+                Error::StaleRevision
+            } else {
+                Error::StoreUnavailable
+            }
+        })?
 }
 
 fn replay(
-    config:&Path,root:&Path,operation:&Operation,request:&Request,intent:&Intent,
-)->Result<Review,Error>{
-    with_original(Some(config),root,operation,|access|{
-        let Some(authorized)=access.0 else {return Err(Error::ReviewUnavailable)};
-        let bound=store(root,false)?.ok_or(Error::StoreUnavailable)?;
-        let (mut stored,proof)=read_in(&bound.db,operation)?.ok_or(Error::StoreUnavailable)?;
-        bound.recheck().map_err(|_|Error::StoreUnavailable)?;
-        if &stored.draft.request!=request || proof.intent()!=intent || proof.letter()!=&authorized.projection.letter {
-            return Err(Error::ReviewUnavailable)
+    config: &Path,
+    root: &Path,
+    operation: &Operation,
+    request: &Request,
+    intent: &Intent,
+) -> Result<Review, Error> {
+    with_original(Some(config), root, operation, |access| {
+        let Some(authorized) = access.0 else {
+            return Err(Error::ReviewUnavailable);
+        };
+        let bound = store(root, false)?.ok_or(Error::StoreUnavailable)?;
+        let (mut stored, proof) = read_in(&bound.db, operation)?.ok_or(Error::StoreUnavailable)?;
+        bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+        if &stored.draft.request != request
+            || proof.intent() != intent
+            || proof.letter() != &authorized.projection.letter
+        {
+            return Err(Error::ReviewUnavailable);
         }
-        stored.local_letter=Some(Box::new(authorized.projection.clone()));
+        stored.local_letter = Some(Box::new(authorized.projection.clone()));
         drop(bound);
-        Ok(history_view(root,operation.clone(),stored))
+        Ok(history_view(root, operation.clone(), stored))
     })
 }
 
 fn claim(
-    root:&Path,
-    guard:&preparation::Guard<'_>,
-    frozen:&Frozen,
-    expires_at:i64,
-)->Result<(Operation,bool),Error>{
-    let request=&frozen.source_draft.request;
-    let id=request.operation_id.ok_or(Error::ReviewUnavailable)?;
-    let bytes=original_bytes(frozen.proof.letter())?;
-    let inspected=career_documents::inspect(filename(&Kind::Letter),bytes.clone())
-        .map_err(|_|Error::StoreUnavailable)?;
-    let metadata=inspected.metadata();
-    let content_digest=metadata.content_digest.clone();
-    let operation=Operation{ operation_id:id,review_digest:digest(&(frozen,&content_digest))? };
-    let encoded=frozen.encode()?;
-    let draft_digest=digest(frozen)?;
-    let mut bound=store(root,true)?.ok_or(Error::StoreUnavailable)?;
-    let tx=bound.db.transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_|Error::StoreUnavailable)?;
-    if let Some(recorded)=operation_in_goal(&tx,&request.selection.goal_id,id)? {
+    root: &Path,
+    guard: &preparation::Guard<'_>,
+    frozen: &Frozen,
+    expires_at: i64,
+) -> Result<(Operation, bool), Error> {
+    let request = &frozen.source_draft.request;
+    let id = request.operation_id.ok_or(Error::ReviewUnavailable)?;
+    let bytes = original_bytes(frozen.proof.letter())?;
+    let inspected = career_documents::inspect(filename(&Kind::Letter), bytes.clone())
+        .map_err(|_| Error::StoreUnavailable)?;
+    let metadata = inspected.metadata();
+    let content_digest = metadata.content_digest.clone();
+    let operation = Operation {
+        operation_id: id,
+        review_digest: digest(&(frozen, &content_digest))?,
+    };
+    let encoded = frozen.encode()?;
+    let draft_digest = digest(frozen)?;
+    let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+    let tx = bound
+        .db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| Error::StoreUnavailable)?;
+    if let Some(recorded) = operation_in_goal(&tx, &request.selection.goal_id, id)? {
         // Release all locks before resolving the winner against its own evidence.
-        return Ok((recorded,false));
+        return Ok((recorded, false));
     }
-    draft_order::wording::reject_admitted_key(&tx,id)?;
-    letter_draft::file_claims::require_unused_request(&tx,id)?;
+    draft_order::wording::reject_admitted_key(&tx, id)?;
+    letter_draft::file_claims::require_unused_request(&tx, id)?;
     require_current_authorization(Some(expires_at))?;
     let inserted=tx.execute(
         "INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(operation) DO NOTHING",
         params![id.to_string(),request.selection.goal_id,operation.review_digest,draft_digest,
             metadata.token,encoded,bytes,content_digest],
     ).map_err(|_|Error::StoreUnavailable)?;
-    if inserted!=1 {return Err(Error::ReviewUnavailable)}
-    with_excerpt(root,request,|recheck|{
-        career_document_db::check_binding(&bound.witness,&bound.root,bound.leaf)
-            .map_err(|_|Error::StoreUnavailable)?;
+    if inserted != 1 {
+        return Err(Error::ReviewUnavailable);
+    }
+    with_excerpt(root, request, |recheck| {
+        career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+            .map_err(|_| Error::StoreUnavailable)?;
         guard.recheck()?;
         recheck()?;
-        guard_material_commit(&tx,Some(expires_at),crate::campaign::now)?;
-        tx.commit().map_err(|_|Error::StoreUnavailable)
+        guard_material_commit(&tx, Some(expires_at), crate::campaign::now)?;
+        tx.commit().map_err(|_| Error::StoreUnavailable)
     })?;
-    bound.recheck().map_err(|_|Error::StoreUnavailable)?;
-    Ok((operation,true))
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok((operation, true))
 }
 
 pub(crate) fn prepare(
-    reviews:&Reviews,config:&Path,root:&Path,request:&Request,intent:&Intent
-)->Result<Review,Error>{
-    if let Some(operation)=existing(root,request)? {
-        return replay(config,root,&operation,request,intent);
+    reviews: &Reviews,
+    config: &Path,
+    root: &Path,
+    request: &Request,
+    intent: &Intent,
+) -> Result<Review, Error> {
+    if let Some(operation) = existing(root, request)? {
+        return replay(config, root, &operation, request, intent);
     }
-    let (operation,created)=preparation::with_current(config,root,|guard|{
-        with_sources(root,request,|draft,expires_at|{
-            let proof=guard.admit(intent,inputs(&draft))?;
-            let frozen=Frozen{local_letter_record:RecordVersion::V1,source_draft:draft,proof};
-            claim(root,guard,&frozen,expires_at)
+    let (operation, created) = preparation::with_current(config, root, |guard| {
+        with_sources(root, request, |draft, expires_at| {
+            let proof = guard.admit(intent, inputs(&draft))?;
+            let frozen = Frozen {
+                local_letter_record: RecordVersion::V1,
+                source_draft: draft,
+                proof,
+            };
+            claim(root, guard, &frozen, expires_at)
         })
     })?;
-    let review=replay(config,root,&operation,request,intent)?;
-    if created && matches!(review.state,State::Reviewed) {
-        reviews.remember(root,&operation)?;
+    let review = replay(config, root, &operation, request, intent)?;
+    if created && matches!(review.state, State::Reviewed) {
+        reviews.remember(root, &operation)?;
     }
     Ok(review)
 }
 
 pub(crate) fn present(
-    reviews:&Reviews,config:&Path,root:&Path,operation:&Operation
-)->Result<Review,Error>{
-    with_original(Some(config),root,operation,|access|{
-        if access.0.is_none() {return Err(Error::ReviewUnavailable)}
-        let retained=access.lookup(root,operation)?.ok_or(Error::ReviewUnavailable)?;
-        let current=project(root,operation.clone(),retained)?;
-        if matches!(current.state,State::Saved | State::SavePending) {
-            return Ok(current)
+    reviews: &Reviews,
+    config: &Path,
+    root: &Path,
+    operation: &Operation,
+) -> Result<Review, Error> {
+    with_original(Some(config), root, operation, |access| {
+        if access.0.is_none() {
+            return Err(Error::ReviewUnavailable);
         }
-        standalone_letter::with_current(root,&current.draft,|expires_at|{
-            let latest=access.lookup(root,operation)?.ok_or(Error::ReviewUnavailable)?;
-            if latest.draft!=current.draft || latest.local_letter!=current.local_letter {
-                return Err(Error::ReviewUnavailable)
+        let retained = access
+            .lookup(root, operation)?
+            .ok_or(Error::ReviewUnavailable)?;
+        let current = project(root, operation.clone(), retained)?;
+        if matches!(current.state, State::Saved | State::SavePending) {
+            return Ok(current);
+        }
+        standalone_letter::with_current(root, &current.draft, |expires_at| {
+            let latest = access
+                .lookup(root, operation)?
+                .ok_or(Error::ReviewUnavailable)?;
+            if latest.draft != current.draft || latest.local_letter != current.local_letter {
+                return Err(Error::ReviewUnavailable);
             }
-            let review=project(root,operation.clone(),latest)?;
-            if matches!(review.state,State::Reviewed) {
+            let review = project(root, operation.clone(), latest)?;
+            if matches!(review.state, State::Reviewed) {
                 require_current_authorization(Some(expires_at))?;
                 access.recheck()?;
-                reviews.remember(root,operation)?;
+                reviews.remember(root, operation)?;
             }
             Ok(review)
         })
     })
 }
 
-pub(crate) fn check(config:&Path,root:&Path,operation:&Operation)->Result<Option<StoredDocument>,Error>{
-    with_original(Some(config),root,operation,|access|{
-        if access.0.is_none() {return Err(Error::ReviewUnavailable)}
-        let retained=access.lookup(root,operation)?.ok_or(Error::ReviewUnavailable)?;
-        saved_document(root,operation,&retained)
+pub(crate) fn check(
+    config: &Path,
+    root: &Path,
+    operation: &Operation,
+) -> Result<Option<StoredDocument>, Error> {
+    with_original(Some(config), root, operation, |access| {
+        if access.0.is_none() {
+            return Err(Error::ReviewUnavailable);
+        }
+        let retained = access
+            .lookup(root, operation)?
+            .ok_or(Error::ReviewUnavailable)?;
+        saved_document(root, operation, &retained)
     })
 }
 
 pub(crate) fn save(
-    reviews:&Reviews,config:&Path,root:&Path,operation:&Operation
-)->Result<StoredDocument,Error>{
-    with_original(Some(config),root,operation,|access|{
-        if access.0.is_none() {return Err(Error::ReviewUnavailable)}
-        let retained=access.lookup(root,operation)?.ok_or(Error::ReviewUnavailable)?;
-        draft_order::guard_generic_file_save(root,operation)?;
-        if let Some(saved)=saved_document(root,operation,&retained)? {
-            return Ok(saved);
-        }
-        if retained.save_attempted || !reviews.presented.lock().map_err(|_|Error::StoreUnavailable)?
-            .contains(&(root.to_owned(),operation.clone())){
+    reviews: &Reviews,
+    config: &Path,
+    root: &Path,
+    operation: &Operation,
+) -> Result<StoredDocument, Error> {
+    with_original(Some(config), root, operation, |access| {
+        if access.0.is_none() {
             return Err(Error::ReviewUnavailable);
         }
-        standalone_letter::with_current(root,&retained.draft,|expires_at|{
-            let mut bound=store(root,true)?.ok_or(Error::StoreUnavailable)?;
-            let tx=bound.db.transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_|Error::StoreUnavailable)?;
-            draft_order::require_legacy_file_claim(&tx,operation)?;
-            if access.lookup_in(&tx,operation)?.as_ref()!=Some(&retained) {
+        let retained = access
+            .lookup(root, operation)?
+            .ok_or(Error::ReviewUnavailable)?;
+        draft_order::guard_generic_file_save(root, operation)?;
+        if let Some(saved) = saved_document(root, operation, &retained)? {
+            return Ok(saved);
+        }
+        if retained.save_attempted
+            || !reviews
+                .presented
+                .lock()
+                .map_err(|_| Error::StoreUnavailable)?
+                .contains(&(root.to_owned(), operation.clone()))
+        {
+            return Err(Error::ReviewUnavailable);
+        }
+        standalone_letter::with_current(root, &retained.draft, |expires_at| {
+            let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+            let tx = bound
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| Error::StoreUnavailable)?;
+            draft_order::require_legacy_file_claim(&tx, operation)?;
+            if access.lookup_in(&tx, operation)?.as_ref() != Some(&retained) {
                 return Err(Error::ReviewUnavailable);
             }
             let changed=tx.execute(
                 "UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0",
                 params![operation.operation_id.to_string(),operation.review_digest],
             ).map_err(|_|Error::StoreUnavailable)?;
-            if changed!=1 {return Err(Error::ReviewUnavailable)}
-            with_excerpt(root,&retained.draft.request,|recheck|{
-                career_document_db::check_binding(&bound.witness,&bound.root,bound.leaf)
-                    .map_err(|_|Error::StoreUnavailable)?;
+            if changed != 1 {
+                return Err(Error::ReviewUnavailable);
+            }
+            with_excerpt(root, &retained.draft.request, |recheck| {
+                career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+                    .map_err(|_| Error::StoreUnavailable)?;
                 access.recheck()?;
                 recheck()?;
-                guard_material_commit(&tx,Some(expires_at),crate::campaign::now)?;
-                tx.commit().map_err(|_|Error::StoreUnavailable)
+                guard_material_commit(&tx, Some(expires_at), crate::campaign::now)?;
+                tx.commit().map_err(|_| Error::StoreUnavailable)
             })?;
-            bound.recheck().map_err(|_|Error::StoreUnavailable)
+            bound.recheck().map_err(|_| Error::StoreUnavailable)
         })?;
         access.recheck()?;
-        import_frozen(root,operation,retained)
+        import_frozen(root, operation, retained)
     })
 }
 
-#[cfg(all(test,target_os="linux"))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
