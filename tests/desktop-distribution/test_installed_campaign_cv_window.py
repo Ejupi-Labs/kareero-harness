@@ -32,6 +32,26 @@ class KeyboardEvidence(unittest.TestCase):
         rows[-1]['label_ids'] = ('label',)
         return [dict(item, pid=42 if item['role'] in ('application', 'frame') else 84) for item in rows]
 
+    def test_selected_publication_requires_its_separate_exact_related_caption(self):
+        context = 'Inspector · greenhouse / synthetic / 42'
+        action = 'Review documents for this vacancy'
+        tree = [row('item', None, 'list item'),
+                row('caption', 'item', 'paragraph', text=context),
+                dict(row('review', 'item', 'push button', action, position=1),
+                     description=context, description_ids=('caption',))]
+        self.assertEqual(cv.publication_control(tree, action, context), [tree[2]])
+        for change in (lambda rows: rows.pop(1),
+                       lambda rows: rows[1].update(text='A different vacancy'),
+                       lambda rows: rows[2].update(description_ids=()),
+                       lambda rows: rows[1]['states'].add('EDITABLE'),
+                       lambda rows: rows[2].update(description='A different vacancy')):
+            with self.subTest(change=change):
+                rows = [dict(node, states=set(node['states'])) for node in tree]
+                rows[0]['name'] = context
+                change(rows)
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-identity$'):
+                    cv.publication_control(rows, action, context)
+
     def test_real_campaign_projection_keeps_the_application_and_only_frame_controls(self):
         rows = self.owned_rows()
         rows.append(dict(row('outside', 'application', 'label', 'Goal title'), pid=42))
