@@ -1134,6 +1134,26 @@ class FirefoxPopupControls(unittest.TestCase):
         inactive[-1]["states"].add("SHOWING")
         self.assertEqual(firefox.permission_offer(inactive, VIEW, PID, prior)[0], "firefox-permission-prompt-unsettled")
 
+    def test_dismissal_cannot_prove_absence_while_retained_native_root_or_child_is_active(self):
+        choices = native_permission()
+        _, prior = firefox.permission_offer(choices, VIEW, PID)
+        inactive = dict(choices[2], states=choices[2]["states"] - {"SHOWING", "ACTIVE", "FOCUSED"})
+        self.assertEqual(firefox.permission_offer([*choices[:2], inactive], VIEW, PID, prior)[0],
+                         "firefox-permission-prompt-stale")
+        for flag in ("ACTIVE", "FOCUSED"):
+            with self.subTest(root_state=flag):
+                active = dict(inactive, states=inactive["states"] | {flag})
+                self.assertEqual(firefox.permission_offer([*choices[:2], active], VIEW, PID, prior)[0],
+                                 "firefox-permission-prompt-unsettled")
+        for flag in ("SHOWING", "ACTIVE", "FOCUSED"):
+            with self.subTest(child_state=flag):
+                unnamed = dict(choices[3], role="panel", name="", states={flag}, native_path="/native/unnamed")
+                observation = [*choices[:2], inactive, unnamed]
+                self.assertEqual(firefox.permission_offer(observation, VIEW, PID, prior)[0],
+                                 "firefox-permission-prompt-unsettled")
+                self.assertEqual(firefox.permission_offer(observation, VIEW, PID)[0],
+                                 "firefox-permission-prompt-unsettled")
+
     def test_allow_moves_once_and_rechecks_the_current_native_offer_before_click(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.active = Mock(return_value=MAIN)
