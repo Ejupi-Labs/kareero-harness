@@ -7,6 +7,8 @@ fn first_selected_person_saves_and_recovers_opening_assessments_under_both_goals
     let Some((location, config)) = isolated_application_paths() else {
         return;
     };
+    let old_item = location.join("old-saved-item");
+    assert!(fs::read(&old_item).unwrap() == b"synthetic existing saved item");
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -38,6 +40,8 @@ fn first_selected_person_saves_and_recovers_opening_assessments_under_both_goals
     };
     let before = original_enrollment();
     assert_personal_opening_cycle(&location, &config, &writing, selected);
-    assert_eq!(original_enrollment(), before);
+    assert!(original_enrollment() == before, "original enrollment changed");
     assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
+    assert!(fs::read(&old_item).unwrap() == b"synthetic existing saved item");
+    eprintln!("KAREERO_ACCOUNT_CHECK two-goals originals=4");
 }

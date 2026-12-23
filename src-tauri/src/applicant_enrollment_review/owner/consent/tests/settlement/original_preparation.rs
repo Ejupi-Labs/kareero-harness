@@ -614,30 +614,45 @@ fn compare_delayed_names(
                 assert_eq!(fs::read(&leaf).unwrap(), b"synthetic late leaf");
                 fs::remove_file(&leaf).unwrap();
             }
-            assert_eq!(files.snapshot(config, location), baseline);
+            assert!(
+                files.snapshot(config, location) == baseline,
+                "original state changed"
+            );
             assert!(
                 !attempt(&mut || {}),
                 "fresh restored admission must succeed"
             );
-            assert_eq!(files.snapshot(config, location), baseline);
-            let name = leaf.file_name().unwrap().to_string_lossy().into_owned();
-            println!(
-                "{name} in {}: transient={transient}, withheld={withheld}",
-                if leaf.parent() == Some(files.registry.as_path()) {
-                    "registry"
-                } else {
-                    "control"
-                }
+            assert!(
+                files.snapshot(config, location) == baseline,
+                "restored state changed"
             );
-            observations.push((name, transient, withheld, should_withhold));
+            let name = leaf.file_name().unwrap().to_string_lossy().into_owned();
+            let directory = if leaf.parent() == Some(files.registry.as_path()) {
+                "registry"
+            } else {
+                "control"
+            };
+            println!("{name} in {directory}: transient={transient}, withheld={withheld}");
+            observations.push((directory, name, transient, withheld, should_withhold));
         }
     }
     assert_eq!(observations.len(), 12);
+    let distinct = observations
+        .iter()
+        .map(|(directory, name, transient, _, _)| (*directory, name.as_str(), *transient))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(distinct.len(), 12);
+    let refused = observations
+        .iter()
+        .filter(|(_, _, _, withheld, _)| *withheld)
+        .count();
+    assert_eq!(refused, 8);
+    assert_eq!(observations.len() - refused, 4);
     assert_eq!(original_settlement_counts(config, location), [1, 1, 1, 1]);
     assert!(
         observations
             .iter()
-            .all(|(_, _, withheld, expected)| withheld == expected),
+            .all(|(_, _, _, withheld, expected)| withheld == expected),
         "{observations:?}"
     );
 }
@@ -696,6 +711,8 @@ fn conflicting_names_withhold_the_pending_verified_opening_reply() {
     let Some((location, config)) = isolated_application_paths() else {
         return;
     };
+    let old_item = location.join("old-saved-item");
+    assert!(fs::read(&old_item).unwrap() == b"synthetic existing saved item");
     let receipt = confirmed_receipt(&config, &location);
     let files = OriginalFiles::open(&config, &location);
     let native = FirstApplicantAuthority::new(config.clone());
@@ -707,4 +724,7 @@ fn conflicting_names_withhold_the_pending_verified_opening_reply() {
             })
         });
     });
+    assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
+    assert!(fs::read(&old_item).unwrap() == b"synthetic existing saved item");
+    eprintln!("KAREERO_ACCOUNT_CHECK late-names refused=8 unrelated=4 originals=4");
 }

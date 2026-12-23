@@ -7,12 +7,83 @@ use crate::{
     },
 };
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
 
 const EVIDENCE: &str = "personal-opening-restart-evidence.json";
 const MAX_EVIDENCE: u64 = 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EvidenceIdentity {
+    device: u64,
+    inode: u64,
+    length: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+
+impl EvidenceIdentity {
+    fn read(file: &File) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || meta.nlink() != 1
+            || meta.mode() & 0o7777 != 0o600
+            || meta.len() > MAX_EVIDENCE
+        {
+            return Err(io::Error::other(
+                "restart evidence is not private and bounded",
+            ));
+        }
+        Ok(Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            length: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        })
+    }
+}
+
+struct RetainedEvidence {
+    file: File,
+    identity: EvidenceIdentity,
+    bytes: Vec<u8>,
+}
+
+impl RetainedEvidence {
+    fn open(path: &Path) -> io::Result<Self> {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let identity = EvidenceIdentity::read(&file)?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(MAX_EVIDENCE + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != identity.length || EvidenceIdentity::read(&file)? != identity {
+            return Err(io::Error::other("restart evidence changed during reading"));
+        }
+        Ok(Self {
+            file,
+            identity,
+            bytes,
+        })
+    }
+
+    fn matches_named_original(&self, path: &Path) -> bool {
+        let Ok(named) = Self::open(path) else {
+            return false;
+        };
+        // The retained descriptor keeps its inode alive throughout the child's
+        // read. Even a byte-identical substitute cannot have this identity.
+        named.identity == self.identity
+            && named.bytes == self.bytes
+            && EvidenceIdentity::read(&self.file).is_ok_and(|held| held == self.identity)
+    }
+}
 
 #[test]
 fn same_byte_evidence_replacement_is_not_the_retained_original() {
@@ -65,15 +136,21 @@ impl RestartCase {
                 && marker.nlink() == 1
                 && marker.mode() & 0o022 == 0
         );
-        assert_eq!(
-            fs::read(profile.join("old-saved-item")).unwrap(),
-            b"synthetic existing saved item"
-        );
-        Some(Self {
+        let case = Self {
             root,
             profile,
             config,
-        })
+        };
+        case.assert_old_saved_item();
+        Some(case)
+    }
+
+    fn assert_old_saved_item(&self) {
+        assert!(
+            fs::read(self.profile.join("old-saved-item")).unwrap()
+                == b"synthetic existing saved item",
+            "existing saved item changed"
+        );
     }
 
     fn settled(&self) -> SettledCase {
@@ -103,25 +180,10 @@ impl RestartCase {
         }
     }
 
-    fn evidence(&self) -> (Vec<u8>, PersonalOpeningEvidence) {
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.root.join(EVIDENCE))
-            .unwrap();
-        let meta = file.metadata().unwrap();
-        assert!(
-            meta.is_file()
-                && meta.uid() == unsafe { libc::geteuid() }
-                && meta.nlink() == 1
-                && meta.mode() & 0o7777 == 0o600
-        );
-        assert!(meta.len() <= MAX_EVIDENCE);
-        let mut bytes = Vec::new();
-        file.take(MAX_EVIDENCE + 1).read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes.len() as u64, meta.len());
-        let evidence = serde_json::from_slice(&bytes).unwrap();
-        (bytes, evidence)
+    fn evidence(&self) -> (RetainedEvidence, PersonalOpeningEvidence) {
+        let record = RetainedEvidence::open(&self.root.join(EVIDENCE)).unwrap();
+        let evidence = serde_json::from_slice(&record.bytes).unwrap();
+        (record, evidence)
     }
 }
 
@@ -153,10 +215,18 @@ fn run_child(name: &str) {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let passed_test = format!("test {test} ... ok");
     assert!(
-        output.status.success() && stdout.contains(test.as_str()) && stdout.contains("1 passed"),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
+        output.status.success()
+            && stdout
+                .lines()
+                .filter(|line| *line == passed_test.as_str())
+                .count() == 1
+            && stdout
+                .lines()
+                .filter(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
+                .count() == 1,
+        "the separate child {name} did not complete exactly once"
     );
 }
 
@@ -170,18 +240,24 @@ fn retained_opening_receipts_reopen_after_the_original_process_has_exited() {
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     );
     run_child("write_personal_openings_before_process_exit");
+    case.assert_old_saved_item();
     let settled = case.settled();
     let originals = settled.originals(&case.config);
     let (writer_evidence, evidence) = case.evidence();
     evidence.assert_files(&case.profile, &settled.writing);
     run_child("read_personal_openings_in_a_new_process");
-    assert_eq!(case.evidence().0, writer_evidence);
+    assert!(writer_evidence.matches_named_original(&case.root.join(EVIDENCE)));
     evidence.assert_files(&case.profile, &settled.writing);
-    assert_eq!(settled.originals(&case.config), originals);
+    assert!(
+        settled.originals(&case.config) == originals,
+        "original enrollment changed"
+    );
     assert_eq!(
         original_settlement_counts(&case.config, &case.profile),
         [1, 1, 1, 1]
     );
+    case.assert_old_saved_item();
+    eprintln!("KAREERO_ACCOUNT_CHECK fresh-reader receipts=3 originals=4");
 }
 
 #[test]
@@ -228,6 +304,7 @@ fn write_personal_openings_before_process_exit() {
     file.write_all(&bytes).unwrap();
     file.sync_all().unwrap();
     File::open(&case.root).unwrap().sync_all().unwrap();
+    case.assert_old_saved_item();
 }
 
 #[test]
@@ -236,7 +313,7 @@ fn read_personal_openings_in_a_new_process() {
     let case = RestartCase::isolated().expect("marked isolated applicant case");
     let settled = case.settled();
     let originals = settled.originals(&case.config);
-    let (_, evidence) = case.evidence();
+    let (record, evidence) = case.evidence();
     evidence.recover(
         &case.profile,
         &case.config,
@@ -244,4 +321,6 @@ fn read_personal_openings_in_a_new_process() {
         settled.selected,
     );
     assert_eq!(settled.originals(&case.config), originals);
+    assert!(record.matches_named_original(&case.root.join(EVIDENCE)));
+    case.assert_old_saved_item();
 }
