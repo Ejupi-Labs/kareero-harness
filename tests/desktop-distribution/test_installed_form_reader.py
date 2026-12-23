@@ -109,7 +109,7 @@ def read_cached_roots(*roots):
     for root in roots:
         root.parent = desktop
     at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
-                         DESKTOP_COORDS='desktop', **{'STATE_' + flag: flag for flag in reader.STATES})
+                         DESKTOP_COORDS='desktop', **{'STATE_' + flag: flag for flag in reader.STATES | {'ACTIVE', 'DEFUNCT'}})
     gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
     with patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}), \
             patch.object(reader, 'original_process') as original, \
@@ -120,7 +120,105 @@ def read_cached_roots(*roots):
     return reader.decode_rows(json.dumps(result).encode())
 
 
+class EmbeddedNode(CachedNode):
+    def __init__(self, role, pid, **options):
+        super().__init__(role, **options)
+        self.pid = pid
+        self.application = pid
+        self.index = 0
+
+    def get_process_id(self):
+        super().get_process_id()
+        return self.pid
+
+    def get_application(self):
+        return self.application
+
+    def get_index_in_parent(self):
+        return self.index
+
+
+def embedded_view():
+    focused = {'FOCUSED', 'FOCUSABLE'}
+    field = EmbeddedNode('check box', 84, name='Include a confirmed fact', states=choice()['states'])
+    document = EmbeddedNode('document web', 84, children=[field], states=focused)
+    pane = EmbeddedNode('scroll pane', 84, children=[document], states=focused)
+    forward = EmbeddedNode('filler', 84, children=[pane])
+    host = EmbeddedNode('filler', 42, children=[forward])
+    returned = EmbeddedNode('filler', 84, children=[pane])
+    returned.parent = host
+    frame = EmbeddedNode('frame', 42, children=[host])
+    root = EmbeddedNode('application', 42, children=[frame])
+    return SimpleNamespace(root=root, host=host, forward=forward, returned=returned, pane=pane,
+                           document=document, field=field)
+
+
 class FormReaderTests(unittest.TestCase):
+    def test_one_owned_webkit_view_with_two_filler_handles_keeps_the_forward_chain(self):
+        view = embedded_view()
+        rows = read_cached_roots(view.root)
+        self.assertEqual([r['role'] for r in rows], [
+            'application', 'frame', 'filler', 'filler', 'scroll pane', 'document web', 'check box'])
+        self.assertEqual([r['parent'] for r in rows], [None, 0, 1, 2, 3, 4, 5])
+        self.assertTrue(question.owns_keyboard(rows, rows[-1]))
+        self.assertGreaterEqual(view.returned.refreshes, 2)
+
+    def test_an_unrelated_or_active_return_handle_never_explains_a_broken_parent_link(self):
+        changes = (
+            ('foreign view', lambda v: setattr(v.returned, 'pid', 85)),
+            ('foreign host', lambda v: setattr(v.host, 'pid', 43)),
+            ('different application', lambda v: setattr(v.returned, 'application', 85)),
+            ('different host', lambda v: setattr(v.returned, 'parent', EmbeddedNode('filler', 42))),
+            ('missing handle', lambda v: setattr(v.pane, 'parent', None)),
+            ('wrong pane', lambda v: setattr(v.returned, 'children', [EmbeddedNode('scroll pane', 84)])),
+            ('sibling', lambda v: v.returned.children.append(v.document)),
+            ('second child', lambda v: v.host.children.append(EmbeddedNode('filler', 84))),
+            ('return role', lambda v: setattr(v.returned, 'role', 'panel')),
+            ('pane role', lambda v: setattr(v.pane, 'role', 'document web')),
+            ('cycle', lambda v: setattr(v.returned, 'parent', v.returned)),
+            ('index', lambda v: setattr(v.pane, 'index', 1)),
+            ('index on second handle', lambda v: setattr(v.returned, 'index', 1)),
+            ('active', lambda v: v.returned.actual_states.add('FOCUSABLE')),
+            ('editable', lambda v: v.forward.actual_states.add('EDITABLE')),
+            ('defunct', lambda v: v.returned.actual_states.add('DEFUNCT')),
+        )
+        for label, change in changes:
+            with self.subTest(label=label):
+                view = embedded_view()
+                change(view)
+                with self.assertRaises(ValueError):
+                    read_cached_roots(view.root)
+        with self.assertRaises(ValueError):
+            read_cached_roots(embedded_view().root, embedded_view().root)
+
+    def test_second_check_requires_the_same_noninteractive_handle_and_exact_pane(self):
+        for changed in ('identity', 'state', 'owner', 'position', 'child', 'application'):
+            with self.subTest(changed=changed):
+                view = embedded_view()
+                refresh = view.returned.clear_cache
+
+                def during_read():
+                    refresh()
+                    if view.returned.refreshes != 2:
+                        return
+                    if changed == 'identity':
+                        replacement = EmbeddedNode('filler', 84, children=[view.pane])
+                        replacement.parent = view.host
+                    if changed == 'state':
+                        view.returned.actual_states.add('FOCUSED')
+                    if changed == 'owner':
+                        view.returned.pid = 93
+                    if changed == 'position':
+                        view.forward.index = 1
+                    if changed == 'child':
+                        view.returned.children = [EmbeddedNode('scroll pane', 84)]
+                    if changed == 'application':
+                        view.returned.application = 85
+
+                view.returned.clear_cache = during_read
+                with self.assertRaises(ValueError):
+                    read_cached_roots(view.root)
+
     def test_fresh_form_observer_refreshes_owned_roles_and_each_relation_label_node(self):
         expected = 'Include a confirmed fact'
         states = choice()['states']
