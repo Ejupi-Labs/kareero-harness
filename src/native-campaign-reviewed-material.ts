@@ -1,5 +1,6 @@
 import { createLetterFileService } from './campaign-letter-file';
 import { createLetterRecovery } from './campaign-letter-recovery';
+import { createEarlierLetterReader } from './earlier-letter-wording';
 import { invoke } from '@tauri-apps/api/core';
 import { isGoalId } from './local-goals';
 import { SavedCvReceipts } from './saved-cv-receipt';
@@ -222,6 +223,15 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     saveLetterDraft: createNativeLetterSave(call),
     letterFile: original => createLetterFileService(call, letterAnchor(options.context, original.operation), original),
     letterRecovery: original => createLetterRecovery(call, { goal: options.context.selection.goalId, original }),
+    earlierLetters: (target: MaterialReview) => {
+      const goal = options.context.selection.goalId;
+      return createEarlierLetterReader(goal, target, {
+        catalogue: before => readMaterialHistoryPage(call, goal, before),
+        original: operation => readOriginalLetterHistory(call, goal, operation),
+        recovery: original => createLetterRecovery(call, { goal, original }),
+        valid: review => validHistoricalMaterial(review, goal, true),
+      });
+    },
     onLetterHistory: options.onLetterHistory, onBack: options.onBack,
     announce: options.announce, appStatus: options.appStatus, makeId: options.makeId, correctSource: options.correctSource, cvDraftWorkspace: options.cvDraftWorkspace });
 }

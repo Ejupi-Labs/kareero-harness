@@ -27,7 +27,7 @@ function fixture() {
   const original = vi.fn(async (_operation: MaterialReview['operation']) => ({
     outcome: 'available' as const, value: { reviews: [structuredClone(source)], nextBefore: null },
   }));
-  const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+  const call = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
     expect(args?.input).toMatchObject({ goal, original: source.operation });
     if (command === 'read_campaign_letter_draft_saves') return { goal, original: source.operation, saves: [row], nextBefore: null };
     if (command === 'check_campaign_letter_draft_save') return { input: { ...input, goal, original: source.operation },
