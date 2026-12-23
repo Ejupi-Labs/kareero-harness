@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 import re
 
 from installed_capture_records import CONTRIBUTION, SOURCE, MOTIVATION
@@ -177,6 +179,23 @@ def expect_unselected_packet(window, first: Receipt, second: Receipt, reason):
     window.wait(matches, reason)
 
 
+def export_confirmation(root=None):
+    """Match the named CV and letter in the actual order without reporting local paths."""
+    if root is None:
+        root = Path(os.environ["XDG_DATA_HOME"]) / "com.ejupilabs.kareero"
+    reason = "capture-packet-export"
+    parent = root / "application-exports"
+    require(parent.is_dir() and not parent.is_symlink(), reason)
+    sessions = list(parent.iterdir())
+    require(len(sessions) == 1 and not sessions[0].is_symlink()
+            and re.fullmatch(r"packet-[A-Za-z0-9_-]+", sessions[0].name), reason)
+    version = sessions[0] / "Version 1"
+    cv, letter = version / "CV.docx", version / "Cover letter.docx"
+    require(not version.is_symlink() and all(path.is_file() and not path.is_symlink()
+                                             for path in (cv, letter)), reason)
+    return f"Files saved on this device. CV: {cv} · Cover letter: {letter}"
+
+
 def reopen_packet(window, first: Receipt, second: Receipt, expected_time, mark):
     reason = "capture-packet-history"
     expect_unselected_packet(window, first, second, "capture-agent-selection")
@@ -194,7 +213,8 @@ def reopen_packet(window, first: Receipt, second: Receipt, expected_time, mark):
 
     reason = "capture-packet-export"
     window.click("Export Word documents", reason)
-    window.observe("Files saved on this device.", "CV:", "Cover letter:", "CV.docx", "Cover letter.docx", reason=reason)
+    window.observe("Files saved on this device.", reason=reason)
+    window.observe(export_confirmation(), reason=reason)
     mark("word-export-confirmed")
     window.click("Back to agent session", "return-focus")
     window.return_focus(PACKET_ACTION)
