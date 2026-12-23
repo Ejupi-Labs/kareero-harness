@@ -406,3 +406,39 @@ for synthetic missing, hidden, blocked and delayed controls. Exercise
 recovery to a verified complete offer, no input on refusals and unchanged
 successful delivery and repeat prevention. Verify the installed extension
 and desktop together with the original synthetic listing and two goals.
+
+## Tell an empty notification container from a pending choice
+
+In a fresh profile the reviewed extension can be ready before it has ever
+requested local delivery. Firefox can expose a native notification role
+without displaying a question. An incomplete question must stop the
+request. A proven empty container is not a question.
+
+Only before the first request, permit the ordinary popup to continue when
+two consecutive complete, independently refreshed observations prove the
+same empty container. Keep the active window, original Firefox application,
+registration, process and frame, selected fixture and one reviewed extension
+popup. Check the same native identity, ancestry, state and geometry of the
+one anonymous container in both observations. Verify a stable native child
+count of zero, empty name, text and description, no accessible action, no
+focus, ability to focus, activity, selection or editing, and no competing
+notification or chooser. Read the interfaces directly. A failed read or
+an unobserved, hidden or inaccessible descendant cannot prove emptiness.
+
+Before transferring focus or asking for local delivery, recheck the same
+state on the complete current surface. A different container, disappearance
+during verification, an incomplete choice, any unknown content or an
+ambiguous owner stops the attempt without input. Give the public result a
+fixed distinction between a container that cannot be confirmed, a subtree
+without recognizable permission content, partial wording and incomplete
+choices. Do not copy native strings or geometry to the result.
+
+This classification never permits an Allow click or a Send. Stop using it
+when the extension's request begins. Require the complete, stable native
+offer, its full permission and collection wording, both choices, the
+independent popup answer, original listing identity and all earlier
+conditions for the single Send. Cover a matching empty presentation,
+replacement or unreadable second observation, hidden or unnamed children,
+nonempty or actionable containers, a competing chooser and incomplete
+native prompts before, during and after a request. Preserve the refusal
+and repeat-prevention controls.
