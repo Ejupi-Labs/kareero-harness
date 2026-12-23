@@ -293,6 +293,11 @@ def force_group(process):
     return group_gone(process.pid)
 
 
+def reading_role(role, child_count):
+    # WebKit can expose a plain text paragraph as an anonymous leaf section.
+    return 'section-text' if role == 'section' and child_count == 0 else role
+
+
 def accessible_rows(owner):
     import pyatspi as at
     from gi.repository import GLib
@@ -339,7 +344,8 @@ def accessible_rows(owner):
             bounds = (rect.x, rect.y, rect.width, rect.height)
         except errors:
             bounds = None
-        row = dict(id=node, parent=parent, pid=pid, role=role, name=name, text=text, description=description,
+        row = dict(id=node, parent=parent, pid=pid, role=reading_role(role, child_count),
+                   native_role=role, child_count=child_count, name=name, text=text, description=description,
                    states=states(node), rect=bounds)
         records.append(row)
         for index in range(child_count):
@@ -354,7 +360,8 @@ def accessible_rows(owner):
             node = row['id']
             node.clear_cache()
             actual_parent = node.get_parent()
-            require(node.get_process_id() == row['pid'] and node.getRoleName() == row['role']
+            require(node.get_process_id() == row['pid'] and node.getRoleName() == row['native_role']
+                    and node.childCount == row['child_count']
                     and (actual_parent == row['parent'] or row['parent'] is None and actual_parent == desktop)
                     and states(node) & FOCUS == row['states'] & FOCUS, 'accessibility-unavailable')
         require(roots() == initial_roots, 'accessibility-unavailable')
