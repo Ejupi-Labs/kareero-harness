@@ -14,8 +14,8 @@ mod direction;
 mod history;
 mod schema;
 pub(crate) use direction::{
-    DirectionAction, DirectionContent, DirectionIntent, DirectionRevision,
-    DirectionRevisionState, WritingStoreObservation, WritingStoreSnapshot, WritingStoreState,
+    DirectionAction, DirectionContent, DirectionIntent, DirectionRevision, DirectionRevisionState,
+    WritingStoreObservation, WritingStoreSnapshot, WritingStoreState,
 };
 #[cfg(test)]
 pub(crate) use direction::{DirectionActor, DirectionReceipt};
@@ -40,7 +40,10 @@ pub(crate) enum WritingStoreRequest<'a> {
     #[cfg(test)]
     Check(Uuid),
     CheckIntent(DirectionIntent),
-    Source { direction: Uuid, revision: u64 },
+    Source {
+        direction: Uuid,
+        revision: u64,
+    },
     Commit(DirectionIntent),
 }
 

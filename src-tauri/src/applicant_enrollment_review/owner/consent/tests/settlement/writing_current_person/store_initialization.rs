@@ -1196,14 +1196,30 @@ fn explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive()
         owner.confirm_named(&config, &location, proposal.review_id),
         NamedEnrollmentResult::Held
     ));
-    assert_eq!(owner.review_for_window(ReviewAction::ReviewNamedNew {
-        request,
-        display_name: proposal.display_name.clone(),
-    }, Some(&location), Some(&config)), ReviewStatus::Unavailable);
-    assert_eq!(owner.review_for_window(ReviewAction::ReviewNamedNewForWriting {
-        request,
-        display_name: proposal.display_name.clone(),
-    }, Some(&location), Some(&config)), ReviewStatus::NamedProposal { presentation: proposal.clone() });
+    assert_eq!(
+        owner.review_for_window(
+            ReviewAction::ReviewNamedNew {
+                request,
+                display_name: proposal.display_name.clone(),
+            },
+            Some(&location),
+            Some(&config)
+        ),
+        ReviewStatus::Unavailable
+    );
+    assert_eq!(
+        owner.review_for_window(
+            ReviewAction::ReviewNamedNewForWriting {
+                request,
+                display_name: proposal.display_name.clone(),
+            },
+            Some(&location),
+            Some(&config)
+        ),
+        ReviewStatus::NamedProposal {
+            presentation: proposal.clone()
+        }
+    );
     assert_eq!(snapshot(&config, &location), before);
     let (result, writing) =
         owner.confirm_named_with_writing(&config, &location, proposal.review_id);
@@ -1225,7 +1241,10 @@ fn explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive()
         matches!(replay, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
     );
     assert_eq!(writing, None);
-    assert!(matches!(owner.confirm_named(&config, &location, proposal.review_id), NamedEnrollmentResult::Held));
+    assert!(matches!(
+        owner.confirm_named(&config, &location, proposal.review_id),
+        NamedEnrollmentResult::Held
+    ));
     assert!(
         matches!(owner.check_named(&config, &location, proposal.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
     );
@@ -1257,14 +1276,30 @@ fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
     let (mixed, writing) = owner.confirm_named_with_writing(&config, &location, original.review_id);
     assert!(matches!(mixed, NamedEnrollmentResult::Held));
     assert_eq!(writing, None);
-    assert_eq!(owner.review_for_window(ReviewAction::ReviewNamedNewForWriting {
-        request,
-        display_name: original.display_name.clone(),
-    }, Some(&location), Some(&config)), ReviewStatus::Unavailable);
-    assert_eq!(owner.review_for_window(ReviewAction::ReviewNamedNew {
-        request,
-        display_name: original.display_name.clone(),
-    }, Some(&location), Some(&config)), ReviewStatus::NamedProposal { presentation: original.clone() });
+    assert_eq!(
+        owner.review_for_window(
+            ReviewAction::ReviewNamedNewForWriting {
+                request,
+                display_name: original.display_name.clone(),
+            },
+            Some(&location),
+            Some(&config)
+        ),
+        ReviewStatus::Unavailable
+    );
+    assert_eq!(
+        owner.review_for_window(
+            ReviewAction::ReviewNamedNew {
+                request,
+                display_name: original.display_name.clone(),
+            },
+            Some(&location),
+            Some(&config)
+        ),
+        ReviewStatus::NamedProposal {
+            presentation: original.clone()
+        }
+    );
     assert_eq!(snapshot(&config, &location), before);
     let NamedEnrollmentResult::Confirmed {
         receipt,
@@ -1281,8 +1316,12 @@ fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
         owner.confirm_named_with_writing(&config, &location, original.review_id);
     assert!(matches!(replay, NamedEnrollmentResult::Held));
     assert_eq!(writing, None);
-    assert!(matches!(owner.confirm_named(&config, &location, original.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
-    assert!(matches!(owner.check_named(&config, &location, original.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+    assert!(
+        matches!(owner.confirm_named(&config, &location, original.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+    );
+    assert!(
+        matches!(owner.check_named(&config, &location, original.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+    );
     assert_passively_unavailable(&Candidate::new(&config, &location));
     assert_eq!(snapshot(&config, &location), before);
 }

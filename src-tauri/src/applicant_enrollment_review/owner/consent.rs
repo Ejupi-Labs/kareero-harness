@@ -756,7 +756,8 @@ impl ApplicantSetupReviews {
         location: &Path,
         review_id: Uuid,
     ) -> Result<(EnrollmentReceipt, WritingStoreInitialization), Unconfirmed> {
-        let (_, setup) = self.confirm_named_with_fresh_proof(config, location, review_id, true, |_| {});
+        let (_, setup) =
+            self.confirm_named_with_fresh_proof(config, location, review_id, true, |_| {});
         let setup = setup
             .filter(FreshWritingSetup::current)
             .ok_or(Unconfirmed)?;

@@ -466,7 +466,13 @@ mod tests {
             "displayName": "Synthetic applicant",
         });
         assert!(serde_json::from_value::<ReviewAction>(input.clone()).is_ok());
-        for field in ["workspace", "profile", "applicantId", "permission", "writingPrepared"] {
+        for field in [
+            "workspace",
+            "profile",
+            "applicantId",
+            "permission",
+            "writingPrepared",
+        ] {
             let mut foreign = input.clone();
             foreign[field] = serde_json::json!(true);
             assert!(serde_json::from_value::<ReviewAction>(foreign).is_err());

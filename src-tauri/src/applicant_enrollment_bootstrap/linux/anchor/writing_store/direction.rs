@@ -164,7 +164,10 @@ pub(super) enum Query {
     Open,
     #[cfg(test)]
     Check(Uuid),
-    Source { direction: Uuid, revision: u64 },
+    Source {
+        direction: Uuid,
+        revision: u64,
+    },
     Replay(DirectionIntent),
 }
 
