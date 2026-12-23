@@ -29,3 +29,46 @@ Extend only the deliberate Ubuntu run described above. Keep the eight parent che
 - Confirm successful first creation and cold verification in different processes. At the reservation, origin, private preparation, Materials creation, movement, sync, publication and release barriers, independently compare the observed configuration, original object witnesses, canonical framed prefixes, native catalogue and sidecars with the specified state. Watch the real parent and original sibling through the one matching move. Confirm the closed empty catalogue and same physical database again at its final name. Snapshot the entire specimen around the passive cold action and require an unchanged result. Report observations of sync boundaries separately from evidence of consistency after process loss. These checks do not simulate hardware power failure.
 - Exercise declined and expired consent, withdrawal before publication, occupied or transient destination, competing creators, a competing empty or populated directory in the final gap, sibling substitution or unexpected content, and loss of the acknowledgement. Stop a fresh actor on each side of the durable transitions. Verify its retained state independently and check it in another process with no inherited handles. Only a complete, matching published pair with the original closed Materials may confirm. Distinguish a writer simulated by an ordinary directory change from a real earlier product or installed participant. Keep the wider [ordinary acceptance cases](../acceptance.md#publish-the-closed-workspace-at-the-ordinary-name) open until individually observed.
 - Test the observer on wrong identities, bad framing, changed handles, an unexpected move, incomplete or duplicate activity, partial publication and missing retirement. Keep the earlier receipt format valid for its original run. Bind the additional result to a distinct closed version with fixed refusal codes, independently expected case and actor counts and the same exact build identifiers. Incomplete evidence for either path, a failed command or incomplete cleanup cannot pass. Publish no private paths, payloads, account or document identities.
+
+## From the new-workspace decision to cold recovery
+
+After qualifying ordinary publication with existing private parents, use
+the same reviewed Linux execution boundary to exercise the actual native
+choice with missing parents. Keep the original eight parents, 59 ordinary
+cases, their checks, independent counts and all retained inventories.
+Compile the optional Linux startup path separately without test helpers.
+Leave the default package and normal startup unchanged.
+
+Use only the admitted, unprivileged ordinary actor in the same disposable
+account. Give every additional case a distinct private scope. Resolve the
+two real XDG routes beneath that account. Start without the proposed
+configuration and data folders. At the original actor's ready boundary
+verify its binary, native generation, account, process tree, environment
+and isolation before allowing work. Reuse its exact fixed protocol. The
+test helper cannot supply a prepared object or a path to the creator.
+
+- Exercise the real native preparation. Confirm that it identifies both
+  destinations and the exact missing folders and that no creation occurs
+  before consent. Dropping the choice leaves no proposed folders.
+- Separately remove and restore a competing creation at a reviewed missing
+  edge before confirmation. Require refusal with no adopted competitor,
+  created workspace, control or Materials store.
+- In the positive case use a single fresh native choice and its consuming
+  confirmation. Check the original parent identities, private created
+  folders, no unplanned entries and the complete named publication,
+  including the empty original database and closed Materials records.
+  Read the result again in a separate native verifier after the creator
+  exits. Verify the same physical identities, canonical publication and
+  unchanged contents, with no pending sibling or second creation.
+
+Check the full parent and protected inventories again after all cases and
+require exact retirement. Use fixed, separately validated counts for
+preparations, refusals, creations and cold confirmations. Reject missing,
+duplicate, reordered or failed actions, an older report or any failed
+cleanup. Keep the existing proof distinguishable from the new comparison.
+No account path, file data or raw output belongs in the hosted receipt.
+
+This is native evidence. Verify GTK initialization, keyboard cancellation,
+default focus, readable paths, confirmation and ordinary Today separately
+in the real desktop. Neither this run nor the compile check authorizes
+stock activation, an inspection or an application.
