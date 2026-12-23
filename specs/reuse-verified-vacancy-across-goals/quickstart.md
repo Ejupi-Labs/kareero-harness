@@ -112,3 +112,13 @@ While the result is in flight, select the visible text, begin a different action
 2. Open **Requirements and evidence for previously verified openings**. Select the saved decision, read its result and inspect its exact contributions. Check the first Tab and **Back to agent session**. Verify the same query, selected result, source choices and focused history action. Repeat for the other goal. Never show the first goal's decision there.
 3. Delay the history response. Return before it arrives, move focus and change the query. Release the response. Confirm that the newer work remains. Repeat with a revoked selection, an empty result, unreadable evidence and an uncertain earlier assessment. Check that the ordinary direct route still returns to the goal.
 4. Count feature entry, history reads and child release. Expect no search, review, Save, Check of an outstanding decision, external contact or budget effect from this route. Verify actual compact and doubled-text keyboard use separately from the isolated account restart.
+
+## Observe actual account entry on Linux
+
+In the hosted Linux check require these individual parents under `applicant_enrollment_review::owner::consent::tests::settlement`.
+
+1. `personal_opening::first_selected_person_saves_and_recovers_opening_assessments_under_both_goals` must select the first registered applicant, retain both goals’ decisions and preserve the original enrollment.
+2. `personal_opening_restart::retained_opening_receipts_reopen_after_the_original_process_has_exited` must wait for actual writer exit, run the fresh reader, check its recovered results and leave the parent's validated restart evidence inside this case only.
+3. `original_preparation::conflicting_names_withhold_the_pending_verified_opening_reply` must verify all six late names in both persistent and transient forms, and confirm the original state after each refusal.
+
+Each parent gets its own private `kareero-account-review-` directory under the fixture account's registered home, with `owned-test-case`, private data and configuration roots, the same synthetic `old-saved-item`, and isolated temporary paths. Set `KAREERO_ACCOUNT_REVIEW_CASE` for that parent only. Observe an explicit end signal from the parent in addition to the test result. Check that empty or duplicate selectors, success without the end signal, a missing or substituted restart record, a missed conflict and an unsafe home all fail. Never point a case at an existing profile.

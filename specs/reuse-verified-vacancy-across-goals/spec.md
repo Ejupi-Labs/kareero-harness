@@ -130,3 +130,9 @@ Retain the requirements, matches, gaps and unresolved evidence. Keep the origina
 While operating an Agent session for a saved goal, I can choose **Requirements and evidence for previously verified openings** from the same source choices as **Previously verified openings**. Keep the two actions distinct. Offer the history action when the entry can request this reader. Opening the source choices alone reads no assessments. Let me open a saved decision for this goal after a fresh start without finding the posting again. Resolve only the saved evidence for the current applicant and goal. Do not start a search, prepare another assessment, settle an uncertain operation, send anything or grant ongoing authority.
 
 Keep a single **Back to agent session** and return to the same session with its source choices open, earlier search and selection intact. Restore keyboard focus to the history action on an uninterrupted return. A late reply cannot take focus back, reopen the history or expose another goal's data. Preserve separate empty, unreadable and unavailable states and the existing direct return to the owning goal.
+
+## Verify the ordinary Linux account after restart
+
+A saved assessment must remain readable for its own goal when the person starts Kareero again. The Linux check must prove it entered the actual first-applicant path. A test that returned before finding a case cannot qualify a release.
+
+Exercise a new unprivileged applicant with two same-title goals. Recover the exact saved decisions after the original writer exits and a second process starts. A conflicting name arriving during a pending reply must withhold that reply, including a name removed again before return. Preserve the earlier saved item, originals and the separation between goals. Use synthetic data with no live search, external submission, account credentials or model traffic.

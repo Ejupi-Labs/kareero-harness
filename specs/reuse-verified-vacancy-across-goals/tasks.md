@@ -97,3 +97,9 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] T004d Exercise the ordinary session from a saved goal, through its source choices into saved history and back. Cover a reopened session, a second same-title goal, loss of access, pending work, an unavailable or empty reader and a late reply. Check the real entry boundary and exact command scope.
 - [ ] T004e Reuse the current reader and return to the same session and history control. Preserve the existing direct route and source order around the opening list.
 - [ ] T005c Verify the complete path by keyboard on the running renderer, including compact view. Record the separate installed, native restart and spoken results.
+
+## Require proof of an ordinary Linux recovery
+
+- [ ] Add failing fixture-driver tests for ambiguous builds, absent execution, unsafe setup, missing evidence, failures and incomplete conflict observations.
+- [ ] Reuse the locked library test executable in the disposable hosted job. Validate all three parent executions and preserve the default platform suites.
+- [ ] Review the workflow and driver independently, verify execution on the exact candidate and retain the separate installed and platform requirements.
