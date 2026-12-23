@@ -99,7 +99,7 @@ class DesktopControls(unittest.TestCase):
 
         driver.wait = wait
         reason = "capture-packet-fact"
-        with self.assertRaisesRegex(CheckFailure, "capture-fact-name"):
+        with self.assertRaisesRegex(CheckFailure, "capture-fact-include-changed"):
             driver.toggle("Include a different fact", reason)
         driver.key.reset_mock()
         item["rect"] = (20, 690, 15, 16)

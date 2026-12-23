@@ -135,5 +135,6 @@ def reach_field(window, name, roles, reason, require, return_from_fact=False):
         time.sleep(0.15)
     observation = contribution.detail(timed_out) if contribution else None
     detail = ("relation" if conflict else "role" if wrong_role else "focus" if matched else
-              "state" if named else observation or ("name" if other_focus else "control"))
+              "state" if named and contribution else observation or (
+                  "name" if other_focus else "state" if named else "control"))
     require(False, reason + "-" + detail)
