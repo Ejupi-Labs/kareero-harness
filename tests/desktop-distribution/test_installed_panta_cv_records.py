@@ -1,10 +1,12 @@
 """Refusal controls for the separate retained Panta and earlier Word CV path."""
 
 import copy
+import io
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+import zipfile
 
 import installed_sourced_cv_records as shared
 import installed_panta_cv_records as records
@@ -305,6 +307,53 @@ class PantaCvRecordsControls(unittest.TestCase):
             with self.failure():
                 records.check_order_receipt(shared.compact(request), shared.digest_json(request), shared.compact({'state': 'pending'}),
                                             s, parent, child, request_id)
+
+    def test_wording_receipt_binds_a2_and_original_line_three_to_revision_three(self):
+        s = seed()
+        _, second, third, fourth = chain(s)
+        content = 'f' * 64
+        expected = {'request': {'binding': s['binding'], 'requestId': third['operation']['operationId'],
+                                'parent': second['operation'], 'target': shared.wording_anchor(s), 'proposed': shared.PROPOSAL},
+                    'root': s['root'], 'source': {'fact': s['facts'][0], 'originalSourceLine': 3,
+                                                'originalText': shared.SENTENCE, 'effectiveText': shared.SENTENCE},
+                    'actor': 'Local editor', 'candidate': third['operation'], 'contentDigest': content}
+        outcome = shared.compact({'state': 'committed', 'revision': third['operation']})
+        records.check_wording_receipt(shared.compact(expected), shared.digest_json(expected), outcome, s, second, third, content)
+        for path, replacement in ((('request', 'parent'), fourth['operation']), (('request', 'target', 'emittedOrdinal'), 1),
+                                  (('source', 'fact'), s['facts'][1]), (('source', 'originalSourceLine'), 1),
+                                  (('candidate',), fourth['operation'])):
+            with self.subTest(path=path), self.failure():
+                changed = copy.deepcopy(expected)
+                node = changed
+                for key in path[:-1]:
+                    node = node[key]
+                node[path[-1]] = replacement
+                records.check_wording_receipt(shared.compact(changed), shared.digest_json(changed), outcome, s, second, third, content)
+
+    def test_exact_native_word_body_rejects_an_extra_paragraph_or_hidden_content(self):
+        texts = [shared.TITLE, shared.SENTENCE, shared.SENTENCE, shared.SENTENCE, shared.PROPOSAL]
+        start = '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        end = '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'
+        paragraphs = ''.join(f'<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t xml:space="preserve">{value}</w:t></w:r></w:p>'
+                             for style, value in zip(['Title', 'Normal', 'Normal', 'Normal', 'Normal'], texts))
+        document = (start + paragraphs + end).encode()
+        def archive(raw, extra=False):
+            target = io.BytesIO()
+            with zipfile.ZipFile(target, 'w') as package:
+                package.writestr('[Content_Types].xml', '<types/>')
+                package.writestr('_rels/.rels', '<relationships/>')
+                package.writestr('word/styles.xml', '<styles/>')
+                package.writestr('word/_rels/document.xml.rels', '<relationships/>')
+                package.writestr('word/document.xml', raw)
+                if extra:
+                    package.writestr('word/header.xml', '<header/>')
+            return target.getvalue()
+        records.check_native_docx(archive(document), texts)
+        for raw, extra in ((document.replace(b'</w:body>', b'<w:tbl><w:p><w:r><w:t>Extra</w:t></w:r></w:p></w:tbl></w:body>'), False),
+                           (document.replace(b'<w:r>', b'<w:r><w:rPr><w:vanish/></w:rPr>', 1), False),
+                           (document.replace(shared.PROPOSAL.encode(), shared.SENTENCE.encode()), False), (document, True)):
+            with self.failure():
+                records.check_native_docx(archive(raw, extra), texts)
 
     def test_earlier_file_claim_is_bound_to_ui_version_not_equal_bytes_under_another_identity(self):
         s = seed()
