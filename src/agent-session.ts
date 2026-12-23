@@ -35,6 +35,7 @@ type Options = {
   inbox: () => void;
   online: () => void;
   verifiedOpenings?: () => void;
+  verifiedOpeningHistory?: () => void;
   panta: () => void;
   assess: (vacancyId: string) => void;
   packet: (vacancyId: string) => void;
@@ -308,6 +309,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (view.choosingSource) sourceOptions.replaceChildren(actions(
       button('Use saved vacancies', 'source-saved', () => focusWorkspaceControl(terms, searchArea)),
       ...(options.verifiedOpenings ? [button('Previously verified openings', 'verified-openings', options.verifiedOpenings)] : []),
+      ...(options.verifiedOpeningHistory ? [button('Requirements and evidence for previously verified openings', 'verified-opening-history', options.verifiedOpeningHistory)] : []),
       button('Search online', 'source-online', options.online),
       button('Open Browser Inbox', 'source-inbox', options.inbox),
       button('Open Panta search', 'search-panta', options.panta),
@@ -406,6 +408,24 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   panel.append(saved, conversation, work);
   host.replaceChildren(panel);
   title.focus();
+  // The source choices become visible with the session read. A reader who
+  // acts before that read returns owns the new focus, even if it comes back here.
+  let cancelHistoryReturn: (() => void) | undefined;
+  if (view.returnFocus === 'verified-opening-history') {
+    const visit = new AbortController();
+    const input = { capture: true, signal: visit.signal };
+    const cancel = () => {
+      visit.abort();
+      if (view.returnFocus === 'verified-opening-history') delete view.returnFocus;
+      cancelHistoryReturn = undefined;
+    };
+    cancelHistoryReturn = cancel;
+    for (const kind of ['focusin', 'pointerdown', 'keydown', 'input']) doc.addEventListener(kind, cancel, input);
+    doc.addEventListener('selectionchange', () => { if (doc.getSelection()?.isCollapsed === false) cancel(); }, input);
+    doc.defaultView?.addEventListener('wheel', cancel, { ...input, passive: true });
+    doc.defaultView?.addEventListener('touchmove', cancel, { ...input, passive: true });
+    doc.defaultView?.addEventListener('blur', cancel, input);
+  }
 
   const searchKeys = new AbortController();
   const keyOptions = { capture: true, signal: searchKeys.signal };
@@ -1763,8 +1783,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     // A pending request may be the first successful read on returning from
     // an inbox. The slower passive read must not restore the action twice.
     if (snapshot && view.returnFocus) {
-      if (doc.activeElement === title) focusKey(view.returnFocus);
+      const key = view.returnFocus;
+      cancelHistoryReturn?.();
       delete view.returnFocus;
+      if (doc.activeElement === title) focusKey(key);
     }
     restorePassage?.();
   }
@@ -1778,6 +1800,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     alive = false;
     searchKeys.abort();
     cancelSearchFocus?.();
+    cancelHistoryReturn?.();
     doc.removeEventListener('selectionchange', releaseEarlierMessages);
     clearEarlierSelection();
     position.dispose();

@@ -60,7 +60,7 @@ type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
 type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
 type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
-type AgentTool = { kind: 'verified-openings' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
+type AgentTool = { kind: 'verified-openings' } | { kind: 'verified-opening-history' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
   | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment' | 'packet'; vacancyId: string };
 type PriorHistoryRoute = { kind: 'prior-application-history'; from: Detail; posting: SelectedHistoryPosting;
   child: ReturnType<RetainedSearchEntry['openApplicationHistory']> };
@@ -458,6 +458,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           connections: () => { if (route === session) openSettings('connections'); },
           inbox: () => openAgentTool(session, { kind: 'browser-inbox' }),
           verifiedOpenings: () => openAgentTool(session, { kind: 'verified-openings' }),
+          verifiedOpeningHistory: options.verifiedOpenings || session.entry
+            ? () => openAgentTool(session, { kind: 'verified-opening-history' }) : undefined,
           online: () => openAgentTool(session, { kind: 'online-discovery' }),
           panta: () => openAgentTool(session, { kind: 'panta' }),
           assess: vacancyId => openAgentTool(session, { kind: 'assessment', vacancyId }),
@@ -759,7 +761,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function openAgentTool(from: AgentRoute, tool: AgentTool) {
     if (route !== from) return;
     epoch++;
-    route = tool.kind === 'verified-openings'
+    route = tool.kind === 'verified-openings' || tool.kind === 'verified-opening-history'
       ? { kind: 'agent-tool', from, tool, child: from.entry?.openFeature('verified_openings') }
       : { kind: 'agent-tool', from, tool, entry: from.entry?.move(tool.kind === 'panta' ? 'enter_agent_panta_search' : 'suspend_person_agent_view') };
     render();
@@ -830,9 +832,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     function back(action?: AgentAction) {
       if (route !== page) return;
       if (action) from.view.handback = action;
-      from.entry = tool.kind === 'verified-openings' ? page.child?.returnToParent() : page.entry?.move('enter_person_agent');
+      from.entry = tool.kind === 'verified-openings' || tool.kind === 'verified-opening-history'
+        ? page.child?.returnToParent() : page.entry?.move('enter_person_agent');
       from.view.returnFocus = {
-        'verified-openings': 'verified-openings', panta: 'search-panta', 'browser-inbox': 'source-inbox', 'online-discovery': 'source-online',
+        'verified-openings': 'verified-openings', 'verified-opening-history': 'verified-opening-history', panta: 'search-panta', 'browser-inbox': 'source-inbox', 'online-discovery': 'source-online',
         assessment: 'open-assessment', packet: 'open-packet', 'campaign-packet': 'open-campaign-packet',
         'gmail-approvals': 'open-gmail-approvals',
       }[tool.kind];
@@ -840,8 +843,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       route = from;
       render();
     }
-    if (tool.kind === 'verified-openings') return mountVerifiedOpenings(content, from.goal,
-      options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke, false, true), 'Back to agent session', () => back(), pendingAssessments(from.goal), verifiedEntryKey);
+    if (tool.kind === 'verified-openings' || tool.kind === 'verified-opening-history') {
+      const reader = options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke, false, true);
+      return tool.kind === 'verified-opening-history'
+        ? mountVerifiedOpeningHistory(content, from.goal, reader?.history ?? reader?.personalAssessment ?? reader?.assessment, 'Back to agent session', () => back())
+        : mountVerifiedOpenings(content, from.goal, reader, 'Back to agent session', () => back(), pendingAssessments(from.goal), verifiedEntryKey);
+    }
     if (tool.kind === 'online-discovery') return mountOnlineDiscovery(content, {
       goal: from.goal, service: onlineDiscovery, makeId, back,
       profile: options.profileAdapter, readShortlist: options.readCampaignShortlist,
@@ -895,10 +902,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         render('settings-heading');
         return;
       }
-      if (from.kind === 'agent-tool' && from.tool.kind === 'verified-openings') {
+      if (from.kind === 'agent-tool' && (from.tool.kind === 'verified-openings' || from.tool.kind === 'verified-opening-history')) {
         const parent = from.child?.returnToParent();
         const entry = parent?.move('suspend_person_agent_view');
-        route = { kind, from: from.from, focus: 'verified-openings', entry, direct: kind === 'connections' };
+        route = { kind, from: from.from, focus: from.tool.kind, entry, direct: kind === 'connections' };
         render('settings-heading');
         return;
       }
@@ -917,7 +924,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     epoch++;
     route = from;
-    if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' ? focus : 'connections';
+    if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' || focus === 'verified-opening-history' ? focus : 'connections';
     if (from.kind === 'detail' && (from.state === 'loading' || from.entry || focus === 'verified-openings' || focus === 'verified-opening-history')) {
       void openGoal(from.id, from.origin, focus ?? 'nav-settings', from.expandedSources);
       return;
