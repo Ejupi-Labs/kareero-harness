@@ -203,15 +203,15 @@ impl Routes {
     }
 
     fn watch_destination_names(&mut self) -> Result<(), Unconfirmed> {
-        if self.configuration_names.is_none() {
-            if let Some(directory) = self.target_file(&self.configuration)? {
-                self.configuration_names = Some(MissingNames::configuration(directory)?);
-            }
+        if self.configuration_names.is_none()
+            && let Some(directory) = self.target_file(&self.configuration)?
+        {
+            self.configuration_names = Some(MissingNames::configuration(directory)?);
         }
-        if self.data_names.is_none() {
-            if let Some(directory) = self.target_file(&self.data)? {
-                self.data_names = Some(MissingNames::data(directory)?);
-            }
+        if self.data_names.is_none()
+            && let Some(directory) = self.target_file(&self.data)?
+        {
+            self.data_names = Some(MissingNames::data(directory)?);
         }
         Ok(())
     }

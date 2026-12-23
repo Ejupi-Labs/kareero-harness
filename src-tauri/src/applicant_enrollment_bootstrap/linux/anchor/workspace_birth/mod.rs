@@ -1261,6 +1261,7 @@ fn verify_existing(scope: Uuid, observe: impl FnOnce()) -> Result<ObjectWitness,
     )
 }
 
+#[cfg(test)]
 const MATERIALS_ADMISSION_READY: &str = "MATERIALS_WORKSPACE_ADMISSION_READY";
 
 /// Called once in the admitted, actual creator process. Use the same native
