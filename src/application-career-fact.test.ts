@@ -215,6 +215,75 @@ describe.each([false, true])('First career fact while preparing a local applicat
     v.unchanged();
   });
 
+  it('rebuilds the questions from the same draft and refuses all events from the retired form', async () => {
+    const v = await setup(browser);
+    v.answers();
+    const labels = ['Name (optional)', 'Contact details (optional)', 'Why are you applying?', 'I approve this motivation for the letter'];
+    const old = labels.map(label => v.field(label));
+    const add = [...v.host.querySelectorAll('button')].find(button => button.textContent === 'Add a career fact')!;
+    v.button('Add a career fact');
+    expect(old.every(piece => !piece.isConnected)).toBe(true);
+    function staleEvents() {
+      for (const control of old.slice(0, 3)) {
+        control.value = 'Retired answer';
+        control.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      const approval = old[3] as HTMLInputElement;
+      approval.checked = false;
+      approval.dispatchEvent(new Event('change', { bubbles: true }));
+      add.click();
+    }
+    staleEvents();
+    expect(v.host.querySelector('.application-fact-visit')).not.toBeNull();
+    type(v.field('What did you do?'), description);
+    v.button('Back to application');
+    await flush();
+    const fresh = labels.map(label => v.field(label));
+    for (let index = 0; index < labels.length; index++) {
+      expect(fresh[index]).not.toBe(old[index]);
+      expect(fresh[index].id).not.toBe(old[index].id);
+      expect(fresh[index].labels).toHaveLength(1);
+      expect(fresh[index].labels![0].control).toBe(fresh[index]);
+    }
+    v.unchanged();
+    staleEvents();
+    v.unchanged();
+    expect(v.host.querySelector('.application-fact-visit')).toBeNull();
+    v.button('Add a career fact');
+    expect(v.field('What did you do?').value).toBe(description);
+    v.button('Back to application');
+    await flush();
+    v.unchanged();
+    expect(v.confirm).not.toHaveBeenCalled();
+    expect(v.command.mock.calls.map(args => args[0])).toEqual(Array(3).fill('get_packet_context'));
+  });
+
+  it('restores fresh questions on a failed profile open and ignores the retired Add action', async () => {
+    const v = await setup(browser);
+    v.answers();
+    const before = v.field('Why are you applying?');
+    const oldAdd = [...v.host.querySelectorAll('button')].find(button => button.textContent === 'Add a career fact')!;
+    const open = vi.spyOn(v.profile, 'openFact').mockImplementationOnce(() => { throw new Error('Unavailable'); });
+    try {
+      v.button('Add a career fact');
+      const after = v.field('Why are you applying?');
+      expect(after).not.toBe(before);
+      v.unchanged();
+      expect(v.host.textContent).toContain('Career profile could not open. Your answers are still here.');
+      expect(document.activeElement?.textContent).toBe('Add a career fact');
+      expect(document.activeElement).not.toBe(oldAdd);
+      oldAdd.click();
+      before.value = 'Retired answer';
+      before.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(open).toHaveBeenCalledTimes(1);
+      v.button('Add a career fact');
+      v.button('Back to application');
+      await flush();
+      v.unchanged();
+      expect(v.confirm).not.toHaveBeenCalled();
+    } finally { open.mockRestore(); }
+  });
+
   it('lets me return without saving, finish the same fact and decide whether to use it', async () => {
     const v = await setup(browser);
     const add = [...v.host.querySelectorAll('button')].find(b => b.textContent === 'Add a career fact')!;
@@ -385,11 +454,13 @@ describe.each([false, true])('First career fact while preparing a local applicat
   it('keeps a later edit and the caret if the profile refresh returns late', async () => {
     const v = await setup(browser);
     v.answers();
+    const retired = v.field('Why are you applying?');
     v.button('Add a career fact');
     let resolve!: (value: PacketContext) => void;
     v.context.mockReturnValueOnce(new Promise(done => { resolve = done; }));
     v.button('Back to application');
     const input = v.field('Why are you applying?');
+    expect(input).not.toBe(retired);
     type(input, 'I have a better answer.');
     input.setSelectionRange(3, 10);
     resolve({ ...v.original, facts: [savedFact] });
