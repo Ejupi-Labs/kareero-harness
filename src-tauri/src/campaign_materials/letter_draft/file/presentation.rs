@@ -130,6 +130,7 @@ impl Presentations {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only presentation entry remains available"))]
     pub(crate) fn review(
         &self,
         root: &Path,
@@ -138,6 +139,19 @@ impl Presentations {
         review: Option<Uuid>,
         input: ReviewInput,
     ) -> Result<ReviewResult, Error> {
+        self.review_with_access(root, window, expected_view, review, input, OriginalAccess::plain())
+    }
+
+    pub(crate) fn review_with_access(
+        &self,
+        root: &Path,
+        window: &str,
+        expected_view: Option<Uuid>,
+        review: Option<Uuid>,
+        input: ReviewInput,
+        access: OriginalAccess<'_>,
+    ) -> Result<ReviewResult, Error> {
+        access.recheck()?;
         let ticket = {
             let mut current = self.current.lock().map_err(|_| Error::StoreUnavailable)?;
             let active = current
@@ -169,15 +183,15 @@ impl Presentations {
             }
         };
         let Some((view, generation)) = ticket else {
-            return super::review(root, input);
+            return super::review_with_access(root, input, access);
         };
         // Open the observation on the original directory before resolving either
         // file. A replacement-and-restoration during the read invalidates it.
         let physical = PhysicalCustody::capture(root);
-        let retained = RetainedReview::read(root, input)?;
+        let retained = RetainedReview::read_with_access(root, input, access)?;
         let material = retained.materials.witness();
         let docs = retained.destination;
-        let (mut result, expires) = retained.qualification(root);
+        let (mut result, expires) = retained.qualification(root, access)?;
         if let ReviewResult::Current {
             file,
             can_save,
@@ -202,6 +216,7 @@ impl Presentations {
                     && expires_at > crate::campaign::now()
                     && physical.verify(root, material, docs).is_ok()
                 {
+                    access.recheck()?;
                     let token = Uuid::new_v4();
                     current.shown = Some(Shown {
                         token,
@@ -216,6 +231,7 @@ impl Presentations {
                 }
             }
         }
+        access.recheck()?;
         Ok(result)
     }
 

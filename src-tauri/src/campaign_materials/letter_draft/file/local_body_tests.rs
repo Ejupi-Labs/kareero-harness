@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     campaign_materials::{local_letter::{self, Direction}, local_letter_preparation::PublicDirection},
     profile_facts::ProfileFact,
+    vacancy_assessment::{EvidenceSource, Selection},
 };
 use std::io::{Cursor, Read};
 
@@ -106,4 +107,59 @@ fn combined_local_body_and_human_slots_obey_the_word_paragraph_budget() {
     assert_eq!(word_lines(&local.document().unwrap()).len(), 64);
     local.revision.wording.opening.insert(7, '\n');
     assert!(local.document().is_err());
+}
+
+#[test]
+fn a_rehashed_claim_must_still_match_the_exact_local_original_and_authored_revision() {
+    use crate::campaign_materials::standalone_letter::Vacancy;
+
+    let local = content();
+    let selection = Selection {
+        goal_id: Uuid::new_v4().to_string(), vacancy_id: Uuid::new_v4().to_string(),
+        posting_index: None, revision: "c".repeat(64),
+    };
+    let campaign = Uuid::new_v4();
+    let assessment = Uuid::new_v4();
+    let operation = local.revision.original.clone();
+    let stored = Stored {
+        draft: Draft {
+            request: crate::campaign_materials::Request {
+                operation_id: Some(operation.operation_id), campaign_id: Some(campaign), panta_context_id: None,
+                assessment_id: assessment, selection: selection.clone(), kind: Kind::Letter, language: "it".into(),
+                facts: local.facts.clone(), narrative: local.narrative.clone(),
+            },
+            eligibility: serde_json::json!({}),
+            source: EvidenceSource {
+                goal_id: selection.goal_id.clone(), goal_title: "Synthetic material goal".into(), vacancy_id: selection.vacancy_id.clone(),
+                listing_id: "4317".into(), listing_title: local.title.clone(), provider: "official_campaign".into(), posting_index: None,
+                source: None, observed_at: "2026-03-04T12:00:00Z".into(), last_checked_at: None, reference_state: "observed".into(),
+                advertised_type: None, browser_observation: None, official_source: None,
+            },
+            facts: Vec::new(), paragraphs: Vec::new(), authored_wording: None, section_membership: None,
+        },
+        token: Uuid::new_v4().to_string(), bytes: Vec::new(), digest: "d".repeat(64), save_attempted: false,
+        local_letter: local.local_letter.clone(),
+    };
+    let input = ReviewInput {
+        anchor: ActiveAnchor { vacancy: Vacancy::Campaign { campaign_id: campaign }, assessment, selection, original: operation },
+        revision_id: local.revision.id,
+    };
+    let (review, original_bytes) = prepare(&input, &stored.draft, local.revision.clone(), stored.local_letter.as_deref()).unwrap();
+    let request = FileRequest {
+        request_id: Uuid::new_v4(), anchor: input.anchor.clone(), revision_id: input.revision_id, review_digest: review.review_digest.clone(),
+    };
+    assert!(verify_local_claim(&request, &stored, &local.revision, &original_bytes, &review.content_digest, review.byte_length).is_ok());
+    let changed = packet_export::doc_bytes(&[Paragraph {
+        style: ParagraphStyle::Body, text: "A different restated fact".into(),
+    }]).unwrap();
+    let rehashed = format!("{:x}", Sha256::digest(&changed));
+    assert!(verify_local_claim(&request, &stored, &local.revision, &changed, &rehashed, changed.len()).is_err());
+    assert!(verify_local_claim(&request, &stored, &local.revision, &original_bytes, &rehashed, original_bytes.len()).is_err());
+    assert!(verify_local_claim(&request, &stored, &local.revision, &original_bytes, &review.content_digest, original_bytes.len() + 1).is_err());
+    let mut revision = local.revision.clone();
+    revision.wording.motivation.push_str(" and a different personal choice");
+    assert!(verify_local_claim(&request, &stored, &revision, &original_bytes, &review.content_digest, original_bytes.len()).is_err());
+    let mut request = request;
+    request.review_digest = "e".repeat(64);
+    assert!(verify_local_claim(&request, &stored, &local.revision, &original_bytes, &review.content_digest, original_bytes.len()).is_err());
 }
