@@ -4302,6 +4302,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
     ...(source === 'Campaign' ? { campaignId: context.campaignId } : { sourceKind: 'panta_local', contextId: context.pantaContextId,
       vacancyId: context.selection.vacancyId, selection: context.selection, eligibility: earlier.draft.eligibility }) };
   const state = { binding: proof as unknown, view: current as DraftView | null, candidate: candidate as unknown,
+    text: matchingText(earlier, proof.binding) as unknown, afterRead: undefined as (() => void) | undefined,
     waitForDraft: undefined as Promise<unknown> | undefined, waitForBinding: undefined as Promise<unknown> | undefined,
     waitForRefresh: undefined as Promise<unknown> | undefined,
     catalogRows: [peer, earlier], catalogCursor: null as string | null, waitForPage: undefined as Promise<unknown> | undefined,
@@ -4324,6 +4325,10 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
       if (input.before && state.waitForPage) return state.waitForPage;
       return structuredClone({ reviews: input.operationId ? state.catalogRows.filter(row => row.operation.operationId === input.operationId) : state.catalogRows,
         nextBefore: input.operationId ? null : state.catalogCursor });
+    }
+    if (name === compareCommand) {
+      state.afterRead?.();
+      return structuredClone(state.text);
     }
     if (name === command) return state.waitForBinding ?? structuredClone((input.operation as MaterialReview['operation']).operationId === earlier.operation.operationId ? state.binding : peerProof);
     if (name === 'read_campaign_cv_save_recovery') return input.before ? state.waitForRecovery : structuredClone(state.recoveryFirst);
@@ -4364,6 +4369,136 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
   }
   return { host, call, exit, state, earlier, peer, proof, current, context, publication, inspectEarlier, showEarlier };
 }
+
+const compareToday = 'Compare with current draft';
+
+it.each(contexts)('compares the earlier Word text to the saved current %s CV before editing', async source => {
+  const view = historyDraftJourney(source);
+  const { host, call, earlier, current } = view;
+  await view.showEarlier();
+  expect(button(host, compareToday)).toBeUndefined();
+  await click(button(host, inspect));
+  const compare = button(host, compareToday)!;
+  expect(compare.getAttribute('aria-label')).toContain(earlier.document!.fileVersionId);
+  expect(compare.getAttribute('aria-expanded')).toBe('false');
+  await click(compare); await flush();
+  const result = host.querySelector<HTMLElement>('[data-draft-comparison]')!;
+  expect(result).toBeTruthy();
+  expect(compare.getAttribute('aria-expanded')).toBe('true');
+  expect(result.textContent).toContain(earlier.document!.filename);
+  expect(result.textContent).toContain(earlier.document!.fileVersionId);
+  expect(result.textContent).toContain('Revision 3');
+  expect(result.textContent).toContain('Order changed');
+  expect(result.textContent).toContain('Saved Word');
+  expect(result.textContent).toContain('Current draft');
+  expect(result.textContent).not.toContain('Wording changed');
+  expect(result.textContent).not.toContain(view.peer.document!.fileVersionId);
+  expect(document.activeElement).toBe(result);
+  expect(host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === compareCommand)).toEqual([
+    [compareCommand, { input: { kind: 'history', goalId, operation: earlier.operation, document: earlier.document } }],
+  ]);
+  expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(2);
+  expect(call.mock.calls.filter(([name]) => name === command)).toHaveLength(3);
+  expect(call.mock.calls.every(([name]) => ['list_campaign_materials', command, compareCommand,
+    'read_campaign_cv_draft', 'manage_goal_packet_candidate'].includes(name))).toBe(true);
+  await click(button(host, 'Close comparison'));
+  expect(document.activeElement).toBe(compare);
+  expect(button(host, compareToday)).toBe(compare);
+  expect(host.querySelector('[data-draft-comparison]')).toBeNull();
+  expect(host.textContent).toContain('File confirmed');
+  const later = draftFixture(view.context, view.publication.identity, 4, [...current.head.order].reverse(), current.head);
+  later.binding.scope.publication = structuredClone(view.publication);
+  later.review.draft.eligibility.observationRevision = structuredClone(view.publication);
+  view.state.view = later;
+  await click(button(host, openCurrentDraft)); await flush();
+  expect(host.querySelector('[data-cv-focus="heading"]')).toBeTruthy();
+  expect(host.textContent).toContain('Revision 4');
+  expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(3);
+});
+
+it.each(['older file', 'other vacancy', 'missing draft', 'unsupported Word', 'head changed', 'file changed'] as const)(
+  'withholds a current draft comparison for %s', async problem => {
+    const view = historyDraftJourney('Panta');
+    await view.inspectEarlier();
+    const { host, state, call } = view;
+    if (problem === 'older file') state.binding = { ...view.proof,
+      binding: { ...view.proof.binding, fileVersionId: view.peer.document!.fileVersionId } };
+    if (problem === 'other vacancy') state.candidate = { ...state.candidate as object, vacancyId: fixtureId(874) };
+    if (problem === 'missing draft') state.view = null;
+    if (problem === 'unsupported Word') state.text = { state: 'unavailable', reason: 'unsupported_document' };
+    if (problem === 'head changed') state.afterRead = () => { state.view = null; };
+    if (problem === 'file changed') state.afterRead = () => { state.binding = null; };
+    await click(button(host, compareToday)); await flush();
+    expect(host.querySelector('[data-compared-section], [data-cv-focus="heading"]')).toBeNull();
+    expect(host.textContent).not.toContain('Order changed');
+    expect(host.textContent).not.toContain('Same wording and order');
+    if (problem === 'older file' || problem === 'file changed') {
+      expect(host.textContent).toContain('Unconfirmed');
+      expect(button(host, openCurrentDraft)).toBeUndefined();
+      expect(button(host, compareToday)).toBeUndefined();
+    } else {
+      expect(host.textContent).toMatch(/could not compare|cannot compare/i);
+      expect(button(host, openCurrentDraft)).toBeTruthy();
+    }
+    expect(call.mock.calls.some(([name]) => /(^stage_|^save_|^setup_|^take_over_)/.test(name))).toBe(false);
+  });
+
+it.each(['cancel', 'different review', 'later input', 'later scroll'] as const)(
+  'respects %s during a current draft comparison without issuing a second write or opening an editor', async movement => {
+    const view = historyDraftJourney('Campaign');
+    await view.inspectEarlier();
+    const { host, state, call } = view;
+    const pending = delayed(); state.waitForDraft = pending.response;
+    const control = button(host, compareToday)!;
+    await click(control);
+    expect(button(host, 'Cancel comparison')).toBe(control);
+    const input = host.querySelector<HTMLInputElement>('input')!;
+    if (movement === 'cancel') await click(control);
+    if (movement === 'different review') {
+      await click([...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
+        .find(row => row.textContent?.includes(view.peer.document!.fileVersionId)));
+    }
+    if (movement === 'later input') {
+      input.focus(); input.value = 'Reading another file'; input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.setSelectionRange(2, 6, 'backward');
+    }
+    if (movement === 'later scroll') {
+      document.documentElement.scrollTop = 73; document.dispatchEvent(new Event('scroll'));
+    }
+    const focus = document.activeElement;
+    pending.deliver(view.current); await flush(); await flush();
+    expect(host.querySelector('[data-cv-focus="heading"],[data-compared-section]')).toBeNull();
+    expect(document.activeElement).toBe(focus);
+    expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(1);
+    if (movement === 'later input') expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection])
+      .toEqual(['Reading another file', 2, 6, 'backward']);
+    if (movement === 'later scroll') expect(document.documentElement.scrollTop).toBe(73);
+    if (movement === 'cancel') {
+      expect(button(host, compareToday)).toBe(control);
+      state.waitForDraft = undefined;
+      await click(control); await flush();
+      expect(host.querySelector('[data-compared-section]')).toBeTruthy();
+    }
+  });
+
+it('keeps inspection consent intact while declining a current draft comparison', async () => {
+  const view = historyDraftJourney('Campaign');
+  window.__KAREERO_CV_INSPECTION_RECORDS__ = true;
+  view.state.setup = true;
+  await view.inspectEarlier();
+  await click(button(view.host, 'Check inspection record'));
+  await click(button(view.host, 'Set up inspection records'));
+  const confirm = button(view.host, 'Confirm setup');
+  const before = view.call.mock.calls.length;
+  await click(button(view.host, compareToday));
+  expect(view.call.mock.calls).toHaveLength(before);
+  expect(button(view.host, 'Confirm setup')).toBe(confirm);
+  expect(view.host.textContent).toContain('Finish that decision');
+  await click(button(view.host, 'Cancel'));
+  await click(button(view.host, compareToday)); await flush();
+  expect(view.host.querySelector('[data-compared-section]')).toBeTruthy();
+});
 
 it.each(contexts)('opens the current %s draft from an exact earlier Word version and returns to the same History action', async source => {
   const view = historyDraftJourney(source);
