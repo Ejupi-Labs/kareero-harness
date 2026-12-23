@@ -737,6 +737,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       catalogRead++;
       retainedPageSelection?.abort();
       pendingRefresh = undefined;
+      pendingCatalogRead = undefined;
       more.removeAttribute('aria-disabled');
       reportCatalogSize();
     }
