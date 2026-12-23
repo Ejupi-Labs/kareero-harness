@@ -198,7 +198,8 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
     await flush();
     expect(view.panel.textContent).toContain('No saved preferences');
     expect(view.panel.textContent).toContain('Example applicant');
-    expect(view.panel.textContent).toContain('Saved for this applicant across goals. Kareero does not apply this direction to letters yet.');
+    expect(view.panel.textContent).toContain('When you save a direction, it stays with this applicant across goals.');
+    expect(view.panel.textContent).not.toContain('Saved for this applicant across goals.');
     expect(api.commit).not.toHaveBeenCalled();
     await compose(view);
     const save = view.button('Save direction'); expect(document.activeElement).toBe(save);
@@ -218,6 +219,7 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
     pending.resolve(result('visit-one', original, first)); await flush();
     expect(document.activeElement).toBe(view.unrelated);
     expect(view.panel.textContent).toContain('Current');
+    expect(view.panel.textContent).toContain('Saved for this applicant across goals. Kareero does not apply this direction to letters yet.');
     expect(view.panel.textContent).toContain('Entered by you');
     expect(view.panel.textContent).toContain(text);
     expect(view.panel.textContent).toMatch(/2026/);
