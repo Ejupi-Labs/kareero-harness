@@ -48,6 +48,8 @@ FAILURES = {
     "export-unavailable", "return-focus", "window-close", "scope-retirement",
     "native-state", "record-drift", "delegated-effect", "export-state", "export-content",
     "packet-open-control", "packet-open-editor", "packet-motivation", "packet-motivation-approval",
+    "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
+    "packet-motivation-entry", "packet-motivation-readback",
     "packet-fact-selection", "packet-cv-wording", "packet-letter-wording",
     "packet-preview-action", "packet-preview-ready",
     "packet-overview-scan", "packet-overview-heading", "packet-overview-listing",

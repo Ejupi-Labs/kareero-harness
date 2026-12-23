@@ -453,14 +453,17 @@ class Window:
         require(in_view(node, self.client()), reason)
 
     def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
-        self.expect(name, roles, reason)
+        motivation = reason == "packet-motivation"
+        self.expect(name, roles, "packet-motivation-control" if motivation else reason)
+        if motivation:
+            reason = "packet-motivation-focus"
         deadline = time.monotonic() + 28
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
             tree = self.snapshot()
             selected = controls(tree, name, roles)
             if len(selected) == 1 and "FOCUSED" in selected[0]["states"]:
-                self.visible(selected[0], reason)
+                self.visible(selected[0], "packet-motivation-clipped" if motivation else reason)
                 return selected[0]
             require(len(selected) <= 1, reason)
             self.key("Tab", reason)
@@ -480,11 +483,13 @@ class Window:
 
     def type(self, name, value, reason="control-unavailable"):
         self.focus(name, ENTRIES, reason)
-        self.key("ctrl+a", reason)
+        entry = "packet-motivation-entry" if reason == "packet-motivation" else reason
+        self.key("ctrl+a", entry)
         self.active()
-        input_command("xdotool", "type", "--clearmodifiers", "--delay", "8", value, reason=reason)
+        input_command("xdotool", "type", "--clearmodifiers", "--delay", "8", value, reason=entry)
         self.wait(lambda rows: any("FOCUSED" in node["states"] and node["text"] == normalize(value)
-                                   for node in controls(rows, name, ENTRIES)), reason)
+                                   for node in controls(rows, name, ENTRIES)),
+                  "packet-motivation-readback" if reason == "packet-motivation" else reason)
 
     def toggle(self, name, reason):
         node = self.focus(name, CHECKBOXES, reason)
