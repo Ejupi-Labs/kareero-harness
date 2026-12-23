@@ -6,7 +6,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+import installed_desktop_window as captured
 import installed_form_reader as reader
+import installed_packet_window as entered
 import installed_packet_question as question
 
 
@@ -98,3 +100,34 @@ class FormReaderTests(unittest.TestCase):
             with patch.object(question.time, "sleep"), self.assertRaisesRegex(ValueError, "packet-fact-" + reason):
                 question.reach_field(window, "Include a confirmed fact", ("check box",), "packet-fact", require)
             window.focused_in_view.assert_not_called()
+
+    def test_require_the_named_answer_itself_to_own_the_keyboard(self):
+        target = choice(question.QUESTION, role="entry")
+        target["states"].add("EDITABLE")
+        target["states"].remove("FOCUSABLE")
+        window = Mock()
+        window.snapshot.return_value = [target, choice("Another control")]
+        with self.assertRaisesRegex(ValueError, "packet-motivation-focus"):
+            question.reach_answer(window, ("entry", "text"), "packet-motivation", require)
+        window.key.assert_not_called()
+        window.focused_in_view.assert_not_called()
+
+    def test_recheck_the_same_focused_field_before_entering_any_answer(self):
+        target = choice(question.QUESTION, role="entry")
+        target["states"].add("EDITABLE")
+        stale = {**target, "states": target["states"] - {"FOCUSABLE"}}
+
+        def wait(ready, reason, seconds):
+            self.assertFalse(ready([stale, choice("Another control")]))
+            self.assertFalse(ready([target, choice("Another control")]))
+            self.assertTrue(ready([target]))
+            return [target]
+
+        for driver, prefix in ((entered, "packet"), (captured, "capture-packet")):
+            with self.subTest(driver=driver.__name__):
+                window = Mock()
+                window.client.return_value = (0, 0, 480, 300)
+                window.wait.side_effect = wait
+                self.assertIs(driver.Window.focused_in_view(
+                    window, target["name"], ("entry", "text"), prefix + "-motivation-clipped"), target)
+                window.key.assert_not_called()
