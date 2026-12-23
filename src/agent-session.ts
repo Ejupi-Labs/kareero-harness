@@ -90,6 +90,9 @@ type ListingInspection = {
   top: number;
   message: HTMLElement;
   body: HTMLElement;
+  header: HTMLElement;
+  actions: HTMLElement;
+  back: HTMLButtonElement;
   preparation?: { dispose(): void };
   cancelPreparationRead?: () => void;
   browserPersonal?: boolean;
@@ -1500,14 +1503,25 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     heading.dataset.agentFocus = listingId ? 'manual-listing-detail' : 'browser-listing-detail';
     const message = el('p', 'Reading the saved listing…', 'supporting');
     const body = el('div');
-    const inspection = { item, control, top: control.getBoundingClientRect().top, message, body };
-    listingInspection = inspection;
     const header = el('div', undefined, 'agent-detail-heading');
     header.dataset.focusContext = '';
-    const source = vacancySource(item);
-    const summary = el('p', [source, item.employer, savedTime(item.observedAt)].filter(Boolean).join(' · '), 'saved-caption');
-    const back = button('Back to saved results', 'back-saved-results', () => backToResults(inspection), true);
-    header.append(heading, summary, message, actions(back));
+    const caption = (row: AgentVacancy) => [vacancySource(row), row.employer, savedTime(row.observedAt)].filter(Boolean).join(' · ');
+    const summary = el('p', caption(item), 'saved-caption');
+    const back = button('Back to saved results', 'back-saved-results', () => backToResults(inspection));
+    back.classList.add('agent-detail-back');
+    const controls = actions(back);
+    controls.classList.add('agent-detail-actions');
+    const inspection: ListingInspection = { item, control, top: control.getBoundingClientRect().top,
+      message, body, header, actions: controls, back };
+    listingInspection = inspection;
+    header.append(heading, summary);
+    const peers = shownVacancies().filter(row => row.id !== item.id && row.title === item.title && caption(row) === caption(item));
+    if (peers.length) {
+      const sourceReference = (row: AgentVacancy) => manualListingId(row.id) ?? browserReference(row) ?? row.id;
+      const reference = sourceReference(item);
+      header.append(el('p', 'Reference ' + (peers.some(row => sourceReference(row) === reference) ? item.id : reference), 'saved-caption'));
+    }
+    header.append(message, controls);
     detail.replaceChildren(header, body);
     savedItems.hidden = response.hidden = true;
     detail.hidden = false;
@@ -1548,13 +1562,31 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
   }
 
+  function preparationActions(inspection: ListingInspection, packet: HTMLButtonElement, assess: HTMLButtonElement) {
+    inspection.actions.prepend(packet, assess);
+    function show(preparation: boolean, back = true) {
+      packet.hidden = assess.hidden = !preparation;
+      inspection.back.hidden = !back;
+      inspection.actions.hidden = !preparation && !back;
+    }
+    return { show, retire() { show(false); packet.remove(); assess.remove(); } };
+  }
+
+  function restorePreparationControl(control: HTMLElement, top: number) {
+    const viewport = doc.defaultView!;
+    const shift = control.getBoundingClientRect().top - top;
+    if (Math.abs(shift) > 1) viewport.scrollTo({ top: viewport.scrollY + shift, behavior: 'instant' });
+    focusWithoutMovingReadingPosition(control);
+    revealWorkspaceControl(control);
+  }
+
   function browserPreparation(inspection: ListingInspection, listing: BrowserListing) {
     inspection.browserPersonal = true;
     const body = inspection.body;
     const retained = structuredClone(listing);
     const contents = el('div');
     contents.append(...Array.from(body.childNodes));
-    const detailBack = detail.querySelector<HTMLButtonElement>('[data-agent-focus="back-saved-results"]')!;
+    const detailBack = inspection.back;
     const ownsInspection = () => alive && listingInspection === inspection && body.isConnected;
     const sameResult = () => {
       const matches = shownVacancies().filter(row => row.id === inspection.item.id);
@@ -1571,6 +1603,15 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     function waitingHere() {
       const owner = doc.activeElement;
       const stayed = position.capture();
+      const viewport = doc.defaultView!;
+      const scroller = doc.scrollingElement;
+      const top = viewport.scrollY, left = viewport.scrollX;
+      const scrollTop = scroller?.scrollTop, scrollLeft = scroller?.scrollLeft;
+      const selectedText = () => {
+        const range = doc.getSelection();
+        return [range?.anchorNode, range?.anchorOffset, range?.focusNode, range?.focusOffset];
+      };
+      const initialSelection = selectedText();
       const controller = new AbortController();
       let interrupted = false;
       const interrupt = () => { interrupted = true; };
@@ -1581,8 +1622,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (!heldRetryEvents.has(event) && !(heldSearchKeys.size && isListingEnterModifier(event))) interrupt();
       }, options);
       doc.addEventListener('selectionchange', () => {
-        if (doc.getSelection()?.isCollapsed === false) interrupt();
+        if (selectedText().some((part, index) => part !== initialSelection[index])) interrupt();
       }, options);
+      const scrollChanged = (event: Event) => {
+        if ((event.target !== viewport && event.target !== doc && event.target !== scroller) ||
+            viewport.scrollY !== top || viewport.scrollX !== left ||
+            scroller?.scrollTop !== scrollTop || scroller?.scrollLeft !== scrollLeft) interrupt();
+      };
+      // The completed reveal can report its scroll in a later browser turn.
+      // A new position, even one subsequently reversed, belongs to the reader.
+      viewport.addEventListener('scroll', scrollChanged, options);
+      doc.addEventListener('scroll', scrollChanged, options);
       const cancel = () => controller.abort();
       inspection.cancelPreparationRead = cancel;
       return () => {
@@ -1604,7 +1654,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     function refuse(outcome: 'missing' | 'changed', waiting: boolean) {
       inspection.sourceUnavailable = true;
       contents.remove();
-      detailBack.hidden = false;
+      preparation.retire();
       presentEvidence(inspection, undefined, outcome === 'changed');
       if (waiting) focusWorkspaceControl(detailBack);
     }
@@ -1616,7 +1666,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
 
     async function prepare(kind: 'assessment' | 'packet', origin: HTMLButtonElement) {
-      if (!ownsInspection() || checking || inspection.preparation || !usable() || !contents.contains(origin) || contents.hidden) return;
+      if (!ownsInspection() || checking || inspection.preparation || !usable() ||
+          !inspection.actions.contains(origin) || origin.hidden || contents.hidden) return;
       if (!sameResult()) { lostResult(true); return; }
       checking = true;
       block(assess, true); block(packet, true);
@@ -1636,7 +1687,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
       const editor = el('section', undefined, 'vacancy-search');
       contents.hidden = true;
-      detailBack.hidden = true;
+      preparation.show(false, false);
       body.append(editor);
       const scope = { goalId: goal.id, vacancyId: browserAssessmentId(retained) };
       const leavePreparation = async (ownFocus: boolean, recheckFiles = false) => {
@@ -1649,13 +1700,18 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         inspection.preparation.dispose();
         delete inspection.preparation;
         editor.remove();
-        detailBack.hidden = false;
+        preparation.show(false);
         // A rapid Back to results may cancel the pending source check. Until
         // it succeeds, the cached summary cannot establish the return target.
         inspection.sourceUnavailable = true;
         draw();
         update('Checking the saved listing…');
-        if (ownFocus) focusWorkspaceControl(detailBack);
+        if (ownFocus) {
+          // Own this reveal before taking the reading snapshot. The outer
+          // workspace's queued focus reveal must not move this same Back twice.
+          focusWithoutMovingReadingPosition(detailBack);
+          revealWorkspaceControl(detailBack, inspection.header);
+        }
         const waiting = waitingHere();
         const outcome = await currentCapture();
         const stayed = waiting() && ownFocus;
@@ -1665,15 +1721,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (outcome !== 'current') { refuse(outcome, stayed); return; }
         inspection.sourceUnavailable = false;
         contents.hidden = false;
+        preparation.show(true);
         update(recheckFiles ? 'The reviewed attachments could not be confirmed. Reopen the saved version to check the files again.' :
           'Saved listing loaded.');
-        if (stayed) {
-          const viewport = doc.defaultView!;
-          const shift = origin.getBoundingClientRect().top - top;
-          if (Math.abs(shift) > 1) viewport.scrollTo({ top: viewport.scrollY + shift, behavior: 'instant' });
-          focusWithoutMovingReadingPosition(origin);
-          revealWorkspaceControl(origin);
-        }
+        if (stayed) restorePreparationControl(origin, top);
       };
       const back = () => leavePreparation(editor.contains(doc.activeElement));
       async function continueToMail(pair: CapturedAttachments, stillHere?: () => boolean) {
@@ -1723,11 +1774,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
             editor.inert = false;
             update('Saved listing loaded.');
             if (waiting && owner.isConnected && editor.contains(owner)) {
-              const viewport = doc.defaultView!;
-              const shift = owner.getBoundingClientRect().top - top;
-              if (Math.abs(shift) > 1) viewport.scrollTo({ top: viewport.scrollY + shift, behavior: 'instant' });
-              focusWithoutMovingReadingPosition(owner);
-              revealWorkspaceControl(owner);
+              restorePreparationControl(owner, top);
             }
           },
         };
@@ -1752,12 +1799,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       draw();
     }
     const assess = button('Assess for this goal', 'browser-assess-' + retained.commitReceiptId, () => { void prepare('assessment', assess); });
-    const packet = button('Prepare or reopen CV and letter', 'browser-packet-' + retained.commitReceiptId, () => { void prepare('packet', packet); });
+    const packet = button('Prepare or reopen CV and letter', 'browser-packet-' + retained.commitReceiptId, () => { void prepare('packet', packet); }, true);
     for (const control of [assess, packet]) {
       control.setAttribute('aria-label', control.textContent + ' for ' + retained.payload.title +
         ', from your browser, reference ' + retained.commitReceiptId);
     }
-    contents.append(actions(assess, packet));
+    const preparation = preparationActions(inspection, packet, assess);
     body.append(contents);
   }
 
@@ -1767,10 +1814,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     contents.append(...Array.from(body.childNodes));
     const prepare = (kind: 'assessment' | 'packet', origin: HTMLButtonElement) => {
       if (!alive || listingInspection !== inspection || inspection.preparation ||
-        !contents.contains(origin) || contents.hidden ||
+        !inspection.actions.contains(origin) || origin.hidden || contents.hidden ||
         !shownVacancies().some(row => sameSummary(inspection.item, row))) return;
+      const top = origin.getBoundingClientRect().top;
       const editor = el('section', undefined, 'vacancy-search');
       contents.hidden = true;
+      preparation.show(false);
       body.append(editor);
       const scope = { goalId: goal.id, vacancyId: 'manual:' + listing.listingId };
       const expected = { listing, goalTitle: goal.title };
@@ -1784,17 +1833,18 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           return;
         }
         contents.hidden = false;
-        focusWorkspaceControl(origin);
+        preparation.show(true);
+        restorePreparationControl(origin, top);
       };
       inspection.preparation = kind === 'assessment'
         ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
         : mountEnteredApplication(editor, scope, back, expected, options.profile);
     };
     const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));
-    const packet = button('Prepare application packet', 'manual-packet-' + listing.listingId, () => prepare('packet', packet));
+    const packet = button('Prepare application packet', 'manual-packet-' + listing.listingId, () => prepare('packet', packet), true);
     for (const control of [assess, packet])
       control.setAttribute('aria-label', control.textContent + ' for ' + listing.title + ', entered manually, listing ' + listing.listingId);
-    contents.append(actions(assess, packet));
+    const preparation = preparationActions(inspection, packet, assess);
     body.append(contents);
   }
 
