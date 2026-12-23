@@ -948,7 +948,6 @@ def run_parent(observation):
 def run(args, report):
     namespaces = isolation(args.executable, args.home, args.gate, args.uid, args.gid)
     identity = installed_image(args.executable, args.digest)
-    report["executableSha256"] = args.digest
     retained = {}
     for selector in CASES:
         report["case"] = selector.rsplit("::", 1)[1]
@@ -990,6 +989,9 @@ def main():
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
     try:
         require(DIGEST.fullmatch(args.digest), "IMAGE")
+        # The staged candidate identity was independently checked by the native
+        # entry. Carry it on refusals even if our own observation cannot start.
+        report["executableSha256"] = args.digest
         run(args, report)
     except Refusal as error:
         report["refusal"] = error.args[0]
