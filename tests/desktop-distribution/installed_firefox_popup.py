@@ -366,7 +366,7 @@ def chooser_tree(pid, browser_caption, *, debugger=False):
     return records
 
 
-def empty_native_diagnostic(node):
+def empty_native_diagnostic(node, evidence=None):
     """Prove the direct native interfaces, returning only a fixed refusal."""
     prefix = "firefox-permission-before-empty-"
     try:
@@ -382,8 +382,18 @@ def empty_native_diagnostic(node):
         names = {item.rsplit(".", 1)[-1] for item in interfaces}
         if "Accessible" not in names:
             return prefix + "interface-inventory"
-        if names & {"EditableText", "Selection", "Value"}:
+        # Firefox exports EditableText on hypertext roles, including static
+        # chrome. The live state and the actual text and links decide whether
+        # the interface belongs to an empty presentation. Never try an edit.
+        if names & {"Selection", "Value"}:
             return prefix + "interactive-interface"
+        if "EditableText" in names:
+            if not {"Text", "Hypertext"} <= names:
+                return prefix + "interactive-interface"
+            selections = node.queryText().getNSelections()
+            links = node.queryHypertext().getNLinks()
+            if type(selections) is not int or selections != 0 or type(links) is not int or links != 0:
+                return prefix + "interactive-interface"
         if "Action" in names and node.queryAction().nActions != 0:
             return prefix + "action"
         if "Text" in names:
@@ -394,6 +404,8 @@ def empty_native_diagnostic(node):
                 return prefix + "text-value"
         if node.childCount != 0:
             return prefix + "child-count-changed"
+        if evidence is not None:
+            evidence["empty_interfaces"] = frozenset(names)
         return None
     except ACCESS_ERRORS:
         return prefix + "read"
@@ -481,7 +493,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
         parents = (*ancestors, (role, name))
         subtree = children(node)
         if notification_branch and role == "notification" and not subtree:
-            diagnostic = empty_native_diagnostic(node)
+            diagnostic = empty_native_diagnostic(node, row)
             row["empty_native"] = diagnostic is None
             if diagnostic is not None:
                 row["empty_native_reason"] = diagnostic
@@ -991,6 +1003,14 @@ def before_permission(rows, state):
     if not state.startswith("firefox-permission-offer-wording-"):
         raise CheckFailure("firefox-permission-before-incomplete")
 
+    proof = empty_chrome_surface(rows)
+    prefix = "firefox-permission-before-"
+    root, content = popup(rows)
+    require(root is not None, prefix + "popup-missing")
+    return proof, reviewed_popup_identity(root, content)
+
+
+def empty_chrome_surface(rows):
     chrome = native(rows)
     notifications = [row for row in chrome if row["role"] == "notification"]
     require(len(notifications) == 1, PERMISSION_OFFER_AMBIGUOUS)
@@ -1011,9 +1031,12 @@ def before_permission(rows, state):
     require(not notice["name"], prefix + "empty-presentation-name")
     require(not notice["text"], prefix + "empty-presentation-text")
     require(not notice["description"], prefix + "empty-presentation-description")
+    return (native_identity(notice), notice["ancestors"], frozenset(notice["states"]), notice["rect"],
+            notice.get("empty_interfaces"))
 
-    root, content = popup(rows)
-    require(root is not None, prefix + "popup-missing")
+
+def reviewed_popup_identity(root, content):
+    prefix = "firefox-permission-before-"
     require(VISIBLE <= root["states"], prefix + "popup-visibility")
     require(root.get("owner") and root.get("native_path") and root.get("path"), prefix + "popup-identity")
     require(root["rect"] is not None, prefix + "popup-geometry")
@@ -1032,8 +1055,7 @@ def before_permission(rows, state):
     stamps = [text for text in fields if STAMP.fullmatch(text)]
     require(TITLE in fields, prefix + "popup-title")
     require(len(stamps) == 1, prefix + "popup-timestamp")
-    return (native_identity(notice), notice["ancestors"], frozenset(notice["states"]), notice["rect"],
-            native_identity(root), root["ancestors"], root["rect"], stamps[0])
+    return native_identity(root), root["ancestors"], root["rect"], stamps[0]
 
 
 def confirmed(rows, viewport):
@@ -1062,6 +1084,7 @@ class FirefoxSession:
         self.empty_notification = None
         self.permission_prior = None
         self.permission_click_started = False
+        self.permission_click_completed = False
         self.observations = []
         self.presentation_title = None
         self.load_binding = None
@@ -1609,6 +1632,34 @@ class FirefoxSession:
 
     def observe_permission(self, raw=None):
         rows = self.permission_snapshot() if raw is None else raw
+        current = self.current_permission(rows)
+        prior = self.permission_prior
+        if (current[0] != PERMISSION_PROMPT_UNSETTLED or not self.permission_request_started
+                or not self.permission_click_started or not self.permission_click_completed
+                or self.empty_notification is None or prior is None or self.permission_context != prior.context):
+            return current
+        # Only the very container seen before the request, then presenting the
+        # complete clicked offer, can be compared after its choices disappear.
+        # This establishes absence of a chooser, never the extension's answer.
+        original, _ = self.empty_notification
+        if original[0] != prior.notification:
+            return current
+        try:
+            if empty_chrome_surface(rows) != original:
+                return current
+        except CheckFailure:
+            return current
+        refreshed = self.permission_snapshot()
+        second = self.current_permission(refreshed)
+        if second[0] in (PERMISSION_OFFER_CHANGED, PERMISSION_OFFER_AMBIGUOUS):
+            return second
+        if second[0] != PERMISSION_PROMPT_UNSETTLED or refreshed != rows:
+            return current
+        if empty_chrome_surface(refreshed) != original:
+            return current
+        return "absent", None
+
+    def current_permission(self, rows):
         if not rows:
             return PERMISSION_EVIDENCE, None
         require(self.fixture_selected(rows), "firefox-fixture")
@@ -1695,6 +1746,7 @@ class FirefoxSession:
                 and time.monotonic() < deadline, reason)
         self.permission_click_started = True
         input_command("xdotool", "click", "1", reason="firefox-permission-prompt")
+        self.permission_click_completed = True
 
     def grant_native_offer(self, original):
         reason = "firefox-permission-prompt"
