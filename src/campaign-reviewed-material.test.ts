@@ -1250,8 +1250,7 @@ describe('deliberate local Campaign letter preparation', () => {
       facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null }) as MaterialReview;
     return { ...original, state: 'saved' as const, document: { ...saved, duplicateOf: null } };
   }
-  async function localHistory(readLetter: LetterRead) {
-    const original = retainedLocalLetter();
+  async function localHistory(readLetter: LetterRead, original: MaterialReview = retainedLocalLetter()) {
     const app = setup(context, { readLetter, writingPreferences: writingPreferenceFixture().adapter });
     vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [original], nextBefore: null } });
     app.view.unmount(); app.view.mount(app.root); await flush();
@@ -1267,10 +1266,13 @@ describe('deliberate local Campaign letter preparation', () => {
     expect(app.open().getAttribute('aria-disabled')).not.toBe('true');
     const feedback = app.open().parentElement?.querySelector('[data-letter-open-feedback]');
     expect(feedback?.textContent).toContain('could not be verified');
+    expect(feedback?.textContent).toContain('fresh authorization');
     expect(feedback?.textContent).toContain('Choose Open');
+    expect(app.root.textContent).not.toContain('The recorded cover letter is readable.');
+    expect(app.root.textContent).not.toContain('The original saved file could not be confirmed.');
     expect(app.open().getAttribute('aria-describedby')).toBe(feedback?.id);
   }
-  it.each(['missing', 'refused', 'crossed operation', 'crossed local projection'] as const)(
+  it.each(['missing', 'refused', 'crossed operation', 'crossed local projection', 'missing file without custody'] as const)(
     'withholds a cached local letter on a %s original read and permits exact authorized retry', async failure => {
       const read = vi.fn<LetterRead>();
       const app = await localHistory(read);
@@ -1279,6 +1281,8 @@ describe('deliberate local Campaign letter preparation', () => {
         if (failure === 'crossed operation') {
           crossed.operation.operationId = id(94);
           crossed.draft.request.operationId = crossed.operation.operationId;
+        } else if (failure === 'missing file without custody') {
+          crossed.state = 'reviewed'; crossed.document = null;
         } else crossed.localLetter!.letter.passages[0].segments[0].text = 'Changed local text.';
         if (failure === 'missing') read.mockResolvedValueOnce(null);
         else if (failure === 'refused') read.mockRejectedValueOnce(new Error('Original applicant unavailable'));
@@ -1330,6 +1334,55 @@ describe('deliberate local Campaign letter preparation', () => {
       expectLocalWithheld(app);
       expect(document.activeElement).toBe(app.open());
       expect(read).toHaveBeenCalledTimes(2);
+    } finally { app.view.dispose(); }
+  });
+
+  it('does not repaint a previously authorized local review on remount before another exact read', async () => {
+    const read = vi.fn<LetterRead>();
+    const app = await localHistory(read);
+    try {
+      read.mockResolvedValueOnce({ status: 'editable', original: app.original });
+      app.open().click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')).not.toBeNull();
+      app.view.unmount(); app.view.mount(app.root);
+      expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+      await flush();
+      expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+      read.mockResolvedValueOnce(null);
+      app.open().focus(); app.open().click(); await flush();
+      expectLocalWithheld(app);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { app.view.dispose(); }
+  });
+
+  it('withdraws a pending local letter preview if its explicit retained save Check loses authorization', async () => {
+    const pending: MaterialReview = { ...retainedLocalLetter(), state: 'save_pending', document: null };
+    const read = vi.fn<LetterRead>();
+    const app = await localHistory(read, pending);
+    try {
+      read.mockResolvedValueOnce({ status: 'held', original: { ...pending, letterFileCustody: { status: 'pending' } } });
+      app.open().click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')).not.toBeNull();
+      read.mockRejectedValueOnce(new Error('Applicant unavailable'));
+      const check = app.control<HTMLButtonElement>('check-retained-letter-save'); check.focus(); check.click(); await flush();
+      expectLocalWithheld(app);
+      expect(document.activeElement).toBe(app.open());
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { app.view.dispose(); }
+  });
+
+  it('keeps an exactly authorized historical local letter readable when its native file custody remains unconfirmed', async () => {
+    const read = vi.fn<LetterRead>();
+    const app = await localHistory(read);
+    try {
+      read.mockResolvedValueOnce({ status: 'held', original: { ...app.original, state: 'file_unconfirmed', document: null,
+        letterFileCustody: { status: 'unconfirmed' } } });
+      app.open().click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')?.textContent).toBe('Vi sottopongo la mia candidatura.');
+      expect(app.root.textContent).toContain('The original saved file could not be confirmed.');
+      expect(app.root.textContent).toContain(app.original.document!.fileVersionId);
+      expect(app.control('save')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(1);
     } finally { app.view.dispose(); }
   });
 
