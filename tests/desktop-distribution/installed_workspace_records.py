@@ -1,6 +1,8 @@
 """Independently observe a fresh installed choice until the first desktop exits."""
 
+from contextlib import closing
 import os
+import sqlite3
 from pathlib import Path
 import sys
 
@@ -23,6 +25,13 @@ finally:
 NAME = publication.FINAL.encode()
 CREATE = publication.IN_CREATE | publication.IN_ISDIR
 GOALS = "goals.sqlite3"
+HSTS = "hsts-storage.sqlite"
+BROWSER = {
+    "CacheStorage": ({"CacheStorage"}, "CacheStorage/salt"),
+    "WebKitCache": ({"WebKitCache", "WebKitCache/Version 17", "WebKitCache/Version 17/Blobs"}, "WebKitCache/Version 17/salt"),
+    "mediakeys": ({"mediakeys", "mediakeys/v1"}, "mediakeys/v1/salt"),
+    "storage": ({"storage"}, "storage/salt"),
+}
 
 
 def require(condition):
@@ -48,6 +57,47 @@ def location(path):
     return observe.Entry(True, device, inode, 0o700, meta.st_nlink, 0, "", (kind, value))
 
 
+def workspace_inventory(root, inventory, uid, create):
+    expected = {"", GOALS}
+    if create:
+        expected.add(publication.DATABASE)
+    require(inventory[""].directory and all(name in inventory and not inventory[name].directory
+                                              for name in expected - {""}))
+    for name, (directories, salt) in BROWSER.items():
+        if name in inventory:
+            require(all(path in inventory and inventory[path].directory for path in directories)
+                    and salt in inventory and not inventory[salt].directory and inventory[salt].size == 8)
+            expected.update(directories | {salt})
+    if HSTS in inventory:
+        expected.add(HSTS)
+        entry = inventory[HSTS]
+        require(not entry.directory and entry.size == 12288)
+        raw = observe.read_private(root / HSTS, uid, 12288)
+        require(observe.digest(raw) == entry.sha256)
+        try:
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.deserialize(raw)
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA query_only=ON")
+                require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+                        and db.execute("PRAGMA application_id").fetchone() == (0,)
+                        and db.execute("PRAGMA user_version").fetchone() == (0,))
+                require(db.execute("SELECT type, name, tbl_name FROM sqlite_master ORDER BY type").fetchall() == [
+                    ("index", "sqlite_autoindex_soup_hsts_policies_1", "soup_hsts_policies"),
+                    ("table", "soup_hsts_policies", "soup_hsts_policies")])
+                require(db.execute("PRAGMA table_info(soup_hsts_policies)").fetchall() == [
+                    (0, "id", "INTEGER", 0, None, 1), (1, "host", "TEXT", 0, None, 0),
+                    (2, "max_age", "INTEGER", 0, None, 0), (3, "expiry", "INTEGER", 0, None, 0),
+                    (4, "include_subdomains", "INTEGER", 0, None, 0)])
+                require(db.execute("PRAGMA index_list(soup_hsts_policies)").fetchall() == [
+                    (0, "sqlite_autoindex_soup_hsts_policies_1", 1, "u", 0)]
+                    and db.execute("PRAGMA index_info(sqlite_autoindex_soup_hsts_policies_1)").fetchall() == [(0, 1, "host")]
+                    and db.execute("SELECT count(*) FROM soup_hsts_policies").fetchone() == (0,))
+        except sqlite3.Error:
+            require(False)
+    require(set(inventory) == expected)
+
+
 def verify_original(config, data, settings, workspace, uid):
     def relative(name):
         return str(Path(name).relative_to(publication.CONFIG))
@@ -56,7 +106,6 @@ def verify_original(config, data, settings, workspace, uid):
              "origin": publication.ORIGIN, "materials_control": publication.MATERIALS,
              "materials_reserved": publication.RESERVED, "materials_settled": publication.SETTLED}
     require(set(settings) == {""} | {relative(path) for path in roles.values()})
-    require(set(workspace) == {"", GOALS, publication.DATABASE})
     witnesses = {role: settings[relative(path)] for role, path in roles.items()}
     witnesses.update(config=settings[""], data=location(data), workspace=workspace[""],
                      store=workspace[publication.DATABASE])
@@ -148,7 +197,7 @@ class FirstWorkspace:
         data, config = self.changes()
         require(data and os.path.lexists(self.workspace))
         workspace = observe.snapshot(self.workspace, self.uid, physical=True)
-        require(GOALS in workspace and not workspace[GOALS].directory)
+        workspace_inventory(self.workspace, workspace, self.uid, create)
         if create:
             require(config == [(self.configuration, CREATE, 0, NAME)])
             settings = observe.snapshot(self.settings, self.uid, physical=True)
@@ -158,7 +207,7 @@ class FirstWorkspace:
             require(settings == observe.snapshot(self.settings, self.uid, physical=True))
         else:
             require(data == [(self.moves.parent, CREATE, 0, NAME)] and not config)
-            require(not os.path.lexists(self.settings) and set(workspace) == {"", GOALS})
+            require(not os.path.lexists(self.settings))
         require(workspace == observe.snapshot(self.workspace, self.uid, physical=True))
         self.stable()
         require(self.changes() == ([], []))
