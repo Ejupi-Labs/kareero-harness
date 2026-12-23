@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validEvidenceSource, createAssessmentAdapter } from './local-assessments';
 import { packetAdapter, type PacketDraft } from './local-packets';
 import { mountGoalManualListings } from './manual-listings';
@@ -359,4 +359,104 @@ it('reopens a manual packet with local export and no delivery or Agent adoption 
   button(host, 'Export Word documents').click(); await settle();
   expect(native.mock.calls.some(c => c[0] === 'export_application_packet')).toBe(true);
   mounted.dispose();
+});
+
+describe('entered packet save recovery', () => {
+  const operation = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174003', digest: 'b'.repeat(64) };
+  const key = 'application-packet-pending.' + goalId + '.' + scope.vacancyId;
+  const pending = JSON.stringify(operation);
+  function fixture() {
+    const host = root();
+    let review: any;
+    let check: () => Promise<unknown> = async () => null;
+    let save: () => Promise<unknown> = async () => { throw Error('lost'); };
+    let contextFails = false;
+    const calls = vi.fn(async (command: string, args: Record<string, any>) => {
+      if (command === 'get_packet_context') {
+        if (contextFails) throw Error('unavailable');
+        return { postings: [choice], facts: [], history: [] };
+      }
+      if (command === 'preview_application_packet') {
+        review = { draft: args.input, source, reviewedAt: enteredAt, facts: [],
+          documents: { cv: [], letter: [{ style: 'body', text: args.input.narrative }] } };
+        return { reviewed: review, operation, questions: [] };
+      }
+      if (command === 'save_application_packet') return save();
+      if (command === 'check_application_packet_save') return check();
+      if (command === 'export_application_packet') return { cv: 'CV.docx', letter: 'Letter.docx' };
+      throw Error(command);
+    });
+    const mount = () => mountApplicationPacket(host, scope, vi.fn(), packetAdapter(calls));
+    const click = async (label: string) => { button(host, label).click(); await settle(); };
+    const has = (label: string) => [...host.querySelectorAll('button')].some(b => b.textContent === label);
+    const saved = () => ({ operation, version: 1, savedAt: enteredAt, reviewed: review });
+    async function prepare() {
+      await settle();
+      const motivation = [...host.querySelectorAll('label')].find(l => l.textContent === 'Why are you applying?')!.querySelector('textarea')!;
+      motivation.value = 'I want to work on water research.';
+      motivation.dispatchEvent(new Event('input', { bubbles: true }));
+      const approval = [...host.querySelectorAll('label')].find(l => l.textContent === 'I approve this motivation for the letter')!.querySelector('input')!;
+      approval.click();
+      await click('Review CV and cover letter');
+    }
+    return { host, calls, mount, click, has, saved, prepare,
+      setCheck: (fn: typeof check) => { check = fn; }, setSave: (fn: typeof save) => { save = fn; },
+      failContext: () => { contextFails = true; } };
+  }
+  it('does not dispatch when reservation fails, retaining the review', async () => {
+    const f = fixture(); f.mount(); await f.prepare();
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('full'); });
+    try { await f.click('Save reviewed version');
+      expect(f.calls.mock.calls.filter(c => c[0] === 'save_application_packet')).toHaveLength(0);
+      expect(f.has('Save reviewed version')).toBe(true);
+    } finally { spy.mockRestore(); }
+  });
+  it.each(['broken', 'changed'])('does not overwrite a %s recovery slot', async kind => {
+    const f = fixture(); f.mount(); await f.prepare();
+    const existing = kind === 'broken' ? '{broken' : JSON.stringify({ ...operation, operationId: '123e4567-e89b-42d3-a456-426614174099' });
+    localStorage.setItem(key, existing);
+    await f.click('Save reviewed version');
+    expect(localStorage.getItem(key)).toBe(existing);
+    expect(f.calls.mock.calls.filter(c => c[0] === 'save_application_packet')).toHaveLength(0);
+  });
+  it.each(['mismatch', 'conflict'])('retains the original after a %s check', async kind => {
+    const f = fixture(); const first = f.mount(); await f.prepare(); await f.click('Save reviewed version'); first.dispose();
+    f.setCheck(async () => { if (kind === 'conflict') throw { code: 'packet_conflict' }; return { ...f.saved(), operation: { ...operation, digest: 'c'.repeat(64) } }; });
+    f.mount(); await settle(); await f.click('Check this save');
+    expect(localStorage.getItem(key)).toBe(pending);
+    expect(f.has('Check this save')).toBe(true);
+    expect(f.has('Retry the same save')).toBe(false);
+    expect(f.calls.mock.calls.filter(c => c[0] === 'check_application_packet_save').at(-1)?.[1].input).toEqual(operation);
+  });
+  it('withdraws retry after a subsequent failed check', async () => {
+    const f = fixture(); const first = f.mount(); await f.prepare(); await f.click('Save reviewed version'); first.dispose();
+    f.mount(); await settle(); await f.click('Check this save'); expect(f.has('Retry the same save')).toBe(true);
+    f.setCheck(async () => { throw Error('unavailable'); }); await f.click('Check this save');
+    expect(f.has('Retry the same save')).toBe(false); expect(localStorage.getItem(key)).toBe(pending);
+  });
+  it('ignores a late check after disposal and preserves the slot', async () => {
+    const f = fixture(); const first = f.mount(); await f.prepare(); await f.click('Save reviewed version'); first.dispose();
+    let resolve!: (value: unknown) => void; f.setCheck(() => new Promise(r => { resolve = r; }));
+    const second = f.mount(); await settle(); button(f.host, 'Check this save').click(); await settle(); second.dispose();
+    resolve(f.saved()); await settle(); expect(localStorage.getItem(key)).toBe(pending);
+  });
+  it('retries exactly the checked operation and preserves a recovered version when revision fails', async () => {
+    const f = fixture(); const first = f.mount(); await f.prepare(); await f.click('Save reviewed version'); first.dispose();
+    f.mount(); await settle(); await f.click('Check this save'); f.setSave(async () => f.saved());
+    await f.click('Retry the same save');
+    expect(f.calls.mock.calls.filter(c => c[0] === 'save_application_packet').map(c => c[1].input)).toEqual([operation, operation]);
+    expect(f.has('Export Word documents')).toBe(true); f.failContext(); await f.click('Revise this version');
+    expect(f.has('Export Word documents')).toBe(true);
+  });
+  it('keeps recovery when an expired retry races an outstanding first save', async () => {
+    const f = fixture(); let complete!: (value: unknown) => void;
+    f.setSave(() => new Promise(r => { complete = r; }));
+    const first = f.mount(); await f.prepare(); button(f.host, 'Save reviewed version').click(); await settle(); first.dispose();
+    f.mount(); await settle(); await f.click('Check this save');
+    f.setSave(async () => { throw { code: 'packet_review_expired' }; }); await f.click('Retry the same save');
+    expect(localStorage.getItem(key)).toBe(pending);
+    complete(f.saved()); await settle();
+    f.setCheck(async () => f.saved()); await f.click('Check this save');
+    expect(f.has('Export Word documents')).toBe(true);
+  });
 });
