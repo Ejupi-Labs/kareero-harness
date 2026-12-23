@@ -523,6 +523,17 @@ pub(super) struct ExportLedger {
     poisoned: bool,
 }
 
+#[test]
+fn an_exhausted_export_ledger_is_still_readable_but_cannot_witness_a_new_save() {
+    assert!(ExportUse::NewSave.admitted(MAX_OPERATIONS - 1, true));
+    assert!(!ExportUse::NewSave.admitted(MAX_OPERATIONS, true));
+    assert!(!ExportUse::NewSave.admitted(0, false));
+    assert!(ExportUse::Existing.admitted(MAX_OPERATIONS, false));
+    assert!(!ExportUse::Existing.admitted(MAX_OPERATIONS + 1, true));
+    assert!(ExportUse::Pristine.admitted(0, true));
+    assert!(!ExportUse::Pristine.admitted(1, true));
+}
+
 impl ExportLedger {
     pub(super) fn open(
         owner: &MaterialsOwner<'_>,
