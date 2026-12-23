@@ -65,6 +65,8 @@ REOPEN_STEPS = (
 )
 DOCUMENT_FAILURES = FAILURES | {
     "capture-fact", "capture-packet-open", "capture-packet-identity", "capture-packet-motivation",
+    "capture-fact-control", "capture-fact-focus", "capture-fact-clipped", "capture-fact-already-selected",
+    "capture-fact-key", "capture-fact-readback",
     "capture-packet-approval", "capture-packet-fact", "capture-packet-wording", "capture-packet-preview",
     "capture-packet-documents", "capture-packet-evidence", "capture-packet-save", "capture-packet-time",
     "capture-packet-history", "capture-packet-export", "capture-agent-selection", "capture-agent-return",

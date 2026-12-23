@@ -404,7 +404,10 @@ class Window:
         require(in_view(node, self.client()), reason)
 
     def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
-        self.expect(name, roles, reason)
+        fact = reason == "capture-packet-fact"
+        self.expect(name, roles, "capture-fact-control" if fact else reason)
+        if fact:
+            reason = "capture-fact-focus"
         deadline = time.monotonic() + 28
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
@@ -413,7 +416,7 @@ class Window:
             if selected and "FOCUSED" in selected[0]["states"]:
                 # Allow the label and focus ring to scroll into view without
                 # moving on to another command or pressing the key twice.
-                return self.focused_in_view(name, roles, reason)
+                return self.focused_in_view(name, roles, "capture-fact-clipped" if fact else reason)
             self.key("Tab", reason)
             time.sleep(0.06)
         raise CheckFailure(reason)
@@ -451,6 +454,13 @@ class Window:
 
     def toggle(self, name, reason):
         node = self.focus(name, CHECKBOXES, reason)
+        if reason == "capture-packet-fact":
+            # A new application starts with no fact selected. Require one
+            # keyboard activation and the same visible, still-focused choice.
+            require("CHECKED" not in node["states"], "capture-fact-already-selected")
+            self.key("space", "capture-fact-key")
+            self.focused_in_view(name, CHECKBOXES, "capture-fact-readback", checked=True)
+            return
         if "CHECKED" not in node["states"]:
             self.key("space", reason)
         self.focused_in_view(name, CHECKBOXES, reason, checked=True)
