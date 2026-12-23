@@ -326,7 +326,32 @@ pub(crate) async fn read_campaign_letter_file_view<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     state: State<'_, Arc<Reviews>>,
 ) -> Result<Option<Uuid>, Error> {
-    state.letter_files.generation(&root(&app)?, window.label())
+    let path=root(&app)?;
+    let reviews=state.inner().clone();
+    let label=window.label().to_owned();
+    #[cfg(target_os="linux")]
+    {
+        use crate::applicant_enrollment_bootstrap::linux::anchor::{with_protected_writing,WritingAccess};
+        let config=applicant_config(&window);
+        // Snapshot the document before scheduling work. Loading another page
+        // retires that generation even while the owner lookup is in flight.
+        let page=reviews.letter_files.page()?;
+        local(move || {
+            let views=&reviews.letter_files;
+            if let Some(config)=config
+                && let Ok(issued)=with_protected_writing(&config,&path,WritingAccess::Read,|owner|{
+                    Ok(views.applicant_generation(&path,&label,page,owner))
+                })
+            {
+                return issued;
+            }
+            views.invalidate_owner(page)?;
+            // No native-bound view is returned by this legacy reader.
+            views.generation(&path,&label)
+        }).await
+    }
+    #[cfg(not(target_os="linux"))]
+    reviews.letter_files.generation(&path,&label)
 }
 
 #[tauri::command]
@@ -336,7 +361,8 @@ pub(crate) async fn retire_campaign_letter_file_review<R: Runtime>(
     review_id: Uuid,
 ) -> Result<(), Error> {
     let reviews = state.inner().clone();
-    local(move || reviews.letter_files.retire(window.label(), review_id)).await
+    let page=reviews.letter_files.page()?;
+    local(move || reviews.letter_files.retire_for_page(window.label(),page,review_id)).await
 }
 
 #[tauri::command]

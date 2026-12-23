@@ -758,6 +758,7 @@ impl PendingWritingOwner {
 /// original and the requested directory lock. No goal or saved-goal authority
 /// is needed. A store operation can rejoin this custody at each effect cut.
 pub(crate) struct HeldWritingOwner<'a> {
+    profile: &'a File,
     pub(crate) directory: &'a File,
     pub(crate) receipt: &'a EnrollmentReceipt,
     pub(super) applicant_label: &'a str,
@@ -775,6 +776,17 @@ pub(crate) struct HeldWritingOwner<'a> {
 }
 
 impl HeldWritingOwner<'_> {
+    /// Bind one active document view to the already held profile, never to
+    /// the naming path alone. This is not a reusable grant.
+    pub(crate) fn profile_identity(&self) -> Option<(u64,u64)> {
+        use std::os::unix::fs::MetadataExt;
+        if !self.current() {
+            return None;
+        }
+        let metadata=self.profile.metadata().ok()?;
+        self.current().then_some((metadata.dev(),metadata.ino()))
+    }
+
     pub(crate) fn current(&self) -> bool {
         (self.current)()
             && ObjectWitness::original(self.directory, true).ok().as_ref() == Some(self.original)
@@ -818,6 +830,7 @@ pub(super) fn with_protected_writing<T>(
             return Err(Unconfirmed);
         }
         let held = HeldWritingOwner {
+            profile: first.profile,
             directory: &directory,
             receipt: &first.receipt,
             applicant_label: &first.applicant_label,

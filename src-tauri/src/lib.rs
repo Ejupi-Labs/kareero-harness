@@ -347,11 +347,13 @@ pub fn run() {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
-                if window.label() == "main"
-                    && let Some(reviews) =
-                        window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
-                {
-                    reviews.page_replaced();
+                if window.label() == "main" {
+                    if let Some(reviews) = window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>() {
+                        reviews.page_replaced();
+                    }
+                    if let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>() {
+                        reviews.letter_files.page_replaced();
+                    }
                 }
             }
         })
@@ -400,11 +402,13 @@ pub fn run() {
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
                 .on_page_load(|window, page| {
-                    if matches!(page.event(), tauri::webview::PageLoadEvent::Started)
-                        && let Some(reviews) =
-                            window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
-                    {
-                        reviews.page_replaced();
+                    if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                        if let Some(reviews) = window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>() {
+                            reviews.page_replaced();
+                        }
+                        if let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>() {
+                            reviews.letter_files.page_replaced();
+                        }
                     }
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)

@@ -10,7 +10,7 @@ use super::{RECORD_LIMIT, local_letter::Applicability};
 use crate::applicant_enrollment_bootstrap::linux::{
     Unconfirmed,
     anchor::{
-        HeldWritingOwner, WritingAccess, with_protected_writing,
+        HeldWritingOwner, PendingWritingOwner, WritingAccess, with_protected_writing,
         writing_store::{
             self, DirectionRevision, DirectionRevisionState, ReleasedWritingStore,
             WritingStoreRequest, WritingStoreState,
@@ -430,6 +430,9 @@ pub(crate) struct Guard<'a> {
 
 #[cfg(target_os = "linux")]
 impl Guard<'_> {
+    pub(crate) fn matches_applicant(&self, witness: &PendingWritingOwner) -> bool {
+        self.recheck().is_ok() && witness.matches(self.owner) && self.recheck().is_ok()
+    }
     fn binding(&self, inputs: Inputs<'_>) -> Result<Intent, Error> {
         self.recheck()?;
         let bound = inputs.bound(&self.direction)?;

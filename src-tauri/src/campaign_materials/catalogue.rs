@@ -74,6 +74,7 @@ struct Snapshot {
 }
 
 impl Reviews {
+    #[cfg(test)]
     pub(crate) fn catalogue(
         &self,
         root: &Path,
