@@ -61,6 +61,7 @@ export function mountApplicationPacket(
   const captured = scope.vacancyId.startsWith('browser:');
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
   let closeFact: (() => void) | null = null;
+  let firstFactPrompt: { add: HTMLButtonElement; refresh: () => void } | null = null;
   let closeApplication: (() => void) | null = null;
   let visit: ReturnType<typeof followPacketVisit> | undefined;
   let quietFinish = false;
@@ -243,18 +244,21 @@ export function mountApplicationPacket(
     else row.append(caption, input);
     return row;
   }
+  function ownsQuestion(control: HTMLElement) {
+    return !localListing || (here() && host.isConnected && host.contains(control));
+  }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
     const input = multi ? el('textarea') : el('input');
     input.value = value;
     input.maxLength = max;
-    input.oninput = () => { edited(); set(input.value); };
+    input.oninput = () => { if (ownsQuestion(input)) { edited(); set(input.value); } };
     return question(label, input);
   }
   function tick(label: string, value: boolean, set: (b: boolean) => void) {
     const input = el('input');
     input.type = 'checkbox';
     input.checked = value;
-    input.onchange = () => { edited(); set(input.checked); };
+    input.onchange = () => { if (ownsQuestion(input)) { edited(); set(input.checked); } };
     return { l: question(label, input, true), input };
   }
   function source(s: EvidenceSource) {
@@ -341,6 +345,14 @@ export function mountApplicationPacket(
     retry.hidden = true;
     prompt.append(title, hint, add, retry);
     panel.append(prompt);
+    firstFactPrompt = { add, refresh };
+
+    function restoreQuestions() {
+      draw();
+      const replacement = firstFactPrompt;
+      if (replacement) focusInContext(replacement.add);
+      return replacement;
+    }
 
     function refresh() {
       if (!here() || busy || !host.contains(prompt)) return;
@@ -393,20 +405,20 @@ export function mountApplicationPacket(
       const note = el('p', 'Your application stays open. Confirming a fact saves it to Career profile only.');
       const place = el('div');
       step.append(origin, note, place);
+      firstFactPrompt = null;
       host.replaceChildren(step);
       try {
         closeFact = profile.openFact(place, () => {
           if (!here() || !host.isConnected || !host.contains(step) || !closeFact) return;
           closeFact();
           closeFact = null;
-          host.replaceChildren(panel);
-          focusInContext(add);
-          refresh();
+          // Recreate the accessible questions from the original live draft.
+          // The old detached controls must never become part of this visit again.
+          restoreQuestions()?.refresh();
         });
       } catch {
-        host.replaceChildren(panel);
+        restoreQuestions();
         announce('Career profile could not open. Your answers are still here.');
-        focusInContext(add);
       }
     }
   }
@@ -425,8 +437,11 @@ export function mountApplicationPacket(
         choices.append(opt);
       }
       choices.onchange = () => {
+        if (!ownsQuestion(choices)) return;
+        const posting = context.postings[Number(choices.value)];
+        if (!posting) return;
         edited();
-        draft.selection = context.postings[Number(choices.value)].selection;
+        draft.selection = posting.selection;
         draw();
       };
       label.append(choices);
@@ -1143,6 +1158,7 @@ export function mountApplicationPacket(
   }
   function draw(focus = false) {
     if (!here()) return;
+    firstFactPrompt = null;
     cancelFeedback?.();
     confirmation = null;
     const panel = el('section');
@@ -1288,6 +1304,7 @@ export function mountApplicationPacket(
     host.removeAttribute('aria-busy');
     closeFact?.();
     closeFact = null;
+    firstFactPrompt = null;
     closeApplication?.();
   }
   open();
