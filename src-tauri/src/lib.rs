@@ -332,12 +332,18 @@ pub fn run() {
             applicant_reviews,
         )),
     );
+    #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
+    let builder = builder.manage(Arc::new(campaign_materials_commands::inspection::Offers::default()));
     builder
         .manage(Arc::new(saved_goal_entries::Entries::default()))
         .on_page_load(|view, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 view.state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(view.label());
+                #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
+                if view.label()=="main" {
+                    view.state::<Arc<campaign_materials_commands::inspection::Offers>>().retire();
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -345,6 +351,10 @@ pub fn run() {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
+                #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
+                if window.label()=="main" {
+                    window.state::<Arc<campaign_materials_commands::inspection::Offers>>().retire();
+                }
                 if window.label() == "main"
                     && let Some(reviews) =
                         window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
@@ -370,7 +380,10 @@ pub fn run() {
             app.manage(Arc::new(SearchService::new(
                 app.path().app_local_data_dir()?,
             )));
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
+            let main = main.initialization_script("Object.defineProperty(window,'__KAREERO_CV_INSPECTION_RECORDS__',{value:true});");
+            main
                 .title("Kareero")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
@@ -442,6 +455,10 @@ pub fn run() {
             campaign_materials_commands::read_campaign_cv_draft,
             campaign_materials_commands::read_saved_campaign_cv_binding,
             campaign_materials_commands::compare_saved_campaign_cv_text,
+            #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
+            campaign_materials_commands::inspection::check_saved_campaign_cv_inspection,
+            #[cfg(all(target_os="linux", feature="cv-inspection-workspace"))]
+            campaign_materials_commands::inspection::setup_saved_campaign_cv_inspection,
             campaign_materials_commands::take_over_campaign_cv_draft,
             campaign_materials_commands::read_campaign_cv_save_recovery,
             campaign_materials_commands::stage_campaign_cv_order_save,

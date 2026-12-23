@@ -17,6 +17,8 @@
     "allow-announce-applicant-check-outcome",
     "allow-read-saved-campaign-cv-binding",
     "allow-compare-saved-campaign-cv-text",
+    "allow-check-saved-campaign-cv-inspection",
+    "allow-setup-saved-campaign-cv-inspection",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
     "allow-portal-credentials",

@@ -358,6 +358,10 @@ pub(crate) async fn check_campaign_material(
 }
 
 // Inspect the whole envelope so a second anchor outside input cannot be ignored.
+#[cfg(all(target_os="linux",any(test,feature="cv-inspection-workspace")))]
+#[path="saved_cv_inspection_commands.rs"]
+pub(crate) mod inspection;
+
 fn saved_cv_reference_input(body: &tauri::ipc::InvokeBody) -> Option<&serde_json::Value> {
     let tauri::ipc::InvokeBody::Json(payload) = body else {
         return None;

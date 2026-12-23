@@ -104,6 +104,53 @@ impl Default for Current {
 #[derive(Default)]
 pub(crate) struct Entries(Mutex<Current>);
 
+#[cfg(all(target_os="linux", any(test, feature="cv-inspection-workspace")))]
+mod inspection_scope {
+    use super::*;
+
+    /// A navigation identity, never an applicant credential or a path from the renderer.
+    #[derive(Clone, PartialEq, Eq)]
+    pub(crate) struct InspectionOwner {
+        caller: Caller,
+        handle: Uuid,
+        window_instance: Uuid,
+        goal: Uuid,
+    }
+
+    impl Entries {
+        pub(crate) fn inspection_owner(&self, caller: &Caller, goal: Uuid) -> Option<InspectionOwner> {
+            let state = self.0.lock().ok()?;
+            let entry = state.entry.as_ref()?;
+            if caller.window != "main" || &entry.caller != caller || entry.goal.id != goal
+                || entry.window_instance != state.window_instance
+                || !matches!(entry.route, Route::Direct | Route::Agent { .. })
+            {
+                return None;
+            }
+            Some(InspectionOwner {
+                caller: caller.clone(), handle: entry.handle, window_instance: entry.window_instance, goal
+            })
+        }
+    }
+
+    impl InspectionOwner {
+        pub(crate) fn current(&self, entries: &Entries) -> bool {
+            entries.inspection_owner(&self.caller, self.goal).as_ref() == Some(self)
+        }
+
+        pub(crate) fn verified(&self, entries: &Entries) -> bool {
+            let Ok(entry) = entries.get(&self.caller, self.handle) else { return false; };
+            entry.goal.read(|| self.current(entries), |actual| {
+                (actual == entry.opened).then_some(()).ok_or(Unavailable)
+            }).is_ok() && self.current(entries)
+        }
+    }
+}
+
+#[cfg(all(target_os="linux", any(test, feature="cv-inspection-workspace")))]
+pub(crate) use inspection_scope::InspectionOwner;
+
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OpenedGoal {
