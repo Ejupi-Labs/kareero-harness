@@ -299,3 +299,83 @@ Exercise each failure, contradictory and changing answers, unread content
 that arrives in stages, both valid returns, wrong identities, offscreen
 controls, timeout and a prior result. Require no extra input, no new
 network access and unchanged successful receipt and desktop checks.
+
+### Bind Allow to the current native permission offer
+
+A visible caption under a notification can survive while the native
+permission chooser is opening, closing or no longer active. The caption
+alone does not establish a current offer. The one authorized request and
+Allow activation must concern the reviewed listing in the selected fixture,
+the original Firefox installation and process, and its temporary paired
+extension. Keep the existing browser, focus, foreground, fixture and
+no-previous-delivery checks. Before the request, require the uniquely focused
+and visible **Allow local delivery** control, the reviewed listing and no
+preexisting current or ambiguous native permission offer. Issue that request
+once using the existing user action.
+
+Passively wait within the existing prompt deadline for a complete offer.
+Verify the original active Firefox window and its process identity before
+and after each observation. Require the exact native notification subtree
+under the original Firefox application and frame, outside web documents.
+Identify its root and relevant controls by actual accessible ancestry and
+native identities, including the same permission caption, existing exact
+permission and data collection notices, and the unique enabled **Deny** and
+**Allow** controls. All required labels and both choices must be showing,
+fully visible in the active window and unambiguous. Require the permission
+labels and choices to belong to that same notification. Do not combine
+rows from different notifications or use repeated names as ancestry. Retain
+the complete native notification inventory, including states of relevant
+hidden rows, and the ordinary complete observation of the browser. An
+unreadable subtree, missing relationship or competing offer does not prove
+that the chooser is absent. Never accept a stale label, a partially painted
+chooser or a hidden control as the current offer.
+
+Require independently refreshed, consecutive complete observations of that
+same offer and its stable action target before proceeding. Recheck the
+selected fixture, process generation, active window, exact notification and
+control identities, showing state, text, enabled state and geometry. No
+activation when the physical target has moved, lost visibility, changed
+identity or become ambiguous. For a pointer activation, move to the verified
+center of **Allow** once, then reobserve and require the same complete offer,
+geometry and pointer placement before the single ordinary click. Do not
+move again to chase a changed target, click a previously sampled rectangle,
+activate another control, substitute keyboard or accessibility actions, or
+retry the request or click. Observing the offer remains an observation only.
+
+After the click, distinguish a complete current offer that remains visible,
+a notification presentation that is incomplete or still changing, an
+inactive remnant of the same notification, and established absence of a
+current offer. A non-showing prior caption by itself must neither block a
+settled answer indefinitely nor establish that a permission chooser has
+closed. Classify it as an inactive remnant only through a complete current
+observation of its native ancestry and states, with no remaining showing
+permission choices, no active notification for that offer and no competing
+or unresolved native chooser. A remnant is evidence only about the native
+presentation. Never infer the permission answer from the disappearance of
+the notification, movement, focus, a click or an inactive label. Continue
+passive waiting for an incomplete or changing native presentation. Reopen
+the extension popup only under its existing continuous complete absence
+and one-reopen rule, with no current or unresolved permission offer.
+
+Require the separately visible exact allowed answer and the complete
+retained review or fresh deliberate read in the existing return contract
+before any Send. An offer classified as live or unresolved prevents a
+successful return. If the deadline expires, report a fixed non-sensitive
+reason distinguishing a complete native offer still present, incomplete or
+changing native presentation, competing or inconsistent offer, changed
+action target, or inactive remnant without a verified return. Preserve the
+existing popup, permission answer and evidence failure categories for the
+corresponding observations. No additional permission return or delivery
+credit follows any diagnostic. Never emit native identities, text, bounds,
+coordinates, captured input, images or the accessibility tree.
+
+Exercise a complete stable offer, delayed and partial presentation, labels
+split across notification roots, duplicate or wrong owners and controls,
+clipped or hidden choices, stale captions and changed identity, focus or
+action geometry before and after pointer movement. Show zero Allow clicks
+on every refused preactivation observation and exactly one on the eligible
+path. Exercise a still-live offer after that click, incomplete and inactive
+remnants, continuous absence with at most one reopen, and both independently
+verified allowed returns. Require no second request or click and no Send on
+any unresolved path. Only the complete installed journey can establish the
+actual permission and delivery outcomes.
