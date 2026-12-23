@@ -86,6 +86,38 @@ DOCUMENT_STEPS = (*STEPS[:6], *PREPARE_STEPS, 'first-window-closed', 'first-reco
                   'second-window', *REOPEN_STEPS, 'second-window-closed',
                   'original-records-and-word-pair-verified', 'scope-retired')
 
+FIREFOX_SCHEMA = 'installed-firefox-listing-v1'
+FIREFOX_STEPS = (
+    "firefox-opened", "firefox-paired-addon-loaded", "firefox-fixture-opened",
+    "firefox-unread-preview", "firefox-listing-reviewed", "firefox-native-grant-observed",
+    "firefox-local-delivery-allowed", "firefox-send-focused", "firefox-send-activated",
+    "firefox-receipt-confirmed", "firefox-closed",
+)
+FIREFOX_FAILURES = {
+    "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
+    "firefox-file-picker", "firefox-fixture", "firefox-toolbar", "firefox-unread",
+    "firefox-listing-mismatch", "firefox-permission-prompt", "firefox-permission-denied",
+    "firefox-focus", "firefox-destination", "firefox-duplicate-send", "firefox-unconfirmed-send",
+    "firefox-close", "firefox-retirement",
+}
+
+FIREFOX_VISIT = (
+    'ordinary-account', 'installed-package', 'empty-workspace', 'firefox-assets-verified',
+    'first-window', 'two-goals-created', 'first-window-closed', 'fresh-goals-verified',
+    'native-pairing-verified', 'fixture-ready', 'second-window',
+    *FIREFOX_STEPS[:-1], 'waiting-item-reviewed', 'deferred-with-focus', 'second-window-closed',
+    'first-records-verified', 'third-window', 'pending-after-restart', 'linked-to-earlier-goal',
+    'third-window-closed', 'only-owner-changed', 'fourth-window', 'newer-goal-empty',
+    'original-listing-reopened', 'fourth-window-closed', 'original-records-unchanged',
+    FIREFOX_STEPS[-1], 'fixture-retired', 'pairing-removed', 'scope-retired',
+)
+FIREFOX_FAILURES.update(FAILURES | {
+    'firefox-assets', 'firefox-native-conflict', 'firefox-pairing-cleanup',
+    'firefox-capture-time', 'firefox-operation', 'firefox-exchange', 'firefox-assignment',
+    'firefox-goal-identity', 'firefox-side-effect', 'firefox-existing-listing',
+    'firefox-records', 'firefox-fixture-cleanup', 'inbox-defer', 'goal-reopen',
+})
+
 
 class CheckFailure(Exception):
     def __init__(self, reason):
@@ -273,28 +305,46 @@ def read_private_result(home):
         return read_json(data)
 
 
-def new_receipt(pins, *, documents=False):
-    return {'schema': DOCUMENT_SCHEMA if documents else SCHEMA, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
-            'observations': [], 'viewports': [], 'recordsSha256': None}
+def new_receipt(pins, *, documents=False, firefox_assets=None):
+    result = {'schema': DOCUMENT_SCHEMA if documents else SCHEMA, 'package': dict(pins),
+              'outcome': 'FAIL', 'reason': 'unexpected-failure',
+              'observations': [], 'viewports': [], 'recordsSha256': None}
+    if firefox_assets is not None:
+        require(not documents, 'firefox-assets')
+        result.update(schema=FIREFOX_SCHEMA, browser=dict(firefox_assets))
+    return result
 
 
-def checked_result(data, pins, status, *, documents=False):
-    schema = DOCUMENT_SCHEMA if documents else SCHEMA
+def checked_result(data, pins, status, *, documents=False, firefox_assets=None):
     required = DOCUMENT_STEPS if documents else STEPS
     failures = DOCUMENT_FAILURES if documents else FAILURES
-    if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(new_receipt(pins))
+    windows = ('first-window', 'second-window')
+    if firefox_assets is not None:
+        from installed_firefox_assets import parse_assets
+        if documents or not isinstance(data, dict) or data.get('browser') != firefox_assets:
+            return None
+        try:
+            if parse_assets(json.dumps(firefox_assets)) != firefox_assets:
+                return None
+        except (CheckFailure, ValueError, TypeError):
+            return None
+        required, failures = FIREFOX_VISIT, FIREFOX_FAILURES
+        windows += ('third-window', 'fourth-window')
+    expected = new_receipt(pins, documents=documents, firefox_assets=firefox_assets)
+    schema = expected['schema']
+    if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(expected)
             or set(pins) != set(PIN_LENGTHS) or data['package'] != pins
             or not all(exact_hex(pins[k], length) for k, length in PIN_LENGTHS.items()) or data['schema'] != schema):
         return None
     steps, views, digest = data['observations'], data['viewports'], data['recordsSha256']
     if not isinstance(steps, list) or steps != list(required[:len(steps)]):
         return None
-    if not isinstance(views, list) or len(views) != sum(s in steps for s in ('first-window', 'second-window')):
+    if not isinstance(views, list) or len(views) != sum(s in steps for s in windows):
         return None
     if not all(isinstance(v, dict) and set(v) == {'width', 'height'} and all(type(n) is int for n in v.values())
                and 600 <= v['width'] <= 1280 and 480 <= v['height'] <= 800 for v in views):
         return None
-    if documents and any(v != {'width': 960, 'height': 700} for v in views):
+    if (documents or firefox_assets is not None) and any(v != {'width': 960, 'height': 700} for v in views):
         return None
     if 'first-records-verified' in steps:
         if not exact_hex(digest, 64):
@@ -371,8 +421,6 @@ def prove_documents(desktop, receiver, workspace, receipt):
 
 def prove_route(args, pins, receipt):
     from installed_desktop_window import Desktop
-    from installed_inbox_receipts import A, B, CRITERION, GOAL, OTHER_GOAL, Receiver, VerificationError, snapshot
-    from installed_inbox_window import prepare, reopen
 
     observed = receipt['observations']
     home = account_preflight()
@@ -386,6 +434,21 @@ def prove_route(args, pins, receipt):
     config = Path(os.environ['XDG_CONFIG_HOME']) / APPLICATION
     require(not os.path.lexists(config) and not os.path.lexists(workspace), 'occupied-workspace')
     observed.append('empty-workspace')
+    if args.firefox_assets is not None:
+        from installed_firefox_assets import verify_staged
+        from installed_firefox_visit import prove_firefox
+        stage = Path(__file__).resolve(strict=True).parent
+        verify_staged(stage, args.firefox, args.firefox_assets)
+        observed.append('firefox-assets-verified')
+        with Desktop(launcher, pins['desktopSha256']) as desktop:
+            prove_firefox(desktop, stage, args.firefox, home, workspace, receipt)
+        observed.append('scope-retired')
+        receipt.update(outcome='PASS', reason='complete')
+        return
+
+    from installed_inbox_receipts import A, B, CRITERION, GOAL, OTHER_GOAL, Receiver, VerificationError, snapshot
+    from installed_inbox_window import prepare, reopen
+
     try:
         receiver = Receiver(installed_receiver, os.environ)
         require(receiver.data == workspace, 'native-pairing')
@@ -452,11 +515,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in PIN_LENGTHS:
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--documents', action='store_true')
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument('--documents', action='store_true')
+    route.add_argument('--firefox-assets')
     sub = parser.add_subparsers(dest='action', required=True)
     run = sub.add_parser('run')
     run.add_argument('archive', type=Path)
     run.add_argument('package_receipt', type=Path)
+    run.add_argument('--firefox', type=Path)
     sub.add_parser('recover')
     report = sub.add_parser('summarize')
     report.add_argument('result', type=Path)
@@ -465,32 +531,44 @@ def main():
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
+    if args.action == 'run' and (args.firefox is None) != (args.firefox_assets is None):
+        return 2
+    if args.firefox_assets is not None:
+        from installed_firefox_assets import parse_assets
+        try:
+            args.firefox_assets = parse_assets(args.firefox_assets)
+        except CheckFailure:
+            return 2
+    route_options = dict(documents=args.documents, firefox_assets=args.firefox_assets)
     if args.action == 'summarize':
         result = None
         try:
-            result = checked_result(read_json(bounded_bytes(args.result, MAX_OUTPUT)), pins, args.status, documents=args.documents)
+            result = checked_result(read_json(bounded_bytes(args.result, MAX_OUTPUT)), pins, args.status, **route_options)
         except (ValueError, KeyError, TypeError, OSError, AssertionError, RuntimeError, CheckFailure):
             pass
         print(json.dumps(result or {'outcome': 'INCOMPLETE', 'reason': 'carrier-incomplete'}, sort_keys=True))
         return 0 if accepted(result) else 1
     if args.action == 'recover':
         try:
-            result = checked_result(read_private_result(registered_home()), pins, 0, documents=args.documents)
+            result = checked_result(read_private_result(registered_home()), pins, 0, **route_options)
             require(result is not None)
             print(json.dumps(result, sort_keys=True))
             return 0
         except Exception:
             return 2
-    receipt = new_receipt(pins, documents=args.documents)
+    receipt = new_receipt(pins, **route_options)
     try:
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
-        receipt['reason'] = failed.reason if isinstance(failed.reason, str) and failed.reason in (
-            DOCUMENT_FAILURES if args.documents else FAILURES) else 'unexpected-failure'
+        failures = DOCUMENT_FAILURES if args.documents else FAILURES
+        if args.firefox_assets is not None:
+            failures = FIREFOX_FAILURES
+        if isinstance(failed.reason, str) and failed.reason in failures:
+            receipt['reason'] = failed.reason
     except Exception:
         receipt['reason'] = 'unexpected-failure'
     try:
-        require(checked_result(receipt, pins, 0, documents=args.documents) is not None)
+        require(checked_result(receipt, pins, 0, **route_options) is not None)
         write_private_result(registered_home(), receipt)
     except Exception:
         return 2

@@ -14,7 +14,7 @@ from installed_desktop_window import (
     ACCESS_ERRORS, BUTTONS, belongs, descendants_gone, force_group, get_text,
     group_gone, in_view, input_command, normalize, owned_descendants, process_start,
 )
-from installed_inbox_check import CheckFailure, require
+from installed_inbox_check import CheckFailure, FIREFOX_STEPS, require
 
 
 URL = "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"
@@ -33,19 +33,6 @@ BUTTON_ROLES = BUTTONS + ("toggle button",)
 VISIBLE = {"VISIBLE", "SHOWING"}
 ENABLED = {"VISIBLE", "ENABLED", "SENSITIVE"}
 FILE_TITLES = ("Select Manifest File or Package (.xpi)", "Open File", "Open")
-FIREFOX_STEPS = (
-    "firefox-opened", "firefox-paired-addon-loaded", "firefox-fixture-opened",
-    "firefox-unread-preview", "firefox-listing-reviewed", "firefox-native-grant-observed",
-    "firefox-local-delivery-allowed", "firefox-send-focused", "firefox-send-activated",
-    "firefox-receipt-confirmed", "firefox-closed",
-)
-FIREFOX_FAILURES = {
-    "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
-    "firefox-file-picker", "firefox-fixture", "firefox-toolbar", "firefox-unread",
-    "firefox-listing-mismatch", "firefox-permission-prompt", "firefox-permission-denied",
-    "firefox-focus", "firefox-destination", "firefox-duplicate-send", "firefox-unconfirmed-send",
-    "firefox-close", "firefox-retirement",
-}
 
 
 def same_name(actual, expected):
