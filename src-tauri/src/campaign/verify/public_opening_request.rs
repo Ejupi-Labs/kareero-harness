@@ -115,4 +115,59 @@ mod tests {
             assert!(serde_json::from_value::<GoalCampaignSearch>(query_owned).is_err());
         }
     }
+
+    #[test]
+    fn personal_actions_have_a_distinct_child_scoped_wire() {
+        let entry = Uuid::new_v4();
+        let reference = "ab".repeat(32);
+        let original = json!({"review":{"version":1,"operationId":Uuid::new_v4(),
+            "contextId":Uuid::new_v4(),"contextRevision":1,"reference":reference,"completeness":[]},
+            "reviewDigest":"cd".repeat(32)});
+        let criteria = json!({"criteria":[{"key":"role","label":"Position","mode":"required",
+            "rule":{"kind":"metadata","field":"title","accepted":"Engineer",
+                "values":{"kind":"choice","terms":["Engineer"],"alternativeSeparator":null}}}],
+            "selectedFacts":[],"unknownEvidence":"ask","coverage":{"headings":[],
+                "obligationMarkers":["Required"],"contextSentences":[],"noRequirementsSentences":[]}});
+        let requests = [
+            json!({"action":"facts","reference":reference}),
+            json!({"action":"review","reference":reference,"criteria":criteria,"completeness":[]}),
+            json!({"action":"retire","original":original}),
+            json!({"action":"assess","original":original}),
+            json!({"action":"check","original":original}),
+            json!({"action":"history","continuation":null}),
+        ];
+        for request in requests {
+            let base =
+                json!({"action":"personal_opening_assessment","entry":entry,"request":request});
+            assert!(
+                serde_json::from_value::<GoalCampaignSearch>(base.clone()).is_ok(),
+                "{}",
+                request["action"]
+            );
+            let mut passive = base.clone();
+            passive["action"] = json!("current_verified_opening");
+            if !matches!(request["action"].as_str(), Some("check" | "history")) {
+                assert!(serde_json::from_value::<GoalCampaignSearch>(passive).is_err());
+            }
+            for key in [
+                "goalId",
+                "applicantId",
+                "actor",
+                "profile",
+                "parent",
+                "window",
+                "grant",
+            ] {
+                let mut caller_owned = base.clone();
+                caller_owned[key] = json!(entry);
+                assert!(serde_json::from_value::<GoalCampaignSearch>(caller_owned).is_err());
+                let mut query_owned = base.clone();
+                query_owned["request"][key] = json!(entry);
+                assert!(serde_json::from_value::<GoalCampaignSearch>(query_owned).is_err());
+            }
+        }
+        let unrelated = json!({"action":"personal_opening_assessment","entry":entry,
+            "request":{"action":"search","terms":"Engineer","continuation":null}});
+        assert!(serde_json::from_value::<GoalCampaignSearch>(unrelated).is_err());
+    }
 }
