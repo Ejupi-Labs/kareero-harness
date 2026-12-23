@@ -13,7 +13,7 @@ SCHEMA = "linux-saved-cv-v2"
 PUBLICATION_EXPECTED = {
     "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
     "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
-    "ordinaryMoves": 3, "ordinarySyncBoundaries": 8,
+    "ordinaryMoves": 21, "ordinarySyncBoundaries": 269,
 }
 PUBLICATION_REFUSALS = {
     "ORDINARY_GATE", "ORDINARY_ACTOR", "ORDINARY_SEQUENCE", "ORDINARY_RECORDS", "ORDINARY_MOVE",
