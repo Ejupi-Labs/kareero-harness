@@ -138,6 +138,28 @@ Use [mounted tests](../../src/agent-session.test.ts) for timing, repeated failur
 
 Use the existing result builder and styles in [the session view](../../src/agent-session.ts) for the [complete outcome](contracts/desktop-interaction.md#read-the-complete-search-answer). Retain the list heading, item structure, original strings and direct and retry ownership rules. Keep previous selected message nodes identifiable and out of the active heading sequence. Verify one answer, the next control, position, busy transitions and the computed CSS in the actual desktop.
 
+## Connect the extension instruction to the desktop decision
+
+Work in [goal-entry.ts](../../src/goal-entry.ts) and the Today rules of [styles.css](../../src/styles.css). Keep one structural order across sizes. Update only the existing variable regions for goal choices, read feedback, earlier rows and creation. Keep the Browser inbox control stable across those updates. Preserve the focus contexts tracked by the [desktop](../../src/main.ts). Do not change the header, artwork, document editor, Agent route, source or browser transfer contract.
+
+The pending read in [browser-listings.ts](../../src/browser-listings.ts) returns the whole observation and receipt. Its result has no currently selected browser profile. Keep the existing deliberate boundary. Reuse the current inbox route, its normal fresh read and its existing focus and held-key handling. No data migration. Reverting the presentation must leave local records and permissions untouched.
+
+Verify the mounted route first, including its negative call counts. Compare both stock packages together after the renderer, native and independent reviews. Rerun the affected checks after joining any desktop navigation or focus changes.
+
+## Carry only the exit activation to Today
+
+The mounted comparison reproduces a second read because the inbox guard is disposed before the initiating key is released. Extend the handoff work narrowly to [main.ts](../../src/main.ts) and, if required, the exit wiring in [browser-inbox.ts](../../src/browser-inbox.ts) and [listing-decision.ts](../../src/listing-decision.ts). Reuse the current Return identity and modifier rules. Identify the exit by its actual role and lifetime, never by translated text. Keep the desktop owner bounded to the restored control and its current route. Do not repurpose the entry press or install a global debounce. Preserve held-entry, draft recovery and document leave guards. No native changes.
+
+## Separate the arrow hit area from selectable help
+
+Change only the Today layout in [styles.css](../../src/styles.css) and the related destination markup in [goal-entry.ts](../../src/goal-entry.ts) if necessary. Reserve a real gutter for the existing button indicator. Avoid placing selectable text over it. Size the reading columns from text-scaled available space. Bound the illustration's layout allocation on Today independently of text inflation. Keep the existing artwork files, header dimensions, animation and motion controls. Do not change entry, exit or data flow for this repair.
+
+## Short first decision
+
+The empty setup currently puts the title-only prompt, example and action in three separate rows. In the compact installed view a person can see the first part of the inbox help but misses the end of the sentence about choosing a goal. A short saved goal already leaves sufficient room using adjacent text and action.
+
+Share that arrangement where the text and button have room. Keep natural text wrapping, a compact example and the original question together. Preserve the existing reading order, colors, button sizes, independent destination nodes and full inbox help. Stack naturally when they no longer fit. Keep existing drafts, recent goals and unavailable-state recovery distinct. Do not collapse status, truncate copy, shrink the type, force a scroll, hide controls or move focus to make this comparison pass.
+
 ## Join Today, saved search, preparation and History
 
 Integrate the reviewed Today and goal-heading routes into the existing application candidate. Reconcile overlapping `main.ts`, `goal-entry.ts`, `agent-session.ts` and component-scoped style changes against the [combined contract](contracts/carry-a-saved-listing-to-preparation.md), preserving all route guards and the captured and manual editor contracts. Native saved search already includes linked Browser rows, manual entries and stored provider vacancies. Reuse its scope and bound. Complete the missing Browser detail-to-Direct preparation and exact return by reusing the present captured reader and scoped local editor rather than introducing another application path or automatic Agent selection. Keep the existing current-goal History reader and listing-specific packet versions distinct. Establish failing mounted route, identity, interruption and effect controls before changing the integrated code. Repeat the existing installed, accessibility and paired Browser fixtures against the exact assembled revision, with separate evidence for the application journeys.

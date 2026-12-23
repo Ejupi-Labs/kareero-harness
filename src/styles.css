@@ -33,7 +33,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex="-1
 .brand img { flex: none; }
 .brand p { margin: 0; }
 .nav-current { border: 0; border-radius: .45rem; background: var(--soft); color: var(--ink); padding: .55rem 1rem; font-weight: 600; }
-.workspace { position: relative; --art-size: clamp(14rem, 21vw, 17.5rem); }
+.workspace { position: relative; }
 .entrance { position: absolute; inset-block-start: 2.5rem; inset-inline-end: 0; width: var(--art-size); aspect-ratio: 1; background: #d45c2f; overflow: hidden; pointer-events: none; }
 .app-shell:not([data-route="today"]) .entrance { display: none; }
 .entrance img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
@@ -398,10 +398,14 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 @media (forced-colors: active) { .goal-search .button:is(:disabled, [aria-disabled="true"]) { color: GrayText; border-color: GrayText; } }
 
 /* Keep the next goal action and the original entrance on the same row. */
+.app-shell[data-route="today"] .workspace {
+  /* Text-only zoom must leave the goal more space than the illustration. */
+  --art-size: min(25vw, clamp(14rem, 21vw, 17.5rem));
+}
 .app-shell[data-route="today"] .content { width: 100%; padding-block: 2.5rem 3rem; }
 .today-summary { min-inline-size: 0; }
 @media (min-width: 901px) and (min-height: 601px) {
-  .today-summary { padding-inline-end: calc(var(--art-size) + 3rem); min-height: var(--art-size); }
+  .today-summary { padding-inline-end: calc(var(--art-size) + min(3rem, 5vw)); min-height: var(--art-size); }
 }
 .today-summary h1, .goal-editor h1 { font-size: 2rem; line-height: 1.2; text-wrap: balance; }
 .goal-choices { margin-block-start: 1.35rem; }
@@ -413,8 +417,8 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   border-radius: .75rem;
 }
 .goal-choice h2 { font-size: clamp(1.25rem, 2vw, 1.5rem); line-height: 1.28; letter-spacing: -.012em; text-wrap: balance; }
-.goal-choice > p, .goal-date, .goal-read-state, .workspace-link p, .goal-editor .supporting { color: var(--muted); }
-.goal-choice > p { margin-block-start: .45rem; max-width: 65ch; }
+.goal-choice > p, .goal-example, .goal-date, .goal-read-state, .workspace-link p, .goal-editor .supporting { color: var(--muted); }
+.goal-choice > p, .goal-example { margin-block-start: .45rem; max-width: 65ch; }
 .goal-choice .actions { margin-block-start: 1.25rem; }
 .goal-choice .discard-panel { flex-basis: 100%; }
 .goal-choice .discard-panel .actions { margin-top: .75rem; }
@@ -422,26 +426,56 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .goal-date, .goal-confirmed { margin-block-start: .5rem; }
 .goal-confirmed { color: var(--success); font-weight: 600; }
 .goal-date, .goal-read-state, .workspace-link p, .goal-editor .supporting { font-size: .9375rem; line-height: 1.45; }
-.saved-goal, .goal-tools { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; }
-.saved-goal > div { flex: 1 1 18rem; min-width: 0; }
-.saved-goal > .button { flex: none; }
+.goal-row, .goal-tools { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; }
+.goal-row > div { flex: 1 1 18rem; min-width: 0; }
+.goal-row > .button { flex: none; }
 .goal-alternative { padding: 1.25rem 0; border-bottom: 1px solid var(--border); }
 .goal-alternative h2 { font-size: 1.15rem; }
-.goal-tools { align-items: start; }
-.goal-tools > div:not(:empty), .goal-read-state:not(:empty) { margin-block-start: 1rem; }
+.goal-tools {
+  align-items: start;
+  margin-block-start: .9rem;
+  padding-block-start: 1.1rem;
+  border-block-start: 1px solid var(--border);
+}
+.goal-tools > div { min-inline-size: 0; max-inline-size: 100%; }
+.goal-read-state:not(:empty) { margin-block-start: 1rem; }
 .goal-tools > div:empty { display: none; }
 .earlier-goals:has([aria-expanded="true"]) { flex-basis: 100%; }
 .goal-read-state > .feedback { margin: 0; }
 .goal-read-state > p + .button { margin-top: .8rem; }
 .today-destinations {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
-  gap: 2rem clamp(2rem, 5vw, 5rem);
-  margin-block-start: 2.4rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 2rem clamp(1.5rem, 4vw, 4rem);
+  margin-block-start: 1.8rem;
 }
+.today-destinations > section { flex: 1 1 24rem; min-inline-size: 0; }
+.today-destinations > .today-saved { flex-basis: 100%; }
 .today-destinations h2 { font-size: 1.25rem; }
-.today-destinations ul { list-style: none; margin: .9rem 0 0; padding: 0; border-top: 1px solid var(--border); }
-.workspace-link { position: relative; padding-block-end: .95rem; border-bottom: 1px solid var(--border); }
+.today-destinations > section > ul {
+  list-style: none;
+  margin: .9rem 0 0;
+  padding: 0;
+  border-block-start: 1px solid var(--border);
+}
+/* Use the size of the text to decide how many destinations can share a row. */
+.today-saved > ul, .today-goals[hidden] + .today-planning > ul {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: clamp(1.5rem, 3.5vw, 3rem);
+}
+.today-saved .workspace-link:first-child { flex: 1.4 1 19.6rem; }
+@media (max-width: 879px) {
+  .today-saved .workspace-link:first-child { flex-basis: 100%; }
+}
+.workspace-link {
+  position: relative;
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+  padding-block-end: .95rem;
+  border-bottom: 1px solid var(--border);
+}
 .workspace-link button {
   display: block;
   width: 100%;
@@ -456,8 +490,15 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.workspace-link p { padding-inline: .2rem 2rem; }
 .workspace-link button::before { content: ""; position: absolute; inset: 0; }
+/* Keep the help selectable. The arrow's gutter belongs to the button. */
+.workspace-link p {
+  position: relative;
+  max-inline-size: 65ch;
+  padding-inline-start: .2rem;
+  margin-inline-end: 2rem;
+  text-wrap: pretty;
+}
 .workspace-link button::after {
   content: "";
   position: absolute;
@@ -487,7 +528,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .goal-editor .hint { margin: 0 0 .55rem; }
 .goal-editor textarea { display: block; min-height: 5.5rem; }
 .goal-editor .field-error { margin-top: .6rem; }
-.goal-editor .field, .goal-submit, .today-summary button, .goal-editor button, .workspace-link { scroll-margin-block: .8rem; }
+.goal-editor .field, .goal-submit, .today-summary button, .goal-tools button, .goal-editor button, .workspace-link { scroll-margin-block: .8rem; }
 .goal-submit { margin-top: 1.5rem; }
 .goal-submit .feedback { margin-bottom: 1rem; }
 .goal-submit .discard-panel { flex-basis: 100%; margin: 0; }
@@ -498,7 +539,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   .today-summary h1, .goal-editor h1 { font-size: 1.75rem; }
   .goal-choices { margin-block-start: 1rem; }
   .goal-choice, .goal-receipt { padding: 1.05rem; }
-  .today-destinations { margin-block-start: 1.8rem; }
+  .today-destinations { margin-block-start: 1.4rem; row-gap: 1.5rem; }
   .goal-editor .intro { margin-block-start: .5rem; }
   .goal-editor textarea { min-height: 4.5rem; }
   .goal-editor :is(input, textarea) { padding-block: .6rem; }
