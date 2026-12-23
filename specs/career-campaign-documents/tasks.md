@@ -45,3 +45,10 @@
 - [ ] **T003** Reconcile the existing renderer and adapter joins. Verify live and retired callbacks for packet Back, saved CV workspace, source correction, personal letter and its History anchor. Confirm unrelated navigation, saved-file and command envelopes still use the correct records (FR-001 through FR-004).
 - [ ] **T004** Run the focused renderer suites, full checks and applicable native regressions on the assembled candidate. Compare the exact native scope, persisted records and file evidence (FR-001 through FR-004).
 - [ ] **T005** Verify both entry routes in the normal desktop and retain the separate isolated timing and access evidence. Submit exact candidate evidence and any open limitations for independent acceptance (FR-001 through FR-004).
+
+## Identify the selected vacancy before reviewing its documents
+
+- [ ] Obtain independent specification approval for the [selected vacancy caption](contracts/packet-document-identity.md#identify-the-selected-vacancy-before-reviewing-its-documents) before editing the picker.
+- [ ] Add failing mounted controls using the actual selected Campaign and retained Panta paths in `src/campaign-packet-row.test.ts` or its focused companions. Check individual caption semantics, exact action description and name, separate adoption confirmation, current and retired ownership, delayed responses, focus and Back.
+- [ ] Implement the separate caption and current action ownership in `src/campaign-packet-picker.ts`, using existing focus-context and styling conventions. Keep the native decision, actual packet and separate return paths unchanged.
+- [ ] Qualify the actual picker in compact and regular desktop comparisons and the [installed original-CV qualification](../inspect-saved-campaign-cv/contracts/read-the-original-word-in-the-installed-workspace.md#prove-the-selected-publication-before-opening-the-packet). Obtain independent functional and interaction evidence on the assembled candidate.

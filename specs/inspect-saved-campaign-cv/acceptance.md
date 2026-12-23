@@ -414,3 +414,7 @@ Later ordinary desktop verification for Campaign and retained Panta must include
 ### Prove the origin of the original saved CV
 
 Run the [creation, Save and cold lookup controls](contracts/confirm-the-original-saved-cv.md#acceptance). Report the exact workspace and Materials implementation, synthetic routes, independent process observations and differences in on-disk state privately. Keep results for the existing receipt and text comparison separate from page inspection and email evidence.
+
+## Identify the selected publication before the installed document choice
+
+Follow the [selected publication contract](contracts/read-the-original-word-in-the-installed-workspace.md#prove-the-selected-publication-before-opening-the-packet) and the existing prospective source fixture. In the actual ordinary goal, record readiness, the exact scoped shortlist entry and its focused command separately. Make one deliberate activation, observe the selected picker heading and current outcome, then confirm the visible read-only caption, matching command name and description, original application and native focus. A new explicit action may enter the exact packet. Compare the returned packet and original shortlist actions. On each injected failure preserve the original source, leave the mismatched action unused, record the fixed stage and verify zero further keys, writes or authority. Keep installed Campaign and retained Panta outcomes independently attributable; the full original-file and cold comparison remain required.
