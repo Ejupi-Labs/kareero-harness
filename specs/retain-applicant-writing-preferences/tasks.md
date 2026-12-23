@@ -81,3 +81,9 @@
 - [ ] T004L.1 Require a real writing setup and a lost-response source recovery in a new process. Add failing controls for absent execution, missing completion or lost recovery evidence.
 - [ ] T004L.2 Run the active fresh-confirmation, command, coexistence and capacity cases in the same disposable hosted Linux job. Keep existing two-goal and original-applicant checks intact.
 - [ ] T004L.3 Review exact results independently before staged capability checks. Leave ordinary exposure, installed UX and downstream letter effects separate.
+
+## Check the Linux main window
+
+- [ ] T003C.4c.1 Prove the existing command in the isolated account run. Review the actual cases. Add failing registration, capability and target controls before wiring the Linux command and checking both builds.
+- [ ] T004K.1 Exercise main startup without test options. Verify the availability signal, passive startup, both deliberate entries, absence on unsupported hosts, and a usable confirmed profile without a store. Connect the real adapter and preserve existing navigation.
+- [ ] T004L.4 Perform [the installed application check](quickstart.md#start-from-the-application-icon) with the actual permission and independent functional, layout and speech observations. Record gaps before any promotion.

@@ -98,3 +98,11 @@ At this stage say **Saved for this applicant across goals. Kareero does not appl
 The person who saves a direction must be able to read and check the same change after the application has closed. Verify the first applicant's real named proposal and confirmation, with a specific disclosure before confirmation. A review of an applicant alone cannot authorize empty writing storage. Neither mismatched confirmation can consume the original proposal. Replaying a successful confirmation or opening an older profile cannot initialize writing again.
 
 Prove the local applicant, storage and versioned command together before enabling any new window permission. A passing default suite without actual account entry is insufficient. A successful internal command check alone gives no installed application or letter-generation credit.
+
+## Open a direction from the Linux desktop
+
+A person opening Settings or preparing a Campaign cover letter in the local Linux main window can use the same writing preferences without a test adapter. Opening Kareero must not check or change writing storage. Opening preferences is an explicit read. A new named applicant can review the existing disclosure, cancel or confirm and come back to the same entry. Preserve the unfinished letter, chosen source, language, selection, reading position and original opener.
+
+A confirmed profile can exist without writing storage. If setup failed or the person had already enrolled without storage, keep the profile usable. Explain unavailability without offering another enrollment as a repair, promising saved words or creating anything on Check. The local direction still has no effect on a generated letter.
+
+Only the Linux main document can receive the new command. A browser page, a different window, an unsupported platform and a replaced document cannot acquire authority through a presentation signal. Preserve the existing applicant and assessment permissions.
