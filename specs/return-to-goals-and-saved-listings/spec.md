@@ -124,3 +124,11 @@ When a goal read fails, I can see which action its explanation belongs to. After
 ## Hear a complete wrapped search answer
 
 For a deliberate search or **Try again**, the [whole result](contracts/desktop-interaction.md#read-the-complete-search-answer) should be available on arrival even when my text settings make it wrap. Keep the existing action sequence and the original words. Check actual sound at the compact doubled size separately from visible and programmatic text.
+
+## US5 · Carry the saved listing through preparation and return (P1)
+
+I can resume the goal I chose after a Browser inbox visit, find the exact job without scrolling through the whole goal, inspect it and deliberately prepare its application. I can return to the same result or reopen the same saved goal after reading its document review history.
+
+**FR-012 · Joined journey.** Integrate Today handoff, direct entry to local saved search from the confirmed goal heading, and the current application editors under the [saved-listing preparation contract](contracts/carry-a-saved-listing-to-preparation.md). Browser and manual inspection must identify equivalent local preparation choices. Preserve the separate explicit Agent selection and its application route. A manual listing remains eligible for the already approved Direct assessment and local document editor under the [entered-job contract](../prepare-an-entered-listing/spec.md). Agent Use and delivery eligibility remain governed by their existing source and authority checks.
+
+**SC-008.** In a controlled linked Browser journey with same-title records and two goals, move from Today through the intended goal to local search, type while the session loads, inspect the correct Browser listing, prepare or reopen its local application, return through the original detail and results, and read History before opening the same goal’s search again. Require the exact goal, row, draft or saved version, source, return control and deliberate operation ledger at every boundary. Repeat the existing manual Direct and Browser Agent entry directions and the applicable compact, enlarged-text and listening comparisons. A successful local packet and a successful campaign History read establish their respective records separately.

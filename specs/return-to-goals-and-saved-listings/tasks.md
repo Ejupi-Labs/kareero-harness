@@ -102,3 +102,10 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 ## A complete spoken answer across lines
 
 - [ ] Cover the [wrapped failure and empty state](quickstart.md#hear-a-wrapped-failure-and-an-empty-answer) before updating the visible heading and previous-message treatment. Include marked earlier selected text, transition and first Tab checks. Compare real sound, outlines and no duplicate on both installed sizes.
+
+## Carry the saved listing through preparation and return
+
+- [ ] T028 Independently approve the combined [contract](contracts/carry-a-saved-listing-to-preparation.md). Reconcile both existing route deltas and the current application candidate before code integration. FR-012, SC-008.
+- [ ] T029 Establish failing mounted controls using the existing Today, Agent search/inspection, Browser capture, manual preparation and History fixtures. Reproduce the missing Browser local preparation action, exact same-title scope, held early input, passive inspection and same-goal History return. Verify that only explicit operations change the controlled native ledger. FR-007–FR-012.
+- [ ] T030 Integrate the existing Today and saved-search entry behavior. Complete the scoped Browser inspection preparation and return, preserving existing Direct and Agent paths and packet recovery. Use the same History reader and fresh goal entry. FR-012.
+- [ ] T031 Run the [joined synthetic and installed journey](quickstart.md#carry-the-browser-listing-through-preparation) on the exact assembled tree. Obtain independent functional, layout and speech evidence. Compare all intended writes and absence of unauthorized operations with the existing isolated Browser and application qualification. SC-008.
