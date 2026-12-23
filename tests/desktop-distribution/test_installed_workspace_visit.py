@@ -1,13 +1,16 @@
 """Controls for admitting and reporting two independent installed first choices."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import installed_workspace_visit as visit
+from linux_package_smoke import EXECUTABLES, MEMBERS, identity, installed_paths
 
 
 PINS = visit.Pins('1' * 40, '2' * 40, *[str(n) * 64 for n in range(3, 10)])
@@ -63,6 +66,102 @@ class Receipts(unittest.TestCase):
         self.assertNotEqual(visit.source_digest({'a': b'ab'}), visit.source_digest({'aa': b'b'}))
         self.assertEqual(visit.source_digest({'a': b'a', 'b': b'b'}),
                          visit.source_digest({'b': b'b', 'a': b'a'}))
+
+
+class PhysicalInputs(unittest.TestCase):
+    def test_exact_stage_and_each_source_byte_are_required(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+            stage.chmod(0o750)
+            home = stage / 'home'
+            home.mkdir(mode=0o700)
+            archive = stage / ('Kareero-0.1.0-linux-x86_64-' + PINS.revision[:12] + '-cv-inspection-workspace.tar.gz')
+            receipt = stage / 'package.json'
+            files = {name: name.encode() for name in visit.FLAT_SOURCES}
+            members = {name: identity(name.encode()) for name in MEMBERS}
+            package = {'schema': visit.archives.SCHEMA, 'outcome': 'PASS', 'sourceRevision': PINS.revision,
+                       'tree': PINS.tree, 'variant': visit.archives.VARIANT, 'archive': identity(b'optional'),
+                       'ordinary': identity(b'ordinary'), 'members': members,
+                       'crossChecks': list(visit.archives.CROSS_CHECKS)}
+            pins = replace(PINS, archive=package['archive']['sha256'], ordinary=package['ordinary']['sha256'],
+                           desktop=members['kareero']['sha256'], cli=members['kareero-cli']['sha256'],
+                           receiver=members['kareero-listing-host']['sha256'],
+                           connection_secret=members['kareero-connection-secret']['sha256'],
+                           driver=visit.source_digest(files))
+            archive.write_bytes(b'optional')
+            receipt.write_text(json.dumps(package))
+            for name, raw in files.items():
+                (stage / name).write_bytes(raw)
+            for leaf in stage.iterdir():
+                if leaf != home:
+                    leaf.chmod(0o440)
+            # The sealed stage is root-owned in the actual service. This test
+            # uses the current synthetic owner when run in CI or a test sandbox.
+            owner = stage.stat().st_uid
+            with patch.object(visit, 'witness', wraps=visit.witness), \
+                 patch.object(visit.os, 'getegid', return_value=stage.stat().st_gid):
+                if owner != 0:
+                    with self.assertRaises(RuntimeError):
+                        visit.verify_stage(home, archive, receipt, pins)
+                    return
+                self.assertEqual(visit.verify_stage(home, archive, receipt, pins), package)
+                original = stage / visit.FLAT_SOURCES[0]
+                original.chmod(0o640)
+                with self.assertRaises(RuntimeError):
+                    visit.verify_stage(home, archive, receipt, pins)
+                original.write_bytes(b'changed source')
+                original.chmod(0o440)
+                with self.assertRaises(RuntimeError):
+                    visit.verify_stage(home, archive, receipt, pins)
+                original.chmod(0o640)
+                original.write_bytes(files[original.name])
+                original.chmod(0o440)
+                extra = stage / 'unexpected'
+                extra.write_text('extra')
+                with self.assertRaises(RuntimeError):
+                    visit.verify_stage(home, archive, receipt, pins)
+
+    def test_changed_installation_is_distinct_from_ordinary_today_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            bin_dir, root, apps = installed_paths(home)
+            activation = root / 'activations' / ('a' * 32)
+            payload = root / 'releases' / PINS.revision
+            old_umask = os.umask(0o077)
+            try:
+                for directory in (bin_dir, apps, activation, payload):
+                    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                (root / '.installation').write_text('owner')
+                (activation / 'selection.json').write_text('selection')
+                (root / 'current').symlink_to('activations/' + activation.name)
+                (activation / 'payload').symlink_to(payload)
+                (apps / 'com.ejupilabs.kareero.desktop').write_text('menu')
+                for name in MEMBERS:
+                    member = payload / name
+                    member.write_bytes(name.encode())
+                    if name in EXECUTABLES:
+                        member.chmod(0o700)
+                for name, target in {'kareero': 'kareero', 'kareero-cli': 'kareero-cli',
+                                     'kareero-distribution': 'linux_install.py',
+                                     'kareero-connection-secret': 'kareero-connection-secret'}.items():
+                    (bin_dir / name).symlink_to(root / 'current' / 'payload' / target)
+            finally:
+                os.umask(old_umask)
+            members = {name: identity(name.encode()) for name in MEMBERS}
+            before = visit.snapshot_installation(home, PINS.revision, members)
+            workspace = home / '.local/share/com.ejupilabs.kareero'
+            workspace.mkdir(mode=0o700)
+            (workspace / 'goals.sqlite3').write_text('today')
+            self.assertEqual(visit.snapshot_installation(home, PINS.revision, members), before)
+            stray = root / 'stray'
+            stray.touch()
+            with self.assertRaises(RuntimeError):
+                visit.snapshot_installation(home, PINS.revision, members)
+            stray.unlink()
+            with (payload / 'kareero').open('wb') as stream:
+                stream.write(b'changed')
+            with self.assertRaises(RuntimeError):
+                visit.snapshot_installation(home, PINS.revision, members)
 
 
 class Orchestration(unittest.TestCase):
