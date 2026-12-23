@@ -418,6 +418,8 @@ pub fn run() {
             campaign_document_packet_commands::present_campaign_document_packet,
             campaign_document_packet_commands::save_campaign_document_packet,
             campaign_document_packet_commands::check_campaign_document_packet,
+            campaign_document_packet_commands::read_saved_campaign_packet_cv,
+            campaign_document_packet_commands::compare_saved_campaign_packet_cv_text,
             campaign_materials_commands::read_campaign_narrative,
             campaign_materials_commands::read_campaign_material_origin,
             campaign_materials_commands::review_campaign_material,

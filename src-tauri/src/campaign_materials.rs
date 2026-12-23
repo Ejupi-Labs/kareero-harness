@@ -26,6 +26,7 @@ mod cv_wording;
 pub(crate) mod draft_order;
 pub(crate) mod historical_inspection;
 pub(crate) mod letter_draft;
+pub(crate) mod packet_saved_cv;
 // The dedicated Cover letter entry will expose this after native verification.
 #[allow(dead_code)]
 pub(crate) mod local_letter_disclosure;
@@ -36,7 +37,7 @@ mod storage_schema;
 #[allow(dead_code)]
 pub(crate) mod standalone_letter;
 
-const FILE: &str = "campaign-reviewed-materials.sqlite3";
+pub(crate) const FILE: &str = "campaign-reviewed-materials.sqlite3";
 const APP: i64 = 0x4b434d54;
 const SCHEMA: &str = "CREATE TABLE material_reviews(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,review_digest TEXT NOT NULL,draft_digest TEXT NOT NULL,token TEXT NOT NULL,record TEXT NOT NULL,docx BLOB NOT NULL,content_digest TEXT NOT NULL,save_attempted INTEGER NOT NULL CHECK(save_attempted IN (0,1))) STRICT";
 const RECORD_LIMIT: usize = 128 * 1024;
@@ -459,6 +460,39 @@ fn deterministic_paragraphs(
         return Err(Error::ReviewUnavailable);
     }
     Ok(paragraphs)
+}
+
+/// Project the retained review's original occurrences for both passive readers.
+fn retained_cv_text(draft: &Draft, review: &Operation) -> crate::saved_cv_inspection::plain_content::RetainedReview {
+    use crate::saved_cv_inspection::{
+        contract::ReviewKey,
+        plain_content::{Paragraph, Provenance as Source, RetainedReview, ReviewGroup, Style},
+    };
+    let mut groups: Vec<ReviewGroup> = Vec::new();
+    for paragraph in &draft.paragraphs {
+        let (provenance, style) = match &paragraph.provenance {
+            Provenance::Opportunity => (Source::Opportunity, Style::Title),
+            Provenance::Fact { id, revision } => (Source::Fact {
+                id: id.clone(), revision: revision.clone(),
+            }, Style::Body),
+            Provenance::Narrative { file_version_id, content_digest } => (Source::Narrative {
+                file_version_id: file_version_id.clone(), content_digest: content_digest.clone(),
+            }, Style::Body),
+        };
+        let paragraph = Paragraph { style, text: paragraph.text.clone() };
+        if let Some(group) = groups.last_mut().filter(|group| group.provenance == provenance) {
+            group.paragraphs.push(paragraph);
+        } else {
+            groups.push(ReviewGroup { provenance, paragraphs: vec![paragraph] });
+        }
+    }
+    RetainedReview {
+        key: ReviewKey {
+            operation_id: review.operation_id.to_string(),
+            review_digest: review.review_digest.clone(),
+        },
+        groups,
+    }
 }
 
 fn with_fresh_material<T>(

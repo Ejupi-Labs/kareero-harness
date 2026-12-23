@@ -13,7 +13,7 @@ use crate::{
         contract::{
             OfficialObservation, Opportunity, OpportunityContext, ReviewKey, VerifiedSavedVersion,
         },
-        plain_content::{Paragraph, Provenance, RetainedReview, ReviewGroup, Style},
+        plain_content::RetainedReview,
         saved_file::{
             DraftFileReceipt, DraftRevision, FileClaim, GeneratedCv, SavedDraftEvidence,
             SavedFileEntry, SavedFileUnconfirmed, resolve_saved_draft_file,
@@ -248,7 +248,7 @@ pub(super) fn read_saved_cv(
     .map_err(Binding)?;
     let content = include_content.then(|| SavedContent {
         bytes: retained_bytes,
-        review: retained_review(claimed.material.draft, review),
+        review: super::super::retained_cv_text(&claimed.material.draft, review),
     });
     Ok(HistoricalSavedCv {
         version,
@@ -256,47 +256,6 @@ pub(super) fn read_saved_cv(
         token: claimed.material.token,
         content,
     })
-}
-
-fn retained_review(draft: super::super::Draft, review: &Operation) -> RetainedReview {
-    let mut groups: Vec<ReviewGroup> = Vec::new();
-    for paragraph in draft.paragraphs {
-        let (provenance, style) = match paragraph.provenance {
-            super::super::Provenance::Opportunity => (Provenance::Opportunity, Style::Title),
-            super::super::Provenance::Fact { id, revision } => {
-                (Provenance::Fact { id, revision }, Style::Body)
-            }
-            super::super::Provenance::Narrative {
-                file_version_id,
-                content_digest,
-            } => (
-                Provenance::Narrative {
-                    file_version_id,
-                    content_digest,
-                },
-                Style::Body,
-            ),
-        };
-        let paragraph = Paragraph {
-            style,
-            text: paragraph.text,
-        };
-        if let Some(group) = groups
-            .last_mut()
-            .filter(|group| group.provenance == provenance)
-        {
-            group.paragraphs.push(paragraph);
-        } else {
-            groups.push(ReviewGroup {
-                provenance,
-                paragraphs: vec![paragraph],
-            });
-        }
-    }
-    RetainedReview {
-        key: review_key(review),
-        groups,
-    }
 }
 
 fn review_key(review: &Operation) -> ReviewKey {
