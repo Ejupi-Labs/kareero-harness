@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from applicant_assessment_check import (
     CASES, CHECKS, CheckFailed, check_directory, check_evidence, check_inventory,
-    check_output, prepare_case, select_binary,
+    check_output, prepare_case, require_readable_ancestor, select_binary,
 )
 
 
@@ -69,6 +69,12 @@ class AssessmentChecks(unittest.TestCase):
                         [row.replace("withheld=true", "withheld=false") for row in rows]):
             with self.assertRaises(CheckFailed):
                 check_output("late-names", base + "\n".join(changed))
+
+    def test_traversal_alone_is_insufficient_for_opening_the_registered_home(self):
+        require_readable_ancestor(Path("/"))
+        with patch("os.open", side_effect=PermissionError()):
+            with self.assertRaises(CheckFailed):
+                require_readable_ancestor(Path("/"))
 
     def test_private_roots_reject_substitution_and_leave_configuration_uninitialized(self):
         with tempfile.TemporaryDirectory() as name:
