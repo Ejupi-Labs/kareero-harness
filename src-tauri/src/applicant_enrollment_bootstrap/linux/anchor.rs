@@ -1098,3 +1098,6 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) mod workspace_birth;
+
+#[cfg(test)]
+pub(crate) use workspace_birth::ordinary::PreparedWorkspace;

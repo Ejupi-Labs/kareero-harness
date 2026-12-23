@@ -7,6 +7,10 @@ use super::{
 use crate::campaign_materials::draft_order::original_export;
 use std::{collections::VecDeque, fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 
+#[path = "ordinary_preparation.rs"]
+pub(super) mod preparation;
+pub(crate) use preparation::PreparedWorkspace;
+
 const RESERVED: &CStr = c"origin-reserved.json";
 const SETTLED: &CStr = c"origin-settled.json";
 const MATERIALS_LIMIT: usize = 16 * 1024;
@@ -85,7 +89,13 @@ fn disposable_account() -> Result<u32, Unconfirmed> {
     Ok(uid)
 }
 
-fn locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
+fn account_uid() -> Result<u32, Unconfirmed> {
+    let uid = unsafe { libc::geteuid() };
+    require(uid != 0 && uid == unsafe { libc::getuid() })?;
+    Ok(uid)
+}
+
+fn resolve_locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
     let home = system_home()?;
     require(std::env::var_os("HOME").as_deref() == Some(home.as_os_str()))?;
     let config = dirs::config_dir()
@@ -93,10 +103,13 @@ fn locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
         .join("com.ejupilabs.kareero");
     let data = dirs::data_local_dir().ok_or(Unconfirmed)?;
     for path in [&home, &config, &data] {
-        absolute_components(path)?;
-        require(
-            path.to_str().is_some() && std::fs::canonicalize(path)?.as_os_str() == path.as_os_str(),
-        )?;
+        let components = absolute_components(path)?;
+        let mut canonical_name = PathBuf::from("/");
+        for component in components {
+            canonical_name.push(OsStr::from_bytes(component.to_bytes()));
+        }
+        require(path.to_str().is_some() && canonical_name.as_os_str() == path.as_os_str()
+            && path.as_os_str().as_bytes().len() <= 4096)?;
     }
     require(
         config != home
@@ -106,7 +119,16 @@ fn locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
             && !config.starts_with(&data)
             && !data.starts_with(&config),
     )?;
+    require(data.join("com.ejupilabs.kareero").as_os_str().as_bytes().len() <= 4096)?;
     Ok((home, config, data))
+}
+
+fn locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
+    let locations = resolve_locations()?;
+    for path in [&locations.0, &locations.1, &locations.2] {
+        require(std::fs::canonicalize(path)?.as_os_str() == path.as_os_str())?;
+    }
+    Ok(locations)
 }
 
 struct Account {
@@ -117,6 +139,7 @@ struct Account {
     data_path: PathBuf,
     uid: u32,
     image: ImageIdentity,
+    disposable: bool,
 }
 
 impl Account {
@@ -175,13 +198,17 @@ impl Account {
             data_path,
             uid,
             image: ImageIdentity::current()?,
+            disposable: true,
         };
         account.current()?;
         Ok(account)
     }
 
     fn current(&self) -> Result<(), Unconfirmed> {
-        require(disposable_account()? == self.uid && ImageIdentity::current()? == self.image)?;
+        require(account_uid()? == self.uid && ImageIdentity::current()? == self.image)?;
+        if self.disposable {
+            require(disposable_account()? == self.uid)?;
+        }
         require(
             locations()?
                 == (
@@ -994,15 +1021,22 @@ fn publish(
     consent: &Consent<'_>,
     observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
 ) -> Result<(), Unconfirmed> {
+    let home_lock = lock(open_child(account.home.last(), c".", DIRECTORY)?, true, true)?;
+    publish_with_home_lock(account, consent, home_lock, &|| Ok(()), observe)
+}
+
+fn publish_with_home_lock(
+    account: &Account,
+    consent: &Consent<'_>,
+    home_lock: File,
+    prepared_originals: &dyn Fn() -> Result<(), Unconfirmed>,
+    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
     let parents = &account.parents;
     let config = parents.config.path.last();
     let data = parents.data.path.last();
-    let home_lock = lock(
-        open_child(account.home.last(), c".", DIRECTORY)?,
-        true,
-        true,
-    )?;
     require(ObjectWitness::original(&home_lock, true)? == account.home_witness)?;
+    prepared_originals()?;
     consent.current()?;
     let config_lock = lock_parent(&parents.config, true)?;
     consent.current()?;
@@ -1014,6 +1048,9 @@ fn publish(
     let configuration = Names::new(config, Some(control_names()))?;
     account.preflight()?;
     absent(data, &sibling)?;
+    // The pre-consent watches remain intact until the publisher's own
+    // configuration and move watches are active and the absences rechecked.
+    prepared_originals()?;
     let before = || {
         consent.current()?;
         parents_held(account, &config_lock, &data_lock)?;
