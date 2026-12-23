@@ -455,6 +455,7 @@ it.each(routes)('requires a refresh after a stale Review and keeps an earlier pe
   expect(app.root.textContent).toContain('An earlier file save is unconfirmed');
   expect(app.root.textContent).toContain('document review history');
   expect(app.find('Save this document')).toBeUndefined();
+  expect(app.find('Check this file save')).toBeTruthy();
   expect(app.save).not.toHaveBeenCalled();
   expect(app.check).not.toHaveBeenCalled();
 });
@@ -507,7 +508,7 @@ it.each(routes.flatMap(route => (['Review', 'later focus', 'outside focus', 'sel
       if (attention === 'selected progress') expect(selected.hidden).toBe(true);
     }
     expect(app.find('Save this document')).toBeUndefined();
-    expect(app.find('Check this file save')).toBeUndefined();
+    expect(app.find('Check this file save')).toBeTruthy();
     review.click();
     expect(app.native.mock.calls).toEqual([['present_campaign_cv_draft_export', { input: app.input }]]);
     expect(app.find('Restore previous order')?.hasAttribute('aria-disabled')).toBe(false);
