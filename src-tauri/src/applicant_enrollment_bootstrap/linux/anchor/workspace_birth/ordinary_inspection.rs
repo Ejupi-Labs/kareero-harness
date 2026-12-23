@@ -342,7 +342,11 @@ impl Held {
     }
 
     fn access_for_setup(&self) -> Result<(), Unconfirmed> {
-        setup_access(&self.records.workspace, &self.records.objects.chain, &self.records.objects.terminal)
+        setup_access(
+            &self.records.workspace,
+            &self.records.objects.chain,
+            &self.records.objects.terminal,
+        )
     }
 
     fn child_absent(&self) -> Result<(), Unconfirmed> {
@@ -520,7 +524,7 @@ impl Released {
         let terminal = open_child(&control, TERMINAL, libc::O_RDONLY)?;
         current_leaf(&control, CHAIN, &chain, &binding.chain, false)?;
         current_leaf(&control, TERMINAL, &terminal, &binding.terminal, false)?;
-        let result=setup_access(workspace, &chain, &terminal);
+        let result = setup_access(workspace, &chain, &terminal);
         checked_close(terminal)?;
         checked_close(chain)?;
         checked_close(control)?;
@@ -581,16 +585,22 @@ impl Released {
 // accounts for mount permissions. No speculative directory, log open for
 // append, or test write is part of a passive offer.
 fn setup_access(workspace: &File, chain: &File, terminal: &File) -> Result<(), Unconfirmed> {
-    for (file,mode,owner_bits) in [
-        (workspace,libc::W_OK | libc::X_OK,0o300),
-        (chain,libc::W_OK,0o200),
-        (terminal,libc::W_OK,0o200),
+    for (file, mode, owner_bits) in [
+        (workspace, libc::W_OK | libc::X_OK, 0o300),
+        (chain, libc::W_OK, 0o200),
+        (terminal, libc::W_OK, 0o200),
     ] {
         require(file.metadata()?.mode() & owner_bits == owner_bits)?;
         // SAFETY: the empty path and live descriptor identify only this held
         // object. An unavailable syscall or unsupported flags deny the offer.
         let access = unsafe {
-            libc::syscall(libc::SYS_faccessat2, file.as_raw_fd(), c"".as_ptr(), mode, libc::AT_EMPTY_PATH | libc::AT_EACCESS)
+            libc::syscall(
+                libc::SYS_faccessat2,
+                file.as_raw_fd(),
+                c"".as_ptr(),
+                mode,
+                libc::AT_EMPTY_PATH | libc::AT_EACCESS,
+            )
         };
         require(access == 0)?;
     }

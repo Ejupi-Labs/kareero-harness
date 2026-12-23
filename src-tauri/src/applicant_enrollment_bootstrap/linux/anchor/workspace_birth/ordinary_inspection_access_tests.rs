@@ -9,32 +9,35 @@ fn setup_needs_access_to_the_original_workspace_and_each_log_without_test_writes
     let workspace = File::open(&location).unwrap();
     let chain = tempfile::tempfile_in(dir.path()).unwrap();
     let terminal = tempfile::tempfile_in(dir.path()).unwrap();
-    let change = |file: &File, mode| file.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
-    let ready = || setup_access(&workspace,&chain,&terminal).is_ok();
-    let directory = Names::new(&workspace,None).unwrap();
-    for (file,allowed,held) in [
-        (&workspace,0o700,0o500),
-        (&workspace,0o700,0o600),
-        (&chain,0o600,0o400),
-        (&terminal,0o600,0o400),
+    let change = |file: &File, mode| {
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+            .unwrap()
+    };
+    let ready = || setup_access(&workspace, &chain, &terminal).is_ok();
+    let directory = Names::new(&workspace, None).unwrap();
+    for (file, allowed, held) in [
+        (&workspace, 0o700, 0o500),
+        (&workspace, 0o700, 0o600),
+        (&chain, 0o600, 0o400),
+        (&terminal, 0o600, 0o400),
     ] {
-        change(file,allowed);
+        change(file, allowed);
         assert!(ready());
-        change(file,held);
+        change(file, held);
         assert!(!ready());
-        assert_eq!(chain.metadata().unwrap().len(),0);
-        assert_eq!(terminal.metadata().unwrap().len(),0);
-        change(file,allowed);
+        assert_eq!(chain.metadata().unwrap().len(), 0);
+        assert_eq!(terminal.metadata().unwrap().len(), 0);
+        change(file, allowed);
         assert!(ready());
     }
     directory.settled().unwrap();
-    assert_eq!(std::fs::read_dir(location).unwrap().count(),0);
+    assert_eq!(std::fs::read_dir(location).unwrap().count(), 0);
 }
 
 #[test]
 fn a_new_watcher_cannot_erase_a_child_observed_during_confirmation() {
     let dir = tempfile::tempdir().unwrap();
-    let workspace=File::open(dir.path()).unwrap();
+    let workspace = File::open(dir.path()).unwrap();
     let watch = || Names::new(&workspace, Some(vec![CHILD.to_bytes().into()])).unwrap();
     let offered = watch();
     offered.settled().unwrap();
