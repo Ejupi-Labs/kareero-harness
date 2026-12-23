@@ -69,7 +69,7 @@ export function measureWorkspaceFocus(source: HTMLElement) {
 }
 
 /** A person can change a selection or the reading position without moving keyboard focus. */
-export function watchReadingPosition(doc: Document) {
+export function watchReadingPosition(doc: Document, { trackBlur = true } = {}) {
   const view = doc.defaultView!;
   let movement = 0;
   let resizeOwner: HTMLElement | null = null;
@@ -123,7 +123,7 @@ export function watchReadingPosition(doc: Document) {
   view.addEventListener('keydown', scrollingKey, true);
   view.addEventListener('resize', onResize);
   view.addEventListener('scroll', onScroll, { passive: true });
-  view.addEventListener('blur', moved);
+  if (trackBlur) view.addEventListener('blur', moved);
 
   function capture() {
     const initial = movement;
@@ -151,7 +151,7 @@ export function watchReadingPosition(doc: Document) {
       releaseResize();
       view.removeEventListener('resize', onResize);
       view.removeEventListener('scroll', onScroll);
-      view.removeEventListener('blur', moved);
+      if (trackBlur) view.removeEventListener('blur', moved);
       view.removeEventListener('wheel', moved, true);
       view.removeEventListener('touchmove', moved, true);
       view.removeEventListener('keydown', scrollingKey, true);

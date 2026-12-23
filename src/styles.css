@@ -693,3 +693,37 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-cv-wording .campaign-cv-actions button { white-space: normal; }
 .campaign-cv-wording-result { margin-block: .5rem; }
 .campaign-cv-wording-result .feedback { margin-top: .75rem; padding: .6rem .8rem; text-wrap: balance; }
+
+/* The local opening reader uses the workspace's plain list and document rhythm. */
+.verified-openings { max-width: 46rem; min-inline-size: 0; }
+.verified-openings .intro { max-inline-size: 66ch; margin-block-start: 1.15rem; }
+.verified-openings :focus-visible { scroll-margin-block: .75rem; }
+.verified-openings :is(h1, h2, label, .verified-opening-status) { overflow-wrap: anywhere; }
+.verified-opening-search { margin-block-start: 1.65rem; }
+.verified-opening-search-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 1rem; margin-block-start: .9rem; }
+.verified-opening-search-controls input { flex: 1 1 16rem; min-inline-size: 0; }
+.verified-opening-results { margin-block-start: 2rem; padding-block-start: 1.4rem; border-block-start: 1px solid var(--border); }
+.verified-opening-status { margin-block-start: 1rem; max-inline-size: 66ch; }
+.verified-openings > .verified-opening-status, .verified-opening-answer > .verified-opening-status { display: block; }
+.verified-openings > h1 > .verified-opening-status, .verified-opening-results h2 > .verified-opening-status { font-size: 1rem; font-weight: 400; line-height: 1.5; }
+.verified-opening-edit-search { margin-block-start: .9rem; max-inline-size: 100%; }
+.verified-openings .vacancy-list:empty, .verified-opening-preview:empty { display: none; }
+.verified-openings .vacancy-list { list-style: none; margin-block: 1rem; padding: 0; }
+.verified-openings .vacancy-list li { padding-block: 1rem; border-block-end: 1px solid var(--border); }
+.verified-opening-row-primary { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.2rem; min-inline-size: 0; }
+.verified-opening-row-identity { flex: 1 1 18rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.verified-opening-row-primary > .button { min-inline-size: 0; max-inline-size: 100%; }
+.verified-opening-row-posting { margin-block-start: .2rem; color: var(--muted); }
+.verified-opening-row-secondary { margin-block-start: .65rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.verified-openings .vacancy-list h3 { margin-block-end: .25rem; }
+.verified-opening-metadata { color: var(--muted); font-size: .9rem; margin-block-start: .3rem; overflow-wrap: anywhere; }
+.verified-opening-preview { margin-block-start: 1.75rem; }
+.verified-opening-preview > :is(p, .verified-opening-evidence, button) { margin-block-start: .8rem; }
+.verified-opening-citation { color: var(--muted); padding-block: .8rem 1.2rem; border-block-end: 1px solid var(--border); margin-block-end: 1.2rem; }
+.verified-opening-citation h3 { color: var(--ink); margin-block-end: .45rem; }
+.verified-opening-evidence blockquote { margin: .55rem 0 1.4rem; max-inline-size: 70ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.verified-openings > .button { margin-block-start: 1.7rem; }
+@media (max-width: 650px), (max-height: 500px) {
+  .verified-openings > h1 { font-size: 1.45rem; line-height: 1.24; }
+  .verified-opening-row-primary { align-items: flex-start; }
+}

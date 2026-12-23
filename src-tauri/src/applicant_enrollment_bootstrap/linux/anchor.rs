@@ -16,9 +16,9 @@ mod returning;
 pub(super) mod settlement;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
 pub(super) use continuity::ExpectedDirectoryCreation;
-use continuity::OriginalContinuity;
+pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
-pub(crate) use returning::{ReturningSnapshot, read_returning};
+pub(crate) use returning::{FirstApplicantAuthority, ReturningSnapshot, read_returning};
 use settlement::PublishedSettlement;
 
 const CONTROL_DIRECTORY: &CStr = c"applicant-enrollment";

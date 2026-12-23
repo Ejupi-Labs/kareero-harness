@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-vacancy-source-trial"
+description = "Compare a data-only vacancy source definition against pasted sample pages."
+commands.allow = ["preview_vacancy_source"]

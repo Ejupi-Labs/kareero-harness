@@ -1,7 +1,7 @@
 //! A person opens History from one retained Campaign row in the Direct saved goal.
 use super::{
-    ApplicantAuthority, Caller, Entries, EntryInput, HeldSavedGoal, Route, Unavailable,
-    applicant_issuer, handle,
+    ApplicantAuthority, ApplicantPurpose, Caller, Entries, EntryInput, HeldSavedGoal, Route,
+    Unavailable, applicant_issuer, handle,
 };
 use crate::campaign::prior_application_history::{
     OriginalPosting, OwnedPosting, PostingReference, ShortlistRow,
@@ -29,24 +29,30 @@ impl Entries {
         row: ShortlistRow,
         issuer: &dyn ApplicantAuthority,
     ) -> Result<Uuid, Unavailable> {
-        self.with_applicant_route(caller, parent, issuer, |entry, _, _, profile, check| {
-            if !matches!(entry.route, Route::Direct) {
-                return Err(Unavailable);
-            }
-            let original =
-                OriginalPosting::open(&caller.profile, profile, entry.goal.id, row, check)?;
-            let child = Uuid::new_v4();
-            Ok((
-                child,
-                Some((
+        self.with_applicant_route(
+            caller,
+            parent,
+            issuer,
+            ApplicantPurpose::PriorApplicationHistory,
+            |entry, _, _, profile, check, _| {
+                if !matches!(entry.route, Route::Direct) {
+                    return Err(Unavailable);
+                }
+                let original =
+                    OriginalPosting::open(&caller.profile, profile, entry.goal.id, row, check)?;
+                let child = Uuid::new_v4();
+                Ok((
                     child,
-                    Route::PriorApplicationHistory {
-                        parent_generation: parent,
-                        original: Arc::new(original),
-                    },
-                )),
-            ))
-        })
+                    Some((
+                        child,
+                        Route::PriorApplicationHistory {
+                            parent_generation: parent,
+                            original: Arc::new(original),
+                        },
+                    )),
+                ))
+            },
+        )
     }
 
     fn return_to_saved_goal(
@@ -55,13 +61,19 @@ impl Entries {
         child: Uuid,
         issuer: &dyn ApplicantAuthority,
     ) -> Result<Uuid, Unavailable> {
-        self.with_applicant_route(caller, child, issuer, |entry, _, _, _, _| {
-            if !matches!(entry.route, Route::PriorApplicationHistory { .. }) {
-                return Err(Unavailable);
-            }
-            let direct = Uuid::new_v4();
-            Ok((direct, Some((direct, Route::Direct))))
-        })
+        self.with_applicant_route(
+            caller,
+            child,
+            issuer,
+            ApplicantPurpose::PriorApplicationHistory,
+            |entry, _, _, _, _, _| {
+                if !matches!(entry.route, Route::PriorApplicationHistory { .. }) {
+                    return Err(Unavailable);
+                }
+                let direct = Uuid::new_v4();
+                Ok((direct, Some((direct, Route::Direct))))
+            },
+        )
     }
 
     pub(crate) fn with_application_history<T>(
@@ -91,7 +103,8 @@ impl Entries {
             caller,
             child,
             issuer,
-            |entry, applicant, goal, profile, check| {
+            ApplicantPurpose::PriorApplicationHistory,
+            |entry, applicant, goal, profile, check, continuity| {
                 let Route::PriorApplicationHistory {
                     original,
                     parent_generation,
@@ -115,6 +128,9 @@ impl Entries {
                                 goal,
                                 applicant,
                                 parent_generation: *parent_generation,
+                                assessment_history_allowed: issuer
+                                    .permits(ApplicantPurpose::AssessmentHistory),
+                                continuity,
                                 #[cfg(test)]
                                 parent: super::FeatureParent::SavedGoal,
                             },
@@ -137,7 +153,8 @@ pub(crate) async fn enter_prior_application_history(
 ) -> Result<String, Unavailable> {
     let caller = Caller::from_window(&window)?;
     let worker_caller = caller.clone();
-    let issuer = applicant_issuer(&window).ok_or(Unavailable)?;
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
     let worker = Arc::clone(&state);
     let next = tauri::async_runtime::spawn_blocking(move || {
         worker.open_application_history(&worker_caller, input.entry, input.row, issuer.as_ref())
@@ -148,7 +165,8 @@ pub(crate) async fn enter_prior_application_history(
         if Caller::from_window(&window)? != caller {
             return Err(Unavailable);
         }
-        let issuer = applicant_issuer(&window).ok_or(Unavailable)?;
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
         state.with_application_history(&caller, next, issuer.as_ref(), |held, _| {
             held.check_current()?;
             Ok(next.to_string())
@@ -167,7 +185,8 @@ pub(crate) fn read_prior_application_posting(
     state: State<'_, Arc<Entries>>,
     input: EntryInput,
 ) -> Result<PostingReference, Unavailable> {
-    let issuer = applicant_issuer(&window).ok_or(Unavailable)?;
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
     state.with_application_history(
         &Caller::from_window(&window)?,
         handle(input)?,
@@ -191,7 +210,8 @@ pub(crate) fn offer_prior_application_report(
 ) -> Result<ReportFormOffer, Unavailable> {
     #[cfg(target_os = "linux")]
     {
-        let issuer = applicant_issuer(&window).ok_or(Unavailable)?;
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
         state.with_original_application_history(
             &Caller::from_window(&window)?,
             handle(input)?,
@@ -239,7 +259,8 @@ pub(crate) fn read_prior_application_history(
         };
         use tauri::Manager;
         let caller = Caller::from_window(&window)?;
-        let issuer = applicant_issuer(&window).ok_or(Unavailable)?;
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
         let reports = window
             .try_state::<ReportHistoryReader>()
             .ok_or(Unavailable)?;
@@ -283,7 +304,8 @@ pub(crate) fn read_previous_application_report_saves(
         };
         use tauri::Manager;
         let caller = Caller::from_window(&window)?;
-        let issuer = applicant_issuer(&window).ok_or(Unavailable)?;
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
         let reports = window
             .try_state::<ReportHistoryReader>()
             .ok_or(Unavailable)?;
@@ -305,7 +327,8 @@ pub(crate) fn return_from_prior_application_history(
     state: State<'_, Arc<Entries>>,
     input: EntryInput,
 ) -> Result<String, Unavailable> {
-    let issuer = applicant_issuer(&window).ok_or(Unavailable)?;
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
     state
         .return_to_saved_goal(
             &Caller::from_window(&window)?,

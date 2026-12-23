@@ -78,3 +78,9 @@ Separate transient progress from the verified outcome in the existing panel. Sco
 ## Complexity tracking
 
 The workspace can hold more than one applicant and needs a current selection fence in addition to each profile's cold-stable enrollment generation. Keep both in the one native owner. That owner holds current selection, orders delayed mutation/admission with selection changes, and separately recovers exact historical receipts on positive owning-scope proof. Filesystem binding and request-bound provisional custody protect proof through commit without adding an account service or migration path.
+
+## Linux first consumer
+
+Build on the verified first binding and cold return. Factor the existing-only origin checks below the returning presenter and validate live selection separately. Use bounded, nonblocking admission and a scoped synchronous operation or equivalent complete guard. Avoid projecting a selection from a closed callback. Recheck the existing profile and generation through the operation. Keep the optional saved-goal entry and route transitions in saved_goal_entries. Limit both the issuer and the command dispatcher before connecting native window state. Preserve the controlled test owners and default refusal on every unsupported target.
+
+Implement alongside the [public discovery contract](../reuse-verified-vacancy-across-goals/contracts/public-observation-reuse.md). Run existing first-enrollment and cold recovery tests with the new consumer. No schema change, new network capability or principal migration is involved.

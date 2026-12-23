@@ -80,6 +80,10 @@ pub mod vacancies;
 mod vacancy_assessment;
 mod vacancy_commands;
 pub mod vacancy_service;
+mod vacancy_source_trial;
+#[cfg(test)]
+#[path = "vacancy_source_trial/tests.rs"]
+mod vacancy_source_trial_tests;
 mod vacancy_store;
 
 // The native ordering tests exercise the same state engine as the isolated
@@ -410,6 +414,7 @@ pub fn run() {
             career_document_commands::preview_career_history,
             career_document_commands::list_history_drafts,
             goal_agent::history::manage_history_draft,
+            vacancy_source_trial::preview_vacancy_source,
             career_document_commands::preview_history_kind_revision,
             career_document_commands::save_history_kind_revision,
             career_document_commands::check_history_kind_revision,
