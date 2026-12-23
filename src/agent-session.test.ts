@@ -139,6 +139,48 @@ function edit(root: HTMLElement, id: string, value: string) {
 }
 
 describe('goal agent session through the normal desktop shell', () => {
+  it.each(['ready', 'denied', 'abandoned'] as const)('reads personal History only with the verified-opening child when %s', async outcome => {
+    const delayed = deferred();
+    const seen: [string, unknown][] = [];
+    const caller: Call = async (command, args) => {
+      seen.push([command, args?.input]);
+      if (command === 'open_saved_goal_entry') return { goal: earlier, entry: requestId };
+      if (command === 'enter_verified_openings') return outcome === 'denied' ? null : mandateId;
+      if (command === 'return_from_verified_openings') return operationId;
+      if (command === 'leave_saved_goal_entry') return null;
+      if (command === 'goal_campaign_search') return outcome === 'abandoned' ? delayed.promise : { rows: [], next: null };
+      throw new Error('Unexpected History command ' + command);
+    };
+    const view = setup(async command => { throw new Error(command); }, undefined, { retainedInvoke: caller });
+    await flush();
+    view.action('toggle-earlier-goals').click(); await flush();
+    view.action('open-earlier-goal').click(); await flush();
+    const personalReads = () => seen.filter(([name]) => name === 'goal_campaign_search');
+    expect(personalReads()).toEqual([]);
+    view.action('verified-opening-history').click(); await flush();
+    expect(seen.filter(([name]) => name === 'enter_verified_openings')).toEqual([
+      ['enter_verified_openings', { entry: requestId }],
+    ]);
+    expect(personalReads()).toEqual(outcome === 'denied' ? [] : [['goal_campaign_search', {
+      action: 'personal_opening_assessment', entry: mandateId, request: { action: 'history', continuation: null },
+    }]]);
+    if (outcome === 'abandoned') {
+      view.dispose();
+      delayed.resolve({ rows: [], next: null }); await flush();
+      expect(seen).toContainEqual(['leave_saved_goal_entry', { entry: mandateId }]);
+      expect(seen.some(([name]) => name === 'return_from_verified_openings')).toBe(false);
+      return;
+    }
+    expect(view.root.textContent).toContain(outcome === 'denied'
+      ? 'This goal entry is no longer available. Return to the goal to continue.' : 'No saved assessments for previously verified openings.');
+    view.button('Back to goal').click(); await flush();
+    expect(document.activeElement).toBe(view.action('verified-opening-history'));
+    expect(seen.filter(([name]) => name === 'return_from_verified_openings')).toEqual(
+      outcome === 'denied' ? [] : [['return_from_verified_openings', { entry: mandateId }]]);
+    expect(personalReads()).toHaveLength(outcome === 'denied' ? 0 : 1);
+    view.dispose();
+  });
+
   describe.each(['direct', 'agent'] as const)('native verified-opening entry from %s', surface => {
     it.each(['returned', 'denied', 'abandoned'] as const)('opens once and retains the correct owner when %s', async outcome => {
       const delayed = deferred();
@@ -168,7 +210,9 @@ describe('goal agent session through the normal desktop shell', () => {
         view.action('open-earlier-goal').click(); await flush();
       }
       const parent = surface === 'direct' ? requestId : applicationId;
-      expect(view.root.querySelector('[data-action=verified-opening-history]')).toBeNull();
+      const history = view.root.querySelector('[data-action=verified-opening-history]');
+      if (surface === 'direct') expect(history?.textContent).toBe('Requirements and evidence for previously verified openings');
+      else expect(history).toBeNull();
       view.button('Previously verified openings').click(); await flush();
       expect(timeline.filter(([name]) => name === 'enter_verified_openings')).toEqual([
         ['enter_verified_openings', { entry: parent }],
