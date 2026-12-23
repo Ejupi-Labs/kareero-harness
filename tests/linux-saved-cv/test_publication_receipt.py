@@ -42,7 +42,7 @@ class PublicationReceiptTests(unittest.TestCase):
                          "publishedSaveColdReads": 2, "publishedSaveQualifiedClaims": 6,
                          "publishedSaveOrdinaryClaims": 2}
 
-        self.complete = {**self.published, "schema": "linux-saved-cv-v5",
+        self.inspection = {**self.published, "schema": "linux-saved-cv-v5",
                          "inspectionCases": 2, "inspectionActors": 4, "inspectionPreparations": 6,
                          "inspectionCancellations": 2, "inspectionWithdrawals": 2,
                          "inspectionStaleRefusals": 4, "inspectionGenerations": 2,
@@ -50,6 +50,13 @@ class PublicationReceiptTests(unittest.TestCase):
                          "inspectionSettledPrepareRefusals": 2, "inspectionColdActors": 2,
                          "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6,
                          "inspectionUnwitnessedRefusals": 4}
+        self.complete = {**self.inspection, "schema": "linux-saved-cv-v6",
+                         "reservationCases": 2, "reservationActors": 10, "reservationWriterActors": 6,
+                         "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
+                         "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
+                         "reservationPeerRefusals": 2, "reservationConfirmed": 2,
+                         "reservationColdReads": 4, "reservationOriginalLockChecks": 4,
+                         "reservationUnpublishedRows": 2}
 
     def publish(self, observed, status=0):
         self.path.write_text(json.dumps(observed))
@@ -72,6 +79,9 @@ class PublicationReceiptTests(unittest.TestCase):
         status, result = self.publish(self.published)
         self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
         self.assertEqual(receipt.observed(self.path, "e" * 64), self.published)
+        status, result = self.publish(self.inspection)
+        self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
+        self.assertEqual(receipt.observed(self.path, "e" * 64), self.inspection)
         status, result = self.publish(self.choice)
         self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
         self.assertEqual(receipt.observed(self.path, "e" * 64), self.choice)
@@ -102,6 +112,11 @@ class PublicationReceiptTests(unittest.TestCase):
                       publishedSaveIssues=1, publishedSaveColdReads=0)
         status, result = self.publish(failed, status=1)
         self.assertEqual((status, result["refusal"], result["publishedSaveIssues"]), (1, "PUBLISHED_SAVE_RECORDS", 1))
+        failed = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal="RESERVATION_LOCK",
+                      reservationOriginalLockChecks=1)
+        status, result = self.publish(failed, status=1)
+        self.assertEqual((status, result["refusal"], result["reservationOriginalLockChecks"]),
+                         (1, "RESERVATION_LOCK", 1))
 
 
 class RetainedWorkspacesTests(unittest.TestCase):
