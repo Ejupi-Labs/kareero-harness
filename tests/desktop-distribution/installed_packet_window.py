@@ -198,6 +198,12 @@ def matches(name, expected):
     return name == expected if isinstance(expected, str) else expected.fullmatch(name) is not None
 
 
+def assignment_action(label, result):
+    # A focus transfer appends the current result to the action's accessible
+    # name. Without that transfer the same result is announced separately.
+    return re.compile(re.escape(label) + "(?: " + re.escape(result) + ")?")
+
+
 def controls(tree, name, roles):
     found = [node for node in tree if matches(node["name"], name) and node["role"] in roles
              and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]]
@@ -638,15 +644,19 @@ class Window:
         self.observe("Review listing", TITLE, ADDRESS, EMPLOYER, EXCERPT, reason="listing-review")
         self.mark("listing-reviewed")
         self.click("Save listing", "listing-link")
-        self.expect("Choose a saved goal", reason="listing-link")
-        self.observe("Listing saved", "This listing is saved without a goal.", reason="listing-link")
-        self.click("Choose a saved goal", "listing-link")
+        unassigned = "This listing is saved without a goal."
+        choose = assignment_action("Choose a saved goal", unassigned)
+        self.expect(choose, reason="listing-link")
+        self.observe("Listing saved", unassigned, reason="listing-link")
+        self.click(choose, "listing-link")
         self.expect("Saved goal", SELECTS, "listing-link")
         self.observe("Destination · " + GOAL, reason="listing-link")
         self.click("Link to selected goal", "listing-link")
-        self.expect("Return to this goal", reason="listing-link")
-        self.observe("Listing linked", "Linked to " + GOAL + " on this device.", reason="listing-link")
-        self.click("Return to this goal", "listing-link")
+        linked = "Linked to " + GOAL + " on this device."
+        back = assignment_action("Return to this goal", linked)
+        self.expect(back, reason="listing-link")
+        self.observe("Listing linked", linked, reason="listing-link")
+        self.click(back, "listing-link")
         self.expect("Entered manually, 1 linked", DISCLOSURES, "listing-link")
         self.mark("listing-linked")
 
