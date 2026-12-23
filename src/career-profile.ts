@@ -76,7 +76,7 @@ export function createCareerProfile(options: Options) {
   let epoch = 0, listSeq = 0, checkSeq = 0, focusVersion = 0, restoring = false;
   let message = '', error: { field: string; message: string } | null = null;
   const applicantView = () => view === 'applicant-setup' || view === 'applicant-return';
-  const announce = (text: string) => { if (!disposed && !applicantView()) options.announce?.(text); };
+  const announce = (text: string) => { if (!disposed && container?.isConnected && !applicantView()) options.announce?.(text); };
 
   function retireReturn() {
     const reference = returnAttempt?.reference ?? returnEntry;
@@ -94,7 +94,7 @@ export function createCareerProfile(options: Options) {
     if (view === 'applicant-setup' && next !== view) withdrawApplicantReview();
     if (next !== view && (view === 'list' || view === 'applicant-return') && next !== 'applicant-return') retireReturn();
     view = next;
-    if (next === 'list' && !applicationReturn) void probeReturn();
+    if (next === 'list' && container && !applicationReturn) void probeReturn();
   }
   function renderFacts(focus?: string) {
     if (!applicantView()) render(focus);
@@ -228,7 +228,11 @@ export function createCareerProfile(options: Options) {
     facts = [done.currentFact, ...facts.filter(f => f.id !== done.currentFact.id)];
     draft = null; attempt = null; message = later ? 'Your confirmation was saved. A newer confirmed revision is shown as current.' : 'Confirmed by you and saved on this device.';
     if (applicantView()) { void loadList(); return; }
-    changeView('list'); render(ownsFocus ? 'profile-heading' : undefined); announce(message); void loadList();
+    changeView('list');
+    if (!container) return;
+    render(ownsFocus ? 'profile-heading' : undefined);
+    announce(message);
+    void loadList();
   }
   async function dispatch(retry = false) {
     const a=attempt; if (!a || a.inflight || (!a.eligible && a.message) || (retry && (!a.eligible || a.retriesUsed>=1))) return;

@@ -356,8 +356,9 @@ export function mountApplicationPacket(
           return;
         }
         if (!current.facts.length) {
-          retry.hidden = true;
-          announce('No confirmed facts yet. Your application answers are still here.');
+          // A receipt can arrive after this first read. Keep a passive check
+          // within reach so the person need not enter the same fact again.
+          announce('No confirmed facts yet. If you just saved one, check again before adding another. Your answers are still here.');
           focusWorkspaceControl(add);
           return;
         }
