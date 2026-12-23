@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from dataclasses import replace
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -67,6 +69,170 @@ class Receipts(unittest.TestCase):
         self.assertNotEqual(visit.source_digest({'a': b'ab'}), visit.source_digest({'aa': b'b'}))
         self.assertEqual(visit.source_digest({'a': b'a', 'b': b'b'}),
                          visit.source_digest({'b': b'b', 'a': b'a'}))
+
+
+@unittest.skipUnless(os.name == 'posix' and Path('/bin/bash').is_file(), 'Requires Bash')
+class ShellRetirement(unittest.TestCase):
+    # Run only the real account function and case driver with a disposable PATH.
+    # The substitutes deliberately never execute a command forwarded to sudo.
+    SUDO = r"""
+set -euo pipefail
+[[ $1 == -n ]]; shift
+case $1 in
+    mktemp)
+        n=1
+        if [[ -f $TEST_ROOT/count ]]; then read -r n <"$TEST_ROOT/count"; ((n+=1)); fi
+        printf '%s\n' "$n" >"$TEST_ROOT/count"
+        printf '/var/lib/kareero-cv.%010d\n' "$n" >"$TEST_ROOT/stage"
+        read -r stage <"$TEST_ROOT/stage"
+        printf '%s\n' "$stage"
+        ;;
+    systemctl)
+        if [[ $2 == show ]]; then printf '%s\n' not-found; else [[ $2 == stop ]]; fi
+        ;;
+    /usr/sbin/useradd)
+        read -r stage <"$TEST_ROOT/stage"
+        printf '%s/home\n' "$stage" >"$TEST_ROOT/account"
+        printf 'account\n' >>"$TEST_ROOT/events"
+        ;;
+    /usr/sbin/userdel)
+        read -r n <"$TEST_ROOT/count"
+        [[ $SCENARIO != cleanup-fails || $n != 2 ]] || exit 1
+        : >"$TEST_ROOT/account"
+        printf 'deleted\n' >>"$TEST_ROOT/events"
+        ;;
+    pgrep) exit 1 ;;
+    install)
+        read -r n <"$TEST_ROOT/count"
+        [[ $SCENARIO != early-fails || $n != 2 ]] || exit 23
+        ;;
+    chgrp|chmod|test|cmp|rm) : ;;
+    stat)
+        if [[ $3 == '%u:%g:%a' ]]; then printf '%s\n' '0:131:750';
+        elif [[ $3 == '%u:%g:%a:%h' ]]; then printf '%s\n' '0:131:440:1';
+        else exit 99; fi
+        ;;
+    systemd-run)
+        read -r n <"$TEST_ROOT/count"
+        printf 'launch-%s\n' "$n" >>"$TEST_ROOT/events"
+        [[ $SCENARIO != launch-fails || $n != 2 ]] || exit 42
+        ;;
+    *) exit 99 ;;
+esac
+"""
+    GETENT = r"""
+if [[ ! -s $TEST_ROOT/account ]]; then exit 2; fi
+read -r home <"$TEST_ROOT/account"
+if [[ $1 == passwd ]]; then printf 'kareero-cv-check:x:130:131::%s:/synthetic\n' "$home";
+else printf 'kareero-cv-check:x:131:\n'; fi
+"""
+    SUMMARY = r"""
+[[ $1 == -B && $3 == summarize ]] || exit 99
+case=${4##*/}; case=${case%.result.json}
+printf '%s:%s\n' "$case" "$5" >>"$TEST_ROOT/summaries"
+[[ $5 == 0 ]]
+"""
+
+    def run_case_driver(self, scenario, substitute_retirement=None):
+        source = Path(__file__).with_name('run_installed_cv_workspace.sh').read_text()
+        tail = source[source.index('\nverify_account() (') + 1:]
+        if substitute_retirement is not None:
+            # Replace only the carrier to simulate a missing or corrupted proof.
+            # The actual shell driver still decides which cases to admit.
+            point = tail.index('\nset +e\nverify_account passive')
+            replacement = r"""
+verify_account() (
+    printf '%s\n' "$1" >>"$TEST_ROOT/events"
+    if [[ $1 == create-workspace ]]; then
+        """ + substitute_retirement + r"""
+    else
+        printf '%s %s\n' "$1" 0 >"$workspace/$1.retired"
+    fi
+)
+"""
+            tail = tail[:point] + replacement + tail[point:]
+        with tempfile.TemporaryDirectory() as temporary:
+            private = Path(temporary)
+            bin_dir = private / 'bin'
+            bin_dir.mkdir()
+            for name, body in (('sudo', self.SUDO), ('getent', self.GETENT), ('python3', self.SUMMARY),
+                               ('id', 'if [[ $1 == -u ]]; then echo 130; else echo 131; fi'),
+                               ('sleep', ':')):
+                path = bin_dir / name
+                path.write_text('#!/bin/bash\n' + body + '\n')
+                path.chmod(0o700)
+            for name in ('cut', 'cmp', 'stat'):
+                executable = shutil.which(name)
+                if executable is None:
+                    self.skipTest(f'Requires {name}')
+                (bin_dir / name).symlink_to(executable)
+            prefix = r"""
+set -euo pipefail
+umask 077
+workspace=$TEST_ROOT
+sources=(synthetic.py)
+archive=/synthetic/archive
+name=archive.tar.gz
+receipt=/synthetic/receipt
+revision=synthetic
+tree=synthetic
+digest=synthetic
+pins=(synthetic)
+driver=/synthetic
+verify_sources() { :; }
+if [[ $SCENARIO == stale-proof ]]; then
+    printf '%s %s\n' create-workspace 0 >"$workspace/create-workspace.retired"
+fi
+"""
+            result = subprocess.run(['/bin/bash', '-c', prefix + tail],
+                                    env={'PATH': str(bin_dir), 'TEST_ROOT': temporary, 'SCENARIO': scenario},
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+            events = (private / 'events').read_text().splitlines()
+            summaries = (private / 'summaries').read_text().splitlines()
+            proofs = {path.stem: path.read_bytes() for path in private.glob('*.retired')}
+            return result.returncode, events, summaries, proofs
+
+    def test_external_success_and_failure_retire_the_account_before_the_next_case(self):
+        for scenario, code, launches, visit_status in (
+                ('success', 0, ['launch-1', 'launch-2', 'launch-3'], '0'),
+                ('launch-fails', 1, ['launch-1', 'launch-2', 'launch-3'], '42'),
+                ('early-fails', 1, ['launch-1', 'launch-3'], '23')):
+            with self.subTest(scenario=scenario):
+                status, events, summaries, proofs = self.run_case_driver(scenario)
+                self.assertEqual(status, code)
+                self.assertEqual([event for event in events if event.startswith('launch-')], launches)
+                self.assertEqual([event for event in events if event in ('account', 'deleted')],
+                                 ['account', 'deleted'] * 3)
+                self.assertEqual(summaries, ['passive:0', 'create-workspace:' + visit_status, 'continue-to-today:0'])
+                self.assertEqual(proofs, {'passive': b'passive 0\n',
+                                          'create-workspace': f'create-workspace {visit_status}\n'.encode(),
+                                          'continue-to-today': b'continue-to-today 0\n'})
+
+    def test_failed_cleanup_refuses_the_next_case(self):
+        status, events, summaries, proofs = self.run_case_driver('cleanup-fails')
+        self.assertEqual(status, 97)
+        self.assertEqual(events, ['account', 'launch-1', 'deleted', 'account', 'launch-2'])
+        self.assertEqual(proofs, {'passive': b'passive 0\n'})
+        self.assertEqual(summaries, ['passive:0', 'create-workspace:97', 'continue-to-today:97'])
+
+    def test_stale_proof_is_refused_before_opening_that_case(self):
+        status, events, summaries, _ = self.run_case_driver('stale-proof')
+        self.assertEqual(status, 97)
+        self.assertEqual(events, ['account', 'launch-1', 'deleted'])
+        self.assertEqual(summaries, ['passive:0', 'create-workspace:97', 'continue-to-today:97'])
+
+    def test_apparent_success_or_failure_without_exact_unique_proof_refuses_next_case(self):
+        for replacement in (
+                'exit 0', 'exit 42',
+                'printf "continue-to-today 0\\n" >"$workspace/$1.retired"',
+                'printf "create-workspace 42\\n" >"$workspace/$1.retired"',
+                'printf "create-workspace 0\\ncreate-workspace 0\\n" >"$workspace/$1.retired"',
+                'printf "create-workspace 0" >"$workspace/$1.retired"'):
+            with self.subTest(replacement=replacement):
+                status, events, summaries, _ = self.run_case_driver('synthetic-carrier', replacement)
+                self.assertEqual(status, 97)
+                self.assertEqual(events, ['passive', 'create-workspace'])
+                self.assertEqual(summaries, ['passive:0', 'create-workspace:97', 'continue-to-today:97'])
 
 
 class PrivateCarrier(unittest.TestCase):

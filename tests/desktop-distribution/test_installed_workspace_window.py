@@ -221,5 +221,63 @@ class WorkspaceWindowTests(unittest.TestCase):
                         self.assertEqual(events.count('space'), 1)
 
 
+class ExceptionalRetirement(unittest.TestCase):
+    def test_reaped_leader_waits_for_its_group_without_signalling_a_reused_id(self):
+        process = Mock(pid=OWNER, returncode=0)
+        with patch.object(desktop, 'group_gone', side_effect=[False, False, True]), \
+             patch.object(desktop.os, 'killpg') as kill, patch.object(desktop.time, 'sleep') as sleep:
+            self.assertTrue(desktop.force_group(process))
+            kill.assert_not_called()
+            self.assertTrue(sleep.called)
+
+    def test_exceptional_cleanup_reaps_the_leader_and_waits_for_delayed_group_exit(self):
+        process = Mock(pid=OWNER, returncode=None)
+        def reap(**kwargs):
+            process.returncode = -desktop.signal.SIGTERM
+        process.wait.side_effect = reap
+        with patch.object(desktop, 'group_gone', side_effect=[False, False, True]), \
+             patch.object(desktop.os, 'killpg') as kill, patch.object(desktop.time, 'sleep') as sleep:
+            self.assertTrue(desktop.force_group(process))
+            process.wait.assert_called()
+            self.assertTrue(sleep.called)
+            kill.assert_called_once_with(OWNER, desktop.signal.SIGTERM)
+
+    def test_persistent_group_fails_after_a_bounded_wait(self):
+        process = Mock(pid=OWNER, returncode=0)
+        with patch.object(desktop, 'group_gone', return_value=False), \
+             patch.object(desktop.os, 'killpg') as kill, patch.object(desktop.time, 'sleep') as sleep:
+            self.assertFalse(desktop.force_group(process))
+            kill.assert_not_called()
+            self.assertGreater(sleep.call_count, 0)
+            self.assertLessEqual(sleep.call_count, 100)
+
+    def test_app_and_manager_retirement_are_distinct_and_success_preserves_primary_failure(self):
+        launcher = Path('/synthetic/kareero')
+        process = Mock(pid=OWNER)
+        witness = (0, 0, 0, desktop.stat.S_IFREG, 0, 0, 0)
+        for retired in (False, True):
+            with self.subTest(retired=retired), \
+                 patch.object(Path, 'resolve', return_value=launcher), \
+                 patch.object(desktop, 'file_witness', return_value=witness), \
+                 patch.object(desktop, 'file_digest', return_value='a' * 64), \
+                 patch.object(desktop, 'proc_fields', return_value=(1, 0, 'generation')), \
+                 patch.object(desktop.subprocess, 'Popen', return_value=process), \
+                 patch.object(desktop, 'force_group', return_value=retired):
+                session = desktop.Desktop(launcher, 'a' * 64, Mock())
+                reason = 'today-content' if retired else 'application-retirement'
+                with self.assertRaisesRegex(desktop.WindowFailure, '^' + reason + '$'):
+                    with session.launch() as app:
+                        raise desktop.WindowFailure('today-content')
+                self.assertFalse(app.closed)
+                session.manager = process
+                reason = 'today-content' if retired else 'window-manager-retirement'
+                with self.assertRaisesRegex(desktop.WindowFailure, '^' + reason + '$'):
+                    try:
+                        raise desktop.WindowFailure('today-content')
+                    except desktop.WindowFailure as error:
+                        session.__exit__(type(error), error, None)
+                        raise
+
+
 if __name__ == '__main__':
     unittest.main()
