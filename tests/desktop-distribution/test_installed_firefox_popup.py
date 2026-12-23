@@ -151,6 +151,26 @@ class FirefoxPopupControls(unittest.TestCase):
         with self.failure("firefox-file-picker-owner"):
             firefox.picker_properties(PICKER_PROPERTIES, "901", PID, MAIN)
 
+    def test_owner_and_x_focus_must_still_match_after_the_property_read(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.process, session.window = Mock(pid=PID), MAIN
+        session.owned_windows = Mock(return_value=[MAIN_ROW, PICKER_ROW])
+        session.owned_generation = Mock()
+        target = int(PICKER, 16)
+        main = int(MAIN, 16)
+        session.x_focus = Mock(side_effect=[(target, target), (target, target)])
+        with patch.object(firefox, "input_command", side_effect=[PICKER_PROPERTIES, str(PID)]):
+            self.assertEqual(session.picker_owner(PICKER)[0], PICKER)
+        session.owned_generation.assert_called_once_with("firefox-file-picker-owner")
+        session.x_focus = Mock(side_effect=[(target, target), (target, main)])
+        with patch.object(firefox, "input_command", side_effect=[PICKER_PROPERTIES, str(PID)]):
+            with self.failure("firefox-file-picker-owner"):
+                session.picker_owner(PICKER)
+        session.owned_windows = Mock(return_value=[MAIN_ROW])
+        session.x_focus = Mock(return_value=(123, 123))
+        with self.failure("firefox-file-picker-owner"):
+            session.picker_owner(allow_pending=True)
+
     def test_chooser_caption_may_be_on_either_surface_and_outer_bounds_may_be_larger(self):
         for caption, rows in (((FILE_TITLE,), picker_rows()), ((), picker_rows(FILE_TITLE)),
                               ((FILE_TITLE,), picker_rows(FILE_TITLE))):
@@ -182,6 +202,8 @@ class FirefoxPopupControls(unittest.TestCase):
         duplicate = dict(stable[1], path=(1, 0, 1))
         with self.failure("firefox-file-picker-accessible"):
             firefox.accessible_picker([*stable, duplicate], (FILE_TITLE,), VIEW)
+        duplicate["states"] = duplicate["states"] - {"FOCUSED"}
+        self.assertIsNone(firefox.picker_location(firefox.accessible_picker([*stable, duplicate], (FILE_TITLE,), VIEW), VIEW))
         self.assertEqual(firefox.picker_location(firefox.accessible_picker(stable, (FILE_TITLE,), VIEW), VIEW), stable[1])
 
     def test_readback_is_complete_raw_text_and_never_uses_normalized_text(self):
