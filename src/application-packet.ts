@@ -1,3 +1,4 @@
+import { enteredPacketRecovery } from './entered-packet-recovery';
 import { manualPreparationEvidence } from './manual-preparation-evidence';
 import { mountApplicationSend } from './application-send';
 import {
@@ -35,12 +36,44 @@ export function mountApplicationPacket(
     saved: Saved | null = null,
     pending: Operation | null = null;
   let checkedAbsent = false;
-  try {
-    const prior = JSON.parse(doc.defaultView?.localStorage.getItem(key) ?? 'null');
-    if (isPacketOperation(prior, scope)) pending = prior;
-  } catch {
-    /* Storage may be unavailable in the webview. */
+  const recovery = scope.vacancyId.startsWith('manual:') ? enteredPacketRecovery(doc, scope, key) : null;
+  let unreadable = false;
+  function open() {
+    if (recovery) {
+      const current = recovery.read();
+      unreadable = current === 'unreadable';
+      checkedAbsent = false;
+      if (current === 'unreadable') {
+        notice = 'Kareero could not read the previous save for this listing. Try again before preparing a new version.';
+        draw(true);
+        return;
+      }
+      pending = current;
+      if (pending) {
+        notice = 'Check the previous save to find out whether your documents were saved.';
+        draw(true);
+        return;
+      }
+    } else {
+      try {
+        const prior = JSON.parse(doc.defaultView?.localStorage.getItem(key) ?? 'null');
+        if (isPacketOperation(prior, scope)) pending = prior;
+      } catch {
+        /* Storage may be unavailable in the webview. */
+      }
+    }
+    load();
   }
+
+  function stillCurrent(op: Operation) {
+    if (!alive) return false;
+    if (!recovery || recovery.matches(op)) return true;
+    unreadable = true;
+    checkedAbsent = false;
+    notice = 'The saved request has changed or cannot be read. Read the save status again for this listing.';
+    return false;
+  }
+
   function remember(op: Operation | null) {
     pending = op;
     checkedAbsent = false;
@@ -342,6 +375,22 @@ export function mountApplicationPacket(
       panel.append(review);
     }
   }
+  function errorCode(e: unknown) {
+    return typeof e === 'object' && e !== null && 'code' in e ? String(e.code) : '';
+  }
+  async function reloadDraft() {
+    preview = null;
+    notice = 'The reviewed version can no longer be saved. Check the latest listing and facts, then review again.';
+    try {
+      const current = await api.context(scope);
+      if (!alive) return;
+      context = current;
+      if (draft) correct(draft);
+      else draft = blank(current);
+    } catch {
+      notice = 'Current evidence could not be read. Return to this listing and try again.';
+    }
+  }
   async function action(work: () => Promise<void>) {
     if (busy || !alive) return;
     busy = true;
@@ -352,18 +401,10 @@ export function mountApplicationPacket(
       await work();
     } catch (e) {
       if (!alive) return;
-      const code = typeof e === 'object' && e !== null && 'code' in e ? String(e.code) : '';
-      if (['stale_fact', 'stale_evidence', 'packet_conflict', 'packet_review_expired'].includes(code)) {
+      const code = errorCode(e);
+      if (!recovery && ['stale_fact', 'stale_evidence', 'packet_conflict', 'packet_review_expired'].includes(code)) {
         remember(null);
-        preview = null;
-        notice =
-          'The reviewed version can no longer be saved. Check the latest listing and facts, then review again.';
-        try {
-          context = await api.context(scope);
-          if (alive && draft) correct(draft);
-        } catch {
-          notice = 'Current evidence could not be read. Return to this listing and try again.';
-        }
+        await reloadDraft();
       } else
         notice = pending
           ? 'Kareero could not confirm this save. Check the same save before starting another.'
@@ -377,10 +418,20 @@ export function mountApplicationPacket(
     }
   }
   function accept(value: Saved) {
+    const recovered = recovery && pending;
+    if (recovered && !stillCurrent(recovered)) return;
     saved = value;
     preview = null;
-    remember(null);
     notice = '';
+    if (!recovery) remember(null);
+    else if (recovered) {
+      const cleared = recovery.clear(recovered);
+      pending = null;
+      checkedAbsent = false;
+      notice = 'Version ' + value.version + ' saved on this device.' +
+        (cleared ? '' : ' The save status could not be cleared. Check it again before preparing another version.');
+    }
+    if (!context) return;
     const summary = {
       version: value.version,
       savedAt: value.savedAt,
@@ -390,11 +441,46 @@ export function mountApplicationPacket(
       (a, b) => b.version - a.version,
     );
   }
-  function save(op: Operation) {
+  function save(op: Operation, retry = false) {
     return action(async () => {
-      remember(op);
-      const done = await api.save(op);
-      if (alive) accept(done);
+      if (!recovery) remember(op);
+      else {
+        if (retry) {
+          if (!checkedAbsent || !stillCurrent(op)) return;
+        } else {
+          const reservation = recovery.reserve(op);
+          if (reservation === 'unavailable') {
+            notice = 'Kareero could not keep a record of this request. Nothing was sent for saving. Your review is still here.';
+            return;
+          }
+          if (reservation !== 'ready') {
+            pending = reservation;
+            checkedAbsent = false;
+            notice = 'Another save for this listing needs a check first. No new save was started.';
+            return;
+          }
+        }
+        pending = op;
+        checkedAbsent = false;
+      }
+      try {
+        const done = await api.save(op);
+        if (alive) accept(done);
+      } catch (error) {
+        if (!recovery) throw error;
+        if (!stillCurrent(op)) return;
+        const code = errorCode(error);
+        // After a lost response an expired retry says nothing about an earlier
+        // dispatch still in progress. Only a fresh, definite refusal can retire it.
+        if (!retry && ['stale_fact', 'stale_evidence', 'packet_review_expired'].includes(code) && recovery.clear(op)) {
+          pending = null;
+          await reloadDraft();
+        } else {
+          notice = retry && code === 'packet_review_expired'
+            ? 'The review expired. The earlier save may still finish. Check it again before making another version.'
+            : 'Kareero could not confirm this save. Check the same save before starting another.';
+        }
+      }
     });
   }
   function panelFocus(key: string) {
@@ -412,8 +498,16 @@ export function mountApplicationPacket(
     const message = el('p', notice);
     message.setAttribute('role', 'status');
     panel.append(message);
-    if (!context) {
-      panel.append(button('Load packet', load));
+    if ((unreadable || pending) && recovery) {
+      const entry = api.enteredJob;
+      if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
+        panel.append(el('h3', entry.listing.title));
+        if (entry.goalTitle) panel.append(el('p', entry.goalTitle));
+        panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
+      }
+    }
+    if (unreadable) {
+      panel.append(button('Read save status again', open, true));
     } else if (pending) {
       panel.append(
         el('p', 'Checking a specific save keeps the same reviewed contents.'),
@@ -422,8 +516,10 @@ export function mountApplicationPacket(
           () =>
             action(async () => {
               const op = pending!;
+              if (recovery) checkedAbsent = false;
+              if (!stillCurrent(op)) return;
               const done = await api.check(op);
-              if (!alive) return;
+              if (!stillCurrent(op)) return;
               if (done) accept(done);
               else {
                 checkedAbsent = true;
@@ -436,7 +532,7 @@ export function mountApplicationPacket(
       if (checkedAbsent)
         panel.append(
           button('Retry the same save', () => {
-            void save(pending!);
+            void save(pending!, true);
           }),
         );
     } else if (saved) {
@@ -476,6 +572,8 @@ export function mountApplicationPacket(
           }),
         ),
       );
+    } else if (!context) {
+      panel.append(button('Load packet', load));
     } else if (preview?.operation) {
       const op = preview.operation;
       panel.append(
@@ -523,7 +621,7 @@ export function mountApplicationPacket(
     });
   }
   host.textContent = 'Loading packet…';
-  load();
+  open();
   return {
     dispose() {
       alive = false;

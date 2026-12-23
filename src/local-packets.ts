@@ -163,6 +163,7 @@ export function packetAdapter(call: Caller = invoke, expected?: ManualEvidenceEx
     return call(command, { input });
   }
   return {
+    ...(expected ? { enteredJob: expected } : {}),
     async context(s: AssessmentScope): Promise<PacketContext> {
       const v = await request('get_packet_context', s);
       if (
