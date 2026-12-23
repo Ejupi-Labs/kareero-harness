@@ -58,7 +58,7 @@ function action(container: ParentNode, selector: string) {
 function field(panel: ParentNode, name: string) {
   const labels = [...panel.querySelectorAll<HTMLLabelElement>('label')].filter(label => label.textContent?.trim() === name);
   expect(labels, `Field ${name}`).toHaveLength(1);
-  const control = labels[0].querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+  const control = labels[0].control as HTMLInputElement | HTMLTextAreaElement;
   expect(control).not.toBeNull();
   return control!;
 }
@@ -604,7 +604,7 @@ describe('finishing a public Browser application after the save acknowledgement 
     const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     const bottom = window.visualViewport?.height ?? window.innerHeight;
     async function reach(control: HTMLElement) {
-      const label = control.closest('label')!;
+      const label = control.closest('[data-focus-context]')!;
       // The control itself is just visible. The question wraps below the fold.
       vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 25, 16, 16));
       vi.spyOn(label, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, bottom - 44, 310, 110));
@@ -615,10 +615,25 @@ describe('finishing a public Browser application after the save acknowledgement 
       expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 76, behavior: 'instant' });
     }
     await reach(include);
-    include.click();
+    include.labels![0].click();
     expect(document.activeElement).toBe(include);
     expect(include.checked).toBe(true);
     const group = factFields(panel, contribution);
+    const questions = [
+      include, field(panel, 'Why are you applying?'),
+      checkbox(panel, 'I approve this motivation for the letter'),
+      field(group, 'CV wording'), field(group, 'Cover letter wording'),
+      checkbox(group, 'I confirm my revised wording matches this fact'),
+    ];
+    for (const control of questions) {
+      expect(control.labels).toHaveLength(1);
+      expect(control.labels![0].control).toBe(control);
+      expect(control.labels![0].htmlFor).toBe(control.id);
+      expect(control.labels![0].contains(control)).toBe(false);
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+      expect(control.hasAttribute('aria-label')).toBe(false);
+      expect(document.querySelectorAll('[id="' + control.id + '"]')).toHaveLength(1);
+    }
     for (const name of ['CV wording', 'Cover letter wording']) {
       const control = field(group, name);
       await reach(control);

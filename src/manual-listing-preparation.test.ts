@@ -114,14 +114,14 @@ it('keeps the manual packet motivation and approval in view with their exact lab
     const label = (name: string) => [...packet.querySelectorAll('label')].find(item => item.textContent === name)!;
     const motivationLabel = label('Why are you applying?');
     const approvalLabel = label('I approve this motivation for the letter');
-    const motivation = motivationLabel.querySelector('textarea')!;
-    const approval = approvalLabel.querySelector('input[type="checkbox"]') as HTMLInputElement;
-    const contact = label('Contact details (optional)').querySelector('textarea')!;
+    const motivation = motivationLabel.control as HTMLTextAreaElement;
+    const approval = approvalLabel.control as HTMLInputElement;
+    const contact = label('Contact details (optional)').control as HTMLTextAreaElement;
     const height = window.innerHeight;
     const motivationRect = vi.spyOn(motivation, 'getBoundingClientRect');
-    const motivationLabelRect = vi.spyOn(motivationLabel, 'getBoundingClientRect');
+    const motivationLabelRect = vi.spyOn(motivation.closest('[data-focus-context]')!, 'getBoundingClientRect');
     const approvalRect = vi.spyOn(approval, 'getBoundingClientRect');
-    const approvalLabelRect = vi.spyOn(approvalLabel, 'getBoundingClientRect');
+    const approvalLabelRect = vi.spyOn(approval.closest('[data-focus-context]')!, 'getBoundingClientRect');
 
     // The existing reveal already handles a clipped input even if its label
     // and field together would exceed the available viewport.
@@ -149,21 +149,30 @@ it('keeps the manual packet motivation and approval in view with their exact lab
     approvalLabelRect.mockReturnValue(new DOMRect(86, height - 45, 600, 60));
     scroll.mockClear(); approval.focus(); await settle();
     expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 25, behavior: 'instant' });
-    approval.click(); expect(approval.checked).toBe(true);
+    approvalLabel.click(); expect(approval.checked).toBe(true);
     expect(motivation.value).toBe(words);
 
     // The visible text alone is the accessible name, independent of the live
     // value inside the associated control. Labels remain unique across fields.
-    const references = [motivation, approval].map(control => {
-      const id = control.getAttribute('aria-labelledby');
-      expect(id).toBeTruthy();
-      const text = document.getElementById(id!)!;
-      expect(text.contains(control)).toBe(false);
-      expect(control.labels?.[0]?.contains(text)).toBe(true);
-      expect(document.querySelectorAll('[id="' + id + '"]')).toHaveLength(1);
-      return text.textContent;
+    const references = [label('Name (optional)').control as HTMLInputElement, contact, motivation, approval].map(control => {
+      expect(control.labels).toHaveLength(1);
+      const caption = control.labels![0];
+      expect(caption.control).toBe(control);
+      expect(caption.htmlFor).toBe(control.id);
+      expect(caption.contains(control)).toBe(false);
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+      expect(control.hasAttribute('aria-label')).toBe(false);
+      expect(document.querySelectorAll('[id="' + control.id + '"]')).toHaveLength(1);
+      return caption.textContent;
     });
-    expect(references).toEqual(['Why are you applying?', 'I approve this motivation for the letter']);
+    expect(references).toEqual(['Name (optional)', 'Contact details (optional)', 'Why are you applying?', 'I approve this motivation for the letter']);
+    const clickedAnswer = vi.fn();
+    motivation.addEventListener('click', clickedAnswer);
+    motivationLabel.click();
+    expect(clickedAnswer).toHaveBeenCalledTimes(1);
+    motivation.removeEventListener('click', clickedAnswer);
+    approval.focus();
+    await settle();
 
     // A rapid Tab away cannot run the stale field reveal. The new control's
     // own question and ring are fully visible, so no scroll is appropriate.
@@ -224,15 +233,15 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
     const label = (name: string, parent: HTMLElement = packet) =>
       [...parent.querySelectorAll('label')].find(item => item.textContent === name)!;
     const check = (name: string, parent: HTMLElement = packet) =>
-      label(name, parent).querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      label(name, parent).control as HTMLInputElement;
     const wording = (name: string, parent: HTMLElement = packet) =>
-      label(name, parent).querySelector<HTMLTextAreaElement>('textarea')!;
+      label(name, parent).control as HTMLTextAreaElement;
     const write = (field: HTMLTextAreaElement, value: string) => {
       field.focus(); field.value = value;
       field.dispatchEvent(new Event('input', { bubbles: true }));
     };
     const selectFact = (control: HTMLInputElement, expected: boolean) => {
-      control.focus(); control.click();
+      control.focus(); control.labels![0].click();
       expect(document.activeElement).toBe(control);
       expect(control.isConnected).toBe(true);
       expect(control.checked).toBe(expected);
@@ -252,6 +261,13 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
     const cv = wording('CV wording', firstGroup);
     const letter = wording('Cover letter wording', firstGroup);
     const approval = check('I confirm my revised wording matches this fact', firstGroup);
+    for (const control of [first, second, third, cv, letter, approval]) {
+      expect(control.labels).toHaveLength(1);
+      expect(control.labels![0].htmlFor).toBe(control.id);
+      expect(control.labels![0].contains(control)).toBe(false);
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+      expect(control.hasAttribute('aria-label')).toBe(false);
+    }
     write(cv, 'Mapped the basin during the project.');
     write(letter, 'During the project, I mapped the basin.');
     approval.click();
@@ -273,7 +289,7 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
     expect(wording('Cover letter wording', firstGroup)).toBe(letter);
     expect(check('I confirm my revised wording matches this fact', firstGroup)).toBe(approval);
     expect(approval.checked).toBe(true);
-    expect(label('Why are you applying?').querySelector('textarea')).toBe(motivation);
+    expect(label('Why are you applying?').control).toBe(motivation);
     expect(check('I approve this motivation for the letter')).toBe(motivationApproval);
     expect(motivationApproval.checked).toBe(true);
     expect(button(packet, 'Review CV and cover letter')).toBe(review);
@@ -392,10 +408,10 @@ describe('entered packet save recovery', () => {
     const saved = () => ({ operation, version: 1, savedAt: enteredAt, reviewed: review });
     async function prepare() {
       await settle();
-      const motivation = [...host.querySelectorAll('label')].find(l => l.textContent === 'Why are you applying?')!.querySelector('textarea')!;
+      const motivation = [...host.querySelectorAll('label')].find(l => l.textContent === 'Why are you applying?')!.control as HTMLTextAreaElement;
       motivation.value = 'I want to work on water research.';
       motivation.dispatchEvent(new Event('input', { bubbles: true }));
-      const approval = [...host.querySelectorAll('label')].find(l => l.textContent === 'I approve this motivation for the letter')!.querySelector('input')!;
+      const approval = [...host.querySelectorAll('label')].find(l => l.textContent === 'I approve this motivation for the letter')!.control as HTMLInputElement;
       approval.click();
       await click('Review CV and cover letter');
     }

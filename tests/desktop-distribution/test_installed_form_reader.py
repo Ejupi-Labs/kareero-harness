@@ -33,7 +33,7 @@ class CachedNode:
     def __init__(self, role, name='', *, previous='', states=(), text='', old_text='', children=(), labels=(), stale_children=False):
         self.role = role
         self.actual_name, self.previous_name = name, previous
-        self.actual_states = set(states)
+        self.actual_states = set(states) | ({'VISIBLE'} if role == 'label' else set())
         self.actual_text, self.previous_text = text, old_text
         self.children = children
         self.labels = labels
@@ -82,8 +82,14 @@ class CachedNode:
         return SimpleNamespace(getExtents=lambda _: SimpleNamespace(x=10, y=12, width=120, height=20))
 
 
-def read_cached_fields(*fields):
-    root = CachedNode('application', children=fields)
+def read_cached_fields(*fields, include_targets=True):
+    targets = []
+    if include_targets:
+        for field in fields:
+            for target in field.labels:
+                if target not in fields and target not in targets:
+                    targets.append(target)
+    root = CachedNode('application', children=(*fields, *targets))
     desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: root)
     at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
                          DESKTOP_COORDS='desktop', **{'STATE_' + flag: flag for flag in reader.STATES})
@@ -126,14 +132,14 @@ class FormReaderTests(unittest.TestCase):
     def test_refreshed_missing_duplicate_or_conflicting_relation_still_refuses_exact_choice(self):
         expected = 'Include a confirmed fact'
         states = choice()['states']
-        for labels, detail in (([], 'relation'), ([expected, expected], 'include-duplicate-wording'),
+        for labels, detail in (([], 'relation'), ([expected, expected], 'relation'),
                                (['A conflicting label'], 'relation')):
             with self.subTest(labels=labels):
                 relations = [CachedNode('label', label, previous=expected) for label in labels]
                 checkbox = CachedNode('check box', expected, previous=expected, states=states, labels=relations)
                 rows = read_cached_fields(checkbox)
                 self.assertEqual(rows[1]['name'], expected)
-                self.assertEqual(rows[1]['labelled_by'], ' '.join(labels))
+                self.assertEqual(rows[1]['labelled_by'], labels[0] if len(labels) == 1 else '')
                 self.assertFalse(question.field_choices(rows, expected, ('check box',)))
                 window = Mock()
                 window.snapshot.return_value = rows
@@ -147,6 +153,56 @@ class FormReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '^packet-fact-duplicate$'):
             question.reach_field(window, expected, ('check box',), 'packet-fact', require)
         window.focused_in_view.assert_not_called()
+
+    def test_one_target_exposes_its_caption_once_without_erasing_repeated_real_words(self):
+        expected = 'Include a confirmed fact'
+        states = choice()['states']
+        label = CachedNode('label', expected, text=expected,
+                           children=[CachedNode('label', 'Include'), CachedNode('label', 'a confirmed fact')])
+        field = CachedNode('check box', expected, states=states, labels=[label])
+        rows = read_cached_fields(field)
+        self.assertEqual(rows[1]['labelled_by'], expected)
+        self.assertEqual(question.field_choices(rows, expected, ('check box',)), [rows[1]])
+
+        doubled = expected + ' ' + expected
+        label = CachedNode('label', doubled, text=doubled,
+                           children=[CachedNode('label', expected), CachedNode('label', expected)])
+        field.labels = [label]
+        rows = read_cached_fields(field)
+        self.assertEqual(rows[1]['labelled_by'], doubled)
+        self.assertFalse(question.field_choices(rows, expected, ('check box',)))
+
+    def test_conflicting_embedded_stale_or_repeated_target_refuses_the_choice(self):
+        expected = 'Include a confirmed fact'
+        states = choice()['states']
+        good = CachedNode('label', expected, text=expected)
+        other = CachedNode('entry', expected, states=states | {'EDITABLE'}, text='Current answer')
+        for targets, in_tree in (
+                ([CachedNode('label', expected, text='Changed caption')], True),
+                ([CachedNode('label', expected, children=[CachedNode('label', 'Changed caption')])], True),
+                ([CachedNode('label', expected, children=[other])], True),
+                ([good, good], True),
+                ([good], False)):
+            with self.subTest(targets=targets, in_tree=in_tree):
+                field = CachedNode('check box', expected, states=states, labels=targets)
+                rows = read_cached_fields(field, include_targets=in_tree)
+                self.assertEqual(rows[1]['labelled_by'], '')
+                self.assertFalse(question.field_choices(rows, expected, ('check box',)))
+
+    def test_typed_value_does_not_change_the_question_or_its_exact_association(self):
+        expected = question.QUESTION
+        label = CachedNode('label', expected, text=expected)
+        field = CachedNode('entry', expected, states=choice()['states'] | {'EDITABLE'},
+                           text='First answer', labels=[label])
+        for answer in ('First answer', 'Revised answer that mentions ' + expected):
+            field.actual_text = answer
+            rows = read_cached_fields(field)
+            self.assertEqual(rows[1]['text'], answer)
+            self.assertEqual(rows[1]['labelled_by'], expected)
+            self.assertEqual(question.field_choices(rows, expected, ('entry', 'text')), [rows[1]])
+        field.actual_name = expected + ' ' + expected
+        rows = read_cached_fields(field)
+        self.assertFalse(question.field_choices(rows, expected, ('entry', 'text')))
 
     def test_cache_refresh_failure_refuses_the_snapshot(self):
         field = CachedNode('check box', 'Include a confirmed fact')

@@ -81,7 +81,7 @@ function setup() {
   };
   function field(label: string) {
     const l = [...doc.querySelectorAll('label')].find((v) => v.textContent === label);
-    const input = l?.querySelector('input,textarea');
+    const input = l?.control;
     expect(input).toBeDefined();
     return input as HTMLInputElement;
   }

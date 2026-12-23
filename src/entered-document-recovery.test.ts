@@ -185,7 +185,7 @@ function packet(view: View) {
 function input(root: HTMLElement, label: string) {
   const match = [...root.querySelectorAll('label')].find(item => item.textContent === label);
   expect(match).toBeDefined();
-  const field = match!.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+  const field = match!.control as HTMLInputElement | HTMLTextAreaElement;
   expect(field).not.toBeNull();
   return field!;
 }
