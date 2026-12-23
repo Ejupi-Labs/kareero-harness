@@ -29,6 +29,11 @@ def field_choices(rows, name, roles):
             and {"FOCUSABLE", "FOCUSED"} & node["states"]]
 
 
+def owns_keyboard(rows, target):
+    focused = [row for row in rows if {"FOCUSED", "FOCUSABLE"} <= row["states"]]
+    return len(focused) == 1 and focused[0] is target
+
+
 def answers(rows, roles):
     return field_choices(rows, QUESTION, roles)
 
@@ -63,7 +68,7 @@ def reach_field(window, name, roles, reason, require, return_from_fact=False):
         require(len(field_candidates(rows, name)) <= 1, reason + "-duplicate")
         choices = field_choices(rows, name, roles)
         if choices and "FOCUSED" in choices[0]["states"]:
-            require(sum("FOCUSED" in row["states"] and "FOCUSABLE" in row["states"] for row in rows) == 1,
+            require(owns_keyboard(rows, choices[0]),
                     reason + "-focus")
             return window.focused_in_view(name, roles, reason + "-clipped")
         matched |= bool(choices)

@@ -7,7 +7,7 @@ import re
 import signal
 import subprocess
 import time
-from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, form_name, reach_answer, reach_field
+from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, form_name, owns_keyboard, reach_answer, reach_field
 from installed_form_reader import form_observation, fresh_snapshot
 
 import pyatspi
@@ -512,7 +512,7 @@ class Window:
             return ("FOCUSED" in node["states"] and (not checked or "CHECKED" in node["states"])
                     and (value is None or node["text"] == normalize(value))
                     and (not form or (len(field_candidates(rows, name)) == 1
-                         and sum("FOCUSED" in row["states"] and "FOCUSABLE" in row["states"] for row in rows) == 1))
+                         and owns_keyboard(rows, node)))
                     and in_view(node, self.client()))
 
         rows = self.wait(ready, reason, seconds=4 if form else 2)
