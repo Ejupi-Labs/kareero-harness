@@ -119,7 +119,7 @@ fn retained_input(
     Ok(Some(input))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn history(root: &Path, query: History) -> Result<Page, Error> {
     history_with_access(root, query, OriginalAccess::plain())
 }
@@ -239,7 +239,7 @@ pub(crate) struct Reply {
     result: Check,
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn check(root: &Path, query: Request) -> Result<Reply, Error> {
     check_with_access(root, query, OriginalAccess::plain())
 }
@@ -264,7 +264,7 @@ pub(crate) fn check_with_access(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn continue_save(root: &Path, query: Request) -> Result<Reply, Error> {
     continue_save_with_access(root, query, OriginalAccess::plain())
 }

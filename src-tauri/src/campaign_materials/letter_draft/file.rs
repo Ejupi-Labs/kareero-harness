@@ -382,10 +382,7 @@ impl RetainedReview {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "legacy source-only entry remains available")
-)]
+#[cfg(test)]
 pub(crate) fn review(root: &Path, input: ReviewInput) -> Result<ReviewResult, Error> {
     review_with_access(root, input, OriginalAccess::plain())
 }
@@ -516,10 +513,7 @@ fn outcome(status: FileStatus, request: &FileRequest, passive_check: bool) -> Fi
     }
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "legacy source-only entry remains available")
-)]
+#[cfg(test)]
 pub(crate) fn check(root: &Path, request: FileSaveInput) -> Result<FileReply, Error> {
     check_with_access(root, request, OriginalAccess::plain())
 }
@@ -543,10 +537,7 @@ pub(crate) fn check_with_access(
     })
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "legacy source-only entry remains available")
-)]
+#[cfg(test)]
 pub(crate) fn finish(root: &Path, request: FileSaveInput) -> Result<FileReply, Error> {
     finish_with_access(root, request, OriginalAccess::plain())
 }
@@ -567,10 +558,7 @@ pub(crate) fn finish_with_access(
     })
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "legacy source-only entry remains available")
-)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn save_presented(
     root: &Path,
     views: &presentation::Presentations,

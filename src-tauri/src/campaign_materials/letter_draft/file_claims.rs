@@ -325,10 +325,7 @@ fn write_before_commit<T>(
     Ok(result)
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "legacy source-only claim entry remains available")
-)]
+#[cfg(test)]
 pub(crate) fn check(root: &Path, request: &FileRequest) -> Result<Option<FileStatus>, Error> {
     check_with_access(root, request, OriginalAccess::plain())
 }
@@ -375,10 +372,7 @@ pub(crate) fn admit_with_access(
 
 /// The caller retains the original Review custody and active-view guard until this call returns.
 /// Only a new current claim checks that presentation, before migration and just before commit.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "legacy source-only claim entry remains available")
-)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn admit_guarded(
     root: &Path,
     request: &FileRequest,
@@ -538,10 +532,7 @@ fn admit_file(
 
 /// A missing import after a previous executor started is ambiguous. Only an exact committed
 /// Documents record can settle that state; a cold process never starts a second import.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "legacy source-only claim entry remains available")
-)]
+#[cfg(test)]
 pub(crate) fn finish(root: &Path, request: &FileRequest) -> Result<FileStatus, Error> {
     finish_with_access(root, request, OriginalAccess::plain())
 }
