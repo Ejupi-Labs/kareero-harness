@@ -1,0 +1,57 @@
+"""Check missing, ambiguous and incorrectly bound local search evidence."""
+
+import runpy
+import unittest
+from pathlib import Path
+
+
+driver = runpy.run_path(str(Path(__file__).with_name("compare.py")))
+check = driver["check_report"]
+name, evidence = driver["CASES"][-1]
+summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 981 filtered out; finished in 0.03s"
+
+
+def output(markers=evidence, test=name, result=summary):
+    return "\nrunning 1 test\ntest " + test + " ... " + "\n".join(markers) + "\nok\n\n" + result + "\n"
+
+
+class CountedSearchTests(unittest.TestCase):
+    def test_requires_the_three_controls_and_four_visits(self):
+        cases = driver["CASES"]
+        self.assertEqual(len(set(n for n, _ in cases)), 4)
+        self.assertEqual(len(evidence), 5)
+        for test, markers in cases:
+            check(test, markers, output(markers, test))
+
+    def test_rejects_empty_or_filtered_test(self):
+        for text in ("", "running 0 tests\ntest result: ok. 0 passed", output(result="")):
+            with self.assertRaises(ValueError):
+                check(name, evidence, text)
+
+    def test_rejects_wrong_test_or_repeated_execution(self):
+        for text in (output(test=name + "_copy"), output() + output()):
+            with self.assertRaises(ValueError):
+                check(name, evidence, text)
+
+    def test_rejects_missing_repeated_or_reordered_visit(self):
+        for marks in (evidence[1:], evidence + evidence[-1:], evidence[::-1], ()):
+            with self.assertRaises(ValueError):
+                check(name, evidence, output(marks))
+
+    def test_rejects_unexpected_or_wrong_count(self):
+        for text in (output().replace("1 request", "0 requests"), output() + "unaccounted receipt\n"):
+            with self.assertRaises(ValueError):
+                check(name, evidence, text)
+
+    def test_rejects_ignored_or_failed_test(self):
+        for status in ("ignored", "failed"):
+            with self.assertRaises(ValueError):
+                check(name, evidence, output(result=summary.replace("0 " + status, "1 " + status)))
+
+    def test_refuses_a_substituted_input(self):
+        with self.assertRaises(ValueError):
+            driver["require_digest"](b"other", "0" * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()
