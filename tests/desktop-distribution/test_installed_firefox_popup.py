@@ -1093,6 +1093,100 @@ class FirefoxPopupControls(unittest.TestCase):
         state, _ = firefox.permission_offer([*choices[:-1], dict(choices[-1], rect=(10, 600, 100, 25))], VIEW, PID)
         self.assertEqual(state, "firefox-permission-offer-clipped")
 
+    def empty_notification(self):
+        rows = native_permission()[:3]
+        rows[2]["empty_native"] = True
+        ancestors = rows[2]["ancestors"]
+        root = dict(row(firefox.POPUP, "document web", rect=VIEW, ancestors=ancestors),
+                    path=(0, 0, 2), owner=PID, native_path="/popup")
+        children = [dict(item, ancestors=(*ancestors, ("document web", firefox.POPUP)),
+                         path=(0, 0, 2, i)) for i, item in enumerate([*preview(), row("Allow local delivery", "button")])]
+        return [*rows, root, *children]
+
+    def empty_notification_session(self, second):
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.process = types.SimpleNamespace(pid=PID)
+        session.active = Mock(return_value=MAIN)
+        session.owned_windows = Mock(return_value=[MAIN_ROW])
+        session.viewport = Mock(return_value=VIEW)
+        session.fixture_selected = Mock(return_value=True)
+        session.permission_snapshot = Mock(return_value=second)
+        return session
+
+    def test_no_question_requires_a_repeated_empty_notification_before_the_request_only(self):
+        first = self.empty_notification()
+        session = self.empty_notification_session(self.empty_notification())
+        with patch.object(firefox, "input_command") as send:
+            session.require_no_permission_offer(first)
+            session.permission_snapshot.assert_called_once_with()
+            session.require_no_permission_offer(self.empty_notification())
+            with self.failure(firefox.PERMISSION_OFFER_CHANGED):
+                session.require_no_permission_offer(first[:2] + first[3:])
+            self.assertEqual(session.observe_permission(first)[0], "firefox-permission-offer-wording-missing")
+            session.permission_request_started = True
+            with self.failure(firefox.PERMISSION_OFFER_CHANGED):
+                session.require_no_permission_offer(first)
+            send.assert_not_called()
+
+    def test_empty_container_requires_the_same_positive_native_and_popup_identity(self):
+        for change in (
+                lambda items: items.clear(),
+                lambda items: items.pop(2),
+                lambda items: items[2].update(native_path="/replacement"),
+                lambda items: items[2].update(rect=(1, 1, 3, 5)),
+                lambda items: items[2].pop("empty_native"),
+                lambda items: items[2]["states"].add("FOCUSABLE"),
+                lambda items: items[3].update(native_path="/new-popup"),
+                lambda items: items.append(dict(items[2], path=(0, 0, 3), native_path="/competitor")),
+                lambda items: items.append(dict(native_permission()[3], role="panel", name="", states=set())),
+                lambda items: items.append(native_permission()[3])):
+            second = self.empty_notification()
+            change(second)
+            session = self.empty_notification_session(second)
+            with patch.object(firefox, "input_command") as send:
+                with self.assertRaises(firefox.CheckFailure):
+                    session.require_no_permission_offer(self.empty_notification())
+                session.permission_snapshot.assert_called_once_with()
+                send.assert_not_called()
+
+    def test_direct_native_empty_check_cannot_use_an_interface_failure_or_hidden_child(self):
+        def available():
+            node = native_node("notification", "", {"SHOWING", "VISIBLE"})
+            node.get_interfaces.return_value = ["Accessible", "Action", "Text", "Component"]
+            node.queryAction.return_value.nActions = 0
+            return node
+
+        self.assertTrue(firefox.empty_native_notification(available()))
+        for change in (
+                lambda n: setattr(n, "name", " "),
+                lambda n: setattr(n, "childCount", 1),
+                lambda n: setattr(n, "description", "other"),
+                lambda n: setattr(n.get_interfaces, "side_effect", RuntimeError()),
+                lambda n: setattr(n.get_interfaces, "return_value", []),
+                lambda n: setattr(n.queryText, "side_effect", OSError()),
+                lambda n: setattr(n.queryText.return_value, "characterCount", 1),
+                lambda n: setattr(n.queryAction, "side_effect", RuntimeError()),
+                lambda n: setattr(n.queryAction.return_value, "nActions", 1)):
+            node = available()
+            change(node)
+            self.assertFalse(firefox.empty_native_notification(node))
+
+    def test_nonempty_silent_notification_and_partial_offer_do_not_permit_any_input(self):
+        for item, reason in ((None, "empty-unconfirmed"),
+                             (dict(native_permission()[3], role="panel", name=""), "other-content"),
+                             (native_permission()[3], "partial-wording"),
+                             (native_permission()[-1], "partial-choices")):
+            rows = self.empty_notification()
+            rows[2]["empty_native"] = False
+            if item is not None:
+                rows.append(item)
+            session = self.empty_notification_session(rows)
+            with patch.object(firefox, "input_command") as send:
+                with self.failure("firefox-permission-before-" + reason):
+                    session.require_no_permission_offer(rows)
+                session.permission_snapshot.assert_not_called()
+                send.assert_not_called()
+
     def test_missing_native_permission_conditions_stay_passive_before_allow(self):
         for short, change in (
                 ("inactive", lambda rows: [r.update(states=set()) for r in rows[2:]]),
@@ -1111,7 +1205,9 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(result, (reason, None))
                 session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
                 session.observe_permission = Mock(return_value=result)
-                prior = "inactive" if short == "inactive" else "incomplete"
+                prior = ("inactive" if short == "inactive" else
+                         "partial-wording" if short.startswith("wording") else
+                         "partial-choices" if short.startswith("choice") else "incomplete")
                 with patch.object(firefox, "input_command") as send:
                     with self.failure("firefox-permission-before-" + prior):
                         session.require_no_permission_offer(rows)
