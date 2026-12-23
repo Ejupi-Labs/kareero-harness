@@ -60,6 +60,15 @@ fn controlled_actor() {
     (&mut input).take(16_385).read_line(&mut line).unwrap();
     assert!(line.len() <= 16_384 && line.ends_with('\n'));
     let request: Request = serde_json::from_str(&line).unwrap();
+    let (observed, role) = match &request {
+        Request::Create { admission, .. } => (admission.scope, "birth/create"),
+        Request::Verify { scope, .. } => (*scope, "birth/verify"),
+        Request::Materials { scope, writable, .. } => (
+            *scope,
+            if *writable { "birth/materials-write" } else { "birth/materials-read" },
+        ),
+    };
+    observation::at_start(observed, role);
     let result = match request {
         Request::Create {
             admission,
@@ -151,6 +160,7 @@ fn controlled_actor() {
             Ok(owner.binding().workspace.clone())
         }),
     };
+    observation::at_end(observed, role);
     report(Reply::Result {
         verified: result.is_ok(),
         witness: result.ok(),
@@ -1493,6 +1503,8 @@ fn materials_creator_actor() {
     let scope =
         Uuid::parse_str(&std::env::var("KAREERO_MATERIALS_CREATOR_TEST_SCOPE").unwrap()).unwrap();
     let mode = std::env::var("KAREERO_MATERIALS_CREATOR_TEST_MODE").unwrap();
+    let role = format!("fresh/{mode}");
+    observation::at_start(scope, &role);
     let writable = mode != "reader";
     let fresh = create_for_materials(scope).unwrap();
     let verified = with_materials(scope, writable, |owner| {
@@ -1533,6 +1545,7 @@ fn materials_creator_actor() {
     );
     // The consumed native fixture lease never yields a second capability.
     assert!(create_for_materials(scope).is_err());
+    observation::at_end(scope, &role);
     println!("MATERIALS_CREATOR_TEST_COMPLETE");
 }
 

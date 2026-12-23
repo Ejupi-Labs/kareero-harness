@@ -292,7 +292,10 @@ fn controlled_case(scope: Uuid, case: &str) -> Result<(), Unconfirmed> {
 fn controlled_actor() {
     let scope = Uuid::parse_str(&std::env::var(SCOPE).unwrap()).unwrap();
     let case = std::env::var(EXERCISE).unwrap();
+    use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::observation;
+    observation::at_start(scope, &case);
     controlled_case(scope, &case).expect("a confirmed native account and held workspace");
+    observation::at_end(scope, &case);
     println!("ORIGINAL_MATERIALS_CASE_COMPLETE");
 }
 

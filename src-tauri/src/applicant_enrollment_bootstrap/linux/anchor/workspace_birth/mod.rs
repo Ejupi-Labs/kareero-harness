@@ -11,6 +11,7 @@ use std::{
 };
 
 mod records;
+pub(crate) mod observation;
 mod tests;
 use records::{MAX_LOG, MAX_ORIGIN, Originals, Publication};
 
