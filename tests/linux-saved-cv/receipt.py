@@ -1,0 +1,100 @@
+"""Publish only validated fixed outcomes, counts and build identities."""
+
+import json
+from pathlib import Path
+import re
+import sys
+
+from case_results import CASES as PARENT_CASES
+
+
+SCHEMA = "linux-saved-cv-v1"
+REFUSALS = {
+    "NONE", "ISOLATION", "IMAGE", "PARENT", "ACTOR", "SEQUENCE", "DISK", "COUNTS", "LIMIT", "INCOMPLETE",
+    "CANDIDATE", "CONTROLS", "BUILD", "ARTIFACT", "STAGE", "CREDENTIALS", "NSS", "NATIVE_HANDLES",
+    "OBSERVATION", "CLEANUP", "REPORT",
+}
+CASE_NAMES = {"SETUP", "COMPLETE", *(case.rsplit("::", 1)[1] for case in PARENT_CASES)}
+COUNTS = (
+    "parents", "actors", "successfulWorkspaces", "controlledClaims",
+    "ordinaryClaims", "interruptionWorkspaces", "coldReads",
+)
+FIELDS = {"schema", "outcome", "case", "refusal", "executableSha256", *COUNTS}
+
+
+def unique_fields(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate observation field")
+        obj[key] = value
+    return obj
+
+
+def digest(value, digits):
+    if len(value) == digits and re.fullmatch(r"[0-9a-f]+", value):
+        return value
+    return None
+
+
+def fallback(phase, executable):
+    return {
+        "schema": SCHEMA, "outcome": "INCOMPLETE", "case": "SETUP",
+        "refusal": phase if phase in REFUSALS - {"NONE"} else "REPORT",
+        "executableSha256": executable, **dict.fromkeys(COUNTS, 0),
+    }
+
+
+def observed(path: Path, executable):
+    with path.open("rb") as file:
+        data = file.read(4097)
+    if len(data) > 4096:
+        raise ValueError("excessive observation report")
+    result = json.loads(data, object_pairs_hook=unique_fields)
+    if (
+        set(result) != FIELDS or result["schema"] != SCHEMA
+        or result["executableSha256"] != executable or executable is None
+        or result["case"] not in CASE_NAMES or result["refusal"] not in REFUSALS
+        or any(type(result[key]) is not int or not 0 <= result[key] <= 10000 for key in COUNTS)
+    ):
+        raise ValueError("unexpected observation report")
+    if result["outcome"] == "PASS":
+        expected = {
+            "parents": 8, "actors": 107, "coldReads": 51,
+            "successfulWorkspaces": 2, "controlledClaims": 6,
+            "ordinaryClaims": 2, "interruptionWorkspaces": 12,
+        }
+        if (
+            result["case"] != "COMPLETE" or result["refusal"] != "NONE"
+            or any(result[k] != expected[k] for k in expected)
+        ):
+            raise ValueError("incomplete independent observations")
+    elif result["outcome"] != "INCOMPLETE" or result["refusal"] == "NONE":
+        raise ValueError("unrecognized observation outcome")
+    return result
+
+
+def main():
+    if len(sys.argv) != 7:
+        return 2
+    raw, candidate, tree, executable, phase, status = sys.argv[1:]
+    executable = digest(executable, 64)
+    candidate = digest(candidate, 40)
+    tree = digest(tree, 40)
+    result = fallback(phase, executable)
+    if phase == "OBSERVATION":
+        try:
+            result = observed(Path(raw), executable)
+            if result["outcome"] == "PASS" and status != "0":
+                result = fallback("INCOMPLETE", executable)
+        except (ValueError, KeyError, TypeError, OSError):
+            result = fallback("REPORT", executable)
+    if result["outcome"] == "PASS" and (candidate is None or tree is None):
+        result = fallback("CANDIDATE", executable)
+    result.update(workflow="Checks", candidate=candidate, tree=tree)
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0 if result["outcome"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

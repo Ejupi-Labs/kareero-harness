@@ -1,0 +1,151 @@
+"""Synthetic controls for exact candidate, artifact and parent selection."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from case_results import CASES, require_parent_result
+from select_artifact import select_artifact
+
+
+class ParentResultTests(unittest.TestCase):
+    def setUp(self):
+        self.case = CASES[0]
+        self.success = (
+            f"\nrunning 1 test\ntest {self.case} ... ok\n\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
+            "42 filtered out; finished in 0.02s\n\n"
+        ).encode()
+
+    def test_exact_parent_succeeds(self):
+        require_parent_result(self.success, self.case, 0)
+
+    def test_only_unique_parents_are_selectable(self):
+        self.assertEqual(len(CASES), 8)
+        self.assertEqual(len(set(CASES)), 8)
+        self.assertTrue(all("actor" not in case for case in CASES))
+        with self.assertRaises(ValueError):
+            require_parent_result(self.success, "controlled_actor", 0)
+
+    def test_absence_duplicate_skip_wrong_name_and_failure_refuse(self):
+        samples = (
+            self.success.replace(b"running 1", b"running 0"),
+            self.success + self.success,
+            self.success.replace(b" ... ok", b" ... ignored"),
+            self.success.replace(self.case.encode(), CASES[1].encode()),
+            self.success.replace(b"1 passed", b"0 passed"),
+            self.success.replace(b"0 ignored", b"1 ignored"),
+            self.success.replace(b"0 failed", b"1 failed"),
+            self.success.replace(b"0 measured", b"1 measured"),
+            self.success.replace(b"test result: ok", b"test result: FAILED"),
+        )
+        for output in samples:
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                require_parent_result(output, self.case, 0)
+        with self.assertRaises(ValueError):
+            require_parent_result(self.success, self.case, 1)
+
+
+class CargoArtifactTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        self.manifest = self.root / "Cargo.toml"
+        self.target = self.root / "target"
+        self.artifact = self.target / "debug/deps/kareero_lib-1234abcdef567890"
+        self.artifact.parent.mkdir(parents=True)
+        # Minimal ELF identity header. Test fixtures never execute it.
+        self.elf = bytearray(64)
+        self.elf[:7] = b"\x7fELF\x02\x01\x01"
+        self.elf[16:18] = (3).to_bytes(2, "little")
+        self.elf[18:20] = (62).to_bytes(2, "little")
+        self.elf[20:24] = (1).to_bytes(4, "little")
+        self.elf[52:54] = (64).to_bytes(2, "little")
+        self.artifact.write_bytes(self.elf)
+        self.artifact.chmod(0o700)
+        self.record = {
+            "reason": "compiler-artifact",
+            "package_id": f"path+file://{self.root}#kareero@0.1.0",
+            "manifest_path": str(self.manifest),
+            "target": {
+                "name": "kareero_lib",
+                "kind": ["staticlib", "cdylib", "rlib"],
+                "crate_types": ["staticlib", "cdylib", "rlib"],
+                "src_path": str(self.root / "src/lib.rs"),
+                "test": True,
+            },
+            "profile": {"test": True},
+            "executable": str(self.artifact),
+            "filenames": [str(self.artifact)],
+        }
+        self.finished = {"reason": "build-finished", "success": True}
+        self.metadata = {
+            "target_directory": str(self.target),
+            "packages": [{"id": self.record["package_id"], "name": "kareero",
+                          "manifest_path": str(self.manifest), "targets": [self.record["target"]]}],
+            "workspace_members": [self.record["package_id"]],
+        }
+
+    def select(self, records):
+        return select_artifact(
+            self.metadata, [json.dumps(record) for record in records], self.manifest, self.target
+        )
+
+    def test_exact_one_native_library_test(self):
+        path, digest = self.select([self.record, self.finished])
+        self.assertEqual(path, self.artifact)
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_missing_duplicate_unexpected_and_incomplete_build_refuse(self):
+        bad_target = {**self.record, "target": {**self.record["target"], "name": "kareero"}}
+        for records in (
+            [self.finished],
+            [self.record, self.record, self.finished],
+            [self.record, bad_target, self.finished],
+            [self.record],
+            [self.record, {**self.finished, "success": False}],
+            [self.record, self.finished, self.finished],
+        ):
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                self.select(records)
+
+    def test_wrong_image_and_symlink_refuse(self):
+        self.artifact.write_bytes(b"not an ELF executable")
+        with self.assertRaises(ValueError):
+            self.select([self.record, self.finished])
+        self.artifact.unlink()
+        other = self.root / "other"
+        other.write_bytes(self.elf)
+        other.chmod(0o700)
+        self.artifact.symlink_to(other)
+        with self.assertRaises(ValueError):
+            self.select([self.record, self.finished])
+
+class ObservationReceiptTests(unittest.TestCase):
+    def test_exact_counts_and_no_untrusted_fields(self):
+        from receipt import observed
+
+        expected = {
+            "schema": "linux-saved-cv-v1", "outcome": "PASS", "case": "COMPLETE", "refusal": "NONE",
+            "parents": 8, "actors": 107, "successfulWorkspaces": 2, "controlledClaims": 6,
+            "ordinaryClaims": 2, "interruptionWorkspaces": 12, "coldReads": 51,
+            "executableSha256": "0" * 64,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "observation"
+            path.write_text(json.dumps(expected))
+            self.assertEqual(observed(path, "0" * 64), expected)
+            for change in (
+                {"parents": 7}, {"actors": 106}, {"coldReads": 50}, {"controlledClaims": 7},
+                {"ordinaryClaims": 0}, {"interruptionWorkspaces": 11}, {"case": "SETUP"},
+                {"executableSha256": "1" * 64}, {"private": "unexpected"},
+            ):
+                path.write_text(json.dumps({**expected, **change}))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    observed(path, "0" * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

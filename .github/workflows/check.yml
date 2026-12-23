@@ -52,6 +52,13 @@ jobs:
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
+      - name: Verify the original saved CV on a disposable native Linux account
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.repository == 'Ejupi-Labs/kareero-harness' &&
+          github.ref == 'refs/heads/feature/verify-original-saved-cv' &&
+          github.run_attempt == 1
+        run: bash tests/linux-saved-cv/qualify.sh
 
   windows-arm64:
     runs-on: windows-11-arm
