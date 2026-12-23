@@ -786,8 +786,12 @@ describe('continuing from the personal saved-search packet into the local attach
     await settle();
     await press(button(packet, 'Back to saved version'));
     assertSaved(view, finishedOriginal, goal, publicOriginal);
+    const attachmentReads = peer.requestsBy('get_captured_packet_attachments').length;
+    const sessionReads = peer.requestsBy('get_goal_agent_session').length;
     resolve([publicNeighbor, publicOriginal]);
     await settle();
+    expect(peer.requestsBy('get_captured_packet_attachments')).toHaveLength(attachmentReads);
+    expect(peer.requestsBy('get_goal_agent_session')).toHaveLength(sessionReads);
     expect(view.root.querySelector('.agent-captured-mail')).toBeNull();
     assertSaved(view, finishedOriginal, goal, publicOriginal);
     expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
