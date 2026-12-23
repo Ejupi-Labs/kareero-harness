@@ -327,7 +327,7 @@ impl<'a> Candidate<'a> {
     }
 }
 
-fn begin_named_window_for_writing(
+pub(super) fn begin_named_window_for_writing(
     owner: &ApplicantSetupReviews,
     location: &Path,
     config: &Path,
@@ -1128,6 +1128,9 @@ fn new_namespace_preserves_existing_assessments_and_other_authority_denials() {
     previous.recover(&location, &config, &paths.root, selected);
     assert_other_authorities(&config, &location, selected);
     assert_eq!(candidate.open(), (true, StoreResult::Empty));
+    eprintln!(
+        "KAREERO_WRITING_CHECK new_namespace_preserves_existing_assessments_and_other_authority_denials"
+    );
 }
 
 #[test]
@@ -1184,6 +1187,9 @@ fn new_namespace_keeps_the_existing_assessment_directory_capacity_boundary() {
         },
     );
     assert_eq!(candidate.open(), (true, StoreResult::Empty));
+    eprintln!(
+        "KAREERO_WRITING_CHECK new_namespace_keeps_the_existing_assessment_directory_capacity_boundary"
+    );
 }
 
 #[test]
@@ -1255,6 +1261,9 @@ fn explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive()
         (true, StoreResult::Empty)
     );
     assert_eq!(snapshot(&config, &location), before);
+    eprintln!(
+        "KAREERO_WRITING_CHECK explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive"
+    );
 }
 
 #[test]
@@ -1326,6 +1335,9 @@ fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
     );
     assert_passively_unavailable(&Candidate::new(&config, &location));
     assert_eq!(snapshot(&config, &location), before);
+    eprintln!(
+        "KAREERO_WRITING_CHECK cancelled_and_existing_enrollment_never_authorize_writing_genesis"
+    );
 }
 
 #[test]
@@ -1371,6 +1383,9 @@ fn competing_check_and_withdrawal_between_holds_never_prepare_writing() {
     assert_eq!(writing, Some(false));
     StorePaths::original(&config, &location).absent();
     assert_passively_unavailable(&Candidate::new(&config, &location));
+    eprintln!(
+        "KAREERO_WRITING_CHECK competing_check_and_withdrawal_between_holds_never_prepare_writing"
+    );
 }
 
 #[test]
@@ -1409,6 +1424,9 @@ fn writing_failure_preserves_fresh_enrollment_and_never_licenses_a_retry() {
     StorePaths::original(&config, &location).absent();
     assert_passively_unavailable(&Candidate::new(&config, &location));
     assert_eq!(snapshot(&config, &location), before);
+    eprintln!(
+        "KAREERO_WRITING_CHECK writing_failure_preserves_fresh_enrollment_and_never_licenses_a_retry"
+    );
 }
 
 mod direction_history;

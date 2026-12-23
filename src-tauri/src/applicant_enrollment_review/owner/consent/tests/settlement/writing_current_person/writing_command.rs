@@ -1,5 +1,7 @@
 //! The application command must use the existing protected original owner.
 //! Each marked case starts from the actual independently initialized store.
+mod restart;
+
 use super::store_initialization::{StorePaths, independent_lock, initialized_command_applicant};
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::{
@@ -477,6 +479,9 @@ fn strict_versioned_command_joins_the_literal_wire_corpus_without_opening_reject
         fixture.passive(|| candidate.ask(pane.target("current")))["snapshot"],
         empty_snapshot()
     );
+    eprintln!(
+        "KAREERO_WRITING_CHECK strict_versioned_command_joins_the_literal_wire_corpus_without_opening_rejected_input"
+    );
 }
 
 #[test]
@@ -503,6 +508,7 @@ fn verified_genesis_and_multiple_reads_share_one_exact_pane() {
         "retired"
     );
     fixture.no_storage(|| unavailable(&candidate.ask(pane.target("current"))));
+    eprintln!("KAREERO_WRITING_CHECK verified_genesis_and_multiple_reads_share_one_exact_pane");
 }
 
 #[test]
@@ -557,6 +563,9 @@ fn first_durable_pending_recovers_without_an_operation_identifier_or_second_save
             .snapshot,
         pane.snapshot
     );
+    eprintln!(
+        "KAREERO_WRITING_CHECK first_durable_pending_recovers_without_an_operation_identifier_or_second_save"
+    );
 }
 
 #[test]
@@ -600,6 +609,9 @@ fn lost_closed_reply_discovers_the_exact_change_and_keeps_old_receipts_passive()
     assert_eq!(
         fixture.no_storage(|| candidate.ask(pane.target("retire_visit")))["kind"],
         "retired"
+    );
+    eprintln!(
+        "KAREERO_WRITING_CHECK lost_closed_reply_discovers_the_exact_change_and_keeps_old_receipts_passive"
     );
 }
 
@@ -773,6 +785,9 @@ fn withdrawal_checks_its_own_source_and_add_starts_a_new_direction_after_conflic
     let mut wrong_historical = withdrawal.clone();
     wrong_historical["languages"] = json!(["it"]);
     fixture.passive(|| unavailable(&candidate.ask(pane.change("check", &wrong_historical))));
+    eprintln!(
+        "KAREERO_WRITING_CHECK withdrawal_checks_its_own_source_and_add_starts_a_new_direction_after_conflict"
+    );
 }
 
 #[test]
@@ -806,6 +821,9 @@ fn early_and_delayed_attempt_retirement_cannot_displace_the_newer_pane() {
     assert_eq!(
         fixture.passive(|| candidate.ask(latest.target("current")))["snapshot"],
         empty_snapshot()
+    );
+    eprintln!(
+        "KAREERO_WRITING_CHECK early_and_delayed_attempt_retirement_cannot_displace_the_newer_pane"
     );
 }
 
@@ -844,6 +862,9 @@ fn retirement_winning_before_native_open_admission_touches_no_store() {
     assert_eq!(fixture.snapshot(), before);
     let fresh = fixture.passive(|| candidate.open(doc, &Attempt::new(2)));
     assert_eq!(fresh.snapshot, empty_snapshot());
+    eprintln!(
+        "KAREERO_WRITING_CHECK retirement_winning_before_native_open_admission_touches_no_store"
+    );
 }
 
 #[test]
@@ -876,6 +897,9 @@ fn retired_admitted_open_suppresses_its_late_reply_and_newer_open_qualifies() {
     assert_eq!(
         fixture.passive(|| candidate.ask(fresh.target("current")))["snapshot"],
         empty_snapshot()
+    );
+    eprintln!(
+        "KAREERO_WRITING_CHECK retired_admitted_open_suppresses_its_late_reply_and_newer_open_qualifies"
     );
 }
 
@@ -919,6 +943,9 @@ fn retirement_after_durable_commit_withholds_response_and_new_visit_discovers_it
     let recovered = next.snapshot["recentChange"].clone();
     let checked = fixture.passive(|| candidate.ask(next.change("check", &recovered)));
     settled_reply(&checked, &submitted, &revision, &expected);
+    eprintln!(
+        "KAREERO_WRITING_CHECK retirement_after_durable_commit_withholds_response_and_new_visit_discovers_it"
+    );
 }
 
 #[test]
@@ -987,6 +1014,9 @@ fn same_label_selection_and_return_to_original_never_revive_a_visit() {
         let attempt = Attempt::new(if returned { 3 } else { 2 });
         fixture.passive(|| unavailable(&candidate.ask(attempt.target("open", doc))));
     }
+    eprintln!(
+        "KAREERO_WRITING_CHECK same_label_selection_and_return_to_original_never_revive_a_visit"
+    );
 }
 
 #[test]
@@ -1010,6 +1040,9 @@ fn restored_original_route_does_not_readmit_a_pane_that_lost_continuity() {
     let fresh = fixture.passive(|| candidate.open(doc, &Attempt::new(2)));
     assert_eq!(fresh.snapshot, empty_snapshot());
     fixture.no_storage(|| unavailable(&candidate.ask(pane.target("current"))));
+    eprintln!(
+        "KAREERO_WRITING_CHECK restored_original_route_does_not_readmit_a_pane_that_lost_continuity"
+    );
 }
 
 #[test]
@@ -1033,6 +1066,9 @@ fn document_replacement_invalidates_previous_visit_without_displacing_a_fresh_on
     assert_eq!(
         fixture.passive(|| candidate.ask(new.target("current")))["snapshot"],
         empty_snapshot()
+    );
+    eprintln!(
+        "KAREERO_WRITING_CHECK document_replacement_invalidates_previous_visit_without_displacing_a_fresh_one"
     );
 }
 
@@ -1071,6 +1107,9 @@ fn native_command_read_shares_custody_and_mutation_requires_exclusive_custody() 
         &submitted,
         &revision,
         &snapshot_value(revision.clone(), Vec::new(), Value::Null, submitted.clone()),
+    );
+    eprintln!(
+        "KAREERO_WRITING_CHECK native_command_read_shares_custody_and_mutation_requires_exclusive_custody"
     );
 }
 
