@@ -89,7 +89,9 @@ pub(crate) enum Segment {
 impl Segment {
     pub(crate) fn text(&self) -> &str {
         match self {
-            Self::Generated { text } | Self::Fact { text, .. } | Self::Narrative { text, .. } => text,
+            Self::Generated { text } | Self::Fact { text, .. } | Self::Narrative { text, .. } => {
+                text
+            }
         }
     }
 }
@@ -107,7 +109,11 @@ impl BodyPassage {
     /// A derived reading of the body, without another stored copy of any source.
     #[cfg(test)]
     pub(crate) fn rendered_text(&self) -> String {
-        self.segments.iter().map(Segment::text).collect::<Vec<_>>().join("\n")
+        self.segments
+            .iter()
+            .map(Segment::text)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -195,9 +201,9 @@ fn valid_source_label(source: &str) -> bool {
     !source.is_empty()
         && source == source.trim()
         && source.chars().count() <= 200
-        && !source.chars().any(|c| {
-            matches!(c, '\0' | '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}')
-        })
+        && !source
+            .chars()
+            .any(|c| matches!(c, '\0' | '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
 }
 
 impl FactKind {
@@ -384,11 +390,12 @@ pub(crate) fn compose(
             segments: evidence,
         },
     ];
-    let paragraph_count = role.split('\n').count() + passages
-        .iter()
-        .flat_map(|passage| &passage.segments)
-        .map(|segment| segment.text().split('\n').count())
-        .sum::<usize>();
+    let paragraph_count = role.split('\n').count()
+        + passages
+            .iter()
+            .flat_map(|passage| &passage.segments)
+            .map(|segment| segment.text().split('\n').count())
+            .sum::<usize>();
     // Include the original role heading and every retained line, even blank
     // lines, in the existing material paragraph budget.
     if paragraph_count > 64 {
