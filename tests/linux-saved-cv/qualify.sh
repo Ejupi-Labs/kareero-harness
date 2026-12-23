@@ -11,7 +11,7 @@ ref=refs/heads/feature/verify-original-saved-cv
 phase=CANDIDATE
 revision= tree= executable= scope=
 if ! logs=$(mktemp -d "${RUNNER_TEMP:?}/kareero-cv-logs.XXXXXXXX" 2>/dev/null); then
-  printf '%s\n' '{"schema":"linux-saved-cv-v3","outcome":"INCOMPLETE","refusal":"STAGE"}' >&3
+  printf '%s\n' '{"schema":"linux-saved-cv-v4","outcome":"INCOMPLETE","refusal":"STAGE"}' >&3
   exit 1
 fi
 
@@ -56,7 +56,7 @@ finish() {
   if [[ -n "$report" ]]; then
     printf '%s\n' "$report" >&3
   else
-    printf '%s\n' '{"schema":"linux-saved-cv-v3","outcome":"INCOMPLETE","refusal":"REPORT"}' >&3
+    printf '%s\n' '{"schema":"linux-saved-cv-v4","outcome":"INCOMPLETE","refusal":"REPORT"}' >&3
     report_status=1
   fi
   exit "$report_status"
@@ -136,7 +136,7 @@ stage_helper() {
 stage_helper scope.sh "$scope/scope.sh" 0500
 stage_helper scope_helpers.sh "$scope/scope_helpers.sh" 0400
 for helper in account_bootstrap.py native_scope.py observe.py case_results.py \
-    ordinary_publication.py ordinary_publication_records.py; do
+    ordinary_publication.py ordinary_publication_records.py published_save_records.py; do
   stage_helper "$helper" "$scope/jail/kareero-cv-scope/helpers/$helper" 0444
 done
 sudo -n install -o root -g root -m 0555 -- "$artifact" "$scope/jail/kareero-cv-scope/test-image"

@@ -52,6 +52,16 @@ NATIVE_PREPARED = "native-preparation-reviewed"
 NATIVE_CHOICE_COUNTS = {"nativeChoiceCases": 3, "nativeChoiceActors": 4, "nativePreparations": 3,
                         "nativeDeclines": 1, "nativeCompetitionRefusals": 1,
                         "nativePublications": 1, "nativeColdConfirmed": 1}
+PUBLISHED_SELECTOR = "campaign_materials::draft_order::tests::original_processes::published_save_actor"
+PUBLISHED_ARGS = ("--ignored", "--exact", PUBLISHED_SELECTOR, "--nocapture", "--test-threads=1", "--format", "pretty")
+PUBLISHED_READY = "PUBLISHED_MATERIALS_CASE_READY"
+PUBLISHED_COMPLETE = "PUBLISHED_MATERIALS_CASE_COMPLETE"
+PUBLISHED_SAVE_COUNTS = {
+    "publishedSaveCases": 2, "publishedSaveActors": 8, "publishedSavePreparations": 2,
+    "publishedSavePublications": 2, "publishedSavePublicationColdReads": 2,
+    "publishedSaveIssues": 2, "publishedSaveColdReads": 2,
+    "publishedSaveQualifiedClaims": 6, "publishedSaveOrdinaryClaims": 2,
+}
 
 IN_ATTRIB = 0x4
 IN_MODIFY = 0x2
@@ -172,6 +182,20 @@ class Activity:
 
     def finish_interrupted(self, retired):
         require(self.position == len(self.expected) and self.result is None, "ORDINARY_SEQUENCE")
+        require(retired, "ORDINARY_RETIREMENT")
+
+
+class PublishedActivity:
+    def __init__(self):
+        self.position = 0
+
+    def accept(self, token):
+        expected = (PUBLISHED_READY, PUBLISHED_COMPLETE)
+        require(self.position < len(expected) and token == expected[self.position], "PUBLISHED_SAVE_SEQUENCE")
+        self.position += 1
+
+    def finish(self, retired):
+        require(self.position == 2, "PUBLISHED_SAVE_SEQUENCE")
         require(retired, "ORDINARY_RETIREMENT")
 
 
@@ -590,6 +614,10 @@ class ChoiceCase(Case):
         self.check_stage(STAGES["after-release"])
 
 
+class PublishedCase(ChoiceCase):
+    """A new native choice consumed only for actual published Save and recovery."""
+
+
 class Actor:
     def __init__(self, run, case, action, pauses):
         self.run = run
@@ -601,6 +629,8 @@ class Actor:
         self.identity = None
         self.prefixed = False
         self.eof = False
+        self.command = ACTOR_ARGS
+        self.test_prefix = TEST_PREFIX
         self.environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C", "RUST_BACKTRACE": "0",
                             "HOME": str(run.args.home), "XDG_CONFIG_HOME": str(case.root / "configuration"),
                             "XDG_DATA_HOME": str(case.root / DATA), "KAREERO_ORDINARY_CV_PUBLICATION_TEST": action,
@@ -609,7 +639,7 @@ class Actor:
     def __enter__(self):
         self.run.principal()
         self.case.locations_current()
-        self.process = subprocess.Popen((str(self.run.args.executable), *ACTOR_ARGS), stdin=subprocess.PIPE,
+        self.process = subprocess.Popen((str(self.run.args.executable), *self.command), stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, close_fds=True,
                                         start_new_session=True, cwd=observe.SCOPE_ROOT, env=self.environment)
         self.deadline = time.monotonic() + 120
@@ -617,9 +647,9 @@ class Actor:
         try:
             require(self.nonempty() == "running 1 test", "ORDINARY_ACTOR")
             token = self.nonempty()
-            if token.startswith(TEST_PREFIX):
+            if token.startswith(self.test_prefix):
                 self.prefixed = True
-                token = token.removeprefix(TEST_PREFIX)
+                token = token.removeprefix(self.test_prefix)
             self.activity.accept(token)
             self.attest(fresh=True)
             return self
@@ -672,7 +702,7 @@ class Actor:
         process = self.process
         require(process.poll() is None, "ORDINARY_ACTOR")
         current = observe.process_identity(process.pid, os.getpid(), args.uid, args.gid,
-                                           args.executable, self.run.image, self.run.namespaces, ACTOR_ARGS)
+                                           args.executable, self.run.image, self.run.namespaces, self.command)
         proc = Path("/proc") / str(process.pid)
         raw = (proc / "environ").read_bytes()
         expected = {os.fsencode(key + "=" + value) for key, value in self.environment.items()}
@@ -685,7 +715,8 @@ class Actor:
             self.identity = current
             require(all(not os.readlink(fd).startswith(str(args.home)) for fd in (proc / "fd").iterdir()),
                     "ORDINARY_ACTOR")
-            counter = "nativeChoiceActors" if isinstance(self.case, ChoiceCase) else "ordinaryActors"
+            counter = ("publishedSaveActors" if isinstance(self.case, PublishedCase) else
+                       "nativeChoiceActors" if isinstance(self.case, ChoiceCase) else "ordinaryActors")
             self.run.report[counter] += 1
         else:
             require(self.identity == current, "ORDINARY_ACTOR")
@@ -705,16 +736,19 @@ class Actor:
         require(observe.exited(self.process.pid), "ORDINARY_RETIREMENT")
         return True
 
-    def finish(self, expected):
-        self.activity.accept(self.nonempty())
-        reply = "ok" if self.prefixed else TEST_PREFIX + "ok"
+    def completed_process(self):
+        reply = "ok" if self.prefixed else self.test_prefix + "ok"
         require(self.nonempty() == reply, "ORDINARY_ACTOR")
         require(TEST_SUMMARY.fullmatch(self.nonempty()) is not None, "ORDINARY_ACTOR")
         while (line := self.line()) is not None:
             require(line == "", "ORDINARY_ACTOR")
         retired = self.retire()
         require(self.process.returncode == 0, "ORDINARY_ACTOR")
-        self.activity.finish(expected, retired)
+        return retired
+
+    def finish(self, expected):
+        self.activity.accept(self.nonempty())
+        self.activity.finish(expected, self.completed_process())
 
     def interrupt(self):
         self.attest()
@@ -737,6 +771,23 @@ class Actor:
         self.process.stdin.close()
         self.process.stdout.close()
         require(observe.exited(self.process.pid), "ORDINARY_RETIREMENT")
+
+
+class PublishedActor(Actor):
+    def __init__(self, run, case, action):
+        require(isinstance(case, PublishedCase) and action in ("issue-campaign", "issue-panta", "recover"),
+                "PUBLISHED_SAVE_ACTOR")
+        super().__init__(run, case, action, ())
+        self.command = PUBLISHED_ARGS
+        self.test_prefix = f"test {PUBLISHED_SELECTOR} ... "
+        self.activity = PublishedActivity()
+        del self.environment["KAREERO_ORDINARY_CV_PUBLICATION_TEST"]
+        del self.environment["KAREERO_ORDINARY_CV_PUBLICATION_PAUSE"]
+        self.environment["KAREERO_PUBLISHED_MATERIALS_CASE"] = action
+
+    def finish(self):
+        self.activity.accept(self.nonempty())
+        self.activity.finish(self.completed_process())
 
 
 def require_retired_descriptors(actor, case, point):
@@ -792,9 +843,11 @@ class Run:
         require({entry.name for entry in Path("/proc").iterdir() if entry.name.isdigit()} == {str(os.getpid())},
                 "ORDINARY_RETIREMENT")
 
-    def specimen(self, native_choice=False):
+    def specimen(self, native_choice=False, published_save=False):
         self.no_actors()
-        case = ChoiceCase(self.args) if native_choice else Case(self.args)
+        require(not (native_choice and published_save), "ORDINARY_COUNTS")
+        constructor = PublishedCase if published_save else ChoiceCase if native_choice else Case
+        case = constructor(self.args)
         original = identity(case.base[""])
         require(case.root.name not in self.retained and original not in self.specimen_identities)
         self.specimen_identities.add(original)
@@ -807,7 +860,8 @@ class Run:
             require(case.operation not in self.operations, "ORDINARY_RECORDS")
             self.operations.add(case.operation)
         self.retained[case.root.name] = case.last
-        counter = "nativeChoiceCases" if isinstance(case, ChoiceCase) else "ordinaryCases"
+        counter = ("publishedSaveCases" if isinstance(case, PublishedCase) else
+                   "nativeChoiceCases" if isinstance(case, ChoiceCase) else "ordinaryCases")
         self.report[counter] += 1
 
     def actor(self, case, action, pauses):
@@ -846,7 +900,10 @@ class Run:
             movement.quiet()
         self.no_actors()
         case.unchanged(prior)
-        if isinstance(case, ChoiceCase):
+        if isinstance(case, PublishedCase):
+            require(confirmed, "PUBLISHED_SAVE_COUNTS")
+            self.report["publishedSavePublicationColdReads"] += 1
+        elif isinstance(case, ChoiceCase):
             require(confirmed, "ORDINARY_COUNTS")
             self.report["nativeColdConfirmed"] += 1
         else:
@@ -919,9 +976,13 @@ class Run:
         self.cold(case, True)
         self.remember(case)
 
-    def native_choice(self, challenge):
+    def native_choice(self, challenge, case=None):
         require(challenge in ("decline", "competition", "confirm"), "ORDINARY_SEQUENCE")
-        case = self.specimen(native_choice=True)
+        published_save = case is not None
+        if published_save:
+            require(isinstance(case, PublishedCase) and challenge == "confirm", "PUBLISHED_SAVE_SEQUENCE")
+        else:
+            case = self.specimen(native_choice=True)
         mode = "native-decline" if challenge == "decline" else "native-confirm"
         with Movement(case.root) as movement, self.actor(case, mode, (NATIVE_PREPARED,)) as actor:
             initial = case.base
@@ -931,7 +992,7 @@ class Run:
             actor.pause(NATIVE_PREPARED)
             case.unchanged(initial)
             movement.quiet()
-            self.report["nativePreparations"] += 1
+            self.report["publishedSavePreparations" if published_save else "nativePreparations"] += 1
             if challenge == "competition":
                 competitor = case.root / "configuration"
                 competitor.mkdir(mode=0o700)
@@ -945,7 +1006,7 @@ class Run:
                 require(movement.drain() == [(movement.parent, IN_CREATE | IN_ISDIR, 0, b"configuration"),
                                              (movement.parent, IN_CREATE | IN_ISDIR, 0, b"data")], "ORDINARY_MOVE")
                 case.complete_parents()
-                self.report["nativePublications"] += 1
+                self.report["publishedSavePublications" if published_save else "nativePublications"] += 1
             else:
                 case.unchanged(initial)
                 counter = "nativeDeclines" if challenge == "decline" else "nativeCompetitionRefusals"
@@ -954,7 +1015,50 @@ class Run:
         self.no_actors()
         if challenge == "confirm":
             self.cold(case, True)
+        if not published_save:
+            self.remember(case)
+
+    def published_save(self, route):
+        import published_save_records
+
+        require(route in ("campaign", "panta"), "PUBLISHED_SAVE_SEQUENCE")
+        case = self.specimen(published_save=True)
+        self.native_choice("confirm", case)
+        baseline = case.last
+        self.no_actors()
+        with Movement(case.root / DATA) as movement:
+            # The live issue may use the Materials and workspace files. It may
+            # not move, replace or write the published parent and birth records.
+            for name in ("", "configuration", CONFIG, CONTROL):
+                movement.add(case.root / name, WATCH_MASK | IN_MODIFY | IN_CLOSE_WRITE)
+            movement.quiet()
+            with PublishedActor(self, case, "issue-" + route) as actor:
+                case.unchanged(baseline)
+                movement.quiet()
+                actor.reply()
+                actor.finish()
+            movement.quiet()
+        self.no_actors()
+        self.report["publishedSaveIssues"] += 1
+        current = case.snapshot()
+        journey = published_save_records.verify(case, baseline, current, route)
+        case.unchanged(current)
+        self.report["publishedSaveQualifiedClaims"] += 3
+        self.report["publishedSaveOrdinaryClaims"] += 1
+        with Movement(case.root / DATA) as movement, PublishedActor(self, case, "recover") as actor:
+            case.unchanged(current)
+            movement.watch_passive(case.root, current)
+            actor.reply()
+            actor.finish()
+            movement.quiet()
+        self.no_actors()
+        case.unchanged(current)
+        require(published_save_records.verify(case, baseline, current, route) == journey, "PUBLISHED_SAVE_RECORDS")
+        case.unchanged(current)
+        self.report["publishedSaveColdReads"] += 1
+        case.last = current
         self.remember(case)
+        return journey
 
     def execute(self):
         require(len(MILESTONES) == 42 and all(self.report[key] == 0 for key in EXPECTED_COUNTS), "ORDINARY_COUNTS")
@@ -1006,17 +1110,23 @@ class Run:
         for challenge in ("decline", "competition", "confirm"):
             self.native_choice(challenge)
 
+        require(all(self.report[key] == count for key, count in NATIVE_CHOICE_COUNTS.items()), "ORDINARY_COUNTS")
+        require(all(self.report[key] == 0 for key in PUBLISHED_SAVE_COUNTS), "PUBLISHED_SAVE_COUNTS")
+        self.report["case"] = "PUBLISHED_SAVE"
+        observe.distinct_journeys([self.published_save(route) for route in ("campaign", "panta")])
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
-        require(names == set(self.retained) and len(names) == EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"], "ORDINARY_COUNTS")
+        total_cases = EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"] + PUBLISHED_SAVE_COUNTS["publishedSaveCases"]
+        require(names == set(self.retained) and len(names) == total_cases, "ORDINARY_COUNTS")
         for name, inventory in self.retained.items():
             require(observe.canonical_uuid(name.removeprefix(PREFIX)), "ORDINARY_COUNTS")
             observe.unchanged(inventory, observe.snapshot(self.args.home / name, self.args.uid, physical=True))
         require(all(self.report[key] == count for key, count in EXPECTED_COUNTS.items()), "ORDINARY_COUNTS")
         require(all(self.report[key] == count for key, count in NATIVE_CHOICE_COUNTS.items()), "ORDINARY_COUNTS")
-        require(len(self.identities) == EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"]
-                and len(self.specimen_identities) == EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"], "ORDINARY_COUNTS")
+        require(all(self.report[key] == count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
+        total_actors = EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"] + PUBLISHED_SAVE_COUNTS["publishedSaveActors"]
+        require(len(self.identities) == total_actors and len(self.specimen_identities) == total_cases, "ORDINARY_COUNTS")
         return names
 
 

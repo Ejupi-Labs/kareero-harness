@@ -1,12 +1,11 @@
 """Independent tests for the actual published Save and recovery observations."""
 
-import copy
 import unittest
 
 import observe
 import ordinary_publication as publication
 import published_save_records as saved
-from test_ordinary_publication_records import specimen, UID, PATH
+from test_ordinary_publication_records import specimen
 
 
 OPERATIONS = [f'00000000-0000-4000-8000-0000000000{i:02d}' for i in range(1, 5)]

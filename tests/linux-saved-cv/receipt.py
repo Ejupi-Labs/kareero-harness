@@ -10,7 +10,8 @@ from case_results import CASES as PARENT_CASES
 
 ORIGINAL_SCHEMA = "linux-saved-cv-v1"
 PUBLICATION_SCHEMA = "linux-saved-cv-v2"
-SCHEMA = "linux-saved-cv-v3"
+NATIVE_CHOICE_SCHEMA = "linux-saved-cv-v3"
+SCHEMA = "linux-saved-cv-v4"
 PUBLICATION_EXPECTED = {
     "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
     "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
@@ -21,6 +22,14 @@ NATIVE_CHOICE_EXPECTED = {
     "nativeDeclines": 1, "nativeCompetitionRefusals": 1,
     "nativePublications": 1, "nativeColdConfirmed": 1,
 }
+PUBLISHED_SAVE_EXPECTED = {
+    "publishedSaveCases": 2, "publishedSaveActors": 8, "publishedSavePreparations": 2,
+    "publishedSavePublications": 2, "publishedSavePublicationColdReads": 2,
+    "publishedSaveIssues": 2, "publishedSaveColdReads": 2,
+    "publishedSaveQualifiedClaims": 6, "publishedSaveOrdinaryClaims": 2,
+}
+PUBLISHED_SAVE_REFUSALS = {"PUBLISHED_SAVE_ACTOR", "PUBLISHED_SAVE_SEQUENCE", "PUBLISHED_SAVE_RECORDS",
+                           "PUBLISHED_SAVE_COUNTS"}
 PUBLICATION_REFUSALS = {
     "ORDINARY_GATE", "ORDINARY_ACTOR", "ORDINARY_SEQUENCE", "ORDINARY_RECORDS", "ORDINARY_MOVE",
     "ORDINARY_CATALOGUE", "ORDINARY_STATE", "ORDINARY_RETIREMENT", "ORDINARY_COUNTS",
@@ -45,7 +54,8 @@ COUNTS = (
 )
 IDENTITY = {"schema", "outcome", "case", "refusal", "executableSha256"}
 PUBLICATION_COUNTS = (*COUNTS, *PUBLICATION_EXPECTED)
-CURRENT_COUNTS = (*PUBLICATION_COUNTS, *NATIVE_CHOICE_EXPECTED)
+NATIVE_CHOICE_COUNTS = (*PUBLICATION_COUNTS, *NATIVE_CHOICE_EXPECTED)
+CURRENT_COUNTS = (*NATIVE_CHOICE_COUNTS, *PUBLISHED_SAVE_EXPECTED)
 
 
 def unique_fields(pairs):
@@ -77,13 +87,17 @@ def observed(path: Path, executable):
     if len(data) > 4096:
         raise ValueError("excessive observation report")
     result = json.loads(data, object_pairs_hook=unique_fields)
-    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
+    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, NATIVE_CHOICE_SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
         raise ValueError("unrecognized observation schema")
     current = result["schema"] == SCHEMA
-    publication = result["schema"] in (SCHEMA, PUBLICATION_SCHEMA)
-    counts = CURRENT_COUNTS if current else PUBLICATION_COUNTS if publication else COUNTS
+    native_choice = result["schema"] in (SCHEMA, NATIVE_CHOICE_SCHEMA)
+    publication = native_choice or result["schema"] == PUBLICATION_SCHEMA
+    counts = CURRENT_COUNTS if current else NATIVE_CHOICE_COUNTS if native_choice else PUBLICATION_COUNTS if publication else COUNTS
     cases = CASE_NAMES | {"ORDINARY_PUBLICATION"} if publication else CASE_NAMES
     refusals = REFUSALS | PUBLICATION_REFUSALS if publication else REFUSALS
+    if current:
+        cases = cases | {"PUBLISHED_SAVE"}
+        refusals = refusals | PUBLISHED_SAVE_REFUSALS
     if (
         set(result) != IDENTITY | set(counts)
         or result["executableSha256"] != executable or executable is None
@@ -99,8 +113,10 @@ def observed(path: Path, executable):
         }
         if publication:
             expected.update(PUBLICATION_EXPECTED)
-        if current:
+        if native_choice:
             expected.update(NATIVE_CHOICE_EXPECTED)
+        if current:
+            expected.update(PUBLISHED_SAVE_EXPECTED)
         if (
             result["case"] != "COMPLETE" or result["refusal"] != "NONE"
             or any(result[k] != expected[k] for k in expected)

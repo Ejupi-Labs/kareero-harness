@@ -522,9 +522,10 @@ def verify_claim_binding(claim, operation, draft, scope_raw, review, doc):
         require((doc.operation, doc.token, doc.digest, doc.content) == (operation, token, content_digest, content), "DISK")
 
 
-def journey(root, inventory, uid, route):
+def journey(root, inventory, uid, route, *, certificates=None):
     require(all(MATERIALS + suffix not in inventory for suffix in ("-journal", "-wal", "-shm")), "DISK")
-    certificates = evidence_records(root, inventory, uid, 2, (3, 3, 3))
+    if certificates is None:
+        certificates = evidence_records(root, inventory, uid, 2, (3, 3, 3))
     with reader(root / MATERIALS, 0x4B434D54) as db:
         drafts = rows(db, "SELECT id,scope,root,head FROM cv_drafts", 1)
         revisions = rows(db, "SELECT operation,draft,ordinal,record FROM cv_draft_revisions ORDER BY ordinal", 4)
@@ -972,11 +973,14 @@ PUBLICATION_COUNTS = (
     "ordinaryColdConfirmed", "ordinaryMoves", "ordinarySyncBoundaries",
     "nativeChoiceCases", "nativeChoiceActors", "nativePreparations", "nativeDeclines",
     "nativeCompetitionRefusals", "nativePublications", "nativeColdConfirmed",
+    "publishedSaveCases", "publishedSaveActors", "publishedSavePreparations", "publishedSavePublications",
+    "publishedSavePublicationColdReads", "publishedSaveIssues", "publishedSaveColdReads",
+    "publishedSaveQualifiedClaims", "publishedSaveOrdinaryClaims",
 )
 
 
 def verify_retained(home, uid, retained, specimens):
-    require(type(specimens) is set and len(specimens) == 62, "ORDINARY_COUNTS")
+    require(type(specimens) is set and len(specimens) == 64, "ORDINARY_COUNTS")
     expected = {SCOPE_PREFIX + scope for scope in retained} | specimens
     for path in home.iterdir():
         require(path.name in expected, "ORDINARY_STATE")
@@ -1035,7 +1039,7 @@ def main():
     parser.add_argument("--gid", type=int, required=True)
     parser.add_argument("--digest", required=True)
     args = parser.parse_args()
-    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v3", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
+    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v4", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
               "executableSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
     try:
