@@ -1871,6 +1871,85 @@ describe('inspecting local saved vacancies from the current session', () => {
     return { ...view, native, forGoal, setState: (value: AgentSnapshot) => { state = value; } };
   }
 
+  it.each(['interview', 'empty', 'unavailable'] as const)('reads only the selected accepted application and returns from its %s history', async projection => {
+    const { state, first, second } = acceptedHistory();
+    const replies = projection === 'interview' ? state.reportedReplies : projection === 'empty' ? [] : null;
+    const view = await openedHistory({ ...state, reportedReplies: replies });
+    edit(view.root, 'agent-message', 'Keep the application I am writing.');
+    const newerNote = view.root.querySelector<HTMLTextAreaElement>('#agent-followup-note-' + second.id)!;
+    newerNote.value = 'Ask for the fieldwork dates';
+    newerNote.dispatchEvent(new Event('input'));
+    const result = view.button('View browser listing');
+    result.focus(); result.click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const choice = view.root.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + first.id + '"]')!;
+    const date = choice.querySelector('time');
+    expect(date?.dateTime).toBe(first.receipt.settledAt);
+    expect(date?.textContent).toContain('UTC');
+    expect(choice.textContent).toContain(first.review.subject);
+    expect(choice.textContent).toContain(first.review.recipient);
+    choice.focus(); choice.click(); await flush();
+    const heading = view.root.querySelector<HTMLElement>('[data-agent-focus="application-' + first.id + '"]')!;
+    const card = heading.closest('article')!;
+    const descriptions = () => heading.getAttribute('aria-describedby')!.split(/\s+/).map(key => document.getElementById(key)!.textContent).join(' ');
+    expect(document.activeElement).toBe(heading);
+    expect(descriptions()).toContain('Gmail accepted the application');
+    expect(descriptions()).toContain(first.review.recipient);
+    expect(descriptions()).toContain(first.review.subject);
+    expect(descriptions()).not.toContain(second.review.recipient);
+    const jump = view.button('Go to employer replies');
+    expect(card.contains(jump)).toBe(true);
+    const repliesHeading = card.querySelector<HTMLElement>('.agent-employer-replies h4')!;
+    const panel = repliesHeading.closest('section')!;
+    expect(jump.getAttribute('aria-controls')).toBe(repliesHeading.id);
+    const previous = view.native.mock.calls.length;
+    jump.focus(); jump.click(); await flush();
+    expect(document.activeElement).toBe(repliesHeading);
+    expect(panel.textContent).toContain('Reported by you');
+    expect(panel.textContent).toContain(projection === 'interview' ? 'Earlier employer reply' :
+      projection === 'empty' ? 'No employer replies recorded.' : 'Saved reply history is unavailable.');
+    expect(panel.querySelector('form')?.hidden).toBe(true);
+    const returnToApplication = view.button('Back to this application');
+    returnToApplication.focus(); returnToApplication.click(); await flush();
+    expect(document.activeElement).toBe(heading);
+    expect(view.native.mock.calls).toHaveLength(previous);
+    const back = view.button('Back to listing history');
+    back.focus(); back.click(); await flush();
+    expect(document.activeElement).toBe(choice);
+    expect(descriptions()).toBe('Gmail accepted the application');
+    expect(jump.isConnected || returnToApplication.isConnected).toBe(false);
+    jump.click(); returnToApplication.click();
+    expect(document.activeElement).toBe(choice);
+    expect(newerNote.value).toBe('Ask for the fieldwork dates');
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('Keep the application I am writing.');
+    expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  });
+
+  it('distinguishes identical-looking sends and refuses to navigate to a replacement reply section', async () => {
+    const { state, first, second } = acceptedHistory();
+    const another = { ...second, review: first.review, receipt: { ...first.receipt, attemptId: second.receipt.attemptId } };
+    const view = await openedHistory({ ...state, applications: [first, another] });
+    const result = view.button('View browser listing');
+    result.focus(); result.click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const choice = (id: string) => view.root.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + id + '"]')!;
+    expect(choice(first.id).textContent).toContain(first.receipt.attemptId);
+    expect(choice(second.id).textContent).toContain(second.receipt.attemptId);
+    choice(first.id).focus(); choice(first.id).click(); await flush();
+    const heading = view.root.querySelector<HTMLElement>('[data-agent-focus="application-' + first.id + '"]')!;
+    const panel = heading.closest('article')!.querySelector<HTMLElement>('.agent-employer-replies')!;
+    const jump = view.button('Go to employer replies');
+    const replacement = panel.cloneNode(true);
+    panel.replaceWith(replacement);
+    jump.focus(); jump.click(); await flush();
+    expect(document.activeElement).toBe(jump);
+    const back = view.button('Back to listing history');
+    back.focus(); back.click(); await flush();
+    expect(document.activeElement).toBe(choice(first.id));
+  });
+
   it.each(['later input', 'scroll away and back'] as const)('returns between preparation and multiple accepted applications after %s', async movement => {
     const { state, first, second, other } = acceptedHistory();
     const view = await openedHistory(state);
