@@ -6,13 +6,21 @@ fn shared_ordinary_parent_plan_names_each_directory_once_in_parent_order() {
     let home = Path::new("/synthetic/account");
     let config = home.join("shared/config/com.ejupilabs.kareero");
     let data = home.join("shared/data");
-    assert_eq!(planned_directories(home, &config, &data).unwrap(), [
-        PathBuf::from("shared"), PathBuf::from("shared/config"),
-        PathBuf::from("shared/config/com.ejupilabs.kareero"), PathBuf::from("shared/data"),
-    ]);
+    assert_eq!(
+        planned_directories(home, &config, &data).unwrap(),
+        [
+            PathBuf::from("shared"),
+            PathBuf::from("shared/config"),
+            PathBuf::from("shared/config/com.ejupilabs.kareero"),
+            PathBuf::from("shared/data"),
+        ]
+    );
     for (config, data) in [
         (home.join("same"), home.join("same")),
-        (home.join("data/com.ejupilabs.kareero/config"), home.join("data")),
+        (
+            home.join("data/com.ejupilabs.kareero/config"),
+            home.join("data"),
+        ),
         (home.join("outside/../config"), home.join("data")),
         (PathBuf::from("/elsewhere/config"), home.join("data")),
     ] {
@@ -30,7 +38,9 @@ fn preflight_names_are_passive_and_remember_transient_competition() {
     let unrelated = root.path().join("applications");
     std::fs::create_dir(&unrelated).unwrap();
     watcher.current().unwrap();
-    let pending = root.path().join(".kareero-cv-11111111-2222-4333-8444-111111111111.pending");
+    let pending = root
+        .path()
+        .join(".kareero-cv-11111111-2222-4333-8444-111111111111.pending");
     std::fs::create_dir(&pending).unwrap();
     std::fs::remove_dir(&pending).unwrap();
     assert!(watcher.current().is_err());
@@ -40,11 +50,19 @@ fn preflight_names_are_passive_and_remember_transient_competition() {
 
 #[test]
 fn both_ordinary_parent_watchers_refuse_a_restored_relevant_name() {
-    for (data, leaf) in [(true, "com.ejupilabs.kareero"), (false, "saved-cv-materials"),
-                         (false, "saved-cv-inspection-workspace-ownership")] {
+    for (data, leaf) in [
+        (true, "com.ejupilabs.kareero"),
+        (false, "saved-cv-materials"),
+        (false, "saved-cv-inspection-workspace-ownership"),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let directory = File::open(root.path()).unwrap();
-        let watcher = if data { MissingNames::data(&directory) } else { MissingNames::configuration(&directory) }.unwrap();
+        let watcher = if data {
+            MissingNames::data(&directory)
+        } else {
+            MissingNames::configuration(&directory)
+        }
+        .unwrap();
         let name = root.path().join(leaf);
         std::fs::create_dir(&name).unwrap();
         std::fs::remove_dir(&name).unwrap();

@@ -108,8 +108,11 @@ fn resolve_locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
         for component in components {
             canonical_name.push(OsStr::from_bytes(component.to_bytes()));
         }
-        require(path.to_str().is_some() && canonical_name.as_os_str() == path.as_os_str()
-            && path.as_os_str().as_bytes().len() <= 4096)?;
+        require(
+            path.to_str().is_some()
+                && canonical_name.as_os_str() == path.as_os_str()
+                && path.as_os_str().as_bytes().len() <= 4096,
+        )?;
     }
     require(
         config != home
@@ -119,7 +122,13 @@ fn resolve_locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
             && !config.starts_with(&data)
             && !data.starts_with(&config),
     )?;
-    require(data.join("com.ejupilabs.kareero").as_os_str().as_bytes().len() <= 4096)?;
+    require(
+        data.join("com.ejupilabs.kareero")
+            .as_os_str()
+            .as_bytes()
+            .len()
+            <= 4096,
+    )?;
     Ok((home, config, data))
 }
 
@@ -1021,7 +1030,11 @@ fn publish(
     consent: &Consent<'_>,
     observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
 ) -> Result<(), Unconfirmed> {
-    let home_lock = lock(open_child(account.home.last(), c".", DIRECTORY)?, true, true)?;
+    let home_lock = lock(
+        open_child(account.home.last(), c".", DIRECTORY)?,
+        true,
+        true,
+    )?;
     publish_with_home_lock(account, consent, home_lock, &|| Ok(()), observe)
 }
 
