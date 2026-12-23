@@ -422,10 +422,8 @@ pub(crate) mod local_letter_test_owner {
         pub(super) receipt: EnrollmentReceipt,
     }
 
-    impl Fixture {
-        pub(crate) fn applicant_id(&self) -> Uuid {
-            self.receipt.applicant_id
-        }
+    pub(crate) fn isolated_location() -> Option<(PathBuf,PathBuf)> {
+        super::super::isolated_application_paths()
     }
 
     pub(crate) fn initialized() -> Option<Fixture> {

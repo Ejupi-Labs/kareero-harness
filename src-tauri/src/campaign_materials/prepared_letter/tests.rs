@@ -97,62 +97,7 @@ fn material_and_document_bytes(root: &Path) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-fn new_view(applicant: &owner::Fixture) -> (file::presentation::Presentations, Uuid) {
-    let views = file::presentation::Presentations::default();
-    let generation = Uuid::new_v4();
-    let profile =
-        crate::store_file::StoreFile::bind(&applicant.root, crate::campaign_materials::FILE, true)
-            .unwrap()
-            .witness()
-            .unwrap()
-            .0;
-    views
-        .set_active(Some(file::presentation::ActiveView {
-            applicant: applicant.applicant_id(),
-            generation,
-            window: "main".into(),
-            root: applicant.root.clone(),
-            profile,
-        }))
-        .unwrap();
-    views.allow_controlled_presentation();
-    (views, generation)
-}
-
-fn shown_file(
-    applicant: &owner::Fixture,
-    operation: &Operation,
-    views: &file::presentation::Presentations,
-    generation: Uuid,
-    review_id: Uuid,
-    input: &file::ReviewInput,
-) -> Value {
-    let reviewed = with_original(
-        Some(&applicant.config),
-        &applicant.root,
-        operation,
-        |access| {
-            views.review_with_access(
-                &applicant.root,
-                "main",
-                Some(generation),
-                Some(review_id),
-                input.clone(),
-                access,
-            )
-        },
-    )
-    .unwrap();
-    let shown = serde_json::to_value(reviewed).unwrap();
-    assert_eq!(shown["status"], "current");
-    assert_eq!(shown["canSave"], true);
-    assert!(shown["presentation"].as_str().is_some());
-    shown
-}
-
-fn presentation_token(shown: &Value) -> Uuid {
-    Uuid::parse_str(shown["presentation"].as_str().unwrap()).unwrap()
-}
+mod active_document;
 
 struct EditedProof {
     query: Value,
@@ -339,84 +284,15 @@ fn exercise_personal_opening(
         "review":selected,"requestId":file_request,"reviewDigest":reviewed["reviewDigest"]
     }))
     .unwrap();
-    let (old_views, old_generation) = new_view(applicant);
-    let old_review = Uuid::new_v4();
-    let old = shown_file(
-        applicant,
-        operation,
-        &old_views,
-        old_generation,
-        old_review,
-        &selected,
-    );
-    assert_eq!(old["file"], *reviewed);
-    let old_token = presentation_token(&old);
     assert!(file::check(root, file_input.clone()).is_err());
     assert!(file::finish(root, file_input.clone()).is_err());
-    assert!(
-        file::save_presented(
-            root,
-            &old_views,
-            "main",
-            Some(old_token),
-            file_input.clone(),
-            false
-        )
-        .is_err()
-    );
-    old_views.retire("main", old_review).unwrap();
-    let refused = with_original(Some(config), root, operation, |access| {
-        Ok(serde_json::to_value(file::save_presented_with_access(
-            root,
-            &old_views,
-            "main",
-            Some(old_token),
-            file_input.clone(),
-            false,
-            access,
-        )?)
-        .unwrap())
-    })
-    .unwrap();
-    assert_eq!(refused["status"], "held");
     let unobserved = with_original(Some(config), root, operation, |access| {
-        Ok(
-            serde_json::to_value(file::check_with_access(root, file_input.clone(), access)?)
-                .unwrap(),
-        )
-    })
-    .unwrap();
+        Ok(serde_json::to_value(file::check_with_access(root, file_input.clone(), access)?).unwrap())
+    }).unwrap();
     assert_eq!(unobserved["status"], "not_observed");
     assert_eq!(unobserved["file"], *reviewed);
     assert!(material_and_document_bytes(root) == held);
-    drop(old_views);
-
-    let (fresh_views, generation) = new_view(applicant);
-    let fresh = shown_file(
-        applicant,
-        operation,
-        &fresh_views,
-        generation,
-        Uuid::new_v4(),
-        &selected,
-    );
-    let token = presentation_token(&fresh);
-    assert_ne!(token, old_token);
-    assert_eq!(fresh["file"], *reviewed);
-    assert!(material_and_document_bytes(root) == held);
-    let stored = with_original(Some(config), root, operation, |access| {
-        Ok(serde_json::to_value(file::save_presented_with_access(
-            root,
-            &fresh_views,
-            "main",
-            Some(token),
-            file_input.clone(),
-            false,
-            access,
-        )?)
-        .unwrap())
-    })
-    .unwrap();
+    let stored = active_document::claim_once(applicant, &selected, reviewed, file_request);
     assert_eq!(stored["status"], "saved");
     assert_eq!(stored["requestId"], json!(file_request));
     assert_eq!(stored["file"], *reviewed);
@@ -448,7 +324,6 @@ fn exercise_personal_opening(
     }
     assert_eq!(json!(document.content_digest), reviewed["contentDigest"]);
     assert_eq!(json!(document.byte_length), reviewed["byteLength"]);
-    drop(fresh_views);
 
     let after = material_and_document_bytes(root);
     let actual = with_original(Some(config), root, operation, |access| {
@@ -533,6 +408,7 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     let original = owner::save_short(&applicant);
     let prior = material_count(root);
     let initial = expected(config, root, &request).unwrap();
+    active_document::check_choice(root, config, &request, &initial);
     assert!(matches!(initial.direction, PublicDirection::Applied { .. }));
     assert_eq!(material_count(root), prior);
     let reviews = Reviews::default();
@@ -570,6 +446,7 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert!(reviews.save(root, operation).is_err());
     owner::withdraw(&applicant, &original, Uuid::new_v4()).unwrap();
     let reopened = Reviews::default();
+    active_document::recover_original(root, config, &request, &initial.intent,&snapshot);
     let recovered = prepare(&reopened, config, root, &request, &initial.intent).unwrap();
     assert_eq!(serde_json::to_value(&recovered).unwrap(), snapshot);
     assert!(save(&reopened, config, root, operation).is_err());
