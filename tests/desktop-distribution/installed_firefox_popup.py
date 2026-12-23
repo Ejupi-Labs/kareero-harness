@@ -91,6 +91,13 @@ class PickerIncomplete(CheckFailure):
     """An incomplete observation may be repeated under the same X ownership."""
 
 
+class FirefoxTreeIncomplete(CheckFailure):
+    """An ordinary accessibility acquisition lost evidence from a branch."""
+
+    def __init__(self):
+        super().__init__("firefox-accessibility")
+
+
 def same_name(actual, expected):
     return actual == expected if isinstance(expected, str) else expected.fullmatch(actual) is not None
 
@@ -350,58 +357,80 @@ def chooser_tree(pid, browser_caption, *, debugger=False):
 
 
 def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False):
-    """Keep the document and native ancestry: browser page text cannot prove a popup claim."""
+    """Keep the complete ordinary tree or refuse the acquisition as a whole."""
     if chooser_only or debugger:
         return chooser_tree(pid, browser_caption, debugger=debugger)
     records = []
     visited = 0
 
+    def children(node):
+        count = node.childCount
+        if type(count) is not int or not 0 <= count <= 2200:
+            raise FirefoxTreeIncomplete()
+        found = [node.getChildAtIndex(index) for index in range(count)]
+        if node.childCount != count or any(child is None for child in found):
+            raise FirefoxTreeIncomplete()
+        return found
+
     def walk(node, ancestors, path):
         nonlocal visited
         visited += 1
         require(visited <= 2200 and len(ancestors) <= 55, "firefox-accessibility")
-        try:
-            role, raw_name = node.getRoleName(), node.name or ""
-            name = normalize(raw_name)
-            state = node.getState()
-            row = {"role": role, "name": name, "ancestors": ancestors, "path": path,
-                   "states": {key for key in STATES if state.contains(getattr(pyatspi, "STATE_" + key))}}
-            if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"]:
-                return
-            if "VISIBLE" in row["states"]:
-                try:
-                    rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-                    row["rect"] = (rect.x, rect.y, rect.width, rect.height)
-                except ACCESS_ERRORS:
-                    row["rect"] = None
-                row["text"] = get_text(node)
-                row["description"] = normalize(node.description or "")
-                if role in ("dialog", "file chooser"):
-                    row["caption"] = raw_name
-                    native_path = getattr(node, "path", None)
-                    row["native_path"] = str(native_path) if native_path else ""
-                if role in ("entry", "text") and "FOCUSED" in row["states"] and any(
-                        parent_role in ("dialog", "file chooser") for parent_role, _ in ancestors) and not any(
-                        parent_role == "document web" for parent_role, _ in ancestors):
-                    row["raw_text"] = raw_field_text(node)
-                    row["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
-                    row["placeholder"] = field_placeholder(node)
-                records.append(row)
-            parents = (*ancestors, (role, name))
-            for index in range(node.childCount):
-                walk(node.getChildAtIndex(index), parents, (*path, index))
-        except ACCESS_ERRORS:
+        role, raw_name = node.getRoleName(), node.name or ""
+        if not isinstance(role, str) or not role or not isinstance(raw_name, str):
+            raise FirefoxTreeIncomplete()
+        name = normalize(raw_name)
+        state = node.getState()
+        if state is None:
+            raise FirefoxTreeIncomplete()
+        row = {"role": role, "name": name, "ancestors": ancestors, "path": path,
+               "states": {key for key in STATES if state.contains(getattr(pyatspi, "STATE_" + key))}}
+        if "DEFUNCT" in row["states"]:
+            raise FirefoxTreeIncomplete()
+        if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"]:
             return
+        if "VISIBLE" in row["states"]:
+            try:
+                rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                row["rect"] = (rect.x, rect.y, rect.width, rect.height)
+            except ACCESS_ERRORS:
+                # This optional interface supplies geometry, never branch absence.
+                row["rect"] = None
+            row["text"] = get_text(node)
+            row["description"] = normalize(node.description or "")
+            if role in ("dialog", "file chooser"):
+                row["caption"] = raw_name
+                native_path = getattr(node, "path", None)
+                row["native_path"] = str(native_path) if native_path else ""
+            if role in ("entry", "text") and "FOCUSED" in row["states"] and any(
+                    parent_role in ("dialog", "file chooser") for parent_role, _ in ancestors) and not any(
+                    parent_role == "document web" for parent_role, _ in ancestors):
+                row["raw_text"] = raw_field_text(node)
+                row["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
+                row["placeholder"] = field_placeholder(node)
+            records.append(row)
+        parents = (*ancestors, (role, name))
+        subtree = children(node)
+        for index, child in enumerate(subtree):
+            walk(child, parents, (*path, index))
+        if node.childCount != len(subtree):
+            raise FirefoxTreeIncomplete()
 
     try:
         desktop = pyatspi.Registry.getDesktop(0)
-        for index in range(desktop.childCount):
-            app = desktop.getChildAtIndex(index)
+        if desktop is None:
+            raise FirefoxTreeIncomplete()
+        applications = children(desktop)
+        for index, app in enumerate(applications):
             owner = app.get_process_id()
+            if type(owner) is not int or owner <= 0:
+                raise FirefoxTreeIncomplete()
             if belongs(owner, pid):
                 walk(app, (), (index,))
+        if desktop.childCount != len(applications):
+            raise FirefoxTreeIncomplete()
     except ACCESS_ERRORS:
-        return []
+        raise FirefoxTreeIncomplete() from None
     return records
 
 
@@ -876,6 +905,12 @@ class FirefoxSession:
         require(self.active() == target, "firefox-window-identity")
         return rows
 
+    def permission_snapshot(self):
+        try:
+            return self.snapshot()
+        except FirefoxTreeIncomplete:
+            return []
+
     def window_viewport(self, target, reason):
         info = input_command("xwininfo", "-id", target, reason=reason)
         patterns = (r"Absolute upper-left X:\s+(-?\d+)", r"Absolute upper-left Y:\s+(-?\d+)",
@@ -889,14 +924,16 @@ class FirefoxSession:
     def viewport(self):
         return self.window_viewport(self.active(), "firefox-window-identity")
 
-    def wait(self, predicate, reason, seconds=15):
+    def wait(self, predicate, reason, seconds=15, *, interrupt_on_missing=False):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            rows = self.snapshot()
+            rows = self.permission_snapshot()
             if rows:
                 result = predicate(rows)
                 if result:
                     return result
+            elif interrupt_on_missing:
+                raise FirefoxTreeIncomplete()
             time.sleep(0.12)
         raise CheckFailure(reason)
 
@@ -1308,7 +1345,7 @@ class FirefoxSession:
                 return self.wait(predicate, "firefox-toolbar")
             remaining = permission_deadline - time.monotonic()
             require(remaining > 0, PERMISSION_POPUP_ABSENT)
-            result = self.wait(predicate, "firefox-toolbar", seconds=remaining)
+            result = self.wait(predicate, "firefox-toolbar", seconds=remaining, interrupt_on_missing=True)
             require(time.monotonic() < permission_deadline, PERMISSION_POPUP_ABSENT)
             return result
 
@@ -1339,7 +1376,12 @@ class FirefoxSession:
                                     r" Can (?:always )?read and change data(?: on this site)?)?")
             return control(menu, addon_name, BUTTON_ROLES, viewport, "firefox-toolbar")
 
-        self.click(wait_action(entry), "firefox-toolbar")
+        try:
+            target = wait_action(entry)
+        except FirefoxTreeIncomplete:
+            # The toolbar was already activated. Do not retry it or select the add-on.
+            raise CheckFailure(PERMISSION_EVIDENCE) from None
+        self.click(target, "firefox-toolbar")
         if permission_deadline is None:
             self.wait(lambda rows: self.popup_rows(rows)[0], "firefox-toolbar")
         # The grant loop owns the remaining deadline and the new popup's admission.
@@ -1369,7 +1411,7 @@ class FirefoxSession:
         deadline = time.monotonic() + 15
         for _ in range(24):
             require(time.monotonic() < deadline, "firefox-focus")
-            raw = self.snapshot()
+            raw = self.permission_snapshot() if granted else self.snapshot()
             root, rows = self.fresh_read_rows(raw) if granted else self.popup_rows(raw)
             require(root is not None, "firefox-focus")
             if control(rows, name, BUTTONS, root["rect"], "firefox-focus", focused=True):
@@ -1421,7 +1463,7 @@ class FirefoxSession:
     def read(self, *, granted=False):
         if granted:
             self.focus("Read this listing", granted=True)
-            root, content = self.fresh_read_rows(self.snapshot())
+            root, content = self.fresh_read_rows(self.permission_snapshot())
             require(control(content, "Read this listing", BUTTONS, root["rect"], "firefox-focus", focused=True),
                     "firefox-focus")
         else:
@@ -1452,7 +1494,7 @@ class FirefoxSession:
         reviewed_seen = False
         reason = PERMISSION_EVIDENCE
         while time.monotonic() < deadline:
-            raw = self.snapshot()
+            raw = self.permission_snapshot()
             if not raw:
                 # Missing accessibility data proves neither absence nor a refusal.
                 absence = None
@@ -1469,7 +1511,11 @@ class FirefoxSession:
                     if absence is None:
                         absence = now
                     elif not reopened and now - absence >= 1.0:
-                        reopened = bool(self.open_popup(permission_deadline=deadline))
+                        try:
+                            reopened = bool(self.open_popup(permission_deadline=deadline))
+                        except FirefoxTreeIncomplete:
+                            # Nothing was clicked. Start over with continuous complete absence.
+                            reason = PERMISSION_EVIDENCE
                         absence = None
                         if reopened:
                             reviewed_seen = False
