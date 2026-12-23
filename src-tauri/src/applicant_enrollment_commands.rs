@@ -334,6 +334,69 @@ mod tests {
     }
 
     #[test]
+    fn only_a_disclosed_confirmation_can_request_writing_storage() {
+        let review_id = Uuid::new_v4();
+        for (version, purpose) in [(0, None), (1, Some(false)), (2, Some(true)), (3, None)] {
+            let passed = NamedConfirmationInput { version, review_id }.prepare_writing();
+            assert_eq!(passed, purpose);
+        }
+        let empty = NamedConfirmationInput {
+            version: 2,
+            review_id: Uuid::nil(),
+        };
+        assert_eq!(empty.prepare_writing(), None);
+        for extra in ["writingPrepared", "applicantId", "workspace", "direction"] {
+            let mut input = json!({"version": 2, "reviewId": review_id});
+            input[extra] = json!(true);
+            assert!(serde_json::from_value::<NamedConfirmationInput>(input).is_err());
+        }
+    }
+
+    #[test]
+    fn writing_status_is_separate_from_a_verified_original_enrollment() {
+        let review_id = Uuid::new_v4();
+        let confirmed = |restart_verified, presented| NamedEnrollmentResult::Confirmed {
+            review_id,
+            receipt: EnrollmentReceipt {
+                operation_id: Uuid::new_v4(),
+                applicant_id: Uuid::new_v4(),
+                enrollment_generation: Uuid::new_v4(),
+                selection_generation: Uuid::new_v4(),
+            },
+            presentation: crate::applicant_enrollment_review::ApplicantReviewPresentation {
+                review_id: presented,
+                display_name: "Mira".into(),
+                workspace_code: "aa11bb-cc22dd".into(),
+            },
+            restart_verified,
+        };
+        let reply = |expected, result, prepared| {
+            serde_json::to_value(NamedConfirmationReply::for_review(expected, result, prepared))
+                .unwrap()
+        };
+        for prepared in [Some(true), Some(false), None] {
+            let result = confirmed(true, review_id);
+            let mut expected = serde_json::to_value(&result).unwrap();
+            if let Some(value) = prepared {
+                expected["writingPrepared"] = json!(value);
+            }
+            assert_eq!(reply(review_id, result, prepared), expected);
+        }
+        for (expected, result) in [
+            (review_id, confirmed(false, review_id)),
+            (review_id, confirmed(true, Uuid::new_v4())),
+            (Uuid::new_v4(), confirmed(true, review_id)),
+            (review_id, NamedEnrollmentResult::Held),
+            (review_id, NamedEnrollmentResult::Pending { review_id }),
+        ] {
+            let unchanged = serde_json::to_value(&result).unwrap();
+            assert_eq!(reply(expected, result, Some(true)), unchanged);
+        }
+        let held: NamedConfirmationReply = NamedEnrollmentResult::Held.into();
+        assert_eq!(serde_json::to_value(held).unwrap(), json!({"status":"held"}));
+    }
+
+    #[test]
     fn named_check_accepts_only_first_use_or_an_original_review_reference() {
         let review_id = Uuid::new_v4();
         let original: NamedCheckInput = serde_json::from_value(json!({

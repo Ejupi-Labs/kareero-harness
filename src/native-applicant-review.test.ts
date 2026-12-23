@@ -38,6 +38,38 @@ describe('native applicant review', () => {
 });
 
 describe('native applicant enrollment', () => {
+  it.each([true, false])('requests writing storage only in the new disclosed confirmation and reads its separate result %s', async writingPrepared => {
+    const { reviewId } = presentation;
+    const receipt = { operationId: predecessor, applicantId: requestId, enrollmentGeneration: predecessor, selectionGeneration: requestId };
+    const confirmed = { status: 'confirmed', reviewId, receipt, presentation, restartVerified: true, writingPrepared };
+    const call = vi.fn().mockResolvedValueOnce({ status: 'ready' }).mockResolvedValue(confirmed);
+    const enrollment = createApplicantEnrollment(call, 'profile_and_writing');
+    expect(enrollment.preparesWriting).toBe(true);
+    expect(await enrollment.firstUse()).toEqual({ status: 'ready' });
+    expect(await enrollment.confirm(reviewId)).toEqual({ status: 'confirmed', reviewId, presentation, restartVerified: true, writingPrepared });
+    expect(await enrollment.check(reviewId)).not.toHaveProperty('writingPrepared');
+    expect(await createApplicantEnrollment(call).confirm(reviewId)).not.toHaveProperty('writingPrepared');
+    expect(call.mock.calls).toEqual([
+      ['check_local_applicant', { input: { version: 1, target: { action: 'first_use' } } }],
+      ['confirm_local_applicant', { input: { version: 2, reviewId } }],
+      ['check_local_applicant', { input: { version: 1, target: { action: 'original', reviewId } } }],
+      ['confirm_local_applicant', { input: { version: 1, reviewId } }],
+    ]);
+  });
+
+  it('ignores a writing storage result without an exact verified confirmation', async () => {
+    const { reviewId } = presentation;
+    const receipt = { operationId: predecessor, applicantId: requestId, enrollmentGeneration: predecessor, selectionGeneration: requestId };
+    const confirmed = { status: 'confirmed', reviewId, receipt, presentation, restartVerified: true, writingPrepared: true };
+    const call = vi.fn();
+    const enrollment = createApplicantEnrollment(call, 'profile_and_writing');
+    for (const invalid of [{ writingPrepared: 'true' }, { restartVerified: false }, { reviewId: predecessor },
+      { presentation: { ...presentation, reviewId: predecessor } }, { receipt: {} }, { status: 'pending' }]) {
+      call.mockResolvedValueOnce({ ...confirmed, ...invalid });
+      expect(await enrollment.confirm(reviewId)).not.toHaveProperty('writingPrepared');
+    }
+  });
+
   it('uses the exact presentation and reserves passive Check for its original result', async () => {
     const reviewId = presentation.reviewId;
     const receipt = {
