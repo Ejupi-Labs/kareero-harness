@@ -221,3 +221,7 @@ Implement the [controlled Materials prerequisite](contracts/confirm-the-original
 ### Prepare the optional Linux installation separately
 
 Build an explicitly selected [first-workspace qualification archive](contracts/choose-the-first-installed-workspace.md) before the ordinary T007D acceptance. Bind the installed desktop and CLI, the installation guidance and the source record to the same decision. Keep default packaging, existing menus, rollback and the prior installed checks intact. Use independent negative package verification before a disposable installed exercise. Keep the actual T007D default build and release obligations open.
+
+### Reach Today after a first-use decision
+
+Use [two ordinary installed accounts](contracts/open-today-after-first-use.md) to verify creation and continuation separately after the passive package comparison. Keep all hosted acceptance bounded and require cold observations before cleanup. The same people can later exercise actual Save and History in a separately verified journey.

@@ -114,3 +114,4 @@ T002–T005 can be authored in parallel from the written contract after T001, us
 
 - [ ] T007D.1 Make the [optional Linux qualification archive](contracts/choose-the-first-installed-workspace.md). Cover the diagnostic, build selection, first-use instructions, source verification, ordinary variant compatibility and rollback. FR-009 and SC-005.
 - [ ] T007D.2 Independently verify the exact package on a disposable installed Linux account before the actual first launch. Recheck the default package. Keep ordinary activation, speech and the real desktop workflow in T007D.
+- [ ] T007D.3 Verify [Create workspace and Continue to Today](contracts/open-today-after-first-use.md) on two fresh installed accounts. Bind each native dialog to Today and verify the cold result after normal exit. FR-009 and SC-005.
