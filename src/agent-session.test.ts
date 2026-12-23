@@ -1844,14 +1844,14 @@ describe('inspecting local saved vacancies from the current session', () => {
   function acceptedHistory() {
     const first = { ...applicant('sent'), review: { ...applicant('sent').review,
       vacancyId: browser.id, vacancyTitle: browser.title, postingIdentity: 'a'.repeat(64) },
-      receipt: { providerRef: 'accepted-earlier', attemptId: manualId, settledAt: at } };
+      attemptId: manualId, receipt: { providerRef: 'accepted-earlier', attemptId: manualId, settledAt: at } };
     const second = { ...first, id: laterId, reviewDigest: 'b'.repeat(64),
       review: { ...first.review, recipient: 'different@example.org', subject: 'Second accepted application' },
-      receipt: { providerRef: 'accepted-later', attemptId: secondManualId, settledAt: '2026-11-30T13:40:00Z' } };
+      attemptId: secondManualId, receipt: { providerRef: 'accepted-later', attemptId: secondManualId, settledAt: '2026-11-30T13:40:00Z' } };
     const other = { ...first, id: operationId, reviewDigest: 'c'.repeat(64),
       review: { ...first.review, vacancyId: vacancy.id, vacancyTitle: browser.title, recipient: 'other@example.org' },
-      receipt: { providerRef: 'other-acceptance', attemptId: mandateId, settledAt: at } };
-    const uncertain = { ...first, id: requestId, status: 'uncertain' as const, receipt: null };
+      attemptId: mandateId, receipt: { providerRef: 'other-acceptance', attemptId: mandateId, settledAt: at } };
+    const uncertain = { ...first, id: requestId, status: 'uncertain' as const, attemptId: null, receipt: null };
     const state: AgentSnapshot = { ...withApplication('review', 9), vacancies: [browser, manualVacancy],
       applications: [first, second, other, uncertain], reportedReplies: [{ goalId, requestId, revision: 6,
         applicationId: first.id, reviewDigest: first.reviewDigest, ...first.receipt,
@@ -1930,7 +1930,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const history = view.button('Application history for this listing');
     history.focus(); history.click(); await flush();
     const choice = view.root.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + first.id + '"]')!;
-    const changed = { ...first, receipt: { ...first.receipt, attemptId: requestId, providerRef: 'replacement-acceptance' } };
+    const changed = { ...first, attemptId: requestId, receipt: { ...first.receipt, attemptId: requestId, providerRef: 'replacement-acceptance' } };
     view.setState({ ...state, revision: 10, applications: [changed, second], reportedReplies: null });
     view.button('Check session').click(); await flush();
     expect(choice.isConnected).toBe(false);
@@ -1964,6 +1964,41 @@ describe('inspecting local saved vacancies from the current session', () => {
     currentBack.focus(); currentBack.click(); await flush();
     expect(document.activeElement).toBe(history);
     expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('Later message while returning.');
+  });
+
+  it.each([undefined, null])('rejects contradictory native outer attempt claims even without a reply projection · %s', reportedReplies => {
+    const { state, first, second } = acceptedHistory();
+    const uncertain = { ...second, status: 'uncertain' as const, receipt: null };
+    expect(isAgentSnapshot({ ...state, applications: [first, second], reportedReplies }, goalId)).toBe(true);
+    for (const applications of [[{ ...first, attemptId: null }], [{ ...first, attemptId: second.attemptId }],
+      [{ ...first, attemptId: 'private invalid value' }], [first, { ...uncertain, attemptId: first.attemptId }]]) {
+      expect(isAgentSnapshot({ ...state, applications, reportedReplies }, goalId)).toBe(false);
+    }
+    const { attemptId: _legacy, ...old } = first;
+    expect(isAgentSnapshot({ ...state, applications: [old], reportedReplies }, goalId)).toBe(true);
+    expect(isAgentSnapshot({ ...state, applications: [old, { ...uncertain, attemptId: first.attemptId }], reportedReplies }, goalId)).toBe(false);
+  });
+
+  it('keeps the original history return when an independent session read is already in progress', async () => {
+    const { state, first } = acceptedHistory();
+    const initial = { ...state, applications: [first], reportedReplies: null };
+    const view = await openedHistory(initial);
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const waiting = deferred();
+    view.native.mockReturnValueOnce(waiting.promise);
+    view.button('Check session').click(); await flush();
+    const back = view.button('Back to listing');
+    back.focus(); back.click(); await flush();
+    expect(view.root.querySelector('.agent-listing-detail')?.hasAttribute('hidden')).toBe(false);
+    expect(view.root.querySelector('.agent-listing-detail')?.textContent).toMatch(/checking|check.*again/i);
+    expect(back.isConnected).toBe(true);
+    expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+    waiting.resolve(initial); await flush();
+    const currentBack = view.button('Back to listing');
+    currentBack.focus(); currentBack.click(); await flush();
+    expect(document.activeElement).toBe(history);
   });
 
   it.each([undefined, null])('refuses duplicate application or attempt identities even without a verified reply projection · %s', reportedReplies => {
