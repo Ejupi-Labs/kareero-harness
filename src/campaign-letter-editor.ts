@@ -5,6 +5,8 @@ import type { LetterRecovery } from './campaign-letter-recovery';
 import type { MaterialReview } from './campaign-reviewed-material';
 import { earlierLetterReview } from './earlier-letter-review';
 import type { EarlierLetterReader } from './earlier-letter-wording';
+import { watchCvFileReader } from './saved-cv-receipt-view';
+import { revealWorkspaceControl } from './workspace-focus';
 import { changedLetterSlots, emptyLetterWording, letterSlots as slots, letterSlotLimit, validLetterText,
   type LetterDraftInput, type LetterDraftOutcome, type LetterRevision, type LetterSlot as Slot, type LetterWording, type SaveLetterWording } from './campaign-letter-draft';
 type Selection = {
@@ -438,7 +440,13 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       busy = true;
       publishSaveMessage('Draft save requested.');
       report(undefined, false);
+      const reader = watchCvFileReader(saveButton, wording, undefined, true);
+      const stopReading = () => reader.dispose();
+      selectionEvents.signal.addEventListener('abort', stopReading, { once: true });
       const outcome = await save(input).catch(() => ({ status: 'unavailable' as const }));
+      const ownsResult = isMounted() && reader.waiting();
+      selectionEvents.signal.removeEventListener('abort', stopReading);
+      stopReading();
       if (!isMounted()) return;
       busy = false;
       retry = undefined;
@@ -477,6 +485,9 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       }
       publishSaveMessage(message);
       report(undefined, false);
+      if (ownsResult && doc.activeElement === saveButton && doc.hasFocus() && doc.getSelection()?.isCollapsed) {
+        revealWorkspaceControl(saveButton, saveStatus);
+      }
     }
 
     function undo() {
@@ -484,14 +495,20 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       earlier?.interrupt();
       const edit = edits.pop();
       if (!edit) return;
+      const focused = fields.get(edit.changes[0].slot)!;
       for (const change of edit.changes) {
         const field = fields.get(change.slot)!;
         field.value = values[change.slot] = change.previous;
-        if (change === edit.changes[0]) field.focus();
+        if (field === focused) field.focus({ preventScroll: true });
         field.setSelectionRange(change.start, change.end, change.direction);
         resetTracking.get(change.slot)?.();
       }
       report();
+      revealWordingField(focused);
+    }
+
+    function revealWordingField(field: HTMLTextAreaElement) {
+      if (isMounted() && doc.activeElement === field && doc.hasFocus()) revealWorkspaceControl(field, field.labels?.[0]);
     }
 
     function canUseEarlierWording() {
@@ -512,8 +529,10 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
         resetTracking.get(slot)?.();
       }
       edits.push({ changes, sequence: ++editSequence });
-      fields.get(chosen[0])!.focus();
+      const focused = fields.get(chosen[0])!;
+      focused.focus({ preventScroll: true });
       report();
+      revealWordingField(focused);
     }
 
     function track(slot: Slot, field: HTMLTextAreaElement) {
