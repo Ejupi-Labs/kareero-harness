@@ -55,6 +55,27 @@ def record(name, role="paragraph", rect=(10, 10, 500, 35), states=ENABLED, text=
 
 
 class Observations(unittest.TestCase):
+    def test_exact_focusable_webkit_summary_is_only_a_disclosure(self):
+        manual = "Entered manually, 1 linked"
+        evidence = "Evidence used in this version"
+        linked = record(manual, "unknown", states=ENABLED | {"FOCUSABLE"})
+        summary = record("", "unknown", states=ENABLED | {"FOCUSED"}, text="\ufffc" + evidence)
+        for label, node in [(manual, linked), (evidence, summary)]:
+            with self.subTest(label=label):
+                self.assertIs(window.unique_control([node], label, window.DISCLOSURES), node)
+                self.assertEqual(window.controls([node], label, window.BUTTONS), [])
+                for other in (dict(node, states=ENABLED),
+                              dict(node, states=(ENABLED - {"SENSITIVE"}) | {"FOCUSABLE"}),
+                              dict(node, name="Another goal", text=label),
+                              dict(node, name="", text=label + " from yesterday"),
+                              dict(node, role="paragraph")):
+                    self.assertEqual(window.controls([other], label, window.DISCLOSURES), [])
+                with self.assertRaises(CheckFailure):
+                    window.unique_control([node, dict(node)], label, window.DISCLOSURES)
+        for other in ("Entered manually, 2 linked", "Artwork notice", "Save listing"):
+            node = record(other, "unknown", states=ENABLED | {"FOCUSABLE"})
+            self.assertEqual(window.controls([node], other, window.DISCLOSURES), [])
+
     def test_assignment_feedback_accepts_only_the_expected_outcome_and_one_action(self):
         status = "Linked to Laboratory work on this device."
         action = "Return to this goal"
