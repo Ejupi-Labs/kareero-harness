@@ -329,7 +329,7 @@ fn manual_followup_refuses_without_changing_existing_work_or_authority() {
                 vacancy_id: id.clone(),
                 packet_operation_id: new_id(),
             },
-            "stale_packet",
+            "manual_listing_read_only",
         ),
     ];
     for (action, expected) in actions {
@@ -578,4 +578,115 @@ fn unreadable_manual_storage_refuses_search_and_keeps_previous_results() {
     assert!(model.calls.lock().unwrap().is_empty());
     std::fs::remove_file(manual_path).unwrap();
     assert!(search(&f, "unrelated search").vacancies.is_empty());
+}
+
+#[test]
+fn entered_packet_cannot_be_used_for_portal_or_mail_delivery() {
+    use crate::{
+        application_actions::ApplicationForm,
+        application_commands,
+        application_packet::{PacketOperation, VersionId, evidence_digest},
+        assessment_store::evidence_revision,
+        packet_store::PacketStore,
+    };
+
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    f.review(FIRST, "fixture/delivery-boundary");
+    let mut session = f.session(FIRST);
+    let ordinary = session.packet.clone().unwrap();
+    let packets = PacketStore::new(f.root());
+    let saved = packets
+        .get(&VersionId {
+            goal_id: FIRST.into(),
+            vacancy_id: ordinary.vacancy_id.clone(),
+            operation_id: ordinary.operation_id.clone().unwrap(),
+        })
+        .unwrap()
+        .unwrap();
+    let linked = manual(&f, Some(FIRST), TITLE, None);
+    let mail = FakeMail::default();
+    // Exercise both a manual vacancy and manual evidence hidden under an ordinary ID.
+    for mixed in [false, true] {
+        let vacancy = if mixed {
+            ordinary.vacancy_id.clone()
+        } else {
+            manual_id(&linked)
+        };
+        let mut reviewed = saved.reviewed.clone();
+        reviewed.source.vacancy_id = vacancy.clone();
+        reviewed.source.provider = "Manual".into();
+        reviewed.draft.selection.vacancy_id = vacancy.clone();
+        reviewed.draft.selection.revision = evidence_revision(&reviewed.source).unwrap();
+        reviewed.draft.base_version = if mixed { saved.version } else { 0 };
+        let operation = PacketOperation {
+            goal_id: FIRST.into(),
+            vacancy_id: vacancy.clone(),
+            operation_id: new_id(),
+            digest: evidence_digest(&reviewed).unwrap(),
+        };
+        assert_eq!(
+            tools::posting_identity(&reviewed.source).unwrap_err().code,
+            "manual_listing_read_only"
+        );
+        let version = packets.save(operation.clone(), reviewed).unwrap();
+        let id = VersionId {
+            goal_id: FIRST.into(),
+            vacancy_id: vacancy.clone(),
+            operation_id: operation.operation_id.clone(),
+        };
+        assert_eq!(
+            application_commands::review_packet(
+                f.root(),
+                id,
+                ApplicationForm {
+                    name: "Synthetic Applicant".into(),
+                    reply_address: "candidate@example.invalid".into(),
+                    message: String::new(),
+                }
+            )
+            .err()
+            .unwrap(),
+            "manual_listing_read_only"
+        );
+        assert_eq!(
+            tools::use_packet(f.root(), &mut session, &vacancy, &operation.operation_id)
+                .unwrap_err()
+                .code,
+            "manual_listing_read_only"
+        );
+        assert_eq!(session.packet.as_ref(), Some(&ordinary));
+        session.packet = Some(Packet {
+            vacancy_id: vacancy,
+            operation_id: Some(operation.operation_id),
+            version: Some(version.version),
+            facts: Vec::new(),
+            draft: None,
+        });
+        let before = serde_json::to_value(&session).unwrap();
+        assert_eq!(
+            delivery::review(
+                f.root(),
+                &mut session,
+                &mail,
+                delivery::MailDraft {
+                    account_id: "synthetic-account",
+                    account_generation: "original-generation",
+                    recipient: "hiring@example.invalid",
+                    subject: "Research application",
+                    body: "Please find my materials attached.",
+                    campaign_packet: None,
+                    panta_packet: None,
+                }
+            )
+            .unwrap_err()
+            .code,
+            "manual_listing_read_only"
+        );
+        assert_eq!(serde_json::to_value(&session).unwrap(), before);
+        assert_eq!(mail.accounts.load(Ordering::SeqCst), 0);
+        assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
+        session.packet = Some(ordinary.clone());
+    }
+    assert!(crate::application_actions::application_history(f.root()).unwrap().is_empty());
 }

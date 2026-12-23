@@ -462,6 +462,67 @@ mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     #[test]
+    fn manual_or_missing_packet_cannot_recover_real_portal_operations() {
+        for manual in [true, false] {
+            let profile = tempfile::tempdir().unwrap();
+            let root = profile.path();
+            let vacancy = Uuid::new_v4().to_string();
+            let body = b"{}";
+            let review = ReviewedAction {
+                preview: ApplicationPreview {
+                    goal_title: "Synthetic goal".into(),
+                    version_number: Some(1),
+                    attempt_id: Uuid::new_v4().to_string(),
+                    preview_id: Uuid::new_v4().to_string(),
+                    goal_id: Uuid::new_v4().to_string(),
+                    vacancy_id: if manual { format!("manual:{vacancy}") } else { vacancy },
+                    packet_version: Uuid::new_v4().to_string(),
+                    role: "Synthetic role".into(),
+                    source: "https://example.invalid/job".into(),
+                    observed_at: "2026-01-01T00:00:00Z".into(),
+                    destination: "https://example.invalid/applications".into(),
+                    destination_id: Uuid::new_v4().to_string(),
+                    requires_checkpoint: true,
+                    payload_sha256: hash(body),
+                    form: ApplicationForm {
+                        name: "Synthetic applicant".into(),
+                        reply_address: "candidate@example.invalid".into(),
+                        message: String::new(),
+                    },
+                    documents: ["CV.docx", "Cover letter.docx"].map(|filename| DocumentView {
+                        filename: filename.into(),
+                        sha256: hash(body),
+                        paragraphs: Vec::new(),
+                    }),
+                },
+                encoded_payload: STANDARD.encode(body),
+            };
+            let expected = if manual { "manual_listing_read_only" } else { "packet_not_found" };
+            if manual {
+                assert_eq!(approve(root, &review).unwrap_err(), expected);
+                assert!(application_history(root).unwrap().is_empty());
+            }
+            // Simulate an already-persisted approval without calling a portal or mail provider.
+            let prior = store::approve(root, &review, "2026-01-01T00:00:00Z".into()).unwrap();
+            store::claim(root, &prior).unwrap();
+            let attempt = &prior.attempt_id;
+            let preview = &prior.preview_id;
+            assert_eq!(
+                tauri::async_runtime::block_on(reconcile(root, attempt, preview)).unwrap_err(),
+                expected
+            );
+            assert_eq!(
+                tauri::async_runtime::block_on(fence(root, attempt, preview)).unwrap_err(),
+                expected
+            );
+            let saved = store::record(root, attempt, preview).unwrap();
+            assert_eq!(saved.state, ActionState::Unconfirmed);
+            assert_eq!(saved.generation, prior.generation);
+            assert!(saved.receipt.is_none());
+        }
+    }
+
+    #[test]
     fn interrupted_stop_releases_only_a_proven_pre_dispatch_reservation() {
         for claimed in [false, true] {
             let profile = tempfile::tempdir().unwrap();
