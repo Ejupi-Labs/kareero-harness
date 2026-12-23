@@ -110,24 +110,45 @@ async function setup({ entry = 'Direct', language = 'it', vacancy = 'Campaign', 
   });
   mounted.push(app.dispose);
   const action = (name: string) => {
-    const control = visibleButton(host, name);
-    expect(control, name).toBeDefined();
+    const buttons = [...host.querySelectorAll('button')].filter(button => !button.closest('[hidden], [inert], [aria-hidden="true"]'));
+    const control = visibleButton(host, name) ?? buttons.find(button => button.textContent?.trim() === name);
+    expect(control, `Missing ${name}. Visible actions: ${buttons.map(button => button.getAttribute('aria-label') ?? button.textContent).join(' | ')}`).toBeDefined();
     return control!;
   };
   async function activate(control: HTMLButtonElement) { control.focus(); control.click(); await flush(); }
-  async function choose(name: string) { await activate(action(name)); }
+  async function choose(name: string) {
+    await vi.waitFor(() => {
+      const control = action(name);
+      expect(control.disabled, name).toBe(false);
+      expect(control.getAttribute('aria-disabled'), name).not.toBe('true');
+    });
+    await activate(action(name));
+  }
   function byFocus(name: string) {
     const control = host.querySelector<HTMLButtonElement>(`[data-material-focus="${name}"], [data-packet-focus="${name}"]`);
     expect(control, name).not.toBeNull();
     return control!;
   }
   await flush();
-  if (entry !== 'packet') await choose('Open goal');
+  if (entry !== 'packet') await choose(`Open goal, ${goal.title}, Most recent goal`);
   if (entry === 'Agent') { await choose('Open agent session'); await choose('Review campaign documents'); }
   if (entry === 'Direct') { await choose('Prepare application'); await choose('Review documents for this vacancy'); }
   else await choose(`${candidate.title} · ${candidate.organization} · Publication greenhouse / sample / 42`);
-  await activate(byFocus('prepare-material'));
-  async function openReview() { await activate(byFocus(`open-${retained.operation.operationId}`)); }
+  await choose('Prepare a document from confirmed facts');
+  await vi.waitFor(() => {
+    expect(host.querySelector('.material-preparation h1')?.textContent).toBe('Prepare a document');
+    const languageField = host.querySelector<HTMLInputElement>('[data-material-focus="language"]');
+    expect(languageField?.disabled).toBe(false);
+  });
+  async function openReview() {
+    const name = `open-${retained.operation.operationId}`;
+    await vi.waitFor(() => {
+      const control = byFocus(name);
+      expect(control.disabled, name).toBe(false);
+      expect(control.getAttribute('aria-disabled'), name).not.toBe('true');
+    });
+    await activate(byFocus(name));
+  }
   async function edit() { await openReview(); await choose('Edit letter'); }
   return { host, retained, native, readLetter, saveDraft, recover, action, byFocus, activate, choose, openReview, edit, dispose: app.dispose };
 }
