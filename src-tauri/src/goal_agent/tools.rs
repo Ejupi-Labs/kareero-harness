@@ -1,6 +1,6 @@
 use super::types::*;
 use crate::{
-    application_packet::{FactWording, PacketDraft, VersionId},
+    application_packet::{self, FactWording, PacketDraft, VersionId},
     assessment_store,
     goal_store::GoalStore,
     manual_listings::{ImportError, ListingStore},
@@ -49,10 +49,10 @@ fn scope(goal: &str, vacancy: &str) -> Result<GetInput> {
     })
 }
 
-fn vacancy_error(error: crate::vacancies::VacancyError) -> AgentError {
+pub(super) fn vacancy_error(error: crate::vacancies::VacancyError) -> AgentError {
     AgentError::new(match error.code {
         "vacancy_not_found" | "packet_not_found" | "stale_evidence" | "stale_fact"
-        | "invalid_selection" | "invalid_criteria" => error.code,
+        | "invalid_selection" | "invalid_criteria" | "manual_listing_read_only" => error.code,
         _ => "store_unavailable",
     })
 }
@@ -162,6 +162,7 @@ pub(super) fn record(root: &Path, session: &mut Session, vacancy: &str) -> Resul
 }
 
 fn select(root: &Path, session: &mut Session, source: &EvidenceSource) -> Result<()> {
+    application_packet::require_delivery_evidence(source).map_err(vacancy_error)?;
     let vacancy = source.vacancy_id.as_str();
     let employer = if let Some(item) = &source.browser_observation {
         item.payload.employer.clone()
@@ -196,6 +197,9 @@ pub(super) fn assess(
     let choices =
         assessment_store::choices(root, actionable_scope(root, &session.goal_id, vacancy)?)
             .map_err(vacancy_error)?;
+    for choice in &choices {
+        application_packet::require_delivery_evidence(&choice.source).map_err(vacancy_error)?;
+    }
     let history = assessment_store::history(root, scope(&session.goal_id, vacancy)?)
         .map_err(vacancy_error)?;
     let previous = history.into_iter().find(|saved| {
@@ -240,6 +244,9 @@ pub(super) fn prepare(root: &Path, session: &mut Session, vacancy: &str) -> Resu
     let choices =
         assessment_store::choices(root, actionable_scope(root, &session.goal_id, vacancy)?)
             .map_err(vacancy_error)?;
+    for choice in &choices {
+        application_packet::require_delivery_evidence(&choice.source).map_err(vacancy_error)?;
+    }
     let source = &choices
         .first()
         .ok_or(AgentError::new("vacancy_not_found"))?
@@ -306,7 +313,7 @@ pub(super) fn documents(
     vacancy: &str,
     operation: &str,
 ) -> Result<VersionDocuments> {
-    let input = scope(goal, vacancy)?;
+    let input = actionable_scope(root, goal, vacancy)?;
     uuid(operation)?;
     let id = VersionId {
         goal_id: goal.into(),
@@ -322,7 +329,10 @@ pub(super) fn documents(
     {
         return Err(AgentError::new("stale_packet"));
     }
+    application_packet::require_delivery_packet(root, &id).map_err(vacancy_error)?;
     let docs = packet_export::version_documents(root, &id).map_err(vacancy_error)?;
+    application_packet::validate_delivery_packet_identity(&id, &docs.version)
+        .map_err(vacancy_error)?;
     let reviewed = &docs.version.reviewed;
     if reviewed.source.official_source.is_some() {
         return Err(AgentError::new("campaign_packet_required"));
@@ -368,6 +378,7 @@ pub(super) fn use_packet(
 }
 
 pub(super) fn posting_identity(source: &EvidenceSource) -> Result<String> {
+    application_packet::require_delivery_evidence(source).map_err(vacancy_error)?;
     if let Some(official) = &source.official_source {
         let authority = format!("{}:{}", official.authority, official.tenant);
         return super::history::posting_key(&authority, &official.posting_id)

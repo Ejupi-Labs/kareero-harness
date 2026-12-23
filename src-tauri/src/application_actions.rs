@@ -1,4 +1,7 @@
-use crate::controlled_portal::{ControlledPortal, canonical_id, digest_text};
+use crate::{
+    application_packet::{self, PacketVersion, VersionId},
+    controlled_portal::{ControlledPortal, canonical_id, digest_text},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -164,6 +167,11 @@ pub(crate) fn build_review(
     portal: &ControlledPortal,
 ) -> Result<ReviewedAction> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
+    application_packet::require_delivery_vacancy(&packet.vacancy_id)
+        .map_err(|error| error.code)?;
+    if packet.source == "Manual" {
+        return Err("manual_listing_read_only");
+    }
     if form.name.chars().count() > 160
         || form.reply_address.chars().count() > 320
         || form.message.chars().count() > 4000
@@ -220,7 +228,86 @@ pub(crate) fn build_review(
     })
 }
 
+fn review_packet_record(dir: &Path, review: &ApplicationPreview) -> Result<Option<PacketVersion>> {
+    if review.source == "Manual" {
+        return Err("manual_listing_read_only");
+    }
+    let id = VersionId {
+        goal_id: review.goal_id.clone(),
+        vacancy_id: review.vacancy_id.clone(),
+        operation_id: review.packet_version.clone(),
+    };
+    let packet = application_packet::delivery_packet_record(dir, &id).map_err(|error| error.code)?;
+    if packet.as_ref().is_some_and(|packet| {
+        review.version_number.is_some_and(|version| version != packet.version)
+    }) {
+        return Err("review_changed");
+    }
+    Ok(packet)
+}
+
+pub(crate) fn require_reviewed_packet(
+    dir: &Path,
+    review: &ApplicationPreview,
+) -> Result<PacketVersion> {
+    review_packet_record(dir, review)?.ok_or("packet_not_found")
+}
+
+fn summary_packet_record(dir: &Path, item: &ApplicationSummary) -> Result<Option<PacketVersion>> {
+    application_packet::require_delivery_vacancy(&item.vacancy_id)
+        .map_err(|error| error.code)?;
+    if item.source == "Manual" {
+        return Err("manual_listing_read_only");
+    }
+    let review = store::stored_review(dir, &item.attempt_id, &item.preview_id)?;
+    if review.goal_id != item.goal_id
+        || review.vacancy_id != item.vacancy_id
+        || review.packet_version != item.packet_version
+        || review.source != item.source
+        || review.destination != item.destination
+    {
+        return Err("review_changed");
+    }
+    review_packet_record(dir, &review)
+}
+
+pub(crate) fn require_approved_packet(
+    dir: &Path,
+    action: &ApprovedPortalAction,
+) -> Result<PacketVersion> {
+    let current = store::record(dir, action.attempt_id(), action.preview_id())?;
+    if current.state != ActionState::Approved
+        || current.generation != action.generation()
+        || current.payload_sha256 != action.payload_sha256()
+        || current.destination_id != action.destination_id()
+        || current.destination != action.summary.destination
+        || current.goal_id != action.summary.goal_id
+        || current.vacancy_id != action.summary.vacancy_id
+        || current.packet_version != action.summary.packet_version
+        || current.source != action.summary.source
+    {
+        return Err("already_attempted");
+    }
+    summary_packet_record(dir, &current)?.ok_or("packet_not_found")
+}
+
+pub(crate) fn require_retry_packet(
+    dir: &Path,
+    attempt: &str,
+    preview: &str,
+    generation: i64,
+) -> Result<()> {
+    let item = store::record(dir, attempt, preview)?;
+    if item.state != ActionState::RetryAvailable || generation <= 0 || item.generation != generation
+    {
+        return Err("stale_review");
+    }
+    let packet = summary_packet_record(dir, &item)?.ok_or("packet_not_found")?;
+    application_packet::validate_delivery_source(dir, &packet).map_err(|error| error.code)
+}
+
 pub(crate) fn approve(dir: &Path, review: &ReviewedAction) -> Result<ApplicationSummary> {
+    review_packet_record(dir, &review.preview)?;
     store::approve(
         dir,
         review,
@@ -240,6 +327,7 @@ pub(crate) fn approved(dir: &Path, attempt: &str, preview: &str) -> Result<Appro
     if item.state != ActionState::Approved {
         return Err("already_attempted");
     }
+    summary_packet_record(dir, &item)?;
     Ok(ApprovedPortalAction { summary: item })
 }
 
@@ -300,34 +388,18 @@ pub(crate) async fn dispatch(
     action: &ApprovedPortalAction,
     portal: &ControlledPortal,
 ) -> Result<ApplicationSummary> {
+    let packet = require_approved_packet(dir, action)?;
+    application_packet::validate_delivery_source(dir, &packet).map_err(|error| error.code)?;
     if portal.destination_id() != action.destination_id()
         || portal.destination() != action.summary.destination
     {
         return Err("portal_changed");
     }
-    // Check an approved human/credential checkpoint before making a durable dispatch claim.
-    if portal.requires_checkpoint() {
-        let v = portal
-            .checkpoint_request(reqwest::Method::GET, action.attempt_id(), "status", None)
-            .await?;
-        if v.get("state").and_then(|v| v.as_str()) != Some("ready")
-            || v.get("attemptId").and_then(|v| v.as_str()) != Some(action.attempt_id())
-            || v.get("previewId").and_then(|v| v.as_str()) != Some(action.preview_id())
-            || v.get("payloadSha256").and_then(|v| v.as_str()) != Some(action.payload_sha256())
-        {
-            return Err("checkpoint_required");
-        }
-    }
-    let version = crate::application_packet::VersionId {
+    let version = VersionId {
         goal_id: action.summary.goal_id.clone(),
         vacancy_id: action.summary.vacancy_id.clone(),
         operation_id: action.summary.packet_version.clone(),
     };
-    let packet = crate::application_packet::get(dir, &version)
-        .map_err(|error| error.code)?
-        .ok_or("packet_not_found")?;
-    crate::application_packet::validate_delivery_source(dir, &packet)
-        .map_err(|error| error.code)?;
     let saved = store::stored_review(dir, action.attempt_id(), action.preview_id())?;
     let current =
         crate::application_commands::review_packet(dir, version, saved.form.clone())?.preview;
@@ -344,6 +416,19 @@ pub(crate) async fn dispatch(
             .is_some_and(|version| current.version_number != Some(version))
     {
         return Err("review_changed");
+    }
+    // Check an approved human/credential checkpoint before making a durable dispatch claim.
+    if portal.requires_checkpoint() {
+        let v = portal
+            .checkpoint_request(reqwest::Method::GET, action.attempt_id(), "status", None)
+            .await?;
+        if v.get("state").and_then(|v| v.as_str()) != Some("ready")
+            || v.get("attemptId").and_then(|v| v.as_str()) != Some(action.attempt_id())
+            || v.get("previewId").and_then(|v| v.as_str()) != Some(action.preview_id())
+            || v.get("payloadSha256").and_then(|v| v.as_str()) != Some(action.payload_sha256())
+        {
+            return Err("checkpoint_required");
+        }
     }
     crate::goal_agent::history::claim_portal(dir, &packet.reviewed.source, action.attempt_id())
         .map_err(|error| error.code)?;
@@ -370,6 +455,7 @@ pub(crate) async fn reconcile(
     if item.state != ActionState::Unconfirmed {
         return Ok(item);
     }
+    summary_packet_record(dir, &item)?.ok_or("packet_not_found")?;
     let portal = ControlledPortal::open(dir)?;
     if portal.destination_id() != item.destination_id || portal.destination() != item.destination {
         return Err("portal_changed");
@@ -405,6 +491,7 @@ pub(crate) async fn fence(dir: &Path, attempt: &str, preview: &str) -> Result<Ap
     if item.state != ActionState::Unconfirmed {
         return Ok(item);
     }
+    summary_packet_record(dir, &item)?.ok_or("packet_not_found")?;
     let portal = ControlledPortal::open(dir)?;
     if portal.destination_id() != item.destination_id || portal.destination() != item.destination {
         return Err("portal_changed");
@@ -435,9 +522,7 @@ pub(crate) fn allow_retry(
     preview: &str,
     generation: i64,
 ) -> Result<ApplicationSummary> {
-    if generation <= 0 {
-        return Err("stale_review");
-    }
+    require_retry_packet(dir, attempt, preview, generation)?;
     crate::goal_agent::history::release_portal_if(dir, attempt, || {
         let reapproved = store::allow_retry(dir, attempt, preview, generation)?;
         // RetryAvailable is persisted only after the controlled receiver fences
