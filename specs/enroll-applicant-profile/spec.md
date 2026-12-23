@@ -103,3 +103,9 @@ After confirming my first applicant I can open a saved goal and read previously 
 For this first consumer require the original, positively settled, uniquely bound applicant and the exact first selection in the original workspace. Issue only the [local discovery and preview permission](../reuse-verified-vacancy-across-goals/spec.md#read-in-a-second-saved-goal-on-linux). When evidence is incomplete, keep the ordinary goal and historical material routes usable. At the protected action explain that the current applicant could not be confirmed, direct the person to Career profile and let them return to their saved work. A goal opened without confirmation needs a fresh opening after setup. Never make someone re-enroll to clear a failed read.
 
 A warm confirmation without independent settlement, deliberate Check, remembered display name, supplied identifier, later selection, another binding or a retired screen cannot authorize this operation. Preserve all prior enrollment, passive Check, legacy and historical guarantees. Continue to hold other consumers and platforms until independently qualified.
+
+## Check the exact original first-use record in the same process
+
+A person returning to a completed first confirmation in the same running desktop should receive the same answer about their original record as after an ordinary restart. A logically similar record with different original bytes cannot establish the positive completed proof. This includes a change that decodes to the same fields, with the same receipt and number of records.
+
+Keep the earlier behavior for a known warm confirmation that could not complete its independent restart publication. Never infer restart authority from memory or from the receipt alone. Retain the original known result without restart verification only under the previously defined incomplete or unavailable publication conditions. Never claim a changed, independently witnessed prefix was the one completed.
