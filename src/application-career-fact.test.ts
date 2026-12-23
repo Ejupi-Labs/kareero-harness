@@ -257,6 +257,8 @@ describe.each([false, true])('First career fact while preparing a local applicat
     v.button('Add a career fact');
     const fact = v.field('What did you do?');
     expect(fact.closest('.application-first-fact')).not.toBeNull();
+    const listing = v.host.querySelector<HTMLDetailsElement>('.packet-listing details');
+    if (browser) expect(listing?.hasAttribute('inert')).toBe(true);
     expect(fact.disabled).toBe(false);
     expect(old.every(piece => piece.isConnected && piece.disabled)).toBe(true);
     expect(review.disabled && leave.disabled).toBe(true);
@@ -288,6 +290,10 @@ describe.each([false, true])('First career fact while preparing a local applicat
       expect(fresh[index].labels![0].control).toBe(fresh[index]);
     }
     expect(review.disabled || leave.disabled).toBe(false);
+    if (browser) {
+      expect(listing?.hasAttribute('inert')).toBe(false);
+      expect(v.host.querySelector('.packet-listing details') === listing).toBe(true);
+    }
     expect(fact.isConnected || back.isConnected).toBe(false);
     expect(document.activeElement?.textContent).toBe('Resume career fact');
     expect(v.host.textContent).toContain('while this app is open');
