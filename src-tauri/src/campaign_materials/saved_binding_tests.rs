@@ -838,11 +838,16 @@ mod controlled_page_evidence {
     }
 
     fn current_from_history(root: &Path, receipt: &ExportReceipt) -> Option<DraftView> {
-        read_draft(root, ReadInput {
-            context: receipt.binding.scope.context.clone(),
-            draft_id: Some(receipt.binding.draft_id),
-            review: Some(receipt.revision.clone()),
-        }).ok().flatten()
+        read_draft(
+            root,
+            ReadInput {
+                context: receipt.binding.scope.context.clone(),
+                draft_id: Some(receipt.binding.draft_id),
+                review: Some(receipt.revision.clone()),
+            },
+        )
+        .ok()
+        .flatten()
     }
 
     fn advance_editable_draft(root: &Path, receipt: &ExportReceipt) {
@@ -853,7 +858,9 @@ mod controlled_page_evidence {
         let admitted = stage(root, super::request(&original, order)).unwrap();
         let committed = settle(root, &admitted).unwrap();
         let later = current_from_history(root, receipt).unwrap();
-        assert!(matches!(committed.outcome, SaveOutcome::Committed { revision } if revision == later.head));
+        assert!(
+            matches!(committed.outcome, SaveOutcome::Committed { revision } if revision == later.head)
+        );
         assert_eq!(later.binding, receipt.binding);
         assert_eq!(later.head.parent.as_ref(), Some(&receipt.revision));
         assert_ne!(later.head.operation, receipt.revision);
@@ -862,14 +869,25 @@ mod controlled_page_evidence {
 
     fn current_source_matches(root: &Path, current: &DraftView) -> bool {
         let context = &current.binding.scope.context;
-        let Some(scope) = Scope::from_ids(context.campaign_id, context.panta_context_id, &context.selection) else {
+        let Some(scope) = Scope::from_ids(
+            context.campaign_id,
+            context.panta_context_id,
+            &context.selection,
+        ) else {
             return false;
         };
         crate::campaign_document_packet::with_draft_source(
-            root, scope, context.assessment_id, &context.selection, &current.binding.scope.publication,
-            |eligibility, _, _, _| Ok(serde_json::to_value(eligibility)
-                .is_ok_and(|value| value == current.review.draft.eligibility)),
-        ).unwrap_or(false)
+            root,
+            scope,
+            context.assessment_id,
+            &context.selection,
+            &current.binding.scope.publication,
+            |eligibility, _, _, _| {
+                Ok(serde_json::to_value(eligibility)
+                    .is_ok_and(|value| value == current.review.draft.eligibility))
+            },
+        )
+        .unwrap_or(false)
     }
 
     // Export only what a fresh, read-only History lookup and the native
@@ -883,13 +901,17 @@ mod controlled_page_evidence {
     ) -> Option<Value> {
         let [_, _, reference] = references(receipt);
         let history = saved_binding::Lookup::parse("main", &reference)
-            .ok()?.inspection_observation(root).ok()?;
+            .ok()?
+            .inspection_observation(root)
+            .ok()?;
         let original = history.inspection_input();
         let binding = original.original.binding();
         if crate::contract::sha256(original.bytes) != binding.content_digest {
             return None;
         }
-        let verification = AdmissionCheck::SavedBinding { binding: binding.clone() };
+        let verification = AdmissionCheck::SavedBinding {
+            binding: binding.clone(),
+        };
         let readback = store.check(original.original, &verification, artifacts);
         let AdmissionReadback::Confirmed { attempt } = &readback else {
             return None;
@@ -924,7 +946,9 @@ mod controlled_page_evidence {
             return None;
         }
         let goal = Uuid::parse_str(&binding.opportunity.goal_id).ok()?;
-        let earlier = crate::campaign_materials::recorded_review(root, goal, receipt.revision.operation_id).ok()??;
+        let earlier =
+            crate::campaign_materials::recorded_review(root, goal, receipt.revision.operation_id)
+                .ok()??;
         let current = current_from_history(root, receipt)?;
         if earlier.operation != receipt.revision
             || !matches!(earlier.state, crate::campaign_materials::State::Saved)
@@ -960,7 +984,9 @@ mod controlled_page_evidence {
                 "text": text,
             }));
         }
-        if crate::contract::sha256(&serde_json::to_vec(&texts).ok()?) != evidence.ordered_text_digest {
+        if crate::contract::sha256(&serde_json::to_vec(&texts).ok()?)
+            != evidence.ordered_text_digest
+        {
             return None;
         }
         let fresh = history.recheck_inspection_source().ok()?;
@@ -1335,16 +1361,26 @@ mod controlled_page_evidence {
                     let case = if long { "flowing-cv" } else { "short-cv" };
                     let destination = Path::new("/build/inspection-correction-evidence").join(case);
                     let before_projection = files(root);
-                    let child_display: Value = load_fixture(directory.path(), "display-source.json");
-                    assert_eq!(display_projection(root, &receipt, &cold, &artifacts).as_ref(), Some(&child_display));
+                    let child_display: Value =
+                        load_fixture(directory.path(), "display-source.json");
+                    assert_eq!(
+                        display_projection(root, &receipt, &cold, &artifacts).as_ref(),
+                        Some(&child_display)
+                    );
                     assert_eq!(files(root), before_projection);
                     let display = child_display;
                     assert_eq!(display["schema"], "controlled-saved-cv-display-v1");
                     assert_eq!(display["historyReference"], references(&receipt)[2]);
-                    assert_eq!(display["verification"], json!(AdmissionCheck::SavedBinding {
-                        binding: file.original.binding().clone(),
-                    }));
-                    assert_eq!(display["readback"], json!({"outcome":"confirmed", "attempt":attempt}));
+                    assert_eq!(
+                        display["verification"],
+                        json!(AdmissionCheck::SavedBinding {
+                            binding: file.original.binding().clone(),
+                        })
+                    );
+                    assert_eq!(
+                        display["readback"],
+                        json!({"outcome":"confirmed", "attempt":attempt})
+                    );
                     assert_eq!(display["text"]["evidence"], json!(attempt.text_evidence));
                     let exported_pages = display["pages"].as_array().unwrap();
                     assert_eq!(exported_pages.len(), pages.pages.len());
@@ -1354,32 +1390,66 @@ mod controlled_page_evidence {
                         assert_eq!(exported["key"], json!(expected.key));
                         assert_eq!(exported["width"], expected.width);
                         assert_eq!(exported["height"], expected.height);
-                        let image = STANDARD.decode(exported["imageData"].as_str().unwrap()
-                            .strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+                        let image = STANDARD
+                            .decode(
+                                exported["imageData"]
+                                    .as_str()
+                                    .unwrap()
+                                    .strip_prefix("data:image/png;base64,")
+                                    .unwrap(),
+                            )
+                            .unwrap();
                         let text = exported["text"].as_str().unwrap();
-                        assert_eq!(artifacts.page(file.original.binding(), &pages, expected.key.ordinal),
-                            Some((image, text.to_owned())));
+                        assert_eq!(
+                            artifacts.page(file.original.binding(), &pages, expected.key.ordinal),
+                            Some((image, text.to_owned()))
+                        );
                         raw_texts.push(text);
                     }
-                    let text_digest = crate::contract::sha256(&serde_json::to_vec(&raw_texts).unwrap());
-                    assert_eq!(text_digest, attempt.text_evidence.as_ref().unwrap().ordered_text_digest);
+                    let text_digest =
+                        crate::contract::sha256(&serde_json::to_vec(&raw_texts).unwrap());
+                    assert_eq!(
+                        text_digest,
+                        attempt.text_evidence.as_ref().unwrap().ordered_text_digest
+                    );
                     assert_eq!(display["text"]["orderedText"], raw_texts.join("\n"));
-                    assert_eq!(display["earlierReview"]["operation"], json!(receipt.revision));
-                    assert_eq!(display["earlierReview"]["document"], json!(receipt.document));
+                    assert_eq!(
+                        display["earlierReview"]["operation"],
+                        json!(receipt.revision)
+                    );
+                    assert_eq!(
+                        display["earlierReview"]["document"],
+                        json!(receipt.document)
+                    );
                     assert_eq!(display["currentDraft"]["binding"], json!(receipt.binding));
-                    assert_eq!(display["currentDraft"]["head"]["parent"], json!(receipt.revision));
-                    assert_ne!(display["currentDraft"]["head"]["operation"], json!(receipt.revision));
-                    assert_ne!(display["currentDraft"]["review"]["draft"]["paragraphs"],
-                        display["earlierReview"]["draft"]["paragraphs"]);
+                    assert_eq!(
+                        display["currentDraft"]["head"]["parent"],
+                        json!(receipt.revision)
+                    );
+                    assert_ne!(
+                        display["currentDraft"]["head"]["operation"],
+                        json!(receipt.revision)
+                    );
+                    assert_ne!(
+                        display["currentDraft"]["review"]["draft"]["paragraphs"],
+                        display["earlierReview"]["draft"]["paragraphs"]
+                    );
                     assert!(display["currentDraft"]["review"]["document"].is_null());
-                    assert_eq!(display["verification"]["binding"]["opportunity"]["context"]["kind"],
-                        if long { "panta" } else { "campaign" });
-                    let mut crossed: ExportReceipt = serde_json::from_value(json!(receipt)).unwrap();
+                    assert_eq!(
+                        display["verification"]["binding"]["opportunity"]["context"]["kind"],
+                        if long { "panta" } else { "campaign" }
+                    );
+                    let mut crossed: ExportReceipt =
+                        serde_json::from_value(json!(receipt)).unwrap();
                     crossed.document.file_version_id = Uuid::new_v4().to_string();
                     assert!(display_projection(root, &crossed, &cold, &artifacts).is_none());
                     assert_eq!(files(root), before_projection);
                     assert!(!destination.join("display-source.json").exists());
-                    fs::copy(directory.path().join("display-source.json"), destination.join("display-source.json")).unwrap();
+                    fs::copy(
+                        directory.path().join("display-source.json"),
+                        destination.join("display-source.json"),
+                    )
+                    .unwrap();
                 }
                 let leaf = root.join(format!(
                     "saved-cv-render-{}/decode/text-1.txt",
