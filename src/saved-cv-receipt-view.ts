@@ -511,12 +511,13 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   draftExplanation.id = `saved-cv-draft-context-${++receiptNumber}`;
   draftExplanation.className = 'supporting';
   draftExplanation.textContent = `Continue editing the latest saved draft for this opportunity. Earlier Word version: ${file}.`;
-  draftFeedback.id = draftExplanation.id + '-status'; draftFeedback.setAttribute('role', 'status');
+  draftFeedback.id = draftExplanation.id + '-status';
   draft.setAttribute('aria-describedby', `${draftExplanation.id} ${draftFeedback.id}`);
   draftBlock.append(draftExplanation, draft, draftFeedback);
   function closeDraft() {
     openingDraft?.abort(); openingDraft = undefined;
-    draft.removeAttribute('aria-disabled'); draftFeedback.textContent = ''; draftBlock.remove();
+    draft.removeAttribute('aria-disabled'); draftFeedback.removeAttribute('role');
+    draftFeedback.textContent = ''; draftBlock.remove();
   }
   function label(control: HTMLButtonElement, value: string) {
     control.textContent = value;
@@ -549,6 +550,8 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   draft.onclick = async event => {
     if (event.defaultPrevented || !openCurrentDraft || openingDraft || !owned() || !panel.contains(draftBlock) ||
         !selection.currentDraftBinding()) return;
+    // The file result already receives focus. Announce draft feedback only after a separate choice.
+    draftFeedback.setAttribute('role', 'status');
     if (!canOpenCurrentDraft() || !selection.draftReady()) {
       draftFeedback.textContent = 'The current CV draft could not be opened while another check or setup is active. Finish that decision or wait for the read, then choose again.';
       return;
