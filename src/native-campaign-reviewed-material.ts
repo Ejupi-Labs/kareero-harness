@@ -1,4 +1,4 @@
-import type { LocalLetterExpected, LocalLetterIntent } from './campaign-local-letter';
+import { localLetterRecovery, type LocalLetterExpected, type LocalLetterIntent } from './campaign-local-letter';
 import { createLetterFileService } from './campaign-letter-file';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { invoke } from '@tauri-apps/api/core';
@@ -238,6 +238,12 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
           return reason === 'stale_revision' || reason === 'stale_evidence'
             ? { outcome: 'stale' as const } : { outcome: 'unavailable' as const };
         }
+      },
+      async recoverLocalLetter(request: MaterialRequest, intent: LocalLetterIntent) {
+        try {
+          const response = await call('review_campaign_material', { input: { action: 'recover_local_letter', request, intent } });
+          return localLetterRecovery(response) ? response : { status: 'unavailable' as const };
+        } catch { return { status: 'unavailable' as const }; }
       },
     } : {}),
     async present(operation: MaterialOperation) { try { const r = await call('present_campaign_material', { input: { operation } }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },

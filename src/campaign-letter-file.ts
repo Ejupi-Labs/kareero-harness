@@ -1,4 +1,4 @@
-import type { LocalLetterProjection } from './campaign-local-letter';
+import { validFinishedFileParagraphs, validLocalLetterProjection, type LocalLetterProjection } from './campaign-local-letter';
 import { sameValue } from './campaign-cv-draft';
 import { validLetterId, validLetterRevision, type LetterRevision } from './campaign-letter-draft';
 import type { MaterialReview, MaterialOperation, MaterialRequest } from './campaign-reviewed-material';
@@ -88,6 +88,8 @@ export function createLetterFileService(call: Invoke, anchor: object, original: 
       const input = { anchor, revisionId: revision.id };
       if (disposed) return null;
       retireActive();
+      if (original.localLetter?.letter.version === 'v2' && (!validLetterRevision(revision, original.operation) ||
+          !validLocalLetterProjection(original.localLetter, original) || !validFinishedFileParagraphs(original.localLetter, revision.wording))) return null;
       const reviewId = crypto.randomUUID();
       activeReview = reviewId;
       await retiring;

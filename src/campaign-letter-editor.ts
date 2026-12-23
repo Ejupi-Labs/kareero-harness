@@ -138,6 +138,9 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     const names = Object.keys(slots) as Slot[];
     const limits = text('p', `Enter up to ${letterSlotLimit.toLocaleString('en')} characters in each field. Your wording stays separate from the retained sources.`);
     wording.append(wordingTitle, text('p', 'Author · You'), limits, status);
+    if (original.localLetter?.letter.version === 'v2') {
+      wording.append(text('p', 'Opening replaces the local greeting. Motivation follows the local application. Closing replaces the local sign-off. Clear an opening or closing to restore the original wording. Whitespace alone counts as empty.'));
+    }
     if (!original.localLetter && options.writingPreferences && (request.language === 'it' || request.language === 'fr-CH')) {
       direction = campaignLetterDirection(doc, options.writingPreferences, request.language);
       wording.append(direction.panel);

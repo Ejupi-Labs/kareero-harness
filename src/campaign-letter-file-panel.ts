@@ -72,19 +72,22 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
     const groupSlot = (slot: LetterSlot) => {
       if (revision.wording[slot]) group(letterSlots[slot] + ' · You', revision.wording[slot]);
     };
-    groupSlot('opening'); groupSlot('motivation');
-    if (file.contents.localLetter) appendLocalLetterBody(body, file.contents.localLetter);
+    if (file.contents.localLetter?.letter.version === 'v2') appendLocalLetterBody(body, file.contents.localLetter, revision.wording);
     else {
-      if (narrative) {
-        group('Literal source excerpt', narrative.excerpt);
-        body.append(heading('p', 'Source version ' + narrative.fileVersionId + ' · SHA-256 ' + narrative.contentDigest));
+      groupSlot('opening'); groupSlot('motivation');
+      if (file.contents.localLetter) appendLocalLetterBody(body, file.contents.localLetter);
+      else {
+        if (narrative) {
+          group('Literal source excerpt', narrative.excerpt);
+          body.append(heading('p', 'Source version ' + narrative.fileVersionId + ' · SHA-256 ' + narrative.contentDigest));
+        }
+        for (const fact of facts) {
+          group('Confirmed fact', fact.wording);
+          body.append(heading('p', 'Fact ' + fact.id + ' · Revision ' + fact.revision));
+        }
       }
-      for (const fact of facts) {
-        group('Confirmed fact', fact.wording);
-        body.append(heading('p', 'Fact ' + fact.id + ' · Revision ' + fact.revision));
-      }
+      groupSlot('closing');
     }
-    groupSlot('closing');
     body.append(heading('p', file.filename + ' · ' + file.byteLength + ' bytes · SHA-256 ' + file.contentDigest));
     if (replacesFocus && !previousFocus.isConnected) title.focus({ preventScroll: true });
   }
