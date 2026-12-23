@@ -1257,6 +1257,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 ("popup-identity", lambda rows: rows[3].update(native_path="")),
                 ("popup-geometry", lambda rows: rows[3].update(rect=None)),
                 ("popup-reviewed", lambda rows: rows.__delitem__(slice(4, -1))),
+                ("popup-source", lambda rows: rows[4].update(name="Synthetic changed listing")),
                 ("popup-history", lambda rows: rows.append(dict(rows[-1], name="Previous send"))),
                 ("popup-allow-choice", lambda rows: rows.pop()),
                 ("popup-send-choice", lambda rows: rows.append(dict(rows[-1], name="Send to Kareero"))),
@@ -1270,6 +1271,21 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.require_no_permission_offer(rows)
                 session.permission_snapshot.assert_not_called()
                 send.assert_not_called()
+
+    def test_unknown_native_diagnostic_cannot_escape_or_override_the_private_empty_refusal(self):
+        for diagnostic in ("some private native value", [], None):
+            rows = self.empty_notification()
+            rows[2].update(empty_native=False, empty_native_reason=diagnostic)
+            session = self.empty_notification_session(rows)
+            with self.failure("firefox-permission-before-empty-unconfirmed"), patch.object(firefox, "input_command") as send:
+                session.require_no_permission_offer(rows)
+                send.assert_not_called()
+        rows = self.empty_notification()
+        rows[2].update(name="nonempty presentation")
+        with self.failure("firefox-permission-before-empty-presentation-name"):
+            firefox.before_permission(rows, "firefox-permission-offer-wording-missing")
+        with self.failure(firefox.PERMISSION_EVIDENCE):
+            firefox.before_permission(rows, "unbounded private state")
 
     def test_public_receipt_accepts_only_fixed_current_pregrant_diagnostics(self):
         import installed_inbox_check as check
