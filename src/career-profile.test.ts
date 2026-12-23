@@ -60,7 +60,8 @@ describe('career profile',()=>{
     });
     await flush();
     action('applicant-setup').click(); await flush();
-    nameApplicant(); action('review-separate-applicant').click(); await flush();
+    nameApplicant(); action('review-separate-applicant').focus(); action('review-separate-applicant').click(); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('applicant-proposal-heading');
     const disclosure = root.querySelector('#applicant-writing-disclosure');
     expect(disclosure?.textContent).toContain('empty space for writing preferences on this device');
     expect(disclosure?.textContent).toContain('No direction will be saved.');
