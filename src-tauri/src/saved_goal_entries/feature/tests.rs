@@ -410,15 +410,28 @@ fn saved_material_navigation_keeps_the_original_goal_and_revokes_prior_handles()
     let f = Fixture::new();
     let entries = Entries::default();
     let direct = f.open(&entries, None);
-    let step = |handle, movement| Uuid::parse_str(&entries.move_materials(&f.caller, handle, movement).unwrap()).unwrap();
+    let step = |handle, movement| {
+        Uuid::parse_str(&entries.move_materials(&f.caller, handle, movement).unwrap()).unwrap()
+    };
     let history = step(direct, MaterialsStep::OpenHistory);
     assert!(entries.get(&f.caller, direct).is_err());
     assert!(entries.inspection_owner(&f.caller, f.goal).is_some());
-    assert!(entries.move_materials(&f.caller, history, MaterialsStep::OpenDocuments).is_err());
+    assert!(
+        entries
+            .move_materials(&f.caller, history, MaterialsStep::OpenDocuments)
+            .is_err()
+    );
     let direct = step(history, MaterialsStep::ReturnToGoal);
-    let agent = Uuid::parse_str(&entries.transition(&f.caller, direct, Move::OpenAgent, |root, goal| {
-        crate::goal_agent::original_person_session(root, &goal.to_string()).map(|_| ()).map_err(|_| Unavailable)
-    }).unwrap()).unwrap();
+    let agent = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, direct, Move::OpenAgent, |root, goal| {
+                crate::goal_agent::original_person_session(root, &goal.to_string())
+                    .map(|_| ())
+                    .map_err(|_| Unavailable)
+            })
+            .unwrap(),
+    )
+    .unwrap();
     assert!(entries.inspection_owner(&f.caller, f.goal).is_none());
     let discovery = step(agent, MaterialsStep::OpenDiscovery);
     assert!(entries.inspection_owner(&f.caller, f.goal).is_none());
@@ -430,8 +443,19 @@ fn saved_material_navigation_keeps_the_original_goal_and_revokes_prior_handles()
     let documents = step(discovery, MaterialsStep::OpenDocuments);
     let history = step(documents, MaterialsStep::OpenHistory);
     let direct = step(history, MaterialsStep::ReturnToGoal);
-    let wrong = Caller { window: "other".into(), profile: f.caller.profile.clone() };
-    assert!(entries.move_materials(&wrong, direct, MaterialsStep::OpenHistory).is_err());
+    let wrong = Caller {
+        window: "other".into(),
+        profile: f.caller.profile.clone(),
+    };
+    assert!(
+        entries
+            .move_materials(&wrong, direct, MaterialsStep::OpenHistory)
+            .is_err()
+    );
     entries.teardown("main");
-    assert!(entries.move_materials(&f.caller, direct, MaterialsStep::OpenHistory).is_err());
+    assert!(
+        entries
+            .move_materials(&f.caller, direct, MaterialsStep::OpenHistory)
+            .is_err()
+    );
 }
