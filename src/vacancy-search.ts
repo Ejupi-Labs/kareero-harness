@@ -156,7 +156,11 @@ export function mountVacancySearch(
     if (key === 'Space' && previous && !previous.start.defaultPrevented &&
       inBody(event.target) && event.target !== previous.owner) event.preventDefault();
   }, keys);
-  doc.defaultView?.addEventListener('blur', () => presses.clear(), keys);
+  // Focus transitions between tool elements also dispatch blur through
+  // window's capture phase. Only a genuine window blur ends physical custody.
+  doc.defaultView?.addEventListener('blur', event => {
+    if (event.target === doc.defaultView) presses.clear();
+  }, keys);
   function action(label: string, run: () => void, primary = false) {
     const button = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     button.type = 'button';
