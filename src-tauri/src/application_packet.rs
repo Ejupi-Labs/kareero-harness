@@ -449,3 +449,6 @@ pub fn check(dir: &Path, op: &PacketOperation) -> Result<Option<PacketVersion>, 
     }
     Ok(prior)
 }
+
+#[cfg(test)]
+mod entered_history;
