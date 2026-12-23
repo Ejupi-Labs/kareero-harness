@@ -47,7 +47,7 @@ afterEach(async () => {
 });
 type Origin = 'settings' | 'letter';
 
-function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?: Invoke) {
+function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?: Invoke, pendingFacts?: Promise<{ facts: typeof fact[] }>) {
   if (peer) peers.add(peer);
   const unrelated = document.body.appendChild(document.createElement('button'));
   unrelated.textContent = 'Read elsewhere';
@@ -65,7 +65,10 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
     }
     if (command === 'list_career_documents') return { documents: [narrativeFile], nextBefore: null };
     if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
-    if (command === 'list_profile_facts') return { facts: [fact] };
+    if (command === 'list_profile_facts') {
+      if (pendingFacts) { const result = pendingFacts; pendingFacts = undefined; return result; }
+      return { facts: [fact] };
+    }
     if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
     if (command === 'read_campaign_cv_draft') return null;
     if (command === 'read_campaign_narrative' && input?.fileVersionId === narrative.fileVersionId &&
@@ -161,7 +164,7 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
     await clickField('review');
     await vi.waitFor(() => expect(field('review-heading').textContent).toBe('Review draft text'));
   }
-  async function parent(origin: Origin, prepare = false, entry: 'shortlist' | 'agent' = 'shortlist') {
+  async function parent(origin: Origin, prepare = false, entry: 'shortlist' | 'agent' = 'shortlist', settleMaterial = true) {
     await flush();
     if (origin === 'settings') {
       await click('Settings');
@@ -182,8 +185,10 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
       await vi.waitFor(() => {
         expect(root.querySelector('.material-preparation h1')?.textContent).toBe('Prepare a document');
         expect(field<HTMLSelectElement>('kind').value).toBe('letter');
-        expect(field<HTMLSelectElement>('kind').disabled).toBe(false);
-        expect(field<HTMLInputElement>(`fact-${fact.id}`).disabled).toBe(false);
+        if (settleMaterial) {
+          expect(field<HTMLSelectElement>('kind').disabled).toBe(false);
+          expect(field<HTMLInputElement>(`fact-${fact.id}`).disabled).toBe(false);
+        }
       });
       if (prepare) await prepareMaterial('letter');
     }
@@ -1084,6 +1089,28 @@ describe('reviewing the applicant from the current writing preferences entry', (
     expect(nativeApplicant.confirm).toHaveBeenCalledTimes(1); expect(count(wire,'open')).toBe(1);
     wire.queue('document', 'open_confirmed'); await app.open('settings'); await app.back('settings');
     expect(count(wire,'open')).toBe(2); expect(count(wire,'commit')).toBe(0); wire.clean();
+  });
+
+  it('settles an original pending source while profile owns the screen, and returns with later external focus', async () => {
+    const wire = writingWire(), nativeApplicant = applicantFixture();
+    const pending = deferred<{ facts: typeof fact[] }>();
+    const app = start(wire, nativeApplicant.call, pending.promise);
+    await app.parent('letter', false, 'shortlist', false);
+    expect(app.field<HTMLSelectElement>('kind').disabled).toBe(true);
+    wire.queue('document', 'open_unavailable'); await app.open('letter'); await app.activate('Open Career profile');
+    expect(app.root.querySelector('#main-content #profile-heading')?.textContent).toBe('Career profile');
+    expect(app.root.querySelectorAll('#main-content')).toHaveLength(1);
+    expect(app.root.querySelector('.material-preparation')?.closest('main')?.hasAttribute('inert')).toBe(true);
+    app.unrelated.focus(); const scroll = document.scrollingElement ?? document.documentElement;
+    scroll.scrollTop = 317; scroll.scrollLeft = 19;
+    pending.resolve({ facts: [fact] }); await flush();
+    expect(document.activeElement).toBe(app.unrelated);
+    app.button('Back to Cover letter preparation', app.root).click(); await flush();
+    expect(document.activeElement).toBe(app.unrelated);
+    expect([scroll.scrollTop, scroll.scrollLeft]).toEqual([317, 19]);
+    expect(app.field<HTMLSelectElement>('kind').disabled).toBe(false);
+    expect(app.field<HTMLInputElement>(`fact-${fact.id}`).disabled).toBe(false);
+    expect(nativeApplicant.confirm).not.toHaveBeenCalled(); expect(count(wire,'open')).toBe(1); wire.clean();
   });
 
   it('uses the same explicit enrollment projection from the existing Today profile entry', async () => {
