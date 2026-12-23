@@ -51,5 +51,5 @@ export type MountWritingPreferences = (host: HTMLElement, options: WritingPrefer
 /** An optional, explicitly supplied capability and its parent's guarded navigation. */
 export type WritingPreferenceAccess = {
   writingPreferences?: WritingPreferenceAdapter;
-  onWritingCareerProfile?: (current: () => boolean) => void;
+  onWritingCareerProfile?: (current: () => boolean, holdPreparation?: () => ((restoreFocus: boolean) => void) | null) => void;
 };

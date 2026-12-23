@@ -38,6 +38,7 @@ import { mountEntrance } from './entrance';
 import { mountGoalDraftReview } from './goal-draft-review';
 import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
+import { createApplicantEnrollment, createApplicantReturn, createApplicantReview } from './native-applicant-review';
 import { mountWritingPreferences } from './writing-preferences';
 import { createWritingPreferenceAdapter } from './native-writing-preference-command';
 import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
@@ -171,7 +172,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   live.setAttribute('aria-atomic', 'true');
   root.append(live);
   const stopEntrance = options.entrance === false ? () => {} : mountEntrance(root.querySelector<HTMLElement>('.entrance')!, doc.defaultView ?? window);
-  const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: () => goToday('profile'), announce });
+  type WritingProfileDestination = 'writing-settings' | 'writing-letter';
+  let writingProfileReturn: { from: Route; destination: WritingProfileDestination; panel: HTMLElement;
+    position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
+  const writingApplicant = options.writingPreferenceInvoke;
+  const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
+    returnTo: () => writingProfileReturn?.destination,
+    ...(writingApplicant ? {
+      reviewApplicant: createApplicantReview(writingApplicant, undefined, 'profile_and_writing'),
+      applicantEnrollment: createApplicantEnrollment(writingApplicant, 'profile_and_writing'),
+      applicantReturn: createApplicantReturn(writingApplicant),
+    } : {}),
+    announce: message => { if (writingProfileReturn) publishStatus(message); else announce(message); },
+  });
   const search = createGoalSearch({ adapter: options.searchAdapter, makeId, announce });
   let profileMounted = false;
   const directions = createDirectionComparison({
@@ -251,6 +264,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const publishStatus = createStatusPublisher(live);
   let announcedProblem: Draft['error'] = null;
   function announce(message: string, problem: Draft['error'] = null) {
+    if (writingProfileReturn) return;
     announcedProblem = problem;
     return publishStatus(message);
   }
@@ -333,8 +347,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     </section>`;
   }
 
+  function updateNavigation() {
+    shell.dataset.route = route.kind;
+    for (const [control, activePage] of [[todayNav, route.kind === 'today'], [settingsNav, isSettingsRoute(route)]] as const) {
+      control.className = activePage ? 'nav-current' : 'nav-link';
+      if (activePage) control.setAttribute('aria-current', 'page');
+      else control.removeAttribute('aria-current');
+    }
+  }
+
   function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string; preserveFocus?: boolean } = {}) {
     if (disposed) return;
+    if (writingProfileReturn) {
+      if (route.kind === 'profile') return;
+      closeWritingProfile();
+    }
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
     if (route.kind !== 'editor') releaseOpeningKey();
@@ -381,12 +408,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     let oldKey = active instanceof HTMLElement && content.contains(active) ? active.dataset.focus ?? null : null;
     const selection: Parameters<typeof restoreFocus>[1] = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
       ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : undefined;
-    shell.dataset.route = route.kind;
-    for (const [control, activePage] of [[todayNav, route.kind === 'today'], [settingsNav, isSettingsRoute(route)]] as const) {
-      control.className = activePage ? 'nav-current' : 'nav-link';
-      if (activePage) control.setAttribute('aria-current', 'page');
-      else control.removeAttribute('aria-current');
-    }
+    updateNavigation();
     if (priorHistory && route.kind !== 'prior-application-history') { priorHistory.dispose(); priorHistory = null; }
     if (route.kind === 'prior-application-history') {
       const page = route;
@@ -574,7 +596,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       writingPreferencesView ??= mountWritingPreferences(content, {
         origin: 'settings', adapter: writingPreferences, makeOperationId: makeId,
         onReturn: returnToSettings,
-        onCareerProfile(restoreFocus) { if (returnToSettings(restoreFocus)) openCareerProfile(); },
+        onCareerProfile(restoreFocus) {
+          if (!returnToSettings(restoreFocus)) return;
+          const settings = route;
+          openCareerProfile(() => route === settings, 'writing-settings');
+        },
       });
       return;
     }
@@ -826,8 +852,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return mountCampaignPacketPicker(host, {
       goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, call: options.careerDocumentsInvoke, cvDraftWorkspace,
       writingPreferences,
-      onWritingCareerProfile(current) {
-        if (route === origin && host.isConnected && current()) openCareerProfile(() => route === origin && host.isConnected && current());
+      onWritingCareerProfile(current, holdPreparation) {
+        if (route === origin && host.isConnected && current()) {
+          openCareerProfile(() => route === origin && host.isConnected && current(), 'writing-letter', holdPreparation);
+        }
       },
       onLetterHistory(anchor) {
         if (route !== origin || from.from.id !== from.goal.id) return;
@@ -986,13 +1014,67 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render('open-connections');
   }
 
-  function openCareerProfile(current: () => boolean = () => true) {
+  function openCareerProfile(current: () => boolean, destination: WritingProfileDestination,
+    holdPreparation?: () => ((restoreFocus: boolean) => void) | null) {
     leaveCurrentGoal(() => {
-      if (!current()) return;
+      if (disposed || !current()) return;
+      if (writingApplicant) {
+        const from = route;
+        const position = captureDocumentScroll(doc);
+        const opener = doc.activeElement instanceof HTMLElement && content.contains(doc.activeElement) ? doc.activeElement : null;
+        const returnPreparation = holdPreparation?.();
+        if (destination === 'writing-letter' && !returnPreparation) return;
+        const panel = doc.createElement('main'); panel.className = content.className; panel.id = 'main-content';
+        writingProfileReturn = { from, destination, panel, position, opener, returnPreparation: returnPreparation ?? undefined };
+        // Keep the original preparation connected for any request already in
+        // flight, but remove it from navigation and accessibility until Back.
+        content.hidden = true; content.setAttribute('inert', ''); content.removeAttribute('id');
+        content.after(panel);
+        const selection = doc.getSelection();
+        if (selection?.anchorNode && selection.focusNode && content.contains(selection.anchorNode) && content.contains(selection.focusNode)) {
+          selection.removeAllRanges();
+        }
+        epoch++; refreshAfterToday = false;
+        route = { kind: 'profile' };
+        updateNavigation();
+        publishStatus('');
+        profileMounted = true;
+        profile.mount(panel);
+        return;
+      }
       epoch++; refreshAfterToday = false;
       route = { kind: 'profile' };
       render();
     });
+  }
+
+  function closeWritingProfile() {
+    const held = writingProfileReturn;
+    if (!held) return;
+    writingProfileReturn = undefined;
+    profile.unmount(); profileMounted = false;
+    held.panel.remove();
+    content.id = 'main-content'; content.hidden = false; content.removeAttribute('inert');
+    return held;
+  }
+
+  function returnFromCareerProfile() {
+    if (!writingProfileReturn) { goToday('profile'); return; }
+    const active = doc.activeElement;
+    const ownsFocus = !doc.hidden && doc.hasFocus() && writingProfileReturn.panel.contains(active);
+    const laterPosition = captureDocumentScroll(doc);
+    const held = closeWritingProfile()!;
+    route = held.from;
+    epoch++;
+    updateNavigation();
+    if (held.returnPreparation) {
+      held.returnPreparation(ownsFocus);
+      if (!ownsFocus) laterPosition.restore();
+    } else if (ownsFocus && held.opener?.isConnected) {
+      held.position.restore();
+      focusWithoutMovingReadingPosition(held.opener);
+      revealWorkspaceControl(held.opener);
+    } else laterPosition.restore();
   }
 
   function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav') {
@@ -1200,7 +1282,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function onClick(event: Event) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
-    if (!target || !root.contains(target)) return;
+    if (!target || !root.contains(target) || target.closest('[hidden], [inert]')) return;
     switch (target.dataset.action) {
       case 'verified-opening-history':
       case 'verified-openings': {
@@ -1298,6 +1380,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return press?.start.target === active ? press : undefined;
   }
   function onOpeningKeyDown(event: KeyboardEvent) {
+    if (event.target instanceof HTMLElement && event.target.closest('[hidden], [inert]')) return;
     if (event.key === 'Enter' && event.repeat && event.target instanceof HTMLButtonElement &&
       event.target.matches('[data-action="open-writing-preferences"]')) { event.preventDefault(); return; }
     onEditorKeyDown(event);
@@ -1383,6 +1466,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     unconfirmedAssessments.clear();
     schedule?.dispose();
     disposed = true;
+    closeWritingProfile();
     mountedEntry?.close();
     priorHistory?.dispose();
     mountedVerifiedChild?.close();

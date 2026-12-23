@@ -695,31 +695,46 @@ export function createCampaignReviewedMaterial(options: Options) {
   function openWritingPreferences(preparation: HTMLElement, opener: HTMLButtonElement) {
     const root = host, adapter = options.writingPreferences, navigate = options.onWritingCareerProfile;
     if (!root || !adapter || !navigate || !context.campaignId || context.pantaContextId || writingVisit || kind !== 'letter' || !ownsPreparationControl(opener) || preparation.parentElement !== root) return;
-    const doc = root.ownerDocument, panel = doc.createElement('div');
-    const selection = doc.getSelection();
-    const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode &&
-      preparation.contains(selection.anchorNode) && preparation.contains(selection.focusNode)
-      ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : undefined;
-    const visit: WritingVisit = { root, preparation, opener, panel, fields: writingFields(preparation), selection: range,
-      position: captureDocumentScroll(doc), redraw: false };
+    const visit = holdWritingPreparation(root, preparation, opener);
     const generation = ++writingVisitGeneration;
-    writingVisit = visit;
-    retainedPageSelection?.controller.abort();
-    if (retainedSaveDisplay && !retainedSaveDisplay.signal.aborted) { retainedSaveDisplay.abort(); visit.redraw = true; }
-    preparation.hidden = true;
-    preparation.setAttribute('inert', '');
-    root.append(panel);
-    visit.view = mountWritingPreferences(panel, {
+    root.append(visit.panel);
+    visit.view = mountWritingPreferences(visit.panel, {
       origin: 'letter', adapter, makeOperationId: options.makeId ?? newGoalId,
       onReturn: restoreFocus => closeWritingVisit(visit, true, restoreFocus),
       onCareerProfile(restoreFocus) {
         if (writingVisit !== visit) return;
         closeWritingVisit(visit, true, restoreFocus);
         const intent = viewIntent;
-        navigate(() => !disposed && host === root && root.isConnected && !writingVisit &&
-          generation === writingVisitGeneration && viewIntent === intent);
+        const current = () => !disposed && host === root && root.isConnected && !writingVisit &&
+          generation === writingVisitGeneration && viewIntent === intent;
+        navigate(current, () => {
+          if (!current()) return null;
+          const original = root.querySelector<HTMLElement>('.material-preparation');
+          const control = original?.querySelector<HTMLButtonElement>('[data-material-focus="writing-preferences"]');
+          if (!original || !control || !ownsPreparationControl(control)) return null;
+          const held = holdWritingPreparation(root, original, control);
+          return restore => closeWritingVisit(held, true, restore);
+        });
       },
     });
+  }
+
+  // During Career profile the live preparation has no writing grant, but its
+  // pending results still belong to this preparation. Defer redraws until Back.
+  function holdWritingPreparation(root: HTMLElement, preparation: HTMLElement, opener: HTMLButtonElement): WritingVisit {
+    const doc = root.ownerDocument, selection = doc.getSelection();
+    const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode &&
+      preparation.contains(selection.anchorNode) && preparation.contains(selection.focusNode)
+      ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : undefined;
+    const visit: WritingVisit = { root, preparation, opener, panel: doc.createElement('div'), fields: writingFields(preparation), selection: range,
+      position: captureDocumentScroll(doc), redraw: false };
+    writingVisit = visit;
+    retainedPageSelection?.controller.abort();
+    if (retainedSaveDisplay && !retainedSaveDisplay.signal.aborted) { retainedSaveDisplay.abort(); visit.redraw = true; }
+    lookupKey?.abort();
+    preparation.hidden = true;
+    preparation.setAttribute('inert', '');
+    return visit;
   }
 
   function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal' | 'page', initial = false) {
