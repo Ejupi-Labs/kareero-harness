@@ -59,6 +59,13 @@ def instrument(transport: str, journey: str) -> tuple[str, str]:
         _fragment("parent_stages.rs"),
     )
 
+    # Keep the original one-request receiver and all its controls verbatim;
+    # nest the additional scenario so it can reuse the same HTTP-header policy.
+    original_receiver = _fragment("receiver.rs")
+    if not original_receiver.endswith("}\n"):
+        raise ValueError("unexpected controlled receiver boundary")
+    receiver = original_receiver[:-2] + _fragment("follow_up.rs") + "}\n"
+
     journey = _replace_once(
         journey,
         """fn confirm_fixture(
@@ -90,7 +97,7 @@ fn assert_confirmed_search(caller: &Caller, review_id: &str) {
     assert_eq!(count(caller), 1);
 }
 """,
-        _fragment("receiver.rs") + "\n" + _fragment("confirmation.rs"),
+        receiver + "\n" + _fragment("confirmation.rs"),
     )
 
     journey = _replace_once(

@@ -14,6 +14,8 @@ import sys
 MODULE = "saved_goal_entries::panta_criteria_tests::reopen_search::"
 CONTROL = MODULE + "counted_http::"
 SEARCH = MODULE + "saved_criteria_cross_processes_before_deliberate_search_and_after_removal"
+FOLLOW_UP = CONTROL + "follow_up::next_page_requests_stay_under_the_open_brief"
+FOLLOW_UP_RECEIVER = CONTROL + "follow_up::rejects_unapproved_or_unbound_follow_up_requests"
 CASES = (
     (CONTROL + "rejects_missing_request", ("saved criteria HTTP receiver rejected missing request",)),
     (CONTROL + "rejects_extra_request", ("saved criteria HTTP receiver rejected extra request",)),
@@ -26,6 +28,17 @@ CASES = (
         "saved criteria HTTP stage reopen_removed: 0 requests",
         "saved criteria HTTP complete: 1 request",
     )),
+    (FOLLOW_UP_RECEIVER, (
+        "open search HTTP receiver rejected missing, extra, wrong-target and changed-first-debit requests",
+    )),
+    (FOLLOW_UP, (
+        "open search HTTP stage two_pages: 2 requests",
+        "open search HTTP stage detail_first: 2 requests",
+        "open search HTTP stage retry_second: 3 requests",
+        "open search HTTP stage first_only: 1 request",
+        "open search HTTP stage cold_after_first: 0 requests",
+        "open search HTTP complete: 8 requests across four fresh profiles",
+    )),
 )
 
 # Bind both sides of each allowed substitution. Refresh only after source review.
@@ -36,7 +49,7 @@ SOURCES = {
     ),
     "src-tauri/src/saved_goal_entries/panta_criteria_tests/reopen_search.rs": (
         "7fa5c4a450b107251e6204c6e2c1586217ca7a1d0f2fa33f2fdd1d29d55954c5",
-        "5a405c4bd79098f77256e118beece38632379b6971c1b6ecf65ad02d6cf7bc8c",
+        "31112b413ccbf833016f1e7c6369aab969052eb9cf257d94f9e0394f15b9aa6e",
     ),
 }
 
