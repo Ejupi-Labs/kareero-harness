@@ -438,7 +438,8 @@ def publication_caption(tree, choice, context, *, shortlist=False):
     require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states'] and
             (shortlist or 'SHOWING' in owner['states']), reason)
     if shortlist:
-        leaf_projection(tree, ROLE, reason, {'heading'}, within=rows)
+        title = leaf_projection(tree, ROLE, reason, {'heading'}, within=rows)
+        require(nearest_item(tree, title, reason)['id'] == owner['id'], reason)
     siblings = [row for row in tree if row['parent'] == owner['parent'] and row['role'] == 'list item']
     if not shortlist:
         require(siblings == [owner], reason)
@@ -449,6 +450,8 @@ def publication_caption(tree, choice, context, *, shortlist=False):
     caption = index[related[0]]
     require(caption in rows and caption['role'] in {'paragraph', 'section-text'} and
             values(caption) == {context}, reason)
+    if shortlist:
+        require(nearest_item(tree, caption, reason)['id'] == owner['id'], reason)
     require(not any(row['role'] in BUTTON_ROLES or 'EDITABLE' in row['states'] for row in children(tree, caption)), reason)
     leaf = leaf_projection(tree, context, reason, {'paragraph', 'section-text', 'static', 'text'}, within=rows)
     require(leaf['id'] == caption['id'] or caption['id'] in ancestors(index, leaf), reason)
@@ -524,8 +527,12 @@ def activate_publication(journey, action, context, *, shortlist=False):
         else:
             raise WindowFailure(activation)
 
-    journey.activate(action, activation, selector=pinned, verified=True,
-                     witness=lambda tree, choice, view: in_view(publication_caption(tree, choice, context, shortlist=shortlist), view))
+    def witness(tree, choice, view):
+        caption = publication_caption(tree, choice, context, shortlist=shortlist)
+        owner = nearest_item(tree, choice, activation)
+        return in_view(caption, view) and (not shortlist or 'SHOWING' in owner['states'])
+
+    journey.activate(action, activation, selector=pinned, verified=True, witness=witness)
 
 
 def choose_publication(journey, scope):
