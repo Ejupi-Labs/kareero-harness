@@ -459,8 +459,15 @@ fn saved_panta_criteria_has_only_the_two_local_main_commands() {
         }
     }
     for command in commands {
-        assert_eq!(manifests["__app-acl__"]["permissions"].as_object().unwrap().keys()
-            .filter(|id| allow(&manifests, id).any(|name| name == command))
-            .map(String::as_str).collect::<Vec<_>>(), [permission]);
+        assert_eq!(
+            manifests["__app-acl__"]["permissions"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|id| allow(&manifests, id).any(|name| name == command))
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [permission]
+        );
     }
 }

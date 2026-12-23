@@ -16,7 +16,10 @@ use std::{
     fs::{File, Metadata, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     marker::PhantomData,
-    os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -63,7 +66,9 @@ fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::
     Object::<T>::deserialize(d).map(|object| object.0)
 }
 
-fn nullable_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+fn nullable_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
     Option::<Object<T>>::deserialize(d).map(|field| field.map(|object| object.0))
 }
 
@@ -164,7 +169,10 @@ struct ProfileIdentity {
 
 impl ProfileIdentity {
     fn from_metadata(metadata: &Metadata) -> Self {
-        Self { device: metadata.dev(), inode: metadata.ino() }
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
     }
 }
 
@@ -190,9 +198,15 @@ impl Record {
             || uuid(&snapshot.revision).is_err()
             || !valid_revision(&self.base_revision)
             || self.base_revision == snapshot.revision
-            || snapshot.request_id.as_deref().is_none_or(|value| uuid(value).is_err())
+            || snapshot
+                .request_id
+                .as_deref()
+                .is_none_or(|value| uuid(value).is_err())
             || (snapshot.criteria.is_none() && self.base_revision == INITIAL)
-            || snapshot.criteria.as_ref().is_some_and(|values| values.validate().is_err())
+            || snapshot
+                .criteria
+                .as_ref()
+                .is_some_and(|values| values.validate().is_err())
         {
             return Err(CriteriaError::Unavailable);
         }
@@ -260,8 +274,10 @@ impl Directory {
                 break;
             }
             let error = io::Error::last_os_error();
-            if !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
-                || Instant::now() >= deadline
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) || Instant::now() >= deadline
             {
                 return Err(CriteriaError::Unavailable);
             }
@@ -271,8 +287,10 @@ impl Directory {
         Ok(Self {
             file,
             profile,
-            name: CString::new(format!("panta-search-criteria-{}.json", entry.goal.id)).map_err(|_| CriteriaError::Unavailable)?,
-            staging: CString::new(format!(".panta-search-criteria-{}.pending", entry.goal.id)).map_err(|_| CriteriaError::Unavailable)?,
+            name: CString::new(format!("panta-search-criteria-{}.json", entry.goal.id))
+                .map_err(|_| CriteriaError::Unavailable)?,
+            staging: CString::new(format!(".panta-search-criteria-{}.pending", entry.goal.id))
+                .map_err(|_| CriteriaError::Unavailable)?,
         })
     }
 
@@ -280,7 +298,12 @@ impl Directory {
         // SAFETY: both the original directory descriptor and the NUL-terminated
         // generated basename remain valid for the call.
         let fd = unsafe {
-            libc::openat(self.file.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600)
+            libc::openat(
+                self.file.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600,
+            )
         };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -299,37 +322,66 @@ impl Directory {
         if !private_regular(&observed) || observed.len() > MAX_RECORD_BYTES {
             return Err(CriteriaError::Unavailable);
         }
-        let file = self.open(&self.name, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOATIME).map_err(unavailable)?;
+        let file = self
+            .open(
+                &self.name,
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOATIME,
+            )
+            .map_err(unavailable)?;
         let before = file.metadata().map_err(unavailable)?;
         if !same_state(&observed, &before) {
             return Err(CriteriaError::Unavailable);
         }
         let mut bytes = Vec::new();
-        (&file).take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes).map_err(unavailable)?;
+        (&file)
+            .take(MAX_RECORD_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unavailable)?;
         let after = file.metadata().map_err(unavailable)?;
-        let named = self.open(&self.name, libc::O_PATH).map_err(unavailable)?.metadata().map_err(unavailable)?;
-        if bytes.len() as u64 != before.len() || !same_state(&before, &after) || !same_state(&after, &named) {
+        let named = self
+            .open(&self.name, libc::O_PATH)
+            .map_err(unavailable)?
+            .metadata()
+            .map_err(unavailable)?;
+        if bytes.len() as u64 != before.len()
+            || !same_state(&before, &after)
+            || !same_state(&after, &named)
+        {
             return Err(CriteriaError::Unavailable);
         }
-        let Object(record): Object<Record> = serde_json::from_slice(&bytes).map_err(|_| CriteriaError::Unavailable)?;
+        let Object(record): Object<Record> =
+            serde_json::from_slice(&bytes).map_err(|_| CriteriaError::Unavailable)?;
         record.validate(goal, &self.profile)?;
-        Ok(Some(RecordFile { file, record, bytes, identity: after }))
+        Ok(Some(RecordFile {
+            file,
+            record,
+            bytes,
+            identity: after,
+        }))
     }
 
-    fn verify_record(&self, goal: &Goal, previous: Option<&RecordFile>) -> Result<Option<RecordFile>, CriteriaError> {
+    fn verify_record(
+        &self,
+        goal: &Goal,
+        previous: Option<&RecordFile>,
+    ) -> Result<Option<RecordFile>, CriteriaError> {
         let current = self.read_record(goal)?;
         match (previous, current.as_ref()) {
             (None, None) => (),
             (Some(old), Some(new))
-                if old.bytes == new.bytes
-                    && same_state(&old.identity, &new.identity) => (),
+                if old.bytes == new.bytes && same_state(&old.identity, &new.identity) =>
+            {
+                ()
+            }
             _ => return Err(CriteriaError::Unavailable),
         }
         Ok(current)
     }
 
     fn unlink_staging(&self, original: &File) -> Result<(), CriteriaError> {
-        let named = self.open(&self.staging, libc::O_PATH).map_err(unavailable)?;
+        let named = self
+            .open(&self.staging, libc::O_PATH)
+            .map_err(unavailable)?;
         let identity = original.metadata().map_err(unavailable)?;
         if !same_state(&identity, &named.metadata().map_err(unavailable)?) {
             return Err(CriteriaError::Unavailable);
@@ -358,14 +410,21 @@ impl Directory {
         }
     }
 
-    fn publish(&self, goal: &Goal, previous: Option<&RecordFile>, record: &Record,
-        verify_goal: &dyn Fn() -> Result<(), Unavailable>) -> Result<RecordFile, CriteriaError> {
+    fn publish(
+        &self,
+        goal: &Goal,
+        previous: Option<&RecordFile>,
+        record: &Record,
+        verify_goal: &dyn Fn() -> Result<(), Unavailable>,
+    ) -> Result<RecordFile, CriteriaError> {
         self.abandon_staging()?;
         let bytes = serde_json::to_vec(record).map_err(|_| CriteriaError::Unavailable)?;
         if bytes.len() as u64 > MAX_RECORD_BYTES {
             return Err(CriteriaError::Unavailable);
         }
-        let mut stage = self.open(&self.staging, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL).map_err(unavailable)?;
+        let mut stage = self
+            .open(&self.staging, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL)
+            .map_err(unavailable)?;
         let attempt = (|| {
             if !private_regular(&stage.metadata().map_err(unavailable)?) {
                 return Err(CriteriaError::Unavailable);
@@ -375,21 +434,41 @@ impl Directory {
             let staged_identity = stage.metadata().map_err(unavailable)?;
             stage.seek(SeekFrom::Start(0)).map_err(unavailable)?;
             let mut observed = Vec::new();
-            (&stage).take(MAX_RECORD_BYTES + 1).read_to_end(&mut observed).map_err(unavailable)?;
+            (&stage)
+                .take(MAX_RECORD_BYTES + 1)
+                .read_to_end(&mut observed)
+                .map_err(unavailable)?;
             if observed != bytes {
                 return Err(CriteriaError::Unavailable);
             }
             self.verify_record(goal, previous)?;
-            let named = self.open(&self.staging, libc::O_PATH).map_err(unavailable)?.metadata().map_err(unavailable)?;
+            let named = self
+                .open(&self.staging, libc::O_PATH)
+                .map_err(unavailable)?
+                .metadata()
+                .map_err(unavailable)?;
             if !same_state(&staged_identity, &named) {
                 return Err(CriteriaError::Unavailable);
             }
             verify_goal()?;
             // All cooperating writers have the same directory lock. Initial creation
             // also uses kernel no-replace semantics, preventing a surprise overwrite.
-            let flags = if previous.is_none() { libc::RENAME_NOREPLACE } else { 0 };
+            let flags = if previous.is_none() {
+                libc::RENAME_NOREPLACE
+            } else {
+                0
+            };
             // SAFETY: both relative basenames and the original directory descriptor remain live.
-            if unsafe { libc::renameat2(self.file.as_raw_fd(), self.staging.as_ptr(), self.file.as_raw_fd(), self.name.as_ptr(), flags) } != 0 {
+            if unsafe {
+                libc::renameat2(
+                    self.file.as_raw_fd(),
+                    self.staging.as_ptr(),
+                    self.file.as_raw_fd(),
+                    self.name.as_ptr(),
+                    flags,
+                )
+            } != 0
+            {
                 return Err(if self.verify_record(goal, previous).is_ok() {
                     CriteriaError::Unavailable
                 } else {
@@ -405,9 +484,15 @@ impl Directory {
         // The replacement has occurred. Any storage error after this point leaves
         // the outcome unconfirmed, recoverable through a fresh read of the setting.
         self.file.sync_all().map_err(|_| CriteriaError::Unknown)?;
-        let readback = self.read_record(goal).map_err(|_| CriteriaError::Unknown)?.ok_or(CriteriaError::Unknown)?;
+        let readback = self
+            .read_record(goal)
+            .map_err(|_| CriteriaError::Unknown)?
+            .ok_or(CriteriaError::Unknown)?;
         if readback.bytes != bytes
-            || !same_state(&stage.metadata().map_err(|_| CriteriaError::Unknown)?, &readback.identity)
+            || !same_state(
+                &stage.metadata().map_err(|_| CriteriaError::Unknown)?,
+                &readback.identity,
+            )
         {
             return Err(CriteriaError::Unknown);
         }
@@ -425,8 +510,16 @@ pub(crate) struct Receipt {
 
 impl Receipt {
     fn new(handle: Uuid, entry: &Entry, saved: &Goal, record: Option<RecordFile>) -> Self {
-        let snapshot = record.as_ref().map(|value| value.record.snapshot.clone()).unwrap_or_else(|| Snapshot::empty(saved));
-        Self { entry: handle, goal: Arc::clone(&entry.goal), snapshot, record }
+        let snapshot = record
+            .as_ref()
+            .map(|value| value.record.snapshot.clone())
+            .unwrap_or_else(|| Snapshot::empty(saved));
+        Self {
+            entry: handle,
+            goal: Arc::clone(&entry.goal),
+            snapshot,
+            record,
+        }
     }
 }
 
@@ -441,8 +534,18 @@ fn matches_entry(entry: &Entry, goal: Uuid) -> Result<(), Unavailable> {
 impl Entries {
     /// Acquire directory ordering before the in-process entry lock. Then keep the
     /// original goal read transaction and entry live throughout the storage operation.
-    fn criteria_operation<T>(&self, caller: &Caller, handle: Uuid, goal: Uuid, write: bool,
-        action: impl FnOnce(&Entry, Goal, &Directory, &dyn Fn() -> Result<(), Unavailable>) -> Result<T, CriteriaError>,
+    fn criteria_operation<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        goal: Uuid,
+        write: bool,
+        action: impl FnOnce(
+            &Entry,
+            Goal,
+            &Directory,
+            &dyn Fn() -> Result<(), Unavailable>,
+        ) -> Result<T, CriteriaError>,
     ) -> Result<T, CriteriaError> {
         let original = self.get(caller, handle)?;
         matches_entry(&original, goal)?;
@@ -453,20 +556,28 @@ impl Entries {
                 return Err(Unavailable);
             }
             entry.goal.matches_profile(&directory.file)?;
-            entry.goal.read_with_file_check(|| true, |saved, check| {
-                if saved != entry.opened {
-                    return Err(Unavailable);
-                }
-                check()?;
-                let result = action(entry, saved, &directory, check);
-                // The original goal reader checks the namespace again before it closes.
-                Ok(result)
-            })
+            entry.goal.read_with_file_check(
+                || true,
+                |saved, check| {
+                    if saved != entry.opened {
+                        return Err(Unavailable);
+                    }
+                    check()?;
+                    let result = action(entry, saved, &directory, check);
+                    // The original goal reader checks the namespace again before it closes.
+                    Ok(result)
+                },
+            )
         })?
     }
 
-    pub(crate) fn read_criteria(&self, caller: &Caller, input: Value) -> Result<Receipt, CriteriaError> {
-        let Object(input): Object<ReadInput> = serde_json::from_value(input).map_err(|_| CriteriaError::Unavailable)?;
+    pub(crate) fn read_criteria(
+        &self,
+        caller: &Caller,
+        input: Value,
+    ) -> Result<Receipt, CriteriaError> {
+        let Object(input): Object<ReadInput> =
+            serde_json::from_value(input).map_err(|_| CriteriaError::Unavailable)?;
         let handle = uuid(&input.entry).map_err(|_| CriteriaError::Unavailable)?;
         let goal = uuid(&input.goal_id).map_err(|_| CriteriaError::Unavailable)?;
         self.criteria_operation(caller, handle, goal, false, |entry, saved, directory, _| {
@@ -482,8 +593,13 @@ impl Entries {
         })
     }
 
-    pub(crate) fn change_criteria(&self, caller: &Caller, input: Value) -> Result<Receipt, CriteriaError> {
-        let Object(input): Object<ChangeInput> = serde_json::from_value(input).map_err(|_| CriteriaError::Validation)?;
+    pub(crate) fn change_criteria(
+        &self,
+        caller: &Caller,
+        input: Value,
+    ) -> Result<Receipt, CriteriaError> {
+        let Object(input): Object<ChangeInput> =
+            serde_json::from_value(input).map_err(|_| CriteriaError::Validation)?;
         let handle = uuid(&input.entry)?;
         let goal = uuid(&input.goal_id)?;
         uuid(&input.request_id)?;
@@ -493,54 +609,84 @@ impl Entries {
         if let Some(criteria) = &input.criteria {
             criteria.validate()?;
         }
-        self.criteria_operation(caller, handle, goal, true, |entry, saved, directory, verify_goal| {
-            let previous = directory.read_record(&saved)?;
-            let current = previous.as_ref().map(|stored| stored.record.snapshot.clone()).unwrap_or_else(|| Snapshot::empty(&saved));
-            if current.request_id.as_deref() == Some(input.request_id.as_str()) {
-                let previous = previous.as_ref().ok_or(CriteriaError::Unavailable)?;
-                if current.criteria != input.criteria || previous.record.base_revision != input.expected_revision {
+        self.criteria_operation(
+            caller,
+            handle,
+            goal,
+            true,
+            |entry, saved, directory, verify_goal| {
+                let previous = directory.read_record(&saved)?;
+                let current = previous
+                    .as_ref()
+                    .map(|stored| stored.record.snapshot.clone())
+                    .unwrap_or_else(|| Snapshot::empty(&saved));
+                if current.request_id.as_deref() == Some(input.request_id.as_str()) {
+                    let previous = previous.as_ref().ok_or(CriteriaError::Unavailable)?;
+                    if current.criteria != input.criteria
+                        || previous.record.base_revision != input.expected_revision
+                    {
+                        return Err(CriteriaError::Stale);
+                    }
+                    directory.abandon_staging()?;
+                    previous
+                        .file
+                        .sync_all()
+                        .map_err(|_| CriteriaError::Unknown)?;
+                    directory
+                        .file
+                        .sync_all()
+                        .map_err(|_| CriteriaError::Unknown)?;
+                    let record = directory
+                        .verify_record(&saved, Some(previous))
+                        .map_err(|_| CriteriaError::Unknown)?;
+                    return Ok(Receipt::new(handle, entry, &saved, record));
+                }
+                if input.expected_revision != current.revision {
                     return Err(CriteriaError::Stale);
                 }
-                directory.abandon_staging()?;
-                previous.file.sync_all().map_err(|_| CriteriaError::Unknown)?;
-                directory.file.sync_all().map_err(|_| CriteriaError::Unknown)?;
-                let record = directory.verify_record(&saved, Some(previous)).map_err(|_| CriteriaError::Unknown)?;
-                return Ok(Receipt::new(handle, entry, &saved, record));
-            }
-            if input.expected_revision != current.revision {
-                return Err(CriteriaError::Stale);
-            }
-            if input.criteria.is_none() && current.criteria.is_none() {
-                return Err(CriteriaError::Validation);
-            }
-            let next = Record {
-                version: RECORD_VERSION,
-                profile: directory.profile.clone(),
-                goal_created_at: saved.created_at.clone(),
-                base_revision: current.revision,
-                snapshot: Snapshot {
-                    goal_id: saved.id.clone(),
-                    revision: Uuid::new_v4().to_string(),
-                    request_id: Some(input.request_id),
-                    criteria: input.criteria,
-                },
-            };
-            next.validate(&saved, &directory.profile)?;
-            let record = directory.publish(&saved, previous.as_ref(), &next, verify_goal)?;
-            Ok(Receipt::new(handle, entry, &saved, Some(record)))
-        })
+                if input.criteria.is_none() && current.criteria.is_none() {
+                    return Err(CriteriaError::Validation);
+                }
+                let next = Record {
+                    version: RECORD_VERSION,
+                    profile: directory.profile.clone(),
+                    goal_created_at: saved.created_at.clone(),
+                    base_revision: current.revision,
+                    snapshot: Snapshot {
+                        goal_id: saved.id.clone(),
+                        revision: Uuid::new_v4().to_string(),
+                        request_id: Some(input.request_id),
+                        criteria: input.criteria,
+                    },
+                };
+                next.validate(&saved, &directory.profile)?;
+                let record = directory.publish(&saved, previous.as_ref(), &next, verify_goal)?;
+                Ok(Receipt::new(handle, entry, &saved, Some(record)))
+            },
+        )
     }
 
     /// Do not disclose a computed result after a transfer, changed goal or record.
     /// The snapshot is encoded for IPC while the same authority and record are held.
-    pub(crate) fn release_criteria(&self, caller: &Caller, receipt: &Receipt) -> Result<tauri::ipc::Response, CriteriaError> {
-        self.criteria_operation(caller, receipt.entry, receipt.goal.id, false, |entry, saved, directory, _| {
-            if !Arc::ptr_eq(&entry.goal, &receipt.goal) {
-                return Err(CriteriaError::Unavailable);
-            }
-            directory.verify_record(&saved, receipt.record.as_ref())?;
-            let encoded = serde_json::to_string(&receipt.snapshot).map_err(|_| CriteriaError::Unavailable)?;
-            Ok(tauri::ipc::Response::new(encoded))
-        })
+    pub(crate) fn release_criteria(
+        &self,
+        caller: &Caller,
+        receipt: &Receipt,
+    ) -> Result<tauri::ipc::Response, CriteriaError> {
+        self.criteria_operation(
+            caller,
+            receipt.entry,
+            receipt.goal.id,
+            false,
+            |entry, saved, directory, _| {
+                if !Arc::ptr_eq(&entry.goal, &receipt.goal) {
+                    return Err(CriteriaError::Unavailable);
+                }
+                directory.verify_record(&saved, receipt.record.as_ref())?;
+                let encoded = serde_json::to_string(&receipt.snapshot)
+                    .map_err(|_| CriteriaError::Unavailable)?;
+                Ok(tauri::ipc::Response::new(encoded))
+            },
+        )
     }
 }

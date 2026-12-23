@@ -44,7 +44,9 @@ pub(crate) async fn read_panta_search_criteria(
     #[cfg(target_os = "linux")]
     {
         let caller = super::Caller::from_window(&window)?;
-        let input = criteria_input(request.body()).cloned().ok_or(CriteriaError::Unavailable)?;
+        let input = criteria_input(request.body())
+            .cloned()
+            .ok_or(CriteriaError::Unavailable)?;
         let worker_caller = caller.clone();
         let entries = Arc::clone(&state);
         let receipt = tauri::async_runtime::spawn_blocking(move || {
@@ -74,7 +76,9 @@ pub(crate) async fn change_panta_search_criteria(
     #[cfg(target_os = "linux")]
     {
         let caller = super::Caller::from_window(&window)?;
-        let input = criteria_input(request.body()).cloned().ok_or(CriteriaError::Validation)?;
+        let input = criteria_input(request.body())
+            .cloned()
+            .ok_or(CriteriaError::Validation)?;
         let worker_caller = caller.clone();
         let entries = Arc::clone(&state);
         let receipt = tauri::async_runtime::spawn_blocking(move || {
