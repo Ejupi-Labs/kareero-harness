@@ -496,6 +496,20 @@ against a saved goal and original session. Prove refusal of stale handles,
 unrelated origins, invalid steps, replayed consent and changed callers.
 Keep installed main-window and actual announcement checks open until run.
 
+### Check write access before offering workspace setup
+
+A never-provisioned workspace offers setup only with positive native
+access to create a child in the held original directory and to append to
+both held account logs. Check effective write and directory search access
+on their original descriptors without opening a writer, touching a file or
+probing by creation. If access is denied, the mount is read-only or a check
+is unsupported, hold setup. Recheck before disclosure, on confirmation
+and inside the consent guard immediately before reservation. A subsequent
+loss during a durable write still has the existing uncertain outcome and
+never enables recreation. Settled read-only inspection Check needs no
+setup write access. Exercise a denied workspace and each denied log with
+no effects, positive unchanged access and stale permission loss.
+
 ### Later first render admission
 
 The above setup and read authority do not issue an admission or conversion grant. Before ordinary Start can reserve the original actual Materials file, the production owner must prove that every relevant old and current writer participates in the same ordering protocol and that this held original file remains current across the first durable reservation. The controlled FirstInspectionAuthority, a cooperative directory lock alone and enrolled-applicant preparation cannot establish this. Qualify against the actual earlier writer and current writer or withhold Start. Continue the existing atomic attempt, fixed Retry predecessor, component, artifact, page, decision and late-publication contracts only after separate written and installed acceptance. No legacy issuance or migration is introduced here.
