@@ -26,7 +26,8 @@ KEYBOARD_STATES = {"FOCUSED", "FOCUSABLE", "EDITABLE"}
 DIAGNOSTIC_STAGES = {"first-fact-return-empty-reader", "first-fact-return-answers-reader"}
 DIAGNOSTICS = {"identity", "session", "owner", "tree", "tree-forward", "tree-final", "bridge-forward", "bridge-final",
                "text", "label", "state", "rectangle", "row", "rows", "size", "duplicate", "unclassified",
-               "decode", "timeout", "transport"}
+               "decode", "timeout", "transport", "local-parent", "parent-absent", "parent-other",
+               "parent-unavailable", "return-changed"}
 FIRST_FACT_READER_FAILURES = {stage + "-" + diagnostic for stage in DIAGNOSTIC_STAGES for diagnostic in DIAGNOSTICS}
 
 
@@ -131,6 +132,33 @@ def retire(child):
 
 
 def fresh_snapshot(window, require, category="form-reader"):
+    stage = "first-fact-return-empty-reader"
+    if getattr(window, "_form_diagnostic", None) != stage:
+        return read_once(window, require, category)
+    # This return has no input until both complete observations agree.
+    # A single local parent change during the transition is never evidence.
+    deadline = time.monotonic() + 15
+    def subject():
+        return window.process.pid, window.generation, window.window
+
+    original = subject()
+    first = None
+    for attempt in range(3):
+        require(subject() == original, stage + "-identity")
+        require(time.monotonic() < deadline, stage + "-timeout")
+        observed = read_once(window, require, category, deadline=deadline, defer=attempt == 0)
+        require(subject() == original, stage + "-identity")
+        require(time.monotonic() < deadline, stage + "-timeout")
+        if observed is not None:
+            if first is not None:
+                require(first == observed, stage + "-return-changed")
+                return observed
+            first = observed
+        time.sleep(0.12)
+    require(False, stage + "-return-changed")
+
+
+def read_once(window, require, category, *, deadline=None, defer=False):
     window.active()
     child = None
     failure = None
@@ -141,9 +169,13 @@ def fresh_snapshot(window, require, category="form-reader"):
                 child = subprocess.Popen(["/usr/bin/python3", "-EsB", str(Path(__file__).resolve()),
                                           str(window.process.pid), window.generation],
                                          stdout=output, stderr=subprocess.DEVNULL, start_new_session=True)
-                if child.wait(timeout=8) != 0:
+                timeout = 8 if deadline is None else max(0, min(8, deadline - time.monotonic()))
+                status = child.wait(timeout=timeout)
+                if status != 0:
                     output.seek(0)
-                    failure = diagnostic_reason(window, category, output.read(128))
+                    payload = output.read(128)
+                    if not (defer and status == 1 and payload == b"reader-fault:local-parent"):
+                        failure = diagnostic_reason(window, category, payload)
                 else:
                     output.seek(0)
                     try:
@@ -324,6 +356,28 @@ def read_form(pid, generation):
             if native_parent is not None and native_parent != desktop:
                 raise ValueError("reader-tree")
         elif native_parent != parent:
+            if native_parent is None:
+                raise ValueError("reader-parent-absent")
+            if node.getRoleName() != "scroll pane":
+                # Never borrow a second parent. Identify an owned local change
+                # only to let a new observer read the entire settled view.
+                process = node.get_process_id()
+                if (process == pid or parent.get_process_id() != process
+                        or native_parent.get_process_id() != process):
+                    raise ValueError("reader-parent-other")
+                if native_parent == node or node.getRoleName() in ("application", "frame", "filler", "document web"):
+                    raise ValueError("reader-parent-unavailable")
+                check_node(native_parent)
+                native_parent.clear_cache()
+                application = node.get_application()
+                if application is None or any(obj.get_application() != application for obj in (parent, native_parent)):
+                    raise ValueError("reader-parent-other")
+                if any(obj.getState().contains(at.STATE_DEFUNCT) for obj in (node, parent, native_parent)):
+                    raise ValueError("reader-parent-unavailable")
+                if proc_identity(process) != observed[process] or not owned(process, pid):
+                    raise ValueError("reader-owner")
+                original_process(pid, generation)
+                raise ValueError("reader-local-parent")
             try:
                 bridge.observe(node, parent, native_parent, position)
             except errors:
