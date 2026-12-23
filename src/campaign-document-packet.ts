@@ -721,7 +721,9 @@ export function createCampaignPacket(options: Options) {
       if (host) unmount();
       host = target;
       readerPress = watchSavedPacketCvPress(target);
-      reading = watchPacketReading(target, event => !!continuesEntry?.(event) || !!readerPress?.continues(event));
+      reading = watchPacketReading(target,
+        event => !!continuesEntry?.(event) || !!readerPress?.continues(event),
+        event => !!cvReader?.repeatsRead(event));
       if (!contextValid) say('This opportunity is unavailable. Return to the campaign and review it again.');
       render(focus, true);
       if (contextValid) void load();

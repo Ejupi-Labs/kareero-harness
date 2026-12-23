@@ -30,7 +30,11 @@ function revealPacketChoice(control: HTMLElement) {
 }
 
 /** Keep the text being read in place until the selection or primary press ends. */
-export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: KeyboardEvent) => boolean) {
+export function watchPacketReading(
+  host: HTMLElement,
+  continuesEntry?: (event: KeyboardEvent) => boolean,
+  repeatsRead?: (event: KeyboardEvent | PointerEvent) => boolean,
+) {
   const doc = host.ownerDocument;
   const owner = new AbortController(), options = { signal: owner.signal, capture: true };
   const pressed = new Set<number>();
@@ -51,6 +55,7 @@ export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: K
   function interrupt() { changes++; tab = undefined; }
   doc.addEventListener('keydown', event => {
     if (continuesEntry?.(event)) return;
+    if (repeatsRead?.(event)) { event.preventDefault(); return; }
     interrupt();
     if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing || !host.contains(event.target as Node)) return;
     if (event.key === 'Tab' || (event.shiftKey && event.key === 'Unidentified' && event.code === 'Tab')) {
@@ -74,6 +79,7 @@ export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: K
     if (!scroll.unchanged()) { interrupt(); scroll = captureDocumentScroll(doc); }
   }, options);
   doc.addEventListener('pointerdown', event => {
+    if (repeatsRead?.(event)) return;
     interrupt();
     if (event.button === 0 && event.isPrimary !== false && host.contains(event.target as Node)) pressed.add(event.pointerId);
   }, options);

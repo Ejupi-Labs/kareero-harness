@@ -120,11 +120,18 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   // Retire when a later deliberate interaction takes over. A repeated press
   // on the pending action cannot start another read, even after key repeat.
   const events = { capture: true, signal: owner.signal };
+  // Both the packet and its inline reader must recognize the same repeated
+  // activation. Otherwise the packet can discard a reply the reader still awaits.
+  function repeatsRead(event: Event) {
+    if (!pending || event.target !== pending.action || doc.activeElement !== pending.action) return false;
+    if (event instanceof KeyboardEvent) return !event.isComposing && !!activation(event);
+    return event instanceof PointerEvent && event.type === 'pointerdown' && event.button === 0 && event.isPrimary !== false;
+  }
   function interrupt(event: Event) {
     const request = pending;
     if (!request) return;
     if (event instanceof KeyboardEvent && options.continues?.(event)) return;
-    if (event.target === request.action && (event.type === 'pointerdown' || (event instanceof KeyboardEvent && activation(event)))) return;
+    if (repeatsRead(event)) return;
     if (event.type === 'focusout' && event.target !== request.action) return;
     if (event.type === 'selectionchange' && doc.getSelection()?.isCollapsed) return;
     if (event.type === 'scroll' && request.owns()) return;
@@ -209,7 +216,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     }).catch(() => { if (finish(request)) unavailable('workspace_unavailable', true); });
   }
   return {
-    opener, reference, panel, startRead,
+    opener, reference, panel, startRead, repeatsRead,
     dispose() {
       retire(true); owner.abort(); panel.remove(); opener.setAttribute('aria-expanded', 'false');
     },
