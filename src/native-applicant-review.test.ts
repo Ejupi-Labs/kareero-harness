@@ -7,6 +7,21 @@ const reference = { predecessor, requestId };
 const presentation = { reviewId: 'adee71d0-77b7-4e16-ad8a-3050ddb5ea59', displayName: 'نور', workspaceCode: 'adee71-d077b7' };
 
 describe('native applicant review', () => {
+  it('binds writing storage to the exact new applicant proposal and withdraws that review only', async () => {
+    const call = vi.fn().mockResolvedValueOnce({ status: 'generation', generation: predecessor })
+      .mockResolvedValueOnce({ status: 'named_proposal', presentation }).mockResolvedValue({ status: 'withdrawn' });
+    const lifetime = new AbortController();
+    const review = createApplicantReview(call, () => requestId, 'profile_and_writing');
+    expect(await review(' نور ', lifetime.signal)).toEqual(presentation);
+    expect(call.mock.calls).toEqual([
+      ['review_local_applicant', { input: { action: 'read_generation' } }],
+      ['review_local_applicant', { input: { action: 'review_named_new_for_writing', request: reference, displayName: ' نور ' } }],
+    ]);
+    lifetime.abort();
+    expect(call.mock.calls[2]).toEqual(['review_local_applicant', { input: { action: 'withdraw', request: reference } }]);
+    expect(call).toHaveBeenCalledTimes(3);
+  });
+
   it('sends the entered name and withdraws the exact native proposal', async () => {
     const call = vi.fn().mockResolvedValueOnce({ status: 'generation', generation: predecessor })
       .mockResolvedValueOnce({ status: 'named_proposal', presentation }).mockResolvedValue({status:'withdrawn'});
@@ -38,6 +53,38 @@ describe('native applicant review', () => {
 });
 
 describe('native applicant enrollment', () => {
+  it.each([true, false])('requests writing storage only in the new disclosed confirmation and reads its separate result %s', async writingPrepared => {
+    const { reviewId } = presentation;
+    const receipt = { operationId: predecessor, applicantId: requestId, enrollmentGeneration: predecessor, selectionGeneration: requestId };
+    const confirmed = { status: 'confirmed', reviewId, receipt, presentation, restartVerified: true, writingPrepared };
+    const call = vi.fn().mockResolvedValueOnce({ status: 'ready' }).mockResolvedValue(confirmed);
+    const enrollment = createApplicantEnrollment(call, 'profile_and_writing');
+    expect(enrollment.preparesWriting).toBe(true);
+    expect(await enrollment.firstUse()).toEqual({ status: 'ready' });
+    expect(await enrollment.confirm(reviewId)).toEqual({ status: 'confirmed', reviewId, presentation, restartVerified: true, writingPrepared });
+    expect(await enrollment.check(reviewId)).not.toHaveProperty('writingPrepared');
+    expect(await createApplicantEnrollment(call).confirm(reviewId)).not.toHaveProperty('writingPrepared');
+    expect(call.mock.calls).toEqual([
+      ['check_local_applicant', { input: { version: 1, target: { action: 'first_use' } } }],
+      ['confirm_local_applicant', { input: { version: 2, reviewId } }],
+      ['check_local_applicant', { input: { version: 1, target: { action: 'original', reviewId } } }],
+      ['confirm_local_applicant', { input: { version: 1, reviewId } }],
+    ]);
+  });
+
+  it('ignores a writing storage result without an exact verified confirmation', async () => {
+    const { reviewId } = presentation;
+    const receipt = { operationId: predecessor, applicantId: requestId, enrollmentGeneration: predecessor, selectionGeneration: requestId };
+    const confirmed = { status: 'confirmed', reviewId, receipt, presentation, restartVerified: true, writingPrepared: true };
+    const call = vi.fn();
+    const enrollment = createApplicantEnrollment(call, 'profile_and_writing');
+    for (const invalid of [{ writingPrepared: 'true' }, { restartVerified: false }, { reviewId: predecessor },
+      { presentation: { ...presentation, reviewId: predecessor } }, { receipt: {} }, { status: 'pending' }]) {
+      call.mockResolvedValueOnce({ ...confirmed, ...invalid });
+      expect(await enrollment.confirm(reviewId)).not.toHaveProperty('writingPrepared');
+    }
+  });
+
   it('uses the exact presentation and reserves passive Check for its original result', async () => {
     const reviewId = presentation.reviewId;
     const receipt = {

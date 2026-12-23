@@ -113,3 +113,9 @@ Keep the earlier behavior for a known warm confirmation that could not complete 
 ## Personally assess a verified opening
 
 When I deliberately review a previously verified posting for an existing goal, the desktop can use the current first applicant’s own workspace for [a separate local decision](../reuse-verified-vacancy-across-goals/spec.md#decide-how-this-opening-fits-my-current-goal). I can choose confirmed facts in Career profile without assigning old data to a new owner. I can reopen my own decision. No public read or other feature’s visitor gains this authority.
+
+## Optional writing storage at first confirmation
+
+During the review of a new named applicant on Linux, explain that confirming the profile also prepares empty storage for local writing directions. No direction is chosen or inferred. A person may go back without authorizing either action. Cover this before the consequential confirmation in the accessible review, alongside the applicant identity. Do not silently initialize an already enrolled applicant during Open, Check, entry, restart or a retry.
+
+Keep the confirmed profile available if the writing setup cannot be proved. Report that the profile was confirmed and preferences are unavailable as separate facts. Keep checking and using the profile independent of the preference outcome. Do not propose enrolling again as a way to repair a missing preference history.

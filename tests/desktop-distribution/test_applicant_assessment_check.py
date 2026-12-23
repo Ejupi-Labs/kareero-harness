@@ -5,9 +5,11 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from applicant_assessment_check import (
-    CASES, CHECKS, CheckFailed, check_directory, check_evidence, check_inventory,
+    CASES, CHECKS, COEXISTENCE, COMMANDS, SETUP, CheckFailed,
+    check_directory, check_evidence, check_inventory, check_writing_record,
     check_output, prepare_case, require_readable_ancestor, select_binary,
 )
 
@@ -102,6 +104,96 @@ class AssessmentChecks(unittest.TestCase):
             self.assertEqual(old.read_bytes(), b"synthetic existing saved item")
             with self.assertRaises(CheckFailed):
                 prepare_case(root, case)
+
+    def test_writing_case_must_enter_the_requested_fixture_and_reach_the_command(self):
+        self.assertEqual(len(COMMANDS), 13)
+        self.assertEqual(len(SETUP), 4)
+        self.assertEqual(len(COEXISTENCE), 2)
+        self.assertEqual(len(CASES), 27)
+        self.assertEqual(len(set(CASES.values())), 27)
+        self.assertEqual(set(CHECKS), set(CASES))
+        for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
+            lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
+            if case in COMMANDS or case in COEXISTENCE:
+                lines.append("STORE_WRITING_FIXTURE_ENTERED")
+            if case in COMMANDS or case == "writing-return":
+                lines.append("WRITING_COMMAND_FIXTURE_ENTERED")
+            if case in COMMANDS:
+                lines.append("WRITING_COMMAND_BOUNDARY_REACHED action=open")
+            success = self.result(case) + "\n".join(lines)
+            check_output(case, success)
+            for signal in [*lines, CHECKS[case]]:
+                with self.assertRaises(CheckFailed):
+                    check_output(case, success.replace(signal, ""))
+            for signal in (CHECKS[case], lines[0]):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, success + "\n" + signal)
+
+    def test_local_letter_cases_require_the_exact_entered_native_fixture(self):
+        custody = ("applicant_enrollment_review::owner::consent::tests::settlement::"
+                   "writing_current_person::local_letter_preparation::")
+        material = "campaign_materials::prepared_letter::tests::"
+        cases = {
+            "writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects": custody,
+            "writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body": custody,
+            "the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_session": material,
+            "a_changed_direction_precedes_the_material_operation_and_does_not_claim_a_result": material,
+        }
+        base = ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED", "STORE_WRITING_FIXTURE_ENTERED",
+                "LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED"]
+        custody_entry = "LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED"
+        for case, prefix in cases.items():
+            with self.subTest(case=case):
+                selector = prefix + case
+                self.assertEqual(CASES.get(case), selector)
+                self.assertEqual(CHECKS[case], "KAREERO_LOCAL_LETTER_CHECK " + case)
+                check_inventory(selector, f"{selector}: test\n\n1 test, 0 benchmarks\n")
+                entries = base + ([custody_entry] if prefix == custody else [])
+                header = (f"running 1 test\ntest {selector} ... ok\n\nsuccesses:\n\n"
+                          f"---- {selector} stdout ----\n")
+                result = ("\nsuccesses:\n    " + selector + "\n\n"
+                          "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                          "826 filtered out; finished in 0.01s\n")
+                def report(markers):
+                    return header + "\n".join(markers) + "\n" + result
+                check_output(case, report(entries))
+                invalid = [report([]), report(entries[1:]), report(list(reversed(entries))),
+                           report(entries + [entries[-1]]), report(entries + [CHECKS[case]]),
+                           report(entries).replace(f"---- {selector} stdout ----", "---- other test stdout ----"),
+                           report(entries[:-1]) + entries[-1] + "\n",
+                           report(entries).replace("1 passed", "0 passed"),
+                           report(entries).replace("0 ignored", "1 ignored")]
+                invalid.extend(report(entries[:i] + entries[i+1:]) for i in range(len(entries)))
+                if prefix == material:
+                    invalid.append(report(entries + [custody_entry]))
+                for output in invalid:
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, output)
+
+    def test_writing_recovery_requires_matching_original_receipt_and_source(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "writing-direction-restart-evidence.json"
+            with self.assertRaises(CheckFailed):
+                check_writing_record(path)
+            change = {"text": "Short and direct", "languages": ["it", "fr-CH"]}
+            revision = {**change, "version": 1}
+            evidence = {
+                "applicant": {key: str(uuid4()) for key in
+                              ("operationId", "applicantId", "enrollmentGeneration", "selectionGeneration")},
+                "change": change, "revision": revision, "receipt": {"change": change, "revision": revision},
+                "writer_document": str(uuid4()), "writer_visit": str(uuid4()),
+                "enrollment_hashes": ["1" * 64] * 5,
+                "protected_hashes": {"data": {"device": 1, "inode": 2, "mode": 0o700, "links": 2, "sha256": None}},
+            }
+            path.write_text(json.dumps(evidence))
+            path.chmod(0o600)
+            check_writing_record(path)
+            for alteration in ({"receipt": {"change": change, "revision": {}}},
+                               {"change": {"text": "Other words"}}, {"enrollment_hashes": []},
+                               {"writer_visit": evidence["writer_document"]}, {"protected_hashes": {}}):
+                path.write_text(json.dumps({**evidence, **alteration}))
+                with self.assertRaises(CheckFailed):
+                    check_writing_record(path)
 
     def test_refuses_missing_partial_or_aliased_restart_records(self):
         with tempfile.TemporaryDirectory() as name:

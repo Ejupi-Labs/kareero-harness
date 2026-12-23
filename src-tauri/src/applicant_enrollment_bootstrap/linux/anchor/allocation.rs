@@ -4,6 +4,9 @@
 use super::super::registry::OriginalRegistryPair;
 use super::*;
 use crate::applicant_enrollment_review::ApplicantReviewPresentation;
+use crate::saved_goal_entries::{
+    ApplicantContinuity, ApplicantSelection, HeldApplicantSelection, Unavailable,
+};
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -579,22 +582,29 @@ pub(super) enum DirectoryAccess {
     PersonalDecision,
 }
 
-/// Keep the prepared-pair fence, writing directory, settlement and the
-/// original account/profile route alive during the complete synchronous use.
-/// The independently read selection is never lent as a detached snapshot.
-pub(super) fn with_first_active(
+struct VerifiedFirstActive<'a> {
+    profile: &'a File,
+    workspace: &'a File,
+    workspace_location: PathBuf,
+    workspace_original: &'a ObjectWitness,
+    root: &'a File,
+    root_original: &'a ObjectWitness,
+    receipt: EnrollmentReceipt,
+    applicant_label: String,
+    current: &'a dyn Fn() -> bool,
+    continuity: Arc<dyn ApplicantContinuity>,
+}
+
+/// Keep the prepared-pair fence, writing directory, settlement and original
+/// account/profile route alive during complete synchronous use. The registry
+/// snapshot is closed before lending any access to the first active applicant.
+fn with_verified_first_active<T>(
     outer: &HeldControl<'_>,
     settlement: &settlement::HeldSettlement,
     ancestry: &OriginalContinuity,
     control_names: &AbsentReadNames,
-    access: DirectoryAccess,
-    visit: &mut dyn FnMut(
-        &dyn crate::saved_goal_entries::HeldApplicantSelection,
-    ) -> Result<(), crate::saved_goal_entries::Unavailable>,
-) -> Result<(), Unconfirmed> {
-    use crate::saved_goal_entries::{
-        ApplicantContinuity, ApplicantSelection, HeldApplicantSelection, Unavailable,
-    };
+    visit: impl FnOnce(VerifiedFirstActive<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
     let read = PreparedRegistryRead::admit(outer)?;
     let evidence = settlement.evidence();
     if preparation_digest(&read.control_log)? != evidence.preparation_digest {
@@ -645,42 +655,206 @@ pub(super) fn with_first_active(
             && read.current()
             && control_names.current()
     };
+    let workspace_location = profile
+        .location
+        .join(read.allocated.name.to_str().map_err(|_| Unconfirmed)?);
+    let held = VerifiedFirstActive {
+        profile: profile.original_directory(),
+        workspace: &read.allocated.child,
+        workspace_location,
+        workspace_original: &read.allocated.origin.workspace,
+        root: &root,
+        root_original: &evidence.writing_original,
+        receipt: result.active,
+        applicant_label: result.presentation.display_name,
+        current: &current,
+        continuity,
+    };
+    if !current() {
+        return Err(Unconfirmed);
+    }
+    let outcome = visit(held);
+    if !current() {
+        return Err(Unconfirmed);
+    }
+    outcome
+}
+
+pub(super) fn with_first_active(
+    outer: &HeldControl<'_>,
+    settlement: &settlement::HeldSettlement,
+    ancestry: &OriginalContinuity,
+    control_names: &AbsentReadNames,
+    access: DirectoryAccess,
+    visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+) -> Result<(), Unconfirmed> {
     struct FirstSelection<'a> {
-        profile: &'a File,
-        selected: ApplicantSelection,
-        current: &'a dyn Fn() -> bool,
-        continuity: Arc<PendingPhysicalRead>,
+        first: VerifiedFirstActive<'a>,
         assessment_root: Option<&'a File>,
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
         fn original_profile(&self) -> &File {
-            self.profile
+            self.first.profile
         }
         fn pending_continuity(&self) -> Option<Arc<dyn ApplicantContinuity>> {
-            Some(self.continuity.clone())
+            Some(self.first.continuity.clone())
         }
         fn selection(&self) -> Result<ApplicantSelection, Unavailable> {
-            (self.current)().then_some(self.selected).ok_or(Unavailable)
+            let receipt = &self.first.receipt;
+            (self.first.current)()
+                .then_some(ApplicantSelection {
+                    applicant_id: receipt.applicant_id,
+                    enrollment_generation: receipt.enrollment_generation,
+                    selection_generation: receipt.selection_generation,
+                })
+                .ok_or(Unavailable)
         }
         fn assessment_writing_root(&self) -> Option<&File> {
             self.assessment_root
         }
     }
-    let held = FirstSelection {
-        profile: profile.original_directory(),
-        selected: ApplicantSelection {
-            applicant_id: result.active.applicant_id,
-            enrollment_generation: result.active.enrollment_generation,
-            selection_generation: result.active.selection_generation,
-        },
-        current: &current,
-        continuity,
-        assessment_root: (access == DirectoryAccess::PersonalDecision).then_some(&root),
-    };
-    held.selection().map_err(|_| Unconfirmed)?;
-    let outcome = visit(&held).map_err(|_| Unconfirmed);
-    held.selection().map_err(|_| Unconfirmed)?;
-    outcome
+    with_verified_first_active(outer, settlement, ancestry, control_names, |first| {
+        let held = FirstSelection {
+            assessment_root: (access == DirectoryAccess::PersonalDecision).then_some(first.root),
+            first,
+        };
+        visit(&held).map_err(|_| Unconfirmed)
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WritingAccess {
+    Read,
+    Write,
+}
+
+/// Deny-only witness retained between protected computation and release. Its
+/// independent observations carry no directory lock, account fence or reusable grant.
+pub(crate) struct PendingWritingOwner {
+    receipt: EnrollmentReceipt,
+    root_original: ObjectWitness,
+    settlement: ObjectWitness,
+    continuity: Arc<dyn ApplicantContinuity>,
+}
+
+impl PendingWritingOwner {
+    // This can only retire a remembered witness. A negative result still
+    // requires every fresh owner and custody check before any access.
+    pub(crate) fn continuity_lost(&self) -> bool {
+        !self.continuity.current()
+    }
+
+    pub(crate) fn matches(&self, held: &HeldWritingOwner<'_>) -> bool {
+        self.continuity.current()
+            && &self.receipt == held.receipt
+            && &self.root_original == held.original
+            && &self.settlement == held.settlement
+            && held.current()
+            && self.continuity.current()
+    }
+}
+
+/// The exact personal writing directory is lent only with a fresh current
+/// original and the requested directory lock. No goal or saved-goal authority
+/// is needed. A store operation can rejoin this custody at each effect cut.
+pub(crate) struct HeldWritingOwner<'a> {
+    profile: &'a File,
+    pub(crate) directory: &'a File,
+    pub(crate) receipt: &'a EnrollmentReceipt,
+    pub(super) applicant_label: &'a str,
+    pub(crate) original: &'a ObjectWitness,
+    pub(super) access: WritingAccess,
+    pub(super) principal: u32,
+    pub(super) workspace: &'a File,
+    pub(super) workspace_location: PathBuf,
+    pub(super) workspace_original: &'a ObjectWitness,
+    pub(super) control_parent: &'a File,
+    pub(super) control_original: &'a ObjectWitness,
+    pub(super) settlement: &'a ObjectWitness,
+    current: &'a dyn Fn() -> bool,
+    continuity: Arc<dyn ApplicantContinuity>,
+}
+
+impl HeldWritingOwner<'_> {
+    /// Bind one active document view to the already held profile, never to
+    /// the naming path alone. This is not a reusable grant.
+    pub(crate) fn profile_identity(&self) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        if !self.current() {
+            return None;
+        }
+        let metadata = self.profile.metadata().ok()?;
+        self.current().then_some((metadata.dev(), metadata.ino()))
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        (self.current)()
+            && ObjectWitness::original(self.directory, true).ok().as_ref() == Some(self.original)
+            && ObjectWitness::original(self.workspace, true).ok().as_ref()
+                == Some(self.workspace_original)
+            && ObjectWitness::original(self.control_parent, true)
+                .ok()
+                .as_ref()
+                == Some(self.control_original)
+            && self.principal == unsafe { libc::geteuid() }
+            && (self.current)()
+    }
+
+    pub(crate) fn pending_owner(&self) -> PendingWritingOwner {
+        PendingWritingOwner {
+            receipt: self.receipt.clone(),
+            root_original: self.original.clone(),
+            settlement: self.settlement.clone(),
+            continuity: self.continuity.clone(),
+        }
+    }
+}
+
+pub(super) fn with_protected_writing<T>(
+    outer: &HeldControl<'_>,
+    settlement: &settlement::HeldSettlement,
+    ancestry: &OriginalContinuity,
+    control_names: &AbsentReadNames,
+    access: WritingAccess,
+    visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    with_verified_first_active(outer, settlement, ancestry, control_names, |first| {
+        // Open a separate description, so the writing lock is independent of
+        // the enrollment owner's held root and shared with other directory users.
+        let directory = open_child(first.root, c".", DIRECTORY)?;
+        let mode = match access {
+            WritingAccess::Read => libc::LOCK_SH,
+            WritingAccess::Write => libc::LOCK_EX,
+        };
+        if unsafe { libc::flock(directory.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+            return Err(Unconfirmed);
+        }
+        let held = HeldWritingOwner {
+            profile: first.profile,
+            directory: &directory,
+            receipt: &first.receipt,
+            applicant_label: &first.applicant_label,
+            original: first.root_original,
+            access,
+            principal: outer.original.origin.principal,
+            workspace: first.workspace,
+            workspace_location: first.workspace_location,
+            workspace_original: first.workspace_original,
+            control_parent: outer.path.last(),
+            control_original: &outer.original.origin.control_parent,
+            settlement: settlement.identity(),
+            current: first.current,
+            continuity: first.continuity,
+        };
+        if !held.current() {
+            return Err(Unconfirmed);
+        }
+        let outcome = visit(&held);
+        if !held.current() {
+            return Err(Unconfirmed);
+        }
+        outcome
+    })
 }
 
 fn preparation_digest(log: &File) -> Result<[u8; 32], Unconfirmed> {
