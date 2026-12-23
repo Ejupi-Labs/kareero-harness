@@ -50,12 +50,14 @@ class PublicationReceiptTests(unittest.TestCase):
                          "inspectionSettledPrepareRefusals": 2, "inspectionColdActors": 2,
                          "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6,
                          "inspectionUnwitnessedRefusals": 4}
-        self.complete = {**self.inspection, "schema": "linux-saved-cv-v6",
-                         "reservationCases": 2, "reservationActors": 10, "reservationWriterActors": 6,
+        doubled = {key: value * 2 for key, value in self.inspection.items()
+                   if key.startswith(("publishedSave", "inspection"))}
+        self.complete = {**self.inspection, **doubled, "schema": "linux-saved-cv-v6",
+                         "reservationCases": 4, "reservationActors": 14, "reservationWriterActors": 6,
                          "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
                          "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
                          "reservationPeerRefusals": 2, "reservationConfirmed": 2,
-                         "reservationColdReads": 4, "reservationOriginalLockChecks": 4,
+                         "reservationColdReads": 4, "reservationEmptyReads": 4, "reservationOriginalLockChecks": 4,
                          "reservationUnpublishedRows": 2}
 
     def publish(self, observed, status=0):
@@ -127,7 +129,7 @@ class RetainedWorkspacesTests(unittest.TestCase):
         self.scope = str(uuid.uuid4())
         self.original = self.home / (observe.SCOPE_PREFIX + self.scope)
         self.original.mkdir(mode=0o700)
-        self.specimens = {".kareero-catalogue-" + str(uuid.uuid4()) for _ in range(64)}
+        self.specimens = {".kareero-catalogue-" + str(uuid.uuid4()) for _ in range(66)}
         for leaf in self.specimens:
             (self.home / leaf).mkdir(mode=0o700)
 

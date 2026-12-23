@@ -38,10 +38,11 @@ INSPECTION_EXPECTED = {
     "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6, "inspectionUnwitnessedRefusals": 4,
 }
 RESERVATION_EXPECTED = {
-    "reservationCases": 2, "reservationActors": 10, "reservationWriterActors": 6,
+    "reservationCases": 4, "reservationActors": 14, "reservationWriterActors": 6,
     "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
     "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
     "reservationPeerRefusals": 2, "reservationConfirmed": 2, "reservationColdReads": 4,
+    "reservationEmptyReads": 4,
     "reservationOriginalLockChecks": 4, "reservationUnpublishedRows": 2,
 }
 RESERVATION_REFUSALS = {"RESERVATION_ACTOR", "RESERVATION_SEQUENCE", "RESERVATION_RECORDS",
@@ -149,6 +150,10 @@ def observed(path: Path, executable):
         if inspection:
             expected.update(INSPECTION_EXPECTED)
         if current:
+            # Writer-first refusal and guard-first commit each need their own
+            # positively settled original for both supported Save routes.
+            expected.update({key: count * 2 for key, count in PUBLISHED_SAVE_EXPECTED.items()})
+            expected.update({key: count * 2 for key, count in INSPECTION_EXPECTED.items()})
             expected.update(RESERVATION_EXPECTED)
         if (
             result["case"] != "COMPLETE" or result["refusal"] != "NONE"

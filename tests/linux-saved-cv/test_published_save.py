@@ -28,12 +28,12 @@ class PublishedActivity(unittest.TestCase):
         with self.assertRaises(observe.Refusal):
             state.accept(publication.PUBLISHED_COMPLETE)
 
-    def test_two_positive_cases_leave_prior_case_counts_distinct(self):
+    def test_four_positive_cases_leave_prior_case_counts_distinct(self):
         self.assertEqual(publication.PUBLISHED_SAVE_COUNTS, {
-            'publishedSaveCases': 2, 'publishedSaveActors': 8, 'publishedSavePreparations': 2,
-            'publishedSavePublications': 2, 'publishedSavePublicationColdReads': 2,
-            'publishedSaveIssues': 2, 'publishedSaveColdReads': 2, 'publishedSaveQualifiedClaims': 6,
-            'publishedSaveOrdinaryClaims': 2,
+            'publishedSaveCases': 4, 'publishedSaveActors': 16, 'publishedSavePreparations': 4,
+            'publishedSavePublications': 4, 'publishedSavePublicationColdReads': 4,
+            'publishedSaveIssues': 4, 'publishedSaveColdReads': 4, 'publishedSaveQualifiedClaims': 12,
+            'publishedSaveOrdinaryClaims': 4,
         })
 
 

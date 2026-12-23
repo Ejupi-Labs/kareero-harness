@@ -6,6 +6,7 @@ qualify an earlier product, stock startup, power-loss durability or inspection.
 """
 
 import ctypes
+from itertools import combinations
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -57,18 +58,18 @@ PUBLISHED_ARGS = ("--ignored", "--exact", PUBLISHED_SELECTOR, "--nocapture", "--
 PUBLISHED_READY = "PUBLISHED_MATERIALS_CASE_READY"
 PUBLISHED_COMPLETE = "PUBLISHED_MATERIALS_CASE_COMPLETE"
 PUBLISHED_SAVE_COUNTS = {
-    "publishedSaveCases": 2, "publishedSaveActors": 8, "publishedSavePreparations": 2,
-    "publishedSavePublications": 2, "publishedSavePublicationColdReads": 2,
-    "publishedSaveIssues": 2, "publishedSaveColdReads": 2,
-    "publishedSaveQualifiedClaims": 6, "publishedSaveOrdinaryClaims": 2,
+    "publishedSaveCases": 4, "publishedSaveActors": 16, "publishedSavePreparations": 4,
+    "publishedSavePublications": 4, "publishedSavePublicationColdReads": 4,
+    "publishedSaveIssues": 4, "publishedSaveColdReads": 4,
+    "publishedSaveQualifiedClaims": 12, "publishedSaveOrdinaryClaims": 4,
 }
 
 INSPECTION_COUNTS = {
-    "inspectionCases": 2, "inspectionActors": 4, "inspectionPreparations": 6,
-    "inspectionCancellations": 2, "inspectionWithdrawals": 2, "inspectionStaleRefusals": 4,
-    "inspectionGenerations": 2, "inspectionSuppressedReplies": 1, "inspectionReplayRefusals": 1,
-    "inspectionSettledPrepareRefusals": 2, "inspectionColdActors": 2,
-    "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6, "inspectionUnwitnessedRefusals": 4,
+    "inspectionCases": 4, "inspectionActors": 8, "inspectionPreparations": 12,
+    "inspectionCancellations": 4, "inspectionWithdrawals": 4, "inspectionStaleRefusals": 8,
+    "inspectionGenerations": 4, "inspectionSuppressedReplies": 2, "inspectionReplayRefusals": 2,
+    "inspectionSettledPrepareRefusals": 4, "inspectionColdActors": 4,
+    "inspectionInitialChecks": 4, "inspectionHistoricalChecks": 12, "inspectionUnwitnessedRefusals": 8,
 }
 
 IN_ATTRIB = 0x4
@@ -1316,17 +1317,20 @@ class Run:
         require(all(self.report[key] == count for key, count in NATIVE_CHOICE_COUNTS.items()), "ORDINARY_COUNTS")
         require(all(self.report[key] == 0 for key in PUBLISHED_SAVE_COUNTS), "PUBLISHED_SAVE_COUNTS")
         self.report["case"] = "PUBLISHED_SAVE"
-        journeys = [(route, *self.published_save(route)) for route in ("campaign", "panta")]
-        observe.distinct_journeys([journey for _, _, journey in journeys])
+        journeys = [(route, writer_first, *self.published_save(route))
+                    for route in ("campaign", "panta") for writer_first in (True, False)]
+        for pair in combinations([journey for _, _, _, journey in journeys], 2):
+            observe.distinct_journeys(pair)
         require(all(self.report[key] == count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
         self.report["case"] = "INSPECTION"
-        for route, case, journey in journeys:
+        for route, _, case, journey in journeys:
             self.inspection(case, route, journey)
         import first_reservation
         require(all(self.report[key] == 0 for key in first_reservation.COUNTS), "RESERVATION_COUNTS")
         self.report["case"] = "FIRST_RESERVATION"
-        for route, case, journey in journeys:
-            first_reservation.run(self, case, route, journey)
+        for route, writer_first, case, journey in journeys:
+            qualify = first_reservation.writer_first if writer_first else first_reservation.guard_first
+            qualify(self, case, route, journey)
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}

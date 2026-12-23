@@ -982,13 +982,13 @@ PUBLICATION_COUNTS = (
     "inspectionHistoricalChecks", "inspectionUnwitnessedRefusals",
     "reservationCases", "reservationActors", "reservationWriterActors", "reservationWriterBaselines",
     "reservationWriterFirstRefusals", "reservationWriterGuardFirstBlocks", "reservationWriterAfterRelease",
-    "reservationPeerRefusals", "reservationConfirmed", "reservationColdReads",
+    "reservationPeerRefusals", "reservationConfirmed", "reservationColdReads", "reservationEmptyReads",
     "reservationOriginalLockChecks", "reservationUnpublishedRows",
 )
 
 
 def verify_retained(home, uid, retained, specimens):
-    require(type(specimens) is set and len(specimens) == 64, "ORDINARY_COUNTS")
+    require(type(specimens) is set and len(specimens) == 66, "ORDINARY_COUNTS")
     expected = {SCOPE_PREFIX + scope for scope in retained} | specimens
     for path in home.iterdir():
         require(path.name in expected, "ORDINARY_STATE")

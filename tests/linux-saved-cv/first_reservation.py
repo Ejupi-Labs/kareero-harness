@@ -18,10 +18,11 @@ import published_save_records
 
 
 COUNTS = {
-    "reservationCases": 2, "reservationActors": 10, "reservationWriterActors": 6,
+    "reservationCases": 4, "reservationActors": 14, "reservationWriterActors": 6,
     "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
     "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
     "reservationPeerRefusals": 2, "reservationConfirmed": 2, "reservationColdReads": 4,
+    "reservationEmptyReads": 4,
     "reservationOriginalLockChecks": 4, "reservationUnpublishedRows": 2,
 }
 RESERVATION_SELECTOR = publication.INSPECTION_SELECTOR.replace("::inspection_actor", "::first_reservation_actor")
@@ -275,20 +276,30 @@ def observe_events(movement, case, allowed):
 CLOSE = {publication.IN_CLOSE_WRITE}
 WRITES = CLOSE | {publication.IN_MODIFY}
 SIDECAR = WRITES | {publication.IN_CREATE, publication.IN_ATTRIB, publication.IN_DELETE}
+LOCK_CREATION = WRITES | {publication.IN_CREATE, publication.IN_ATTRIB}
 
 
-def run(run, case, route, journey):
-    report = run.report
+def prepared_original(run, case, route, journey):
     initial = case.last
     bindings = publication.inspection_bindings(case, initial, journey, route)
     chosen, peer = bindings[0], bindings[2]
     require(chosen['contentDigest'] == peer['contentDigest'] and chosen['fileVersionId'] != peer['fileVersionId'])
-    digest = observe.digest(records.canonical(chosen))
     provision = observe.closed_json(case.read(publication.INSPECTION_PROVISION, 8192))
     generation = provision['generation']
     require(generation in run.inspection_generations)
     require(ledger(case, initial, generation) is None)
-    before_rows = materials_rows(case)
+    return initial, materials_rows(case), chosen, generation
+
+
+def settle_case(run, case, final):
+    run.report['reservationCases'] += 1
+    case.last = final
+    run.retained[case.root.name] = final
+
+
+def writer_first(run, case, route, journey):
+    report = run.report
+    initial, before_rows, _, generation = prepared_original(run, case, route, journey)
 
     with publication.Movement(case.root / publication.DATA) as movement, WriterActor(run, case, 'baseline') as writer:
         movement.watch_passive(case.root, initial)
@@ -321,7 +332,7 @@ def run(run, case, route, journey):
             require(ledger(case, first, generation) is None and materials_rows(case) == baseline_rows)
             contender.finish()
             case.unchanged(first)
-        observe_events(movement, case, {ORIGINAL: CLOSE, LOCK: SIDECAR})
+        observe_events(movement, case, {ORIGINAL: CLOSE, LOCK: LOCK_CREATION})
         report['reservationWriterFirstRefusals'] += 1
         writer.reply()
         writer.finish()
@@ -329,6 +340,26 @@ def run(run, case, route, journey):
         observe_events(movement, case, {ORIGINAL: WRITES, ORIGINAL + '-journal': SIDECAR})
     run.no_actors()
     require(ledger(case, confirmed_baseline, generation) is None)
+    for _ in range(2):
+        with publication.Movement(case.root / publication.DATA) as movement, ReservationActor(run, case, 'empty') as reader:
+            movement.watch_passive(case.root, confirmed_baseline)
+            reader.reply()
+            reader.paused('reservation-empty')
+            case.unchanged(confirmed_baseline)
+            movement.quiet()
+            reader.finish()
+            movement.quiet()
+        run.no_actors()
+        case.unchanged(confirmed_baseline)
+        require(ledger(case, confirmed_baseline, generation) is None and materials_rows(case) == confirmed_rows)
+        report['reservationEmptyReads'] += 1
+    settle_case(run, case, confirmed_baseline)
+
+
+def guard_first(run, case, route, journey):
+    report = run.report
+    confirmed_baseline, confirmed_rows, chosen, generation = prepared_original(run, case, route, journey)
+    digest = observe.digest(records.canonical(chosen))
 
     with publication.Movement(case.root / publication.DATA) as movement, WriterActor(run, case, 'guard-first') as writer:
         movement.watch_passive(case.root, confirmed_baseline)
@@ -340,13 +371,13 @@ def run(run, case, route, journey):
             winner.materials('HELD')
             proof = winner.payload('reservation-before-commit', digest)
             held = case.snapshot()
-            unchanged_files(confirmed_baseline, held, added=(JOURNAL,))
+            unchanged_files(confirmed_baseline, held, added=(LOCK, JOURNAL))
             require(ledger(case, held, generation) is None and materials_rows(case) == confirmed_rows)
             require_actor_inode(winner, case, ORIGINAL, held[ORIGINAL])
             require_actor_inode(winner, case, LOCK, held[LOCK], flock=True)
             require_actor_inode(winner, case, LEDGER, held[LEDGER])
             report['reservationOriginalLockChecks'] += 1
-            observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: CLOSE, JOURNAL: SIDECAR})
+            observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: CLOSE, JOURNAL: SIDECAR, LOCK: LOCK_CREATION})
             with ReservationActor(run, case, 'race-lose') as loser:
                 loser.reply()
                 loser.paused('reservation-refused')
@@ -366,7 +397,8 @@ def run(run, case, route, journey):
             winner.reply()
             winner.payload('reservation-after-commit', digest, proof)
             committed = case.snapshot()
-            unchanged_files(confirmed_baseline, committed, changed=(LEDGER,))
+            unchanged_files(confirmed_baseline, committed, changed=(LEDGER,), added=(LOCK,))
+            require(committed[LOCK] == held[LOCK])
             require(committed[LEDGER] != confirmed_baseline[LEDGER])
             require_actor_inode(winner, case, ORIGINAL, committed[ORIGINAL])
             require_actor_inode(winner, case, LOCK, committed[LOCK], flock=True)
@@ -406,6 +438,4 @@ def run(run, case, route, journey):
         case.unchanged(final)
         require(ledger(case, final, generation, chosen, proof) == reservation and materials_rows(case) == final_rows)
         report['reservationColdReads'] += 1
-    report['reservationCases'] += 1
-    case.last = final
-    run.retained[case.root.name] = final
+    settle_case(run, case, final)
