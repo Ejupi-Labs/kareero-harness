@@ -50,7 +50,7 @@ function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType<ProfileAdapter['list']>) {
+async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType<ProfileAdapter['list']>, alternatePosting = false) {
   const host = document.body.appendChild(document.createElement('main'));
   const scope = { goalId, vacancyId: browser ? browserAssessmentId(capture) : 'manual:' + listing.listingId };
   const selection = { ...scope, postingIndex: null, revision: 'a'.repeat(64) };
@@ -62,6 +62,11 @@ async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType
           referenceState: 'attached', browserObservation: capture }
       : { ...evidence, provider: 'Manual', listingId: listing.listingId, referenceState: 'entered',
           manualObservation: listing } }], facts: first, history: [] };
+  if (alternatePosting) {
+    // Exercise the shared selector with two valid renderer choices for the
+    // same input scope. The native installed manual route has one posting.
+    original.postings.push({ ...original.postings[0], selection: { ...selection, revision: 'b'.repeat(64) } });
+  }
   let facts = first;
   const confirm = vi.fn<ProfileAdapter['confirm']>(async () => { facts = [savedFact]; return commit; });
   const check = vi.fn<ProfileAdapter['check']>(async () => { facts = [savedFact]; return commit; });
@@ -112,6 +117,32 @@ async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType
   return { host, scope, profile, packet, command, context, original, back, announce, confirm, check,
     list, button, field, answers, unchanged, reviewFact };
 }
+
+it('keeps the active posting and ignores the retired selector while the profile owns the view', async () => {
+  const v = await setup(false, [], undefined, true);
+  v.answers();
+  const first = v.host.querySelector<HTMLSelectElement>('.packet-editor select')!;
+  first.value = '1';
+  first.dispatchEvent(new Event('change', { bubbles: true }));
+  const selected = v.host.querySelector<HTMLSelectElement>('.packet-editor select')!;
+  expect(selected).not.toBe(first);
+  expect(selected.value).toBe('1');
+  v.button('Add a career fact');
+  selected.value = '0';
+  selected.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(v.host.querySelector('.application-fact-visit')).not.toBeNull();
+  v.button('Back to application');
+  await flush();
+  const restored = v.host.querySelector<HTMLSelectElement>('.packet-editor select')!;
+  expect(restored).not.toBe(selected);
+  expect(restored.value).toBe('1');
+  selected.dispatchEvent(new Event('change', { bubbles: true }));
+  first.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(v.host.querySelector('.packet-editor select')).toBe(restored);
+  expect(restored.value).toBe('1');
+  v.unchanged();
+  expect(v.command.mock.calls.map(args => args[0])).toEqual(['get_packet_context', 'get_packet_context']);
+});
 
 describe.each([false, true])('First career fact while preparing a local application, Browser %s', browser => {
   it('keeps the first project question and source with their fields when the application opens and resumes', async () => {
@@ -213,6 +244,75 @@ describe.each([false, true])('First career fact while preparing a local applicat
     expect(document.activeElement).toBe(add);
     expect(v.confirm).not.toHaveBeenCalled();
     v.unchanged();
+  });
+
+  it('rebuilds the questions from the same draft and refuses all events from the retired form', async () => {
+    const v = await setup(browser);
+    v.answers();
+    const labels = ['Name (optional)', 'Contact details (optional)', 'Why are you applying?', 'I approve this motivation for the letter'];
+    const old = labels.map(label => v.field(label));
+    const add = [...v.host.querySelectorAll('button')].find(button => button.textContent === 'Add a career fact')!;
+    v.button('Add a career fact');
+    expect(old.every(piece => !piece.isConnected)).toBe(true);
+    function staleEvents() {
+      for (const control of old.slice(0, 3)) {
+        control.value = 'Retired answer';
+        control.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      const approval = old[3] as HTMLInputElement;
+      approval.checked = false;
+      approval.dispatchEvent(new Event('change', { bubbles: true }));
+      add.click();
+    }
+    staleEvents();
+    expect(v.host.querySelector('.application-fact-visit')).not.toBeNull();
+    type(v.field('What did you do?'), description);
+    v.button('Back to application');
+    await flush();
+    const fresh = labels.map(label => v.field(label));
+    for (let index = 0; index < labels.length; index++) {
+      expect(fresh[index]).not.toBe(old[index]);
+      expect(fresh[index].id).not.toBe(old[index].id);
+      expect(fresh[index].labels).toHaveLength(1);
+      expect(fresh[index].labels![0].control).toBe(fresh[index]);
+    }
+    v.unchanged();
+    staleEvents();
+    v.unchanged();
+    expect(v.host.querySelector('.application-fact-visit')).toBeNull();
+    v.button('Add a career fact');
+    expect(v.field('What did you do?').value).toBe(description);
+    v.button('Back to application');
+    await flush();
+    v.unchanged();
+    expect(v.confirm).not.toHaveBeenCalled();
+    expect(v.command.mock.calls.map(args => args[0])).toEqual(Array(3).fill('get_packet_context'));
+  });
+
+  it('restores fresh questions on a failed profile open and ignores the retired Add action', async () => {
+    const v = await setup(browser);
+    v.answers();
+    const before = v.field('Why are you applying?');
+    const oldAdd = [...v.host.querySelectorAll('button')].find(button => button.textContent === 'Add a career fact')!;
+    const open = vi.spyOn(v.profile, 'openFact').mockImplementationOnce(() => { throw new Error('Unavailable'); });
+    try {
+      v.button('Add a career fact');
+      const after = v.field('Why are you applying?');
+      expect(after).not.toBe(before);
+      v.unchanged();
+      expect(v.host.textContent).toContain('Career profile could not open. Your answers are still here.');
+      expect(document.activeElement?.textContent).toBe('Add a career fact');
+      expect(document.activeElement).not.toBe(oldAdd);
+      oldAdd.click();
+      before.value = 'Retired answer';
+      before.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(open).toHaveBeenCalledTimes(1);
+      v.button('Add a career fact');
+      v.button('Back to application');
+      await flush();
+      v.unchanged();
+      expect(v.confirm).not.toHaveBeenCalled();
+    } finally { open.mockRestore(); }
   });
 
   it('lets me return without saving, finish the same fact and decide whether to use it', async () => {
@@ -385,11 +485,13 @@ describe.each([false, true])('First career fact while preparing a local applicat
   it('keeps a later edit and the caret if the profile refresh returns late', async () => {
     const v = await setup(browser);
     v.answers();
+    const retired = v.field('Why are you applying?');
     v.button('Add a career fact');
     let resolve!: (value: PacketContext) => void;
     v.context.mockReturnValueOnce(new Promise(done => { resolve = done; }));
     v.button('Back to application');
     const input = v.field('Why are you applying?');
+    expect(input).not.toBe(retired);
     type(input, 'I have a better answer.');
     input.setSelectionRange(3, 10);
     resolve({ ...v.original, facts: [savedFact] });
