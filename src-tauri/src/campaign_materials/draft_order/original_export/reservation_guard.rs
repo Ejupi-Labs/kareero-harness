@@ -78,7 +78,11 @@ impl FirstReservationProof {
         {
             return Refused;
         }
+        #[cfg(test)]
+        materials_progress("BEGIN");
         let Ok(tx) = bound.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else {
+            #[cfg(test)]
+            materials_progress("REFUSED");
             return Refused;
         };
         let intact = || {
@@ -92,9 +96,12 @@ impl FirstReservationProof {
         };
         let reader_ended = shared.rollback().is_ok();
         let reader_closed = reader.close().is_ok();
+        let held = reader_ended && reader_closed && intact();
+        #[cfg(test)]
+        if held { materials_progress("HELD"); }
         let result = if !reader_ended || !reader_closed {
             Uncertain
-        } else if intact()
+        } else if held
             && storage_schema::recognize(&tx).is_ok_and(|schema| schema.has_cv_drafts())
             && historical_file::claimed_in_snapshot(&tx, &self.claimed.input)
                 .is_ok_and(|claim| claim.is_some_and(|claim| {
@@ -117,4 +124,11 @@ impl FirstReservationProof {
             Uncertain
         }
     }
+}
+
+#[cfg(test)]
+fn materials_progress(point: &str) {
+    use std::io::Write;
+    println!("RESERVATION MATERIALS {point}");
+    std::io::stdout().flush().unwrap();
 }

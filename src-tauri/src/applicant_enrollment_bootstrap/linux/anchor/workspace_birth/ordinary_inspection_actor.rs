@@ -194,6 +194,11 @@ fn first_reservation_actor() {
             first_snapshot: true,
             lock,
         };
+    let trace = |point: &str, reservation: &AdmissionReservation| {
+        let digest = sha256(&serde_json::to_vec(reservation).unwrap());
+        println!("RESERVATION PAYLOAD {point} {digest}");
+        std::io::stdout().flush().unwrap();
+    };
     if mode == "cold" {
         let custody = read(&selected).expect("cold original custody");
         let entry = custody.operation.expect("the committed operation");
@@ -208,6 +213,7 @@ fn first_reservation_actor() {
         assert_eq!(competitor.operation, Some(entry.clone()));
         assert_eq!(competitor.latest_for_binding, None);
         assert_eq!(competitor.store, custody.store);
+        trace("reservation-cold", &entry.reservation);
         pause("reservation-cold", Some(&serde_json::to_value(&entry.reservation.request.binding).unwrap()));
     } else if mode == "empty" {
         let custody = read(&selected).expect("intact unused custody");
@@ -233,7 +239,10 @@ fn first_reservation_actor() {
             *submitted.borrow_mut() = Some(reservation.clone());
             reservation
         }, &|point| {
-            pause(point, submitted.borrow().as_ref().map(|reservation| serde_json::to_value(&reservation.request.binding).unwrap()).as_ref());
+            let submitted = submitted.borrow();
+            let reservation = submitted.as_ref().unwrap();
+            trace(point, reservation);
+            pause(point, Some(&serde_json::to_value(&reservation.request.binding).unwrap()));
             if point == "reservation-after-commit" {
                 // Closing an ordinary descriptor on this inode drops the
                 // process-wide SQLite POSIX reservation. The original owner must
@@ -259,7 +268,10 @@ fn first_reservation_actor() {
             let reservation = proposal(proved, lock);
             *submitted.borrow_mut() = Some(reservation.clone());
             reservation
-        }, &|point| pause(point, Some(&serde_json::to_value(&binding).unwrap()))), ReservationResult::Confirmed);
+        }, &|point| {
+            trace(point, submitted.borrow().as_ref().unwrap());
+            pause(point, Some(&serde_json::to_value(&binding).unwrap()));
+        }), ReservationResult::Confirmed);
         let custody = read(&selected).expect("committed custody");
         let entry = custody.operation.expect("exact submitted operation");
         assert_eq!(entry.reservation, submitted.into_inner().unwrap());
