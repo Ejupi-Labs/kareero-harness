@@ -328,6 +328,10 @@ export function mountApplicationPacket(
     const title = el('h3', 'What experience supports this application?');
     const hint = el('p', 'Both documents need a confirmed project or job. Add one to your profile, then choose whether to include it.');
     const add = button('Add a career fact', openProfile);
+    // Focus returns here on Back. Wait for a new press before reopening.
+    add.onkeydown = event => {
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    };
     const retry = button('Check career facts again', refresh);
     retry.hidden = true;
     prompt.append(title, hint, add, retry);

@@ -201,10 +201,18 @@ export function createCareerProfile(options: Options) {
   }
   function focusOwned(key: string | undefined, version: number) { return !!container && focusVersion === version && (container.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus === key; }
   async function loadList() {
-    const seq = ++listSeq; loading = true; unavailable = false; renderFacts();
+    const seq = ++listSeq;
+    loading = true;
+    unavailable = false;
+    if (view === 'list') render();
     let result: Awaited<ReturnType<ProfileAdapter['list']>>; try { result = await adapter.list(); } catch { result = { ok:false }; }
     if (disposed || seq !== listSeq) return;
-    loading = false; unavailable = !result.ok; if (result.ok) facts = result.value; renderFacts();
+    loading = false;
+    unavailable = !result.ok;
+    if (result.ok) facts = result.value;
+    // A person can already be typing a new fact while the list refreshes.
+    // Replace the list only. Recreating the active field interrupts editing.
+    if (view === 'list') render();
     if (!result.ok && container && view === 'list') announce((message ? message + ' ' : '') + 'Career profile could not be refreshed. Your saved work has not been changed.');
   }
   async function edit(id: string) {
@@ -746,6 +754,8 @@ export function createCareerProfile(options: Options) {
       el.ownerDocument.defaultView?.removeEventListener('pageshow', resumeReturn);
       el.ownerDocument.defaultView?.removeEventListener('focus', resumeReturn);
       container = null;
+      ++listSeq;
+      loading = false;
       editLoading = false;
       ++epoch;
     },
