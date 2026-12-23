@@ -1975,6 +1975,45 @@ describe('inspecting local saved vacancies from the current session', () => {
     expect(isAgentSnapshot({ ...state, reportedReplies }, goalId)).toBe(true);
   });
 
+  it.each(['unavailable', 'empty again', 'reports restored'] as const)(
+    'repaints the same-revision reply projection during an accepted history jump · %s', async outcome => {
+      const { state, first } = acceptedHistory();
+      const prior = outcome === 'unavailable' ? [] : null;
+      const next = outcome === 'unavailable' ? null : outcome === 'empty again' ? [] : state.reportedReplies;
+      const view = await openedHistory({ ...state, applications: [first], reportedReplies: prior });
+      const open = view.root.querySelector<HTMLButtonElement>('#reply-open-' + first.id)!;
+      open.click();
+      const response = view.root.querySelector<HTMLSelectElement>('#reply-type-' + first.id)!;
+      response.value = 'reply';
+      response.dispatchEvent(new Event('change', { bubbles: true }));
+      const note = view.root.querySelector<HTMLTextAreaElement>('#reply-note-' + first.id)!;
+      note.value = 'Keep my later response draft';
+      note.dispatchEvent(new Event('input', { bubbles: true }));
+      note.setSelectionRange(5, 10, 'backward');
+      edit(view.root, 'agent-message', 'Keep the unrelated new composition.');
+      const save = view.root.querySelector<HTMLButtonElement>('#reply-save-' + first.id)!;
+      expect(save.getAttribute('aria-disabled') === 'true').toBe(prior === null);
+      view.button('View browser listing').click(); await flush();
+      const history = view.button('Application history for this listing');
+      view.setState({ ...state, applications: [first], reportedReplies: next });
+      history.focus(); history.click(); await flush();
+      const card = view.root.querySelector<HTMLElement>('[data-agent-focus="application-' + first.id + '"]')!.closest('article')!;
+      expect(document.activeElement).toBe(card.querySelector('h3'));
+      const empty = card.querySelector<HTMLElement>('#reply-history-state-' + first.id)!;
+      if (outcome === 'reports restored') {
+        expect(empty.hidden).toBe(true);
+        expect(card.textContent).toContain('Earlier employer reply');
+      } else {
+        expect(empty.hidden).toBe(false);
+        expect(empty.textContent).toBe(outcome === 'unavailable' ? 'Saved reply history is unavailable.' : 'No employer replies recorded.');
+      }
+      expect(save.getAttribute('aria-disabled') === 'true').toBe(outcome === 'unavailable');
+      expect(card.querySelector('#reply-note-' + first.id)).toBe(note);
+      expect([note.value, note.selectionStart, note.selectionEnd, note.selectionDirection]).toEqual(['Keep my later response draft', 5, 10, 'backward']);
+      expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('Keep the unrelated new composition.');
+      expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+    });
+
   it('keeps the person in the original inspection if the linked source disappears before a history choice', async () => {
     const { state, first } = acceptedHistory();
     const view = await openedHistory({ ...state, applications: [first], reportedReplies: null });
