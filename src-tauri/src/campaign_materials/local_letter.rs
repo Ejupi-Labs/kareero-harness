@@ -68,9 +68,8 @@ pub(crate) enum FactKind {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-pub(crate) enum Passage {
+pub(crate) enum Segment {
     Generated {
-        slot: Slot,
         text: String,
     },
     Fact {
@@ -87,6 +86,30 @@ pub(crate) enum Passage {
     },
 }
 
+impl Segment {
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Generated { text } | Self::Fact { text, .. } | Self::Narrative { text, .. } => text,
+        }
+    }
+}
+
+/// The two body slots have stable identities. Within the evidence slot every
+/// local introduction is immediately followed by its one attributed source.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BodyPassage {
+    pub(crate) slot: Slot,
+    pub(crate) segments: Vec<Segment>,
+}
+
+impl BodyPassage {
+    /// A derived reading of the body, without another stored copy of any source.
+    pub(crate) fn rendered_text(&self) -> String {
+        self.segments.iter().map(Segment::text).collect::<Vec<_>>().join("\n")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LocalLetter {
@@ -95,7 +118,7 @@ pub(crate) struct LocalLetter {
     pub(crate) style: Style,
     pub(crate) applicability: Applicability,
     pub(crate) role: String,
-    pub(crate) passages: Vec<Passage>,
+    pub(crate) passages: [BodyPassage; 2],
 }
 
 impl Language {
@@ -176,118 +199,107 @@ fn valid_source_label(source: &str) -> bool {
         })
 }
 
-#[derive(Clone, Copy)]
-enum EvidenceContext {
-    Employment,
-    Project,
-    Both,
-}
-
-impl EvidenceContext {
+impl FactKind {
     fn italian(self) -> &'static str {
         match self {
-            Self::Employment => "in ambito professionale",
-            Self::Project => "in ambito progettuale",
-            Self::Both => "in ambito professionale e progettuale",
+            Self::Employment => "attività professionale",
+            Self::Project => "attività progettuale",
         }
     }
 
     fn swiss_french(self) -> &'static str {
         match self {
-            Self::Employment => "dans un cadre professionnel",
-            Self::Project => "dans un cadre de projet",
-            Self::Both => "dans des contextes professionnels et de projet",
+            Self::Employment => "activité professionnelle",
+            Self::Project => "travail de projet",
         }
     }
 }
 
-// The generated body introduces the exact role and the applicant's selected
-// work. Fact sentences and the literal passage never enter these templates.
-// Both styles express the same acts of application, presentation and review.
-fn application(language: Language, style: Style, role: &str, single: bool) -> String {
-    match language {
-        Language::Italian => {
-            let (contribution, pronoun) = if single {
-                ("un contributo", "lo")
-            } else {
-                ("alcuni contributi", "li")
-            };
-            match style {
-                Style::Regular => format!(
-                    "Vi sottopongo la mia candidatura per la posizione «{role}» e desidero presentarvi {contribution} del mio percorso che ho scelto a sostegno della candidatura."
-                ),
-                Style::ShortSentences => format!(
-                    "Mi candido per la posizione «{role}». Ho scelto {contribution} del mio percorso. Desidero presentar{pronoun} a sostegno della candidatura."
-                ),
-            }
-        }
-        Language::SwissFrench => {
-            let (contribution, chosen, pronoun) = if single {
-                ("une contribution", "choisie", "la")
-            } else {
-                ("des contributions", "choisies", "les")
-            };
-            match style {
-                Style::Regular => format!(
-                    "Je vous adresse ma candidature au poste « {role} » et souhaite vous présenter {contribution} de mon parcours que j’ai {chosen} pour appuyer ma démarche."
-                ),
-                Style::ShortSentences => format!(
-                    "Je postule au poste « {role} ». J’ai choisi {contribution} de mon parcours. Je souhaite vous {pronoun} présenter pour appuyer ma démarche."
-                ),
-            }
-        }
+// Composition connects the exact words to the application, without judging
+// their relevance or claiming that the applicant originally authored them.
+fn application(language: Language, style: Style, role: &str) -> String {
+    match (language, style) {
+        (Language::Italian, Style::Regular) => format!(
+            "Vi sottopongo la mia candidatura per la posizione «{role}», affinché possiate prendere in esame il mio percorso e le attività che presento in questa lettera."
+        ),
+        (Language::Italian, Style::ShortSentences) => format!(
+            "Mi candido per la posizione «{role}». Vi presento il mio percorso e le mie attività. Vi invito a esaminarli."
+        ),
+        (Language::SwissFrench, Style::Regular) => format!(
+            "Je vous adresse ma candidature au poste « {role} » afin de soumettre à votre appréciation mon parcours et les activités dont je rends compte dans cette lettre."
+        ),
+        (Language::SwissFrench, Style::ShortSentences) => format!(
+            "Je postule au poste « {role} ». Je vous présente mon parcours et mes activités. Je vous invite à les examiner."
+        ),
     }
 }
 
-fn evidence(
+// Each contribution is part of the evidence body itself. Introductions express
+// its confirmed kind, not an inferred skill, role, language or qualification.
+fn contribution_introduction(
     language: Language,
     style: Style,
-    context: EvidenceContext,
-    single: bool,
-    has_excerpt: bool,
+    role: &str,
+    kind: FactKind,
+    previous: Option<FactKind>,
 ) -> String {
-    let (mut passage, excerpt) = match language {
+    match language {
         Language::Italian => {
-            let contribution = if single {
-                "il contributo selezionato"
-            } else {
-                "i contributi selezionati"
-            };
-            let context = context.italian();
-            match style {
-                Style::Regular => (
-                    format!("Per consentirvi di valutare il mio lavoro in relazione alla posizione, riporto {contribution} {context}, conservando le parole con cui ho descritto il mio apporto."),
-                    " Aggiungo inoltre l’estratto che ho scelto da un documento, conservandone il testo.",
+            let context = kind.italian();
+            match (style, previous) {
+                (Style::Regular, None) => format!(
+                    "Per la posizione «{role}», vi propongo di valutare questo contributo, riguardante la mia {context}:"
                 ),
-                Style::ShortSentences => (
-                    format!("Potete valutare il mio lavoro in relazione alla posizione. Riporto {contribution} {context}. Conservo le parole con cui ho descritto il mio apporto."),
-                    " Aggiungo l’estratto che ho scelto da un documento. Ne conservo il testo.",
+                (Style::ShortSentences, None) => format!(
+                    "Per «{role}», ecco un contributo da valutare. Riguarda la mia {context}:"
+                ),
+                (Style::Regular, Some(previous)) if previous == kind => format!(
+                    "Vi sottopongo anche un altro contributo della mia {context}, che potete valutare insieme al precedente per questa candidatura:"
+                ),
+                (Style::Regular, Some(_)) => format!(
+                    "A sostegno della stessa candidatura, vi sottopongo inoltre un contributo della mia {context}, da valutare insieme al precedente:"
+                ),
+                (Style::ShortSentences, Some(previous)) if previous == kind => format!(
+                    "Per questa candidatura vi sottopongo un altro contributo. Riguarda la mia {context}. Potete valutarlo insieme al precedente:"
+                ),
+                (Style::ShortSentences, Some(_)) => format!(
+                    "Per la stessa candidatura vi sottopongo anche questo contributo. Riguarda la mia {context}. Potete valutarlo insieme al precedente:"
                 ),
             }
         }
         Language::SwissFrench => {
-            let contribution = if single {
-                "la contribution sélectionnée"
-            } else {
-                "les contributions sélectionnées"
-            };
-            let context = context.swiss_french();
-            match style {
-                Style::Regular => (
-                    format!("Pour vous permettre d’apprécier mon travail au regard du poste, je reprends {contribution} {context}, en conservant les termes de ma description."),
-                    " J’y joins également l’extrait que j’ai choisi dans un document, dont je conserve le texte.",
+            let context = kind.swiss_french();
+            match (style, previous) {
+                (Style::Regular, None) => format!(
+                    "Pour l’examen de ma candidature au poste « {role} », je vous soumets une contribution issue de mon {context} :"
                 ),
-                Style::ShortSentences => (
-                    format!("Vous pourrez apprécier mon travail au regard du poste. Je reprends {contribution} {context}. Je conserve les termes de ma description."),
-                    " J’y joins l’extrait que j’ai choisi dans un document. J’en conserve le texte.",
+                (Style::ShortSentences, None) => format!(
+                    "Pour « {role} », voici une contribution à examiner. Elle relève de mon {context} :"
+                ),
+                (Style::Regular, Some(previous)) if previous == kind => format!(
+                    "Je vous soumets également une autre contribution issue de mon {context}, à examiner avec la précédente pour cette candidature :"
+                ),
+                (Style::Regular, Some(_)) => format!(
+                    "À l’appui de la même candidature, je vous soumets aussi une contribution issue de mon {context}, à examiner avec la précédente :"
+                ),
+                (Style::ShortSentences, Some(previous)) if previous == kind => format!(
+                    "Voici une autre contribution pour cette candidature. Elle relève de mon {context}. Vous pouvez l’apprécier avec la précédente :"
+                ),
+                (Style::ShortSentences, Some(_)) => format!(
+                    "Pour cette même candidature, je vous soumets aussi une contribution. Elle relève de mon {context}. Vous pouvez l’examiner avec la précédente :"
                 ),
             }
         }
-    };
-    if has_excerpt {
-        passage.push_str(excerpt);
     }
-    passage
+}
+
+fn literal_introduction(language: Language, style: Style) -> String {
+    match (language, style) {
+        (Language::Italian, Style::Regular) => "Per completare questi elementi, sottopongo alla vostra valutazione anche un passaggio della documentazione:",
+        (Language::Italian, Style::ShortSentences) => "Aggiungo un passaggio della documentazione. Potete valutarlo insieme agli altri elementi:",
+        (Language::SwissFrench, Style::Regular) => "Pour compléter ces éléments, je joins un passage de la documentation à l’examen de ma candidature :",
+        (Language::SwissFrench, Style::ShortSentences) => "Voici aussi un passage de la documentation. Vous pouvez l’examiner avec les autres éléments :",
+    }.into()
 }
 
 /// The caller must first qualify the original vacancy, applicant direction,
@@ -310,7 +322,6 @@ pub(crate) fn compose(
     if !text(role, 2000) || facts.is_empty() || facts.len() > 32 || facts.len() != choices.len() {
         return Err(Error::ReviewUnavailable);
     }
-    let mut retained = Vec::new();
     if let Some(literal) = narrative {
         if !canonical_identity(&literal.file_version_id)
             || literal.content_digest.len() != 64
@@ -322,15 +333,10 @@ pub(crate) fn compose(
         {
             return Err(Error::ReviewUnavailable);
         }
-        retained.push(Passage::Narrative {
-            file_version_id: literal.file_version_id.clone(),
-            content_digest: literal.content_digest.clone(),
-            text: literal.excerpt.clone(),
-        });
     }
+    let mut evidence = Vec::new();
     let mut seen = HashSet::new();
-    let mut employment = false;
-    let mut project = false;
+    let mut previous = None;
     for (choice, fact) in choices.iter().zip(facts) {
         if !seen.insert(&fact.id)
             || !canonical_identity(&fact.id)
@@ -344,36 +350,50 @@ pub(crate) fn compose(
             return Err(Error::ReviewUnavailable);
         }
         let kind = FactKind::from_tag(&fact.kind)?;
-        match kind {
-            FactKind::Employment => employment = true,
-            FactKind::Project => project = true,
-        }
-        retained.push(Passage::Fact {
+        evidence.push(Segment::Generated {
+            text: contribution_introduction(language, style, role, kind, previous),
+        });
+        evidence.push(Segment::Fact {
             id: fact.id.clone(),
             revision: fact.revision.clone(),
             fact_kind: kind,
             source: fact.source.clone(),
             text: fact.contribution.clone(),
         });
+        previous = Some(kind);
     }
-    let context = match (employment, project) {
-        (true, false) => EvidenceContext::Employment,
-        (false, true) => EvidenceContext::Project,
-        (true, true) => EvidenceContext::Both,
-        (false, false) => return Err(Error::ReviewUnavailable),
-    };
-    let single = facts.len() == 1;
-    let mut passages = vec![
-        Passage::Generated {
+    if let Some(literal) = narrative {
+        evidence.push(Segment::Generated {
+            text: literal_introduction(language, style),
+        });
+        evidence.push(Segment::Narrative {
+            file_version_id: literal.file_version_id.clone(),
+            content_digest: literal.content_digest.clone(),
+            text: literal.excerpt.clone(),
+        });
+    }
+    let passages = [
+        BodyPassage {
             slot: Slot::Application,
-            text: application(language, style, role, single),
+            segments: vec![Segment::Generated {
+                text: application(language, style, role),
+            }],
         },
-        Passage::Generated {
+        BodyPassage {
             slot: Slot::Evidence,
-            text: evidence(language, style, context, single, narrative.is_some()),
+            segments: evidence,
         },
     ];
-    passages.extend(retained);
+    let paragraph_count = role.split('\n').count() + passages
+        .iter()
+        .flat_map(|passage| &passage.segments)
+        .map(|segment| segment.text().split('\n').count())
+        .sum::<usize>();
+    // Include the original role heading and every retained line, even blank
+    // lines, in the existing material paragraph budget.
+    if paragraph_count > 64 {
+        return Err(Error::ReviewUnavailable);
+    }
     let letter = LocalLetter {
         version: WriterVersion::V1,
         language,
