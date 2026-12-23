@@ -551,6 +551,28 @@ export function mountApplicationPacket(
       return current;
     });
   }
+  function checkRecoveredContext(value: Saved) {
+    if (!captured || context || pending || saved !== value || !recovery) return;
+    function slotAvailable() {
+      if (recovery?.read() === null) return true;
+      announce('Another save is waiting or its status is unavailable. You can still export this recovered copy.');
+      return false;
+    }
+    if (!slotAvailable()) return;
+    void action('revise', loadContext, current => {
+      if (saved !== value || pending || !host.isConnected || !slotAvailable()) return;
+      const row = current.history.find(item => item.operationId === value.operation.operationId &&
+        item.version === value.version && item.savedAt === value.savedAt);
+      if (!row) {
+        announce('This saved version could not be matched to the latest history. You can still export the recovered copy.');
+        return;
+      }
+      validateCapturedVersion(current, value, { row });
+      context = current;
+      notice = currentCapturedVersion(current, value) ? 'This version matches the current listing and career facts.' : '';
+      draw(true);
+    });
+  }
   function revise(words: PacketDraft) {
     const original = captured ? saved : null;
     void action('revise', loadContext, current => {
@@ -821,7 +843,8 @@ export function mountApplicationPacket(
         : 'The listing or selected facts have changed. Revise this version before using it again.'));
     }
     panel.append(exact(value.reviewed));
-    const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured);
+    if (captured && !context) panel.append(button('Check listing and facts', () => checkRecoveredContext(value), true));
+    const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured && !!context);
     if (captured) panel.append(reviseButton);
     if (captured && current) {
       const review = button('Review Word attachments', () => reviewWordAttachments(value));
