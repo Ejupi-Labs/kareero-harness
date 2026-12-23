@@ -92,7 +92,9 @@ class SetupReceiptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "observation"
             for refusal in ("NAMESPACE_CREATE", "RUNTIME_LAYOUT", "MOUNT_PROC", "NATIVE_NAMESPACES",
-                            "NATIVE_NETWORK", "OBSERVER_ACCOUNT", "PRIVILEGE_DROP"):
+                            "NATIVE_NETWORK", "OBSERVER_ACCOUNT", "PRIVILEGE_DROP", "LIMIT_SETUP",
+                            "FIXED_EXECUTABLE", "ACCOUNT_BOOTSTRAP", "NATIVE_IMPORT",
+                            "OBSERVER_IMPORT", "PYTHON_START", "NATIVE_EXEC", "OBSERVER_EXEC"):
                 result = fallback(refusal, "0" * 64)
                 self.assertEqual(result["refusal"], refusal)
                 path.write_text(json.dumps(result))
@@ -101,3 +103,30 @@ class SetupReceiptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observed(path, "0" * 64)
         self.assertEqual(fallback("/private/unknown", "0" * 64)["refusal"], "REPORT")
+
+
+class DroppedAccountTests(unittest.TestCase):
+    def test_only_the_stock_runtime_and_known_helpers_may_run(self):
+        from account_bootstrap import allowed_start
+        args = ["native", "61001", "61001", "f" * 64, "15", "16", "17", "18"]
+        self.assertTrue(allowed_start(args, 61001, 61001, 1))
+        for altered in ([*args, "more"], ["another", *args[1:]], ["native", "0", *args[2:]],
+                        ["native", "61001", "61001", "not a digest", *args[4:]]):
+            self.assertFalse(allowed_start(altered, 61001, 61001, 1))
+        for ids in ((0, 0, 1), (61001, 0, 1), (61001, 61001, 2)):
+            self.assertFalse(allowed_start(args, *ids))
+
+    def test_bootstrap_refuses_before_import_outside_its_own_scope(self):
+        result = subprocess.run(
+            ["/usr/bin/python3", "-ISB", str(HELPERS.with_name("account_bootstrap.py")),
+             "native", "61001", "61001", "f" * 64, "15", "16", "17", "18"],
+            capture_output=True, check=False,
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (100, b"", b""))
+
+    def test_runtime_checks_require_four_different_positive_outer_namespaces(self):
+        from account_bootstrap import allowed_start
+        args = ["observe", "61001", "61001", "a" * 64, "15", "16", "17", "18"]
+        self.assertTrue(allowed_start(args, 61001, 61001, 1))
+        for last in ("17", "0", "-1", "x", "0001"):
+            self.assertFalse(allowed_start([*args[:-1], last], 61001, 61001, 1))
