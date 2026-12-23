@@ -69,7 +69,7 @@ fn all_words(letter: &LocalLetter) -> String {
 }
 
 fn paired_source_introductions(evidence: &[Segment]) {
-    assert_eq!(evidence.len() % 2, 0);
+    assert!(evidence.len().is_multiple_of(2));
     for pair in evidence.chunks_exact(2) {
         assert!(matches!(&pair[0], Segment::Generated { .. }));
         assert!(matches!(&pair[1], Segment::Fact { .. } | Segment::Narrative { .. }));

@@ -105,6 +105,7 @@ pub(crate) struct BodyPassage {
 
 impl BodyPassage {
     /// A derived reading of the body, without another stored copy of any source.
+    #[cfg(test)]
     pub(crate) fn rendered_text(&self) -> String {
         self.segments.iter().map(Segment::text).collect::<Vec<_>>().join("\n")
     }
@@ -322,17 +323,16 @@ pub(crate) fn compose(
     if !text(role, 2000) || facts.is_empty() || facts.len() > 32 || facts.len() != choices.len() {
         return Err(Error::ReviewUnavailable);
     }
-    if let Some(literal) = narrative {
-        if !canonical_identity(&literal.file_version_id)
+    if let Some(literal) = narrative
+        && (!canonical_identity(&literal.file_version_id)
             || literal.content_digest.len() != 64
             || !literal
                 .content_digest
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || !text(&literal.excerpt, 2400)
-        {
-            return Err(Error::ReviewUnavailable);
-        }
+            || !text(&literal.excerpt, 2400))
+    {
+        return Err(Error::ReviewUnavailable);
     }
     let mut evidence = Vec::new();
     let mut seen = HashSet::new();
