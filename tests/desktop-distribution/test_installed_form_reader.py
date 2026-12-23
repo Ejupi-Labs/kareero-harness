@@ -1,6 +1,7 @@
 """Bound the private observer and authorize form actions only on matching live fields."""
 
 import json
+from itertools import count
 import subprocess
 import sys
 from pathlib import Path
@@ -19,9 +20,13 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+IDENTITIES = count()
+
+
 def choice(name="Include a confirmed fact", **changes):
     row = {"name": name, "labelled_by": name, "role": "check box", "text": "",
            "rect": [10, 10, 200, 30],
+           "id": next(IDENTITIES), "parent": None, "depth": 0,
            "states": {"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE", "FOCUSED"}}
     row.update(changes)
     return row
@@ -36,6 +41,9 @@ class CachedNode:
         self.actual_states = set(states) | ({'VISIBLE'} if role == 'label' else set())
         self.actual_text, self.previous_text = text, old_text
         self.children = children
+        self.parent = None
+        for child in children:
+            child.parent = self
         self.labels = labels
         self.stale_children = stale_children
         self.refreshes = 0
@@ -64,6 +72,9 @@ class CachedNode:
     def getChildAtIndex(self, index):
         return self.children[index]
 
+    def get_parent(self):
+        return self.parent
+
     def getState(self):
         flags = self.actual_states if self.refreshes else set()
         return SimpleNamespace(contains=lambda state: state in flags)
@@ -90,7 +101,13 @@ def read_cached_fields(*fields, include_targets=True):
                 if target not in fields and target not in targets:
                     targets.append(target)
     root = CachedNode('application', children=(*fields, *targets))
-    desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: root)
+    return read_cached_roots(root)
+
+
+def read_cached_roots(*roots):
+    desktop = SimpleNamespace(childCount=len(roots), getChildAtIndex=lambda index: roots[index])
+    for root in roots:
+        root.parent = desktop
     at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
                          DESKTOP_COORDS='desktop', **{'STATE_' + flag: flag for flag in reader.STATES})
     gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
@@ -127,7 +144,7 @@ class FormReaderTests(unittest.TestCase):
         self.assertEqual(question.field_choices(rows, question.QUESTION, ('entry', 'text')), [rows[2]])
         for node in (checkbox, entry, wording, label, leaf, entry_label, wording_label):
             self.assertGreater(node.refreshes, 0)
-        self.assertEqual(heading.refreshes, 0)
+        self.assertGreater(heading.refreshes, 0)
 
     def test_refreshed_missing_duplicate_or_conflicting_relation_still_refuses_exact_choice(self):
         expected = 'Include a confirmed fact'
@@ -209,6 +226,55 @@ class FormReaderTests(unittest.TestCase):
         with patch.object(field, 'clear_cache', side_effect=RuntimeError('cache unavailable')), self.assertRaises(RuntimeError):
             read_cached_fields(field)
 
+    def test_native_focused_scroll_pane_document_and_field_have_a_verified_chain(self):
+        selected = CachedNode('check box', 'Include a confirmed fact', states=choice()['states'])
+        document = CachedNode('document web', states={'FOCUSED', 'FOCUSABLE'}, children=[selected])
+        scroll = CachedNode('scroll pane', states={'FOCUSED', 'FOCUSABLE'}, children=[document])
+        root = CachedNode('application', children=[scroll])
+        separate = CachedNode('application')
+        rows = read_cached_roots(root, separate)
+        self.assertEqual([(row['role'], row['depth']) for row in rows],
+                         [('application', 0), ('scroll pane', 1), ('document web', 2), ('check box', 3), ('application', 0)])
+        self.assertEqual([row['parent'] for row in rows], [None, rows[0]['id'], rows[1]['id'], rows[2]['id'], None])
+        self.assertEqual(len({row['id'] for row in rows}), len(rows))
+        self.assertTrue(question.owns_keyboard(rows, rows[3]))
+        for node in (root, scroll, document, selected, separate):
+            self.assertGreaterEqual(node.refreshes, 2)
+
+    def test_native_repeated_node_and_wrong_parent_are_not_valid_tree_observations(self):
+        field = CachedNode('check box', 'Include a confirmed fact')
+        duplicate = CachedNode('application', children=[field, field])
+        with self.assertRaises((RuntimeError, ValueError)):
+            read_cached_roots(duplicate)
+        field = CachedNode('check box', 'Include a confirmed fact')
+        root = CachedNode('application', children=[field])
+        field.parent = CachedNode('application')
+        with self.assertRaises((RuntimeError, ValueError)):
+            read_cached_roots(root)
+
+    def test_focus_role_parent_or_child_identity_drift_after_refresh_refuses_snapshot(self):
+        for changed in ('focus', 'role', 'parent', 'children'):
+            with self.subTest(changed=changed):
+                selected = CachedNode('check box', 'Include a confirmed fact', states=choice()['states'])
+                document = CachedNode('document web', states={'FOCUSED', 'FOCUSABLE'}, children=[selected])
+                root = CachedNode('application', children=[document])
+                initial_refresh = document.clear_cache
+
+                def refresh():
+                    initial_refresh()
+                    if document.refreshes == 2:
+                        if changed == 'focus':
+                            document.actual_states.discard('FOCUSED')
+                        elif changed == 'role':
+                            document.role = 'panel'
+                        elif changed == 'parent':
+                            document.parent = CachedNode('application')
+                        else:
+                            document.children = [CachedNode('check box', 'Include a confirmed fact')]
+
+                with patch.object(document, 'clear_cache', side_effect=refresh), self.assertRaises((RuntimeError, ValueError)):
+                    read_cached_roots(root)
+
     def test_bounds_and_closed_private_reply(self):
         row = choice(states=["VISIBLE", "FOCUSED"])
         data = json.dumps([row]).encode()
@@ -218,6 +284,20 @@ class FormReaderTests(unittest.TestCase):
                         json.dumps([dict(row, states=["unknown"])]).encode()):
             with self.assertRaises((ValueError, TypeError)):
                 reader.decode_rows(invalid)
+
+    def test_private_reply_rejects_duplicate_missing_cyclic_and_impossible_parent_links(self):
+        root = choice(states=['VISIBLE'], id=0, role='application')
+        child = choice(states=['FOCUSED', 'FOCUSABLE'], id=1, parent=0, depth=1)
+        separate = choice(states=['VISIBLE'], id=2, role='application')
+        result = reader.decode_rows(json.dumps([child, separate, root]).encode())
+        self.assertEqual(result[0]['parent'], 0)
+        for invalid in ([root, {**child, 'id': 0}], [root, {**child, 'parent': 99}],
+                        [root, {**child, 'parent': 1}], [{**root, 'parent': 1, 'depth': 2}, child],
+                        [root, {**child, 'depth': 3}], [root, {**child, 'parent': None}],
+                        [root, {**child, 'id': True}], [root, {**child, 'depth': True}],
+                        [root, {key: value for key, value in child.items() if key != 'parent'}]):
+            with self.subTest(invalid=invalid), self.assertRaises((ValueError, TypeError)):
+                reader.decode_rows(json.dumps(invalid).encode())
 
     def test_child_receives_only_native_identity_and_is_reaped_on_success(self):
         window = Mock()
@@ -280,7 +360,7 @@ class FormReaderTests(unittest.TestCase):
                 ([choice("Review CV and cover letter", role="push button")], "next-review"),
                 ([choice("Unrelated private fact")], "next-choice"),
                 ([choice("Unrelated private control", role="entry")], "next-other"),
-                ([], "next-unfocused")):
+                ([choice("Static unrelated content", role="paragraph", states={"VISIBLE"})], "next-unfocused")):
             for reason in ("packet-fact", "capture-fact"):
                 window = Mock()
                 window.snapshot.side_effect = [[approval]] + [rows] * 24
@@ -307,6 +387,8 @@ class FormReaderTests(unittest.TestCase):
                  ([choice('', labelled_by=changed)], 'include-empty-name'),
                  ([choice(note), choice('', labelled_by=changed)], 'include-empty-name'))
         for rows, detail in cases:
+            for other in rows[1:]:
+                other['states'].discard('FOCUSED')
             for reason in ('packet-fact', 'capture-fact'):
                 with self.subTest(detail=detail, reason=reason):
                     window = Mock()
@@ -370,11 +452,19 @@ class FormReaderTests(unittest.TestCase):
             self.assertFalse(ready([stale, choice("Another control")]))
             self.assertFalse(ready([target, choice("Another control")]))
             self.assertTrue(ready([target]))
-            return [target]
+            scroll = choice('Native scroll', role='scroll pane')
+            document = choice('Native document', role='document web', parent=scroll['id'], depth=1)
+            target.update(parent=document['id'], depth=2)
+            current = [scroll, document, target]
+            self.assertTrue(ready(current))
+            self.assertFalse(ready(current + [choice('Sibling', role='scroll pane', parent=scroll['id'], depth=1)]))
+            return current
 
         for driver, prefix in ((entered_window(), "packet"), (captured_window(), "capture-packet")):
             with self.subTest(driver=driver.__name__):
                 window = Mock()
+                target.update(parent=None, depth=0)
+                stale.update(parent=None, depth=0)
                 window.client.return_value = (0, 0, 480, 300)
                 window.wait.side_effect = wait
                 self.assertIs(driver.Window.focused_in_view(

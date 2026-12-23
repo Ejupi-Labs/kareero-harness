@@ -1,6 +1,7 @@
 """A local document editor must accept typing only in the applicant's named answer."""
 
 import unittest
+from itertools import count
 from unittest.mock import Mock, patch
 
 import installed_packet_question as question
@@ -11,11 +12,34 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+IDENTITIES = count()
+
+
 def field(name="Why are you applying?", focused=False):
     states = {"VISIBLE", "ENABLED", "SENSITIVE", "EDITABLE", "FOCUSABLE"}
     if focused:
         states.add("FOCUSED")
-    return {"role": "text", "states": states, "name": name, "labelled_by": name, "text": ""}
+    return {"role": "text", "states": states, "name": name, "labelled_by": name, "text": "",
+            "id": next(IDENTITIES), "parent": None, "depth": 0}
+
+
+def container(role, parent=None, focused=True):
+    row = field(role, focused)
+    row["role"] = role
+    row["states"].discard("EDITABLE")
+    if not focused:
+        row["states"].discard("FOCUSABLE")
+    if parent is not None:
+        row.update(parent=parent["id"], depth=parent["depth"] + 1)
+    return row
+
+
+def inside_document(target):
+    scroll = container("scroll pane")
+    bridge = container("panel", scroll, focused=False)
+    document = container("document web", bridge)
+    target.update(parent=document["id"], depth=document["depth"] + 1)
+    return [scroll, bridge, document, target]
 
 
 class QuestionTests(unittest.TestCase):
@@ -59,7 +83,8 @@ class QuestionTests(unittest.TestCase):
         self.assertTrue(all(call.args[0] == "Tab" for call in self.window.key.call_args_list))
 
     def test_a_missing_editable_state_or_absent_focus_refuses_input(self):
-        for rows, reason in (([self.caption], "state"), ([field()], "focus"), ([], "control")):
+        static = container("panel", focused=False)
+        for rows, reason in (([self.caption], "state"), ([field()], "focus"), ([static], "control")):
             self.window.snapshot.return_value = rows
             with self.assertRaisesRegex(ValueError, "capture-packet-motivation-" + reason):
                 self.visit("capture-packet-motivation")
@@ -72,13 +97,59 @@ class QuestionTests(unittest.TestCase):
             self.visit()
         self.window.key.assert_not_called()
 
+    def test_exact_focused_answer_inside_focused_web_document_and_scroll_pane(self):
+        self.window.snapshot.return_value = inside_document(self.answer)
+        for reason in ("packet-motivation", "capture-packet-motivation"):
+            self.assertIs(self.visit(reason), self.answer)
+            self.window.key.assert_not_called()
+
+    def test_refuse_competing_field_sibling_container_other_root_and_interactive_ancestor(self):
+        for problem in ("field", "sibling", "root", "editable-ancestor", "interactive-ancestor", "broken", "duplicate"):
+            with self.subTest(problem=problem):
+                self.window.reset_mock()
+                rows = inside_document(self.answer)
+                if problem == "field":
+                    rows.append(field("Different answer", True))
+                elif problem == "sibling":
+                    rows.append(container("scroll pane", rows[0]))
+                elif problem == "root":
+                    rows.append(container("document web"))
+                elif problem == "editable-ancestor":
+                    rows[2]["states"].add("EDITABLE")
+                elif problem == "interactive-ancestor":
+                    rows[2]["role"] = "push button"
+                elif problem == "broken":
+                    self.answer["parent"] = 99999
+                else:
+                    rows.append({**rows[1]})
+                self.window.snapshot.return_value = rows
+                with self.assertRaisesRegex(ValueError, "packet-motivation-focus"):
+                    self.visit()
+                self.window.key.assert_not_called()
+                self.window.focused_in_view.assert_not_called()
+
+    def test_structural_only_or_currently_unfocused_navigation_can_reach_the_answer(self):
+        for focused in (True, False):
+            self.window.reset_mock()
+            containing = container("scroll pane", focused=focused)
+            document = container("document web", containing, focused=focused)
+            self.window.snapshot.side_effect = [[containing, document], inside_document(self.answer)]
+            self.assertIs(self.visit(), self.answer)
+            self.window.key.assert_called_once_with("Tab", "packet-motivation-focus")
+
+    def test_competing_current_controls_refuse_traversal_before_any_key(self):
+        self.window.snapshot.return_value = [field("Name (optional)", True), field("Other field", True), self.answer | {"states": self.answer["states"] - {"FOCUSED"}}]
+        with self.assertRaisesRegex(ValueError, "packet-motivation-focus"):
+            self.visit()
+        self.window.key.assert_not_called()
+
     def test_return_from_the_confirmed_fact_via_approval_to_the_named_answer(self):
         for reason in ("packet-motivation", "capture-packet-motivation"):
             choice = dict(field("Include a confirmed fact", True), role="check box")
             choice["states"].add("CHECKED")
             approval = dict(field("I approve this motivation for the letter", True), role="check box")
             self.window.reset_mock()
-            self.window.snapshot.side_effect = [[choice], [approval], [self.answer]]
+            self.window.snapshot.side_effect = [inside_document(choice), inside_document(approval), inside_document(self.answer)]
             self.assertIs(self.visit(reason), self.answer)
             self.assertEqual([call.args for call in self.window.key.call_args_list],
                              [("shift+Tab", reason + "-focus")] * 2)
