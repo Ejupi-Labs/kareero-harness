@@ -275,6 +275,20 @@ class FormReaderTests(unittest.TestCase):
                 with patch.object(document, 'clear_cache', side_effect=refresh), self.assertRaises((RuntimeError, ValueError)):
                     read_cached_roots(root)
 
+    def test_previously_unfocused_field_cannot_acquire_the_keyboard_during_observation(self):
+        selected = CachedNode('check box', 'Include a confirmed fact', states=choice()['states'])
+        other = CachedNode('entry', 'Other answer', states={'EDITABLE', 'FOCUSABLE'})
+        root = CachedNode('application', children=[selected, other])
+        initial_refresh = other.clear_cache
+
+        def refresh():
+            initial_refresh()
+            if other.refreshes == 2:
+                other.actual_states.add('FOCUSED')
+
+        with patch.object(other, 'clear_cache', side_effect=refresh), self.assertRaises((RuntimeError, ValueError)):
+            read_cached_roots(root)
+
     def test_bounds_and_closed_private_reply(self):
         row = choice(states=["VISIBLE", "FOCUSED"])
         data = json.dumps([row]).encode()
