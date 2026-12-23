@@ -1,8 +1,21 @@
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use tauri::ipc::Origin;
+use tauri::utils::{
+    acl::{
+        APP_ACL_KEY, ExecutionContext, capability::Capability, get_capabilities, manifest::Manifest,
+        resolved::Resolved,
+    },
+    config::{Config, parse::read_from},
+    platform::Target,
+};
 
 const RENDERER: &str = include_str!("../../src/local-search-schedule.ts");
 const HOST: &str = include_str!("../src/lib.rs");
+const WRITING_COMMAND: &str = "manage_writing_preference";
+const WRITING_PERMISSION: &str = "allow-manage-writing-preference";
+const WRITING_CAPABILITY: &str = "personal-writing-linux";
 
 fn compiled_acl() -> (Value, Value) {
     let capabilities =
@@ -41,12 +54,16 @@ fn allow<'a>(manifests: &'a Value, permission: &str) -> impl Iterator<Item = &'a
         .map(|command| command.as_str().unwrap())
 }
 
-fn registered_main_commands() -> BTreeSet<&'static str> {
+fn main_handler_entries() -> impl Iterator<Item = &'static str> {
     let (_, after_open) = HOST.split_once("tauri::generate_handler![").unwrap();
     let (body, _) = after_open.split_once("])").unwrap();
     body.split(',')
         .map(str::trim)
         .filter(|handler| !handler.is_empty())
+}
+
+fn registered_main_commands() -> BTreeSet<&'static str> {
+    main_handler_entries()
         .map(|handler| handler.rsplit("::").next().unwrap())
         .collect()
 }
@@ -58,12 +75,151 @@ fn registered_main_commands_have_bundled_permissions() {
         .into_iter()
         .flat_map(|permission| allow(&manifests, permission))
         .collect();
-    let registered = registered_main_commands();
+    let mut registered = registered_main_commands();
     assert!(!registered.is_empty());
+    // The writing command has its own Linux-only registration and ACL checks below.
+    registered.remove(WRITING_COMMAND);
     let missing: Vec<_> = registered.difference(&granted).collect();
     assert!(
         missing.is_empty(),
         "Missing main-window commands: {missing:?}"
+    );
+}
+
+#[test]
+fn personal_writing_registration_is_only_for_linux() {
+    let entries: Vec<_> = main_handler_entries()
+        .filter(|entry| entry.rsplit("::").next() == Some(WRITING_COMMAND))
+        .collect();
+    assert_eq!(entries.len(), 1, "Expected one writing command registration");
+    let lines: Vec<_> = entries[0].lines().map(str::trim).collect();
+    assert_eq!(
+        lines,
+        [
+            "#[cfg(target_os = \"linux\")]",
+            "applicant_enrollment_review::manage_writing_preference"
+        ]
+    );
+    assert_eq!(HOST.matches(WRITING_COMMAND).count(), 1);
+}
+
+fn assert_writing_capabilities_selected(entries: &Value) {
+    let entries = entries.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["main-window", WRITING_CAPABILITY])
+    );
+}
+
+#[test]
+fn personal_writing_permission_only_grants_the_local_linux_main_window() {
+    let (capabilities, manifests) = compiled_acl();
+    let capability = &capabilities[WRITING_CAPABILITY];
+    assert_eq!(capability["identifier"], WRITING_CAPABILITY);
+    assert_eq!(capability["platforms"], serde_json::json!(["linux"]));
+    assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(capability["local"], true);
+    assert!(capability.get("remote").is_none());
+    assert!(capability.get("webviews").is_none());
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!([WRITING_PERMISSION])
+    );
+    assert!(!permission_ids(&capabilities).contains(WRITING_PERMISSION));
+
+    let capabilities: BTreeMap<String, Capability> = serde_json::from_value(capabilities).unwrap();
+    let manifests: BTreeMap<String, Manifest> = serde_json::from_value(manifests).unwrap();
+    let app = &manifests[APP_ACL_KEY];
+    let permission = &app.permissions[WRITING_PERMISSION];
+    assert_eq!(permission.commands.allow, [WRITING_COMMAND]);
+    assert!(permission.commands.deny.is_empty());
+    let direct_grants: Vec<_> = app
+        .permissions
+        .iter()
+        .filter(|(_, permission)| {
+            permission
+                .commands
+                .allow
+                .iter()
+                .any(|command| command == WRITING_COMMAND)
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(direct_grants, [WRITING_PERMISSION]);
+
+    let base: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_writing_capabilities_selected(&base["app"]["security"]["capabilities"]);
+    for target in [
+        Target::Linux,
+        Target::Windows,
+        Target::MacOS,
+        Target::Android,
+        Target::Ios,
+    ] {
+        let (config, _) = read_from(target, Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_writing_capabilities_selected(&config["app"]["security"]["capabilities"]);
+        let config: Config = serde_json::from_value(config).unwrap();
+        let selected = get_capabilities(&config, capabilities.clone(), None).unwrap();
+
+        // Resolve both the configured capabilities and all compiled capability files.
+        // Permission sets or additional capabilities must not introduce another grant.
+        for candidate in [selected, capabilities.clone()] {
+            let resolved = Resolved::resolve(&manifests, candidate, target).unwrap();
+            assert!(resolved.has_app_acl);
+            assert!(!resolved.denied_commands.contains_key(WRITING_COMMAND));
+            let grants = resolved.allowed_commands.get(WRITING_COMMAND);
+            if target == Target::Linux {
+                let grants = grants.expect("Missing Linux writing grant");
+                assert_eq!(grants.len(), 1);
+                assert_eq!(grants[0].context, ExecutionContext::Local);
+                assert_eq!(
+                    grants[0]
+                        .windows
+                        .iter()
+                        .map(|pattern| pattern.as_str())
+                        .collect::<Vec<_>>(),
+                    ["main"]
+                );
+                assert!(grants[0].webviews.is_empty());
+                assert!(grants[0].scope_id.is_none());
+            } else {
+                assert!(grants.is_none(), "Unexpected writing grant on {target}");
+            }
+        }
+    }
+}
+
+#[test]
+fn built_context_limits_personal_writing_to_the_linux_local_main_caller() {
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    assert_writing_capabilities_selected(
+        &serde_json::to_value(&context.config().app.security.capabilities).unwrap(),
+    );
+    let authority = context.runtime_authority_mut();
+    assert_eq!(
+        authority
+            .resolve_access(WRITING_COMMAND, "main", "main", &Origin::Local)
+            .is_some(),
+        cfg!(target_os = "linux")
+    );
+    for (window, webview) in [("other", "other"), ("other", "main")] {
+        assert!(
+            authority
+                .resolve_access(WRITING_COMMAND, window, webview, &Origin::Local)
+                .is_none()
+        );
+    }
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    assert!(
+        authority
+            .resolve_access(WRITING_COMMAND, "main", "main", &remote)
+            .is_none()
     );
 }
 
