@@ -126,3 +126,24 @@ it('opens application history only from the saved goal and returns using the exa
   const personAgent = openPersonGoal(goal.id, call).entry.move('enter_person_agent')!;
   expect(personAgent.openApplicationHistory(row)).toBeUndefined();
 });
+
+it('retires a delayed native document-history move after the new owner was withdrawn', async () => {
+  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+  const delayed = deferred<string>();
+  const started = deferred<void>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'move_saved_materials_entry') { started.resolve(); return delayed.promise; }
+    return null;
+  });
+  try {
+    const parent = openPersonGoal(goal.id, call);
+    await parent.goal;
+    const history = parent.entry.moveMaterials('open_history')!;
+    await started.promise;
+    history.close();
+    delayed.resolve(id(3));
+    expect(await history.ready()).toBe(false);
+    expect(call).toHaveBeenCalledWith('leave_saved_goal_entry', request(id(3)));
+  } finally { Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__'); }
+});
