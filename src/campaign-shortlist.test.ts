@@ -150,6 +150,23 @@ it('keeps the public posting readable without a History opener and does not prom
   view.dispose();
 });
 
+it('shows a verified current source without offering History when the original cannot be established', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const currentPosting = { organization: 'North Mill', sourceUrl: 'https://boards.greenhouse.io/bakery/jobs/1200' };
+  const entry = { ...baker, campaignId: operationsId, assessmentId: '306ea06d-57f1-4f2e-b6e8-a678d0381512', currentPosting };
+  const view = mountCampaignShortlist(host, bakeryId, async () => ({
+    goalId: bakeryId, eligible: [entry], otherDecisions: [{ ...entry, disposition: 'historical' }],
+  }), () => ({ dispose() {} }), false, { goalTitle: 'Bread baking', open: vi.fn() });
+  await loadView();
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Prepare application']);
+  const target = host.querySelector('button')!;
+  expect(document.getElementById(target.getAttribute('aria-describedby')!)?.textContent)
+    .toBe('Bread baking · North Mill · ' + currentPosting.sourceUrl);
+  expect(host.querySelector('ul.shortlist-postings')?.textContent).not.toContain(currentPosting.sourceUrl);
+  view.dispose();
+});
+
 it('reopens the ranked bakery and operations views with requirements, rationale and gaps', async () => {
   const saved = JSON.stringify(records);
   const read = vi.fn(async (goalId: string): Promise<CampaignShortlist> => JSON.parse(saved)[goalId]);
