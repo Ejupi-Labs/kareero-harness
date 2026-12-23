@@ -6,6 +6,8 @@ import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
 import type { Fact } from './local-profile-facts';
 import { createLetterFileService } from './campaign-letter-file';
+import { mountCampaignLetterEditor } from './campaign-letter-editor';
+import { validLocalLetterProjection } from './campaign-local-letter';
 import { visibleButton, writingPreferenceFixture } from './writing-preference-parent.test-fixture';
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
@@ -1260,6 +1262,111 @@ describe('deliberate local Campaign letter preparation', () => {
     call.mockImplementation(async command => command === 'review_campaign_letter_file'
       ? { status: 'current', canSave: true, presentation: id(92), file: changed } : id(91));
     expect(await service.review(revision)).toBeNull();
+  });
+
+  it('renews an edited local Word review without losing its personal or original source words', async () => {
+    const narrative = { excerpt: 'Original narrative.\n\nSecond exact line.', fileVersionId: id(93), contentDigest: 'a'.repeat(64) };
+    const original = localValue({ ...context, operationId: operation.operationId, kind: 'letter', language: 'it',
+      facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative }) as MaterialReview;
+    const local = original.localLetter!;
+    local.letter.passages[1].segments.push({ kind: 'generated', text: 'Una nota pertinente:' },
+      { kind: 'narrative', text: narrative.excerpt, fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest });
+    expect(validLocalLetterProjection(local, original)).toBe(true);
+    const revision: import('./campaign-letter-draft').LetterRevision = { id: id(90), ordinal: 1, original: original.operation,
+      parent: null, author: 'local_person', savedAt: '2026-12-01T10:00:00Z', before: { opening: '', motivation: '', closing: '' },
+      wording: { opening: 'My opening.', motivation: 'My reason.\nSecond sentence.', closing: 'My farewell.' },
+      changedSlots: ['opening', 'motivation', 'closing'] };
+    const anchor = { original: original.operation };
+    const file = { input: { anchor, revisionId: revision.id }, contents: { title, revision,
+      facts: original.draft.request.facts, narrative, localLetter: local }, filename: 'Cover letter.docx',
+      byteLength: 3411, contentDigest: 'b'.repeat(64), reviewDigest: 'c'.repeat(64) };
+    const documentFile = { ...saved, filename: file.filename, byteLength: file.byteLength, contentDigest: file.contentDigest, duplicateOf: null };
+    let generation: string | null = null, presentation: string | null = null, denyReview = false, expire = false;
+    let retireDelay: Promise<void> | undefined;
+    let sequence = 100;
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      switch (command) {
+        case 'read_campaign_letter_file_view': return generation;
+        case 'retire_campaign_letter_file_review': {
+          const wait = retireDelay; retireDelay = undefined;
+          if (wait) await wait;
+          return null;
+        }
+        case 'review_campaign_letter_file': {
+          expect(args?.input).toEqual(file.input);
+          const allowed = !!generation && args?.viewGeneration === generation && !denyReview;
+          return { status: 'current', canSave: allowed, presentation: allowed ? presentation : null, file };
+        }
+        case 'save_campaign_letter_file': {
+          expect(args?.presentation).toBe(presentation);
+          const input = args?.input as { requestId: string };
+          return { status: expire ? 'held' : 'pending', file, requestId: input.requestId };
+        }
+        case 'check_campaign_letter_file_save': {
+          expect(args).not.toHaveProperty('presentation');
+          const input = args?.input as { requestId: string };
+          return { status: 'pending', file, requestId: input.requestId, canFinish: true };
+        }
+        case 'finish_campaign_letter_file_save': {
+          expect(args).not.toHaveProperty('presentation');
+          const input = args?.input as { requestId: string };
+          return { status: 'saved', file, requestId: input.requestId, document: documentFile,
+            origin: { operationId: input.requestId, reviewDigest: file.reviewDigest } };
+        }
+        default: throw new Error('Unexpected edited-letter command ' + command);
+      }
+    });
+    const root = document.body.appendChild(document.createElement('main'));
+    const saveDraft = vi.fn();
+    const editor = mountCampaignLetterEditor(root, { original, editable: true, revision,
+      makeRequestId: () => id(++sequence), file: createLetterFileService(call, anchor, original), onBack() {}, save: saveDraft });
+    const button = (label: string) => [...root.querySelectorAll('button')].find(item => item.textContent === label)!;
+    const read = button('Review letter file'), save = button('Save this document'), panel = read.parentElement!;
+    const words = [revision.wording.opening, revision.wording.motivation,
+      ...local.letter.passages.flatMap(passage => passage.segments.map(segment => segment.text)), revision.wording.closing];
+    const exactWords = () => {
+      expect([...panel.querySelectorAll('p.profile-text, p.local-letter-passage')].map(node => node.textContent)).toEqual(words);
+      expect([...root.querySelectorAll('textarea')].map(node => node.value)).toEqual(Object.values(revision.wording));
+    };
+    const click = async (control: HTMLButtonElement) => { control.focus(); control.click(); await flush(); await flush(); };
+    const reads = () => call.mock.calls.filter(([name]) => name === 'read_campaign_letter_file_view');
+    const reviews = () => call.mock.calls.filter(([name]) => name === 'review_campaign_letter_file');
+    try {
+      await click(read);
+      exactWords(); expect(save.hidden).toBe(true);
+      generation = id(91); presentation = id(92);
+      await click(read);
+      expect(reads()).toHaveLength(2);
+      expect(reviews()[1][1]?.viewGeneration).toBe(generation);
+      expect(save.hidden).toBe(false); exactWords();
+      const firstReview = reviews()[1][1]?.reviewId;
+
+      generation = id(94); presentation = id(95); denyReview = true;
+      let release!: () => void;
+      retireDelay = new Promise<void>(resolve => { release = resolve; });
+      const start = call.mock.calls.length;
+      await click(read);
+      expect(call.mock.calls.slice(start)).toEqual([['retire_campaign_letter_file_review', { reviewId: firstReview }]]);
+      expect(save.hidden).toBe(true); exactWords();
+      release(); await flush(); await flush();
+      expect(reviews()[2][1]?.viewGeneration).toBe(generation);
+      expect(save.hidden).toBe(true);
+      expect(panel.textContent).toContain('Review letter file again');
+      exactWords();
+
+      generation = id(96); presentation = id(97); denyReview = false; expire = true;
+      await click(read); expect(save.hidden).toBe(false);
+      await click(save); expect(save.hidden).toBe(true);
+      expect(panel.textContent).toContain('Review letter file again'); exactWords();
+      generation = id(98); presentation = id(99); expire = false;
+      await click(read); expect(save.hidden).toBe(false); exactWords();
+      await click(save); await click(button('Check this file save')); await click(button('Finish this file save'));
+      expect(panel.textContent).toContain('Letter file saved.'); exactWords();
+      const claims = call.mock.calls.filter(([name]) => name === 'save_campaign_letter_file');
+      expect(claims.map(([, args]) => args?.presentation)).toEqual([id(97), id(99)]);
+      expect(call.mock.calls.filter(([name]) => name === 'read_campaign_letter_file_view')).toHaveLength(5);
+      expect(saveDraft).not.toHaveBeenCalled();
+    } finally { editor.dispose(); }
   });
 
   it('holds a lost local result and retries the same exact expectation without calling source-only review', async () => {
