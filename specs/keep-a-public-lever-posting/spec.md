@@ -28,3 +28,7 @@ One trusted Send, one accepted posting, one desktop receipt, one exact goal and 
 ## Return on a later day
 
 **FR-05.** After linking yesterday's job, I can use **Check review status** to recover its original receipt and find out whether there is room for a different listing. A matching committed record remains evidence of what happened while its assigned observation exists. The 24-hour limit on an attempt to deliver or retry a job still applies. Never grant a retry or treat a receipt as permission to send. A fresh explicit send is a new operation. Show another waiting job accurately and leave it alone. Unknown, uncommitted, inconsistent or unavailable evidence gives no permission to replace a previous attempt.
+
+## Open the selected posting's assessment
+
+When two saved public postings have the same title, I can choose one in Agent, identify its local receipt beside the assessment actions, and open the assessment of that exact posting. I can return to the same selection after reopening the desktop and its earlier goal. The [installed Linux check](quickstart.md#reopen-the-selected-browser-assessment-on-installed-linux) independently verifies this journey through the packaged receiver, the ordinary desktop and the retained records. Qualification of the actual browser toolbar and paired extension remains required under the original walkthrough.
