@@ -5,6 +5,17 @@ import time
 
 QUESTION = "Why are you applying?"
 REQUIRED = {"VISIBLE", "SENSITIVE", "ENABLED", "EDITABLE"}
+UNRELATED_INCLUDES = {
+    "Include the saved session note": "include-session-note",
+    "Include the selected saved vacancy": "include-saved-vacancy",
+}
+INCLUDE_SHAPE_DETAILS = ("include-duplicate-wording", "include-extra-prefix", "include-extra-suffix", "include-extra-around")
+INCLUDE_CHANGED_DETAILS = ("include-empty-name", *INCLUDE_SHAPE_DETAILS, "include-replacement")
+CONTRIBUTION_DETAILS = (
+    "empty-list", "caption-only", "include-changed", *INCLUDE_CHANGED_DETAILS,
+    *UNRELATED_INCLUDES.values(), "include-unrelated-both", "next-unnamed", "next-review",
+    "next-choice", "next-other", "next-unfocused", "deadline",
+)
 
 
 def form_name(node, role, roles):
@@ -53,11 +64,32 @@ def reach_answer(window, roles, reason, require):
     return reach_field(window, QUESTION, roles, reason, require, return_from_fact=True)
 
 
+def include_detail(value, expected):
+    """Classify changed Include text for refusal diagnostics, never for a match."""
+    if not value or value == expected:
+        return None
+    if value in UNRELATED_INCLUDES:
+        return UNRELATED_INCLUDES[value]
+    contribution = expected.removeprefix("Include ")
+    if value.count(expected) > 1 or (expected in value and value.count(contribution) > 1):
+        return "include-duplicate-wording"
+    if expected in value:
+        if value.startswith(expected):
+            return "include-extra-suffix"
+        if value.endswith(expected):
+            return "include-extra-prefix"
+        return "include-extra-around"
+    if value.startswith("Include ") or value == contribution:
+        return "include-replacement"
+    return None
+
+
 class ContributionObservation:
     """Distinguish a missing fact from an inaccessible choice on failure only."""
 
     def __init__(self):
-        self.empty = self.caption = self.changed = self.after_approval = False
+        self.empty = self.caption = self.after_approval = False
+        self.include_details = set()
         self.next_control = None
 
     def observe(self, rows, expected):
@@ -77,8 +109,12 @@ class ContributionObservation:
         for row in rows:
             values = (row["name"], row.get("text", ""))
             if row["role"] == "check box":
-                self.changed |= any(text.startswith("Include ") and text != expected
-                                    for text in (row["name"], row.get("labelled_by", "")))
+                actual, label = row["name"], row.get("labelled_by", "")
+                actual_detail = include_detail(actual, expected)
+                label_detail = include_detail(label, expected)
+                self.include_details.update(detail for detail in (actual_detail, label_detail) if detail)
+                if not actual and label_detail in INCLUDE_CHANGED_DETAILS:
+                    self.include_details.add("include-empty-name")
             elif "VISIBLE" in row["states"]:
                 self.caption |= expected in values
                 self.empty |= ("Which project or job supports this application? Add and confirm it in Career profile, "
@@ -87,10 +123,16 @@ class ContributionObservation:
     def detail(self, deadline):
         if self.empty:
             return "empty-list"
-        if self.changed:
-            return "include-changed"
+        for detail in INCLUDE_CHANGED_DETAILS:
+            if detail in self.include_details:
+                return detail
         if self.caption:
             return "caption-only"
+        unrelated = self.include_details.intersection(UNRELATED_INCLUDES.values())
+        if len(unrelated) == 2:
+            return "include-unrelated-both"
+        if unrelated:
+            return next(iter(unrelated))
         return self.next_control or ("deadline" if deadline else None)
 
 
@@ -99,6 +141,7 @@ def reach_field(window, name, roles, reason, require, return_from_fact=False):
     # or offscreen until ordinary Tab navigation reaches it.
     deadline = time.monotonic() + 28
     named = matched = wrong_role = conflict = other_focus = False
+    conflict_detail = None
     contribution = ContributionObservation() if reason in ("packet-fact", "capture-fact") else None
     timed_out = False
     reverse = False
@@ -120,8 +163,13 @@ def reach_field(window, name, roles, reason, require, return_from_fact=False):
             if row["role"] in roles:
                 named |= actual == name
                 other_focus |= actual != name and {"FOCUSED", "FOCUSABLE"} <= row["states"]
-                conflict |= name in (actual, label) and (actual != label) and bool(
-                    {"FOCUSED", "FOCUSABLE", "EDITABLE"} & row["states"] or row["role"] == "check box")
+                if name in (actual, label) and actual != label and bool(
+                        {"FOCUSED", "FOCUSABLE", "EDITABLE"} & row["states"] or row["role"] == "check box"):
+                    conflict = True
+                    if contribution:
+                        shape = include_detail(label if actual == name else actual, name)
+                        if shape in INCLUDE_SHAPE_DETAILS:
+                            conflict_detail = shape
             elif name == actual and {"FOCUSABLE", "FOCUSED", "EDITABLE"} & row["states"]:
                 wrong_role = True
         if contribution:
@@ -134,7 +182,7 @@ def reach_field(window, name, roles, reason, require, return_from_fact=False):
         window.key("shift+Tab" if reverse else "Tab", reason + "-focus")
         time.sleep(0.15)
     observation = contribution.detail(timed_out) if contribution else None
-    detail = ("relation" if conflict else "role" if wrong_role else "focus" if matched else
+    detail = ((conflict_detail or "relation") if conflict else "role" if wrong_role else "focus" if matched else
               "state" if named and contribution else observation or (
                   "name" if other_focus else "state" if named else "control"))
     require(False, reason + "-" + detail)

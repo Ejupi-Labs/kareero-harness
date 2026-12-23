@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 
+from installed_packet_question import CONTRIBUTION_DETAILS
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -76,9 +77,7 @@ DOCUMENT_FAILURES = FAILURES | {
     "capture-packet-history", "capture-packet-export", "capture-agent-selection", "capture-agent-return",
 }
 DOCUMENT_FAILURES.update({"capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement"})
-DOCUMENT_FAILURES.update("capture-fact-" + detail for detail in (
-    "empty-list", "caption-only", "include-changed", "next-unnamed", "next-review",
-    "next-choice", "next-other", "next-unfocused", "deadline"))
+DOCUMENT_FAILURES.update("capture-fact-" + detail for detail in CONTRIBUTION_DETAILS)
 DOCUMENT_FAILURES.update(prefix + "-" + detail
     for prefix in ('capture-fact', 'capture-packet-motivation', 'capture-packet-approval', 'capture-packet-wording')
     for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",

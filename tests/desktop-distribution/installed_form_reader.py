@@ -17,6 +17,7 @@ MAX_TEXT = 14000
 STATES = {"FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED",
           "CHECKED", "EDITABLE", "SELECTED", "EXPANDED", "COLLAPSED"}
 FIELDS = {"name", "labelled_by", "role", "text", "states", "rect"}
+FORM_ROLES = ("entry", "text", "check box")
 
 
 def decode_rows(raw):
@@ -179,6 +180,9 @@ def read_form(pid, generation):
 
     def relation_text(node, depth=0):
         check_node(node)
+        # A labelled-by target and its children are distinct accessible objects.
+        # Their properties must refer to the current editor too.
+        node.clear_cache()
         if depth > 3 or node.childCount > 16:
             raise ValueError("reader-label")
         values = [normalize(node.name), text(node)]
@@ -204,10 +208,15 @@ def read_form(pid, generation):
             raise ValueError("reader-tree")
         check_node(node)
         role = node.getRoleName()
+        if role in FORM_ROLES:
+            # Even a new observer can see cached properties from a replaced editor.
+            # Refresh the owned object before independently reading its form evidence.
+            node.clear_cache()
+            role = node.getRoleName()
         state = node.getState()
         flags = sorted(flag for flag in STATES if state.contains(getattr(at, "STATE_" + flag)))
         name = normalize(node.name)
-        form_field = role in ("entry", "text", "check box") and ("EDITABLE" in flags or role == "check box" or "FOCUSABLE" in flags)
+        form_field = role in FORM_ROLES and ("EDITABLE" in flags or role == "check box" or "FOCUSABLE" in flags)
         labelled_by = label(node) if form_field else ""
         rect = None
         try:
