@@ -52,6 +52,7 @@ FAILURES = {
     "packet-open-control", "packet-open-editor", "packet-motivation", "packet-motivation-approval",
     "packet-motivation-question", "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
     "packet-motivation-entry", "packet-motivation-readback",
+    "packet-motivation-role", "packet-motivation-relation",
     "packet-motivation-duplicate", "packet-motivation-name", "packet-motivation-state",
     "packet-fact-selection", "packet-fact-control", "packet-fact-focus", "packet-fact-clipped",
     "packet-fact-key", "packet-fact-readback", "packet-cv-wording", "packet-letter-wording",

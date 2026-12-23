@@ -8,7 +8,7 @@ import re
 import signal
 import subprocess
 import time
-from installed_packet_question import QUESTION, answers, reach_answer
+from installed_packet_question import QUESTION, answers, form_name, reach_answer
 
 import pyatspi
 from gi.repository import GLib
@@ -144,16 +144,20 @@ def selection_text(node, depth=0):
 
 
 def describe(node):
-    state = node.getState()
     role = node.getRoleName()
+    name = form_name(node, role, ENTRIES + CHECKBOXES)
+    state = node.getState()
     if role == "section" and node.childCount == 0:
         role = "section-text"
-    result = {"name": normalize(node.name or ""), "role": role,
+    result = {"name": normalize(name), "role": role,
               "text": get_text(node), "states": {name for name in STATES
                 if getattr(pyatspi, "STATE_" + name, None) is not None
                 and state.contains(getattr(pyatspi, "STATE_" + name))}}
     result["selected"] = selection_text(node) if role in SELECTS else ()
-    if not result["name"] and result["role"] in BUTTONS + ENTRIES + CHECKBOXES + SELECTS:
+    if role in ENTRIES and "EDITABLE" in result["states"]:
+        result["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
+        result["name"] = result["name"] or result["labelled_by"]
+    elif not result["name"] and role in BUTTONS + ENTRIES + CHECKBOXES + SELECTS:
         result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
     if result["role"] in VISIBLE_TEXT_ROLES or result["role"] in DISCLOSURES or "FOCUSED" in result["states"]:
         try:
