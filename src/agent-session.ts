@@ -1600,15 +1600,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       setStatus(message, true);
     }
     function end() {
+      sequence++;
       active = null;
       returnControl?.remove();
       returnControl = null;
     }
     function restoreOrigin(visit: NonNullable<typeof active>) {
-      const original = visit.origin.isConnected ? visit.origin :
+      const original = match(visit.receipt) ? (visit.origin.isConnected ? visit.origin :
         [...choices.querySelectorAll<HTMLButtonElement>('[data-agent-focus]')]
-          .find(node => node.dataset.agentFocus === visit.origin.dataset.agentFocus);
-      const target = original && !original.closest('[hidden]') ? original : open.hidden ? detail.querySelector<HTMLElement>('[data-agent-focus="back-saved-results"]')! : open;
+          .find(node => node.dataset.agentFocus === visit.origin.dataset.agentFocus)) : null;
+      const fallback = open.isConnected && !open.hidden ? open : detail.querySelector<HTMLElement>('[data-agent-focus="back-saved-results"]')!;
+      const target = original && !original.closest('[hidden]') ? original : fallback;
       const viewport = doc.defaultView!;
       const shift = target.getBoundingClientRect().top - visit.top;
       if (Math.abs(shift) > 1) viewport.scrollTo({ top: viewport.scrollY + shift, behavior: 'instant' });
@@ -1618,6 +1620,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     function render() {
       const items = candidates();
       open.hidden = !items.length;
+      if (items.length && !open.isConnected) historyPanel.append(open);
+      else if (!items.length) open.remove();
       open.setAttribute('aria-expanded', String(expanded));
       open.setAttribute('aria-label', 'Application history for this listing' + (items.length ? ' · ' + items.length + ' accepted' : ''));
       choices.hidden = !expanded || !items.length;
@@ -1638,15 +1642,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (!active) return;
       const accepted = match(active.receipt);
       const target = accepted && heading(accepted);
-      if (!target || !owns()) {
-        end();
-        if (owns()) note('The earlier application could not be confirmed. Return to the saved listing.');
-        return;
-      }
-      if (!returnControl?.isConnected || returnControl.parentElement !== target.parentElement) {
+      if (!owns()) { end(); return; }
+      if (!target) note('The earlier application could not be confirmed. Return to the saved listing.');
+      const parent = target?.parentElement ?? applicationList.parentElement;
+      if (!returnControl?.isConnected || returnControl.parentElement !== parent) {
         returnControl?.remove();
         returnControl = button(expanded ? 'Back to listing history' : 'Back to listing', 'return-listing-application', () => void back());
-        target.after(returnControl);
+        if (target) target.after(returnControl);
+        else applicationList.before(returnControl);
       }
     }
 
@@ -1655,6 +1658,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const origin = requested ? [...choices.querySelectorAll<HTMLButtonElement>('[data-agent-focus]')]
         .find(node => node.dataset.agentFocus === 'listing-application-' + requested.applicationId) : open;
       if (!origin || !acceptsInput(origin)) return;
+      const originalChoices = candidates().map(item => receiptFor(item)!);
       const attempt = ++sequence;
       const originalFocus = doc.activeElement;
       const top = origin.getBoundingClientRect().top;
@@ -1674,6 +1678,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (!ownsRead()) return;
       if (!confirmed) { note('Could not confirm the linked listing or its accepted applications.'); return; }
       const items = candidates();
+      if (!requested && (items.length !== originalChoices.length || originalChoices.some(receipt => !match(receipt)))) {
+        note('The earlier applications changed. Choose the current history again.');
+        return;
+      }
       if (!requested && items.length > 1) {
         expanded = !expanded;
         render();
@@ -1695,8 +1703,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const attempt = ++sequence;
       const focus = doc.activeElement;
       const reading = position.capture();
-      const confirmed = await checkSource();
-      if (!owns() || active !== visit || sequence !== attempt) return;
+      const ownsReturn = () => owns() && active === visit && sequence === attempt;
+      const initialSource = await checkSource();
+      if (!ownsReturn()) return;
+      const sessionConfirmed = initialSource && await refresh(false);
+      if (!ownsReturn()) return;
+      const confirmed = sessionConfirmed && await checkSource();
+      if (!ownsReturn()) return;
       const waiting = doc.activeElement === focus && reading();
       end();
       if (!confirmed) {
@@ -2862,6 +2875,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (state.events.length) sections.push(activity);
     reconcileChildren(work, sections);
     replyHistory.render(state);
+    listingInspection?.applicationHistory?.render();
   }
 
   function draw(focusSearchResult = false) {
@@ -2893,7 +2907,6 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       else work.replaceChildren();
     }, check);
     drawCapturedMail();
-    listingInspection?.applicationHistory?.render();
     // A pending request may be the first successful read on returning from
     // an inbox. The slower passive read must not restore the action twice.
     if (snapshot && view.returnFocus) {
