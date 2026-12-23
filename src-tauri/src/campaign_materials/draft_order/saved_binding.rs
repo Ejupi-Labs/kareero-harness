@@ -150,7 +150,7 @@ impl Reference {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
     fn original(&self, owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>) -> Result<HistoricalSavedCv, Reason> {
         let anchor;
         let entry = match self {
@@ -242,12 +242,14 @@ impl Lookup {
         Reference::parse(input).map(Self)
     }
 
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
     pub(crate) fn goal_id(&self) -> Uuid { self.0.goal() }
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
     pub(crate) fn reference_identity(&self) -> Result<String, Reason> {
         serde_json::to_vec(&self.0).map(|bytes| crate::saved_cv_inspection::contract::sha256(&bytes)).map_err(|_| Reason::Reference)
     }
 
-    #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
     pub(crate) fn observe_original(&self, owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>) -> Result<OriginalObservation, Reason> {
         use std::{fs::OpenOptions, os::{fd::AsRawFd, unix::fs::OpenOptionsExt}};
         let root = owner.workspace();
@@ -321,7 +323,7 @@ impl Lookup {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 pub(crate) struct OriginalObservation {
     reference: Value,
     sources: Vec<StoreFile>,
@@ -329,7 +331,7 @@ pub(crate) struct OriginalObservation {
     saved: HistoricalSavedCv,
 }
 
-#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 impl OriginalObservation {
     pub(crate) fn version(&self) -> &crate::saved_cv_inspection::contract::VerifiedSavedVersion { &self.saved.version }
 

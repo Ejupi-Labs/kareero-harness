@@ -12,7 +12,7 @@ use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 #[path = "ordinary_preparation.rs"]
 pub(super) mod preparation;
 pub(crate) use preparation::PreparedWorkspace;
-#[cfg(feature = "cv-inspection-workspace")]
+#[cfg(any(test, feature = "cv-inspection-workspace"))]
 #[path = "ordinary_inspection.rs"]
 pub(crate) mod inspection;
 
