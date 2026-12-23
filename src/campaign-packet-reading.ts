@@ -33,7 +33,7 @@ function revealPacketChoice(control: HTMLElement) {
 export function watchPacketReading(
   host: HTMLElement,
   continuesEntry?: (event: KeyboardEvent) => boolean,
-  repeatsRead?: (event: KeyboardEvent | PointerEvent) => boolean,
+  repeatsRead?: (event: Event) => boolean,
 ) {
   const doc = host.ownerDocument;
   const owner = new AbortController(), options = { signal: owner.signal, capture: true };
@@ -72,7 +72,8 @@ export function watchPacketReading(
       revealPacketChoice(event.target);
     }
   }, options);
-  for (const event of ['copy', 'wheel', 'touchstart', 'touchmove', 'visibilitychange']) {
+  doc.addEventListener('touchstart', event => { if (!repeatsRead?.(event)) interrupt(); }, options);
+  for (const event of ['copy', 'wheel', 'touchmove', 'visibilitychange']) {
     doc.addEventListener(event, interrupt, options);
   }
   doc.addEventListener('scroll', () => {

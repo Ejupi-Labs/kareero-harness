@@ -122,11 +122,29 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   const events = { capture: true, signal: owner.signal };
   // Both the packet and its inline reader must recognize the same repeated
   // activation. Otherwise the packet can discard a reply the reader still awaits.
+  let repeatedPointer: PointerEvent | undefined;
   function repeatsRead(event: Event) {
     if (!pending || event.target !== pending.action || doc.activeElement !== pending.action) return false;
     if (event instanceof KeyboardEvent) return !event.isComposing && !!activation(event);
+    if (event.type === 'touchstart') return repeatedPointer?.pointerType === 'touch' && repeatedPointer.target === event.target;
     return event instanceof PointerEvent && event.type === 'pointerdown' && event.button === 0 && event.isPrimary !== false;
   }
+  // A reply may arrive between the second down and its click. Keep the
+  // completed text in place through that one gesture, even after focus moves.
+  doc.addEventListener('pointerdown', event => {
+    repeatedPointer = repeatsRead(event) ? event : undefined;
+  }, events);
+  doc.addEventListener('pointercancel', event => {
+    if (repeatedPointer?.pointerId === event.pointerId) repeatedPointer = undefined;
+  }, events);
+  doc.addEventListener('click', event => {
+    const press = repeatedPointer;
+    repeatedPointer = undefined;
+    if (!press || event.target !== press.target || event.detail === 0 ||
+        (event instanceof PointerEvent && event.pointerId !== press.pointerId)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, events);
   function interrupt(event: Event) {
     const request = pending;
     if (!request) return;
