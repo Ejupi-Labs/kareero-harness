@@ -885,31 +885,55 @@ pub(crate) fn with_first_public_reply_fixture(
     expected: ApplicantSelection,
     exercise: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut()) -> bool),
 ) {
-    use crate::campaign::{ComputedPublicRead, Error as CampaignError, complete_read,
-        public_read_fixture, public_read_fixture_bytes};
+    use crate::campaign::{
+        ComputedPublicRead, Error as CampaignError, complete_read, public_read_fixture,
+        public_read_fixture_bytes,
+    };
     use serde_json::{Value, json};
-    let caller = Caller { window: "main".into(), profile: profile.to_owned() };
+    let caller = Caller {
+        window: "main".into(),
+        profile: profile.to_owned(),
+    };
     let feature = SavedGoalFeature::VerifiedOpenings;
     let purpose = ApplicantPurpose::Feature(feature);
     let (_, postings_before) = public_read_fixture(profile);
     let goal = Uuid::new_v4();
-    GoalStore::new(profile).create_goal(CreateGoalInput {
-        id: goal.to_string(), title: "Synthetic local role".to_owned(), aim: None,
-    }).unwrap();
+    GoalStore::new(profile)
+        .create_goal(CreateGoalInput {
+            id: goal.to_string(),
+            title: "Synthetic local role".to_owned(),
+            aim: None,
+        })
+        .unwrap();
     let goals_before = std::fs::read(profile.join("goals.sqlite3")).unwrap();
     let root = Entries::default();
     exercise(&mut |between| {
         let parent = root.begin_open().unwrap();
-        root.accept_goal_with_applicant(&caller, parent, goal, Some(issuer)).unwrap();
-        let child = root.change_feature(&caller, parent, feature, false, issuer).unwrap();
+        root.accept_goal_with_applicant(&caller, parent, goal, Some(issuer))
+            .unwrap();
+        let child = root
+            .change_feature(&caller, parent, feature, false, issuer)
+            .unwrap();
         assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
-        let pending = root.compute_read_for(caller.clone(), child, feature, issuer, |held| {
-            ComputedPublicRead::compute_json(held, json!({"action":"search","terms":"firmware","continuation":null}))
-        }).unwrap();
-        assert!(pending.value.is_ok(), "a real opening page must compute before the pause");
+        let pending = root
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(
+                    held,
+                    json!({"action":"search","terms":"firmware","continuation":null}),
+                )
+            })
+            .unwrap();
+        assert!(
+            pending.value.is_ok(),
+            "a real opening page must compute before the pause"
+        );
         between();
-        let wire = complete_read(purpose, root.release_read_for(&caller, feature, pending, issuer,
-            |held, computed| computed.release(held)));
+        let wire = complete_read(
+            purpose,
+            root.release_read_for(&caller, feature, pending, issuer, |held, computed| {
+                computed.release(held)
+            }),
+        );
         let withheld = match wire {
             Err(CampaignError::StaleParent) => {
                 assert_eq!(root.get(&caller, child).unwrap().applicant, None);
@@ -924,7 +948,10 @@ pub(crate) fn with_first_public_reply_fixture(
             Err(other) => panic!("unexpected public opening reply: {other:?}"),
         };
         assert_eq!(public_read_fixture_bytes(profile).unwrap(), postings_before);
-        assert_eq!(std::fs::read(profile.join("goals.sqlite3")).unwrap(), goals_before);
+        assert_eq!(
+            std::fs::read(profile.join("goals.sqlite3")).unwrap(),
+            goals_before
+        );
         root.leave(&caller, child).unwrap();
         withheld
     });

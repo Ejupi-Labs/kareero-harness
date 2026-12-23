@@ -539,8 +539,11 @@ fn unrelated_sibling_changes_preserve_the_verified_warm_reply() {
 fn confirmed_receipt(config: &Path, location: &Path) -> EnrollmentReceipt {
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, location, config);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } =
-        reviews.confirm_named(config, location, original.review_id)
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = reviews.confirm_named(config, location, original.review_id)
     else {
         panic!("independent original enrollment required");
     };
@@ -562,7 +565,10 @@ fn assert_synchronous_fence(config: &Path, preparation: &Path) {
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
             -1
         );
-        assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            std::io::Error::last_os_error().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }
 
@@ -579,7 +585,10 @@ fn compare_delayed_names(
         (files.published.with_file_name(STAGED), true),
         (files.registry.join("applicant-registry.sqlite3-wal"), true),
         (files.registry.join("applicant-registry.sqlite3-shm"), true),
-        (files.control.with_file_name("synthetic-unrelated-sibling"), false),
+        (
+            files.control.with_file_name("synthetic-unrelated-sibling"),
+            false,
+        ),
         (files.registry.join("synthetic-unrelated-sibling"), false),
     ];
     let baseline = files.snapshot(config, location);
@@ -595,7 +604,10 @@ fn compare_delayed_names(
                     fs::remove_file(&leaf).unwrap();
                 }
             });
-            assert!(changed, "the already admitted operation must reach its pause");
+            assert!(
+                changed,
+                "the already admitted operation must reach its pause"
+            );
             if transient {
                 assert!(!leaf.exists());
             } else {
@@ -603,17 +615,31 @@ fn compare_delayed_names(
                 fs::remove_file(&leaf).unwrap();
             }
             assert_eq!(files.snapshot(config, location), baseline);
-            assert!(!attempt(&mut || {}), "fresh restored admission must succeed");
+            assert!(
+                !attempt(&mut || {}),
+                "fresh restored admission must succeed"
+            );
             assert_eq!(files.snapshot(config, location), baseline);
             let name = leaf.file_name().unwrap().to_string_lossy().into_owned();
-            println!("{name} in {}: transient={transient}, withheld={withheld}",
-                if leaf.parent() == Some(files.registry.as_path()) { "registry" } else { "control" });
+            println!(
+                "{name} in {}: transient={transient}, withheld={withheld}",
+                if leaf.parent() == Some(files.registry.as_path()) {
+                    "registry"
+                } else {
+                    "control"
+                }
+            );
             observations.push((name, transient, withheld, should_withhold));
         }
     }
     assert_eq!(observations.len(), 12);
     assert_eq!(original_settlement_counts(config, location), [1, 1, 1, 1]);
-    assert!(observations.iter().all(|(_, _, withheld, expected)| withheld == expected), "{observations:?}");
+    assert!(
+        observations
+            .iter()
+            .all(|(_, _, withheld, expected)| withheld == expected),
+        "{observations:?}"
+    );
 }
 
 #[test]
