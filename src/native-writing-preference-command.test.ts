@@ -303,7 +303,7 @@ async function compose(app: App, action: 'Add a writing preference' | 'Edit dire
   const control = app.button('Save direction');
   expect(document.activeElement).toBe(control);
   const scope = (control.getAttribute('aria-describedby') ?? '').split(/\s+/).map(key => document.getElementById(key)?.textContent ?? '').join('\n');
-  expect(scope).toContain(text); expect(scope).toContain('Kareero does not apply this direction to letters yet.');
+  expect(scope).toContain(text); expect(scope).toContain('Prepare local letter can use a supported direction in the selected languages.');
   for (const language of languages) expect(scope).toContain(language==='it' ? 'Italian' : 'Swiss French');
 }
 const actionList = (peer: ReturnType<typeof writingWire>) => peer.requests.map(request => request.target.action);
@@ -433,6 +433,47 @@ describe('default local letter preparation through the registered desktop', () =
       await vi.waitFor(() => expect(review.textContent).toContain(supportedDirection));
       expect(actionList(wire)).toEqual(['document', 'open', 'source', 'current', 'retire_visit', 'document', 'open', 'source']);
       app.dispose(); await flush(); wire.clean();
+    });
+
+  it.each(['stale_revision', 'stale_evidence', 'store_unavailable'] as const)(
+    'handles %s from Prepare without silently changing the selected letter', async reason => {
+      const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost, 'allow');
+      await app.parent('letter');
+      app.setField('language', 'it');
+      await app.clickField(`fact-${fact.id}`); await app.clickField(`narrative-${narrative.fileVersionId}`);
+      await vi.waitFor(() => expect(app.field<HTMLTextAreaElement>('excerpt').value).toBe(narrative.excerpt));
+      await app.clickField('check-local-letter');
+      await vi.waitFor(() => expect(visibleButton(app.root, 'Prepare local letter')).toBeDefined());
+      const requests = () => app.native.mock.calls.filter(([name]) => name === 'review_campaign_material')
+        .map(([, args]) => args!.input as { action: string; request: MaterialRequest });
+      app.native.mockRejectedValueOnce(reason);
+      await app.clickField('prepare-local-letter');
+      await vi.waitFor(() => expect(requests()).toHaveLength(2));
+      const [checked, prepared] = requests();
+      expect(prepared).toEqual({ action: 'prepare_local_letter', request: checked.request, intent: localExpectation.intent });
+      expect(app.field<HTMLInputElement>(`fact-${fact.id}`).checked).toBe(true);
+      expect(app.field<HTMLTextAreaElement>('excerpt').value).toBe(narrative.excerpt);
+      const language = app.field<HTMLInputElement>('language');
+      expect(language.value).toBe('it');
+      if (reason === 'store_unavailable') {
+        expect(language.disabled).toBe(true);
+        expect(app.root.textContent).toContain('Check or retry this exact review');
+        await app.clickField('check-review');
+        await vi.waitFor(() => expect(app.field('review-heading').textContent).toBe('Review draft text'));
+        expect(requests()).toEqual([checked, prepared, prepared]);
+      } else {
+        expect(language.disabled).toBe(false);
+        expect(app.root.textContent).toContain('The writing direction or selected evidence changed.');
+        expect(app.root.querySelector('[data-material-focus="check-review"]')).toBeNull();
+        expect(visibleButton(app.root, 'Prepare local letter')).toBeUndefined();
+        await app.clickField('check-local-letter');
+        await vi.waitFor(() => expect(visibleButton(app.root, 'Prepare local letter')).toBeDefined());
+        const fresh = requests()[2];
+        expect(fresh.request.operationId).not.toBe(checked.request.operationId);
+        expect(requests()).toEqual([checked, prepared, { ...checked, request: { ...checked.request, operationId: fresh.request.operationId } }]);
+      }
+      expect(wire.requests).toEqual([]);
+      wire.clean();
     });
 
   it('keeps the original source-only review available when the protected local check refuses', async () => {

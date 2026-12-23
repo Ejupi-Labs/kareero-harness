@@ -135,7 +135,7 @@ function expectScope(control: HTMLElement, wording: string, names: string[]) {
   const details = description(control);
   expect(details).toContain(wording);
   for (const name of names) expect(details).toContain(name);
-  expect(details).toContain('Kareero does not apply this direction to letters yet.');
+  expect(details).toContain('Prepare local letter can use a supported direction in the selected languages.');
   expect(details).toMatch(/(applicant|profile).*(goals)|goals.*(applicant|profile)/i);
 }
 function expectUnconfirmedProposal(view: View, button: HTMLElement) {
@@ -146,6 +146,8 @@ function expectUnconfirmedProposal(view: View, button: HTMLElement) {
 }
 async function fillDirection(view: View) {
   await flush(); view.click('Add a writing preference');
+  expect(view.panel.textContent).toContain('Usa frasi brevi');
+  expect(view.panel.textContent).toContain('Utilisez des phrases courtes');
   view.enter('  \n ');
   expect(disabled(view.button('Review direction'))).toBe(true);
   view.choice('Italian').click(); view.choice('Swiss French').click();
@@ -227,7 +229,7 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
     pending.resolve(result('visit-one', original, first)); await flush();
     expect(document.activeElement).toBe(view.unrelated);
     expect(view.panel.textContent).toContain('Current');
-    expect(view.panel.textContent).toContain('Saved for this applicant across goals. Kareero does not apply this direction to letters yet.');
+    expect(view.panel.textContent).toContain('Saved for this applicant across goals. Prepare local letter can use a supported direction in the selected languages.');
     expect(view.panel.textContent).toContain('Entered by you');
     expect(view.panel.textContent).toContain(text);
     expect(view.panel.textContent).toMatch(/2026/);
@@ -254,11 +256,14 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
     expect(api.commit).toHaveBeenCalledTimes(1);
     const withdraw = view.button('Confirm withdrawal');
     expect(description(withdraw)).toContain(changed); expect(description(withdraw)).toContain('Swiss French');
+    expect(description(withdraw)).toContain('New local letters will stop using this direction.');
+    expect(description(withdraw)).not.toContain('Prepare local letter can use');
     const removal: DirectionChange = { operation: 'operation-2', action: 'withdraw', base: revised.id, text: changed, languages: ['fr-CH'] };
     api.commit.mockResolvedValueOnce(result('visit-one', removal, withdrawn, snapshot(withdrawn, [revised, first])));
     withdraw.click(); await flush();
     expect(api.commit.mock.calls).toEqual([['visit-one', revision], ['visit-one', removal]]);
     expect(view.panel.textContent).toContain('Withdrawn');
+    expect(view.panel.textContent).toContain('New local letters use the regular style.');
     expect(view.panel.textContent).not.toContain('Current direction');
     api.source.mockResolvedValueOnce({ kind: 'available', visit: 'visit-one', revision: revised });
     const earlier = [...view.panel.querySelectorAll('button')].find(b => b.textContent?.trim() === 'View source' &&
