@@ -36,7 +36,9 @@ trap 'rm -rf -- "$reports"' EXIT
 
 run_route() (
     set -euo pipefail
-    local account=kareero-packet-check stage= unit= created=no uid= service=no
+    # EXIT still needs these values after a redirected call unwinds its locals.
+    # The subshell already isolates them from the next application visit.
+    account=kareero-packet-check stage= unit= created=no uid= service=no
     trap 'cleanup' EXIT
     cleanup() {
         local status=$? closed=yes
