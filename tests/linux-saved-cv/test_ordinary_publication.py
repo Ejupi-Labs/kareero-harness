@@ -49,10 +49,10 @@ class ActivityRefusals(unittest.TestCase):
             publication.require_created([created, created], 4, sibling)
 
     def test_marker_and_root_identity_are_required(self):
-        with patch.object(observe, "read_private", return_value=b"61234\n"):
+        with patch.object(publication, "read_marker", return_value=b"61234\n"):
             publication.require_marker(61234)
         for wrong in (b"61234", b"61235\n", b"61234\n\n", b"061234\n"):
-            with patch.object(observe, "read_private", return_value=wrong):
+            with patch.object(publication, "read_marker", return_value=wrong):
                 with self.assertRaises(observe.Refusal):
                     publication.require_marker(61234)
 
