@@ -15,7 +15,7 @@ import {
   type Saved,
   type Reviewed,
 } from './local-packets';
-import type { AssessmentScope, EvidenceSource } from './local-assessments';
+import type { AssessmentScope, EvidenceSource, ManualEvidenceExpectation } from './local-assessments';
 import {
   currentCapturedVersion,
   sameCapturedVersion,
@@ -36,6 +36,15 @@ export type ApplicationProfile = {
 };
 
 let nextPacketLabel = 0;
+
+// Both manual entry points must retain the linked observation across profile reads.
+export function mountEnteredApplication(
+  host: HTMLElement, scope: AssessmentScope, back: () => void,
+  expected: ManualEvidenceExpectation, profile?: ApplicationProfile,
+) {
+  return mountApplicationPacket(host, scope, back, packetAdapter(undefined, expected),
+    undefined, undefined, undefined, undefined, profile);
+}
 
 export function mountApplicationPacket(
   host: HTMLElement,

@@ -449,7 +449,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
               return session.entry ? session.entry.readAgent(() => agentAdapter.read(id)) : agentAdapter.read(id);
             },
           }, readChoices: readAgentChoices, makeId,
-          readBrowserListings: id => inboxApi.forGoal(id),
+          profile, readBrowserListings: id => inboxApi.forGoal(id),
           returnCapturedMail: mail ? packet => {
             if (route !== session) return;
             const saved = mail.review.packet;
@@ -595,8 +595,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
             if (route !== origin || !stillHere?.()) return;
             return { capturedMail: { origin: 'goal', review } };
           });
-        });
-      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry, searchGoal.title);
+        }, profile);
+      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry, searchGoal.title, profile);
       vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
@@ -895,7 +895,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
           back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
         }
-      }, tool.captured && { ...tool.captured, goalTitle: from.goal.title }, mail, tool.resume);
+      }, tool.captured && { ...tool.captured, goalTitle: from.goal.title }, mail, tool.resume, profile);
   }
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {

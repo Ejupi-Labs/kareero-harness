@@ -1,7 +1,6 @@
 import { createAssessmentAdapter } from './local-assessments';
-import { packetAdapter } from './local-packets';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountApplicationPacket } from './application-packet';
+import { mountEnteredApplication, type ApplicationProfile } from './application-packet';
 import './agent-session.css';
 import { visibleResultText } from './visible-result-text';
 import {
@@ -40,6 +39,7 @@ type Options = {
   adapter: AgentAdapter;
   readChoices: ReadAgentChoices;
   readBrowserListings: BrowserInbox['forGoal'];
+  profile?: ApplicationProfile;
   makeId: () => string;
   view: AgentView;
   back: () => void;
@@ -1457,7 +1457,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       };
       inspection.preparation = kind === 'assessment'
         ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
-        : mountApplicationPacket(editor, scope, back, packetAdapter(undefined, expected));
+        : mountEnteredApplication(editor, scope, back, expected, options.profile);
     };
     const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));
     const packet = button('Prepare application packet', 'manual-packet-' + listing.listingId, () => prepare('packet', packet));

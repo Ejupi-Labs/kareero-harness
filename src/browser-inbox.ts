@@ -1,4 +1,4 @@
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, type ApplicationProfile } from './application-packet';
 import { followPacketVisit } from './application-packet-visit';
 import type { CapturedAttachments, Saved } from './local-packets';
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
@@ -196,6 +196,7 @@ export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
   goalTitle?: string,
   continueToMail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
+  profile?: ApplicationProfile,
 ) {
   const doc = host.ownerDocument;
   const { group, summary, body, report } = savedGroup(doc, 'From your browser');
@@ -241,7 +242,7 @@ export function mountGoalBrowserListings(
             && capture && exactCapture(retainedItem, capture)) continueToMail(files, stillHere);
       });
       assessment = kind === 'packet'
-        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle }, mail, saved)
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle }, mail, saved, profile)
         : mountVacancyAssessment(review, scope, back);
     };
     if (resuming && exactCapture(resuming.item, item)) {

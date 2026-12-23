@@ -46,6 +46,22 @@
 .packet-editor .button { margin: .25rem .4rem .5rem 0; }
 .packet-editor :is(input,textarea,summary):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .packet-editor [role=status]:empty { display: none; }
+.application-first-fact, .application-fact-visit {
+  min-inline-size: 0;
+  max-inline-size: 46rem;
+  overflow-wrap: anywhere;
+}
+.application-first-fact {
+  margin-block: 1.35rem;
+  padding-inline-start: 1rem;
+  border-inline-start: .2rem solid var(--focus);
+}
+.application-first-fact h3, .application-fact-visit > p:first-child { margin-block: 0 .4rem; }
+.application-first-fact p, .application-fact-visit > p + p { margin-block: .35rem .7rem; }
+.application-first-fact .button { max-inline-size: 100%; white-space: normal; margin-inline: 0 .5rem; }
+.application-first-fact [hidden] { display: none; }
+.application-fact-visit > p:first-child { font-weight: 600; }
+.application-fact-visit > div { margin-block-start: 1.25rem; }
 .captured-packet { overflow-wrap: anywhere; }
 .captured-packet > [role=status] { color: var(--ink); font-weight: 600; }
 .packet-listing { margin-block: 1rem; padding-block-end: .9rem; border-block-end: 1px solid var(--border); }
