@@ -358,6 +358,22 @@ it.each(['denied', 'empty', 'unreadable', 'revoked', 'lost', 'crossed', 'late'] 
   },
 );
 
+it('does not restore the History opener after a later focus round trip during the session read', async () => {
+  const fixture = nativeSessionHistory(); const view = fixture.view(); await view.open();
+  edit(view.root, 'agent-saved-terms', 'instrument history'); view.button('Choose a source').click();
+  view.button(historyAction).click(); await flush();
+  const delayedSession = deferred(); fixture.ordinary.mockImplementationOnce(async () => delayedSession.promise);
+  view.button('Back to agent session').click(); await flush();
+  const heading = [...view.root.querySelectorAll<HTMLElement>('h1')].find(item => item.textContent === 'Agent session')!;
+  expect(document.activeElement).toBe(heading);
+  view.button('Back to goal').focus(); heading.focus();
+  delayedSession.resolve(fixture.sessions.get(goalId)); await flush();
+  expect(document.activeElement).toBe(heading);
+  expect(view.root.querySelector('#agent-search-sources')?.hasAttribute('hidden')).toBe(false);
+  expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('instrument history');
+  expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+});
+
 describe('goal agent session through the normal desktop shell', () => {
   it.each(['ready', 'denied', 'abandoned'] as const)('reads personal History only with the verified-opening child when %s', async outcome => {
     const delayed = deferred();
