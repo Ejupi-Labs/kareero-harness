@@ -69,6 +69,9 @@ FAILURES = {
     "packet-export-cv", "packet-export-letter",
 }
 FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"})
+FAILURES.update("packet-fact-" + detail for detail in (
+    "empty-list", "caption-only", "include-changed", "next-unnamed", "next-review",
+    "next-choice", "next-other", "next-unfocused", "deadline"))
 FAILURES.update(prefix + "-" + detail
     for prefix in ('packet-fact', 'packet-motivation', 'packet-motivation-approval', 'packet-cv-wording', 'packet-letter-wording')
     for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",

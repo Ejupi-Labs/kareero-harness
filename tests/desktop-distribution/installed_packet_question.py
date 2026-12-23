@@ -53,11 +53,54 @@ def reach_answer(window, roles, reason, require):
     return reach_field(window, QUESTION, roles, reason, require, return_from_fact=True)
 
 
+class ContributionObservation:
+    """Distinguish a missing fact from an inaccessible choice on failure only."""
+
+    def __init__(self):
+        self.empty = self.caption = self.changed = self.after_approval = False
+        self.next_control = None
+
+    def observe(self, rows, expected):
+        focus = [row for row in rows if {"FOCUSED", "FOCUSABLE"} <= row["states"]]
+        current = focus[0] if len(focus) == 1 else None
+        if self.after_approval and self.next_control is None:
+            if current is None:
+                self.next_control = "next-unfocused"
+            elif current["role"] == "check box":
+                self.next_control = "next-choice" if current["name"] else "next-unnamed"
+            elif current["name"] == "Review CV and cover letter" and current["role"] == "push button":
+                self.next_control = "next-review"
+            else:
+                self.next_control = "next-other"
+        self.after_approval = bool(current and current["role"] == "check box" and
+                                   current["name"] == "I approve this motivation for the letter")
+        for row in rows:
+            values = (row["name"], row.get("text", ""))
+            if row["role"] == "check box":
+                self.changed |= any(text.startswith("Include ") and text != expected
+                                    for text in (row["name"], row.get("labelled_by", "")))
+            elif "VISIBLE" in row["states"]:
+                self.caption |= expected in values
+                self.empty |= ("Which project or job supports this application? Add and confirm it in Career profile, "
+                               "then return to this listing.") in values
+
+    def detail(self, deadline):
+        if self.empty:
+            return "empty-list"
+        if self.changed:
+            return "include-changed"
+        if self.caption:
+            return "caption-only"
+        return self.next_control or ("deadline" if deadline else None)
+
+
 def reach_field(window, name, roles, reason, require, return_from_fact=False):
     # Follow the keyboard from the current real focus. A target may be absent
     # or offscreen until ordinary Tab navigation reaches it.
     deadline = time.monotonic() + 28
     named = matched = wrong_role = conflict = other_focus = False
+    contribution = ContributionObservation() if reason in ("packet-fact", "capture-fact") else None
+    timed_out = False
     reverse = False
     for attempt in range(25):
         rows = window.snapshot()
@@ -81,10 +124,16 @@ def reach_field(window, name, roles, reason, require, return_from_fact=False):
                     {"FOCUSED", "FOCUSABLE", "EDITABLE"} & row["states"] or row["role"] == "check box")
             elif name == actual and {"FOCUSABLE", "FOCUSED", "EDITABLE"} & row["states"]:
                 wrong_role = True
-        if conflict or wrong_role or attempt == (4 if reverse else 24) or time.monotonic() >= deadline:
+        if contribution:
+            contribution.observe(rows, name)
+        if conflict or wrong_role or attempt == (4 if reverse else 24):
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
             break
         window.key("shift+Tab" if reverse else "Tab", reason + "-focus")
         time.sleep(0.15)
+    observation = contribution.detail(timed_out) if contribution else None
     detail = ("relation" if conflict else "role" if wrong_role else "focus" if matched else
-              "name" if other_focus else "state" if named else "control")
+              "state" if named else observation or ("name" if other_focus else "control"))
     require(False, reason + "-" + detail)

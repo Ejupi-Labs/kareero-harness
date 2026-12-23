@@ -45,6 +45,9 @@ REASONS = {
     "capture-packet-history", "capture-packet-export", "capture-agent-selection", "capture-agent-return",
 }
 REASONS.update({"capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement"})
+REASONS.update("capture-fact-" + detail for detail in (
+    "empty-list", "caption-only", "include-changed", "next-unnamed", "next-review",
+    "next-choice", "next-other", "next-unfocused", "deadline"))
 REASONS.update(prefix + "-" + detail
     for prefix in ('capture-fact', 'capture-packet-motivation', 'capture-packet-approval', 'capture-packet-wording')
     for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
