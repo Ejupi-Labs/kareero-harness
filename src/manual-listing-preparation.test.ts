@@ -370,6 +370,7 @@ describe('entered packet save recovery', () => {
     let review: any;
     let check: () => Promise<unknown> = async () => null;
     let save: () => Promise<unknown> = async () => { throw Error('lost'); };
+    let close: () => Promise<unknown> = async () => ({ status: 'closed', operation });
     let contextFails = false;
     const calls = vi.fn(async (command: string, args: Record<string, any>) => {
       if (command === 'get_packet_context') {
@@ -383,6 +384,7 @@ describe('entered packet save recovery', () => {
       }
       if (command === 'save_application_packet') return save();
       if (command === 'check_application_packet_save') return check();
+      if (command === 'close_unfinished_packet_save') return close();
       if (command === 'export_application_packet') return { cv: 'CV.docx', letter: 'Letter.docx' };
       throw Error(command);
     });
@@ -401,8 +403,101 @@ describe('entered packet save recovery', () => {
     }
     return { host, calls, mount, click, has, saved, prepare,
       setCheck: (fn: typeof check) => { check = fn; }, setSave: (fn: typeof save) => { save = fn; },
-      failContext: () => { contextFails = true; } };
+      setClose: (fn: typeof close) => { close = fn; },
+      failContext: (fail = true) => { contextFails = fail; } };
   }
+  async function afterMissingReceipt() {
+    const f = fixture();
+    localStorage.setItem(key, pending);
+    const view = f.mount();
+    await f.click('Check this save');
+    return { ...f, view };
+  }
+  it('offers closure only after a new successful negative Check and never after an expired retry alone', async () => {
+    const f = await afterMissingReceipt();
+    expect(f.has('Close unfinished save')).toBe(true);
+    f.setSave(async () => { throw { code: 'packet_review_expired' }; });
+    await f.click('Retry the same save');
+    expect(f.has('Close unfinished save')).toBe(false);
+    expect(localStorage.getItem(key)).toBe(pending);
+    await f.click('Check this save');
+    expect(f.has('Close unfinished save')).toBe(true);
+    f.setCheck(async () => { throw Error('unavailable'); });
+    await f.click('Check this save');
+    expect(f.has('Close unfinished save')).toBe(false);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'close_unfinished_packet_save')).toHaveLength(0);
+  });
+  it('opens the existing version when the earlier writer beats closure', async () => {
+    const f = fixture();
+    f.mount(); await f.prepare();
+    await f.click('Save reviewed version');
+    await f.click('Check this save');
+    f.failContext();
+    f.setClose(async () => ({ status: 'saved', version: f.saved() }));
+    await f.click('Close unfinished save');
+    expect(f.has('Export Word documents')).toBe(true);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'get_packet_context')).toHaveLength(1);
+  });
+  it.each(['error', 'different', 'extra', 'wrong saved', 'wrong scope', 'partial'])(
+    'preserves the pending operation for a %s closure response', async kind => {
+      const f = await afterMissingReceipt();
+      f.setClose(async () => {
+        if (kind === 'error') throw Error('reply lost');
+        if (kind === 'extra') return { status: 'closed', operation, version: null };
+        if (kind === 'wrong saved') return { status: 'saved', version: { ...f.saved(), version: 12 } };
+        if (kind === 'partial') return { status: 'closed' };
+        return { status: 'closed', operation: { ...operation, ...(kind === 'different'
+          ? { digest: 'c'.repeat(64) } : { vacancyId: 'manual:' + goalId }) } };
+      });
+      await f.click('Close unfinished save');
+      expect(localStorage.getItem(key)).toBe(pending);
+      expect(f.has('Check this save')).toBe(true);
+      expect(f.has('Close unfinished save')).toBe(false);
+      expect(f.has('Review CV and cover letter')).toBe(false);
+    },
+  );
+  it('keeps a failed reload separate from a successful closure', async () => {
+    const f = await afterMissingReceipt();
+    f.failContext();
+    await f.click('Close unfinished save');
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(f.host.textContent).toMatch(/no new version/i);
+    expect(f.has('Back to listing')).toBe(true);
+    f.failContext(false);
+    await f.click('Load packet');
+    expect(f.has('Review CV and cover letter')).toBe(true);
+  });
+  it('can confirm the same closure after local cleanup fails', async () => {
+    const f = await afterMissingReceipt();
+    const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw Error('busy'); });
+    try { await f.click('Close unfinished save'); } finally { remove.mockRestore(); }
+    expect(localStorage.getItem(key)).toBe(pending);
+    expect(f.has('Check this save')).toBe(true);
+    await f.click('Check this save');
+    await f.click('Close unfinished save');
+    expect(f.has('Review CV and cover letter')).toBe(true);
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+  it.each(['replacement', 'departed', 'moved'])('guards a delayed closure after the owner has %s', async kind => {
+    const f = await afterMissingReceipt();
+    let finish!: (value: unknown) => void;
+    f.setClose(() => new Promise(resolve => { finish = resolve; }));
+    const control = button(f.host, 'Close unfinished save');
+    control.focus(); control.click(); control.click();
+    expect(f.calls.mock.calls.filter(([name]) => name === 'close_unfinished_packet_save')).toHaveLength(1);
+    const replacement = JSON.stringify({ ...operation, operationId: '123e4567-e89b-42d3-a456-426614174097' });
+    if (kind === 'replacement') localStorage.setItem(key, replacement);
+    if (kind === 'departed') f.view.dispose();
+    const next = document.body.appendChild(document.createElement('button'));
+    next.focus();
+    finish({ status: 'closed', operation });
+    await settle();
+    expect(document.activeElement).toBe(next);
+    expect(localStorage.getItem(key)).toBe(kind === 'moved' ? null : kind === 'departed' ? pending : replacement);
+    expect(f.has('Review CV and cover letter')).toBe(kind === 'moved');
+  });
   it('does not dispatch when reservation fails, retaining the review', async () => {
     const f = fixture(); f.mount(); await f.prepare();
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('full'); });
