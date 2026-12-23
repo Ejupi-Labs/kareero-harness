@@ -34,6 +34,11 @@ pub(crate) enum ReviewAction {
         #[serde(rename = "displayName")]
         display_name: String,
     },
+    ReviewNamedNewForWriting {
+        request: Request,
+        #[serde(rename = "displayName")]
+        display_name: String,
+    },
     Withdraw {
         request: Request,
     },
@@ -128,6 +133,8 @@ struct Proposal {
     operation: Uuid,
     #[cfg(target_os = "linux")]
     presentation: Option<ApplicantReviewPresentation>,
+    #[cfg(target_os = "linux")]
+    writing_requested: bool,
     #[cfg(target_os = "linux")]
     workspace: ReviewWorkspace,
     #[cfg(target_os = "linux")]
@@ -251,23 +258,31 @@ impl CurrentReview {
         workspace: Option<&Path>,
         config: Option<&Path>,
     ) -> ReviewStatus {
-        let (request, display_name) = match &action {
+        let (request, display_name, writing_requested) = match &action {
             ReviewAction::ReadGeneration => {
                 return ReviewStatus::Generation {
                     generation: self.generation,
                 };
             }
             ReviewAction::ReviewDistinctNew { request } | ReviewAction::Withdraw { request } => {
-                (*request, None)
+                (*request, None, false)
             }
             ReviewAction::ReviewNamedNew {
+                request,
+                display_name,
+            }
+            | ReviewAction::ReviewNamedNewForWriting {
                 request,
                 display_name,
             } => {
                 let Some(name) = review_display_name(display_name) else {
                     return ReviewStatus::Unavailable;
                 };
-                (*request, Some(name))
+                (
+                    *request,
+                    Some(name),
+                    matches!(&action, ReviewAction::ReviewNamedNewForWriting { .. }),
+                )
             }
         };
         if request.request_id.is_nil() || request.predecessor.is_nil() {
@@ -292,6 +307,9 @@ impl CurrentReview {
             }
             if original {
                 let p = self.proposal.as_ref().expect("matched current proposal");
+                if p.writing_requested != writing_requested {
+                    return ReviewStatus::Unavailable;
+                }
                 if !workspace.is_some_and(|location| p.workspace.is_current(location)) {
                     self.retire();
                     return ReviewStatus::Unavailable;
@@ -345,6 +363,7 @@ impl CurrentReview {
                 request,
                 operation,
                 presentation,
+                writing_requested,
                 workspace,
                 control,
             };
@@ -354,7 +373,7 @@ impl CurrentReview {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (workspace, config, display_name);
+            let _ = (workspace, config, display_name, writing_requested);
             self.retire();
             ReviewStatus::Unavailable
         }

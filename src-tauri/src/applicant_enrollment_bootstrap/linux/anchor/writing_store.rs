@@ -14,10 +14,11 @@ mod direction;
 mod history;
 mod schema;
 pub(crate) use direction::{
-    DirectionAction, DirectionActor, DirectionContent, DirectionIntent, DirectionReceipt,
-    DirectionRevision, DirectionRevisionState, WritingStoreObservation, WritingStoreSnapshot,
-    WritingStoreState,
+    DirectionAction, DirectionContent, DirectionIntent, DirectionRevision,
+    DirectionRevisionState, WritingStoreObservation, WritingStoreSnapshot, WritingStoreState,
 };
+#[cfg(test)]
+pub(crate) use direction::{DirectionActor, DirectionReceipt};
 use direction::{Ledger, Query};
 use history::{HistoryWitness, Phase};
 
@@ -36,6 +37,7 @@ const MAX_PAIR_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) enum WritingStoreRequest<'a> {
     Initialize(&'a mut Option<WritingStoreInitialization>),
     Open,
+    #[cfg(test)]
     Check(Uuid),
     CheckIntent(DirectionIntent),
     Source { direction: Uuid, revision: u64 },
@@ -499,6 +501,7 @@ pub(crate) fn prepare(
         WritingStoreRequest::Initialize(permit) => return initialize(owner, permit, &mut observe),
         WritingStoreRequest::Commit(intent) => return commit(owner, intent, &mut observe),
         WritingStoreRequest::Open => Query::Open,
+        #[cfg(test)]
         WritingStoreRequest::Check(operation) if !operation.is_nil() => Query::Check(operation),
         WritingStoreRequest::CheckIntent(intent) if intent.valid() => Query::Replay(intent),
         WritingStoreRequest::Source {

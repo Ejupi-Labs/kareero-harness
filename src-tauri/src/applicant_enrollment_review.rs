@@ -47,14 +47,20 @@ pub(crate) fn review_local_applicant<R: Runtime>(
     };
     let location = if matches!(
         input,
-        ReviewAction::ReviewDistinctNew { .. } | ReviewAction::ReviewNamedNew { .. }
+        ReviewAction::ReviewDistinctNew { .. }
+            | ReviewAction::ReviewNamedNew { .. }
+            | ReviewAction::ReviewNamedNewForWriting { .. }
     ) {
         window.path().app_local_data_dir().ok()
     } else {
         None
     };
     let config = window.path().app_config_dir().ok();
-    if matches!(input, ReviewAction::ReviewNamedNew { .. }) && config.is_none() {
+    if matches!(
+        input,
+        ReviewAction::ReviewNamedNew { .. } | ReviewAction::ReviewNamedNewForWriting { .. }
+    ) && config.is_none()
+    {
         return ReviewStatus::Unavailable;
     }
     reviews.review_for_window(input, location.as_deref(), config.as_deref())

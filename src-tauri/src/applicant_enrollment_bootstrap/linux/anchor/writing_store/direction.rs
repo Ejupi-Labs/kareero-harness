@@ -162,6 +162,7 @@ pub(crate) struct WritingStoreObservation {
 
 pub(super) enum Query {
     Open,
+    #[cfg(test)]
     Check(Uuid),
     Source { direction: Uuid, revision: u64 },
     Replay(DirectionIntent),
@@ -311,6 +312,7 @@ impl Ledger {
                     _ => Err(PrivateStoreUnavailable),
                 };
             }
+            #[cfg(test)]
             Query::Check(operation) => self.operations.get(operation),
             Query::Replay(intent) => {
                 let known = self.operations.get(&intent.operation);

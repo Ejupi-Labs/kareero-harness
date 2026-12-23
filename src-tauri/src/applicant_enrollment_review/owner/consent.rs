@@ -72,6 +72,7 @@ impl LiveWritingSetup {
                 .is_some_and(|active| Arc::ptr_eq(active, &self.proposal));
         drop(current);
         exact
+            && self.proposal.writing_requested
             && self.proposal.intent.permits_new_admission()
             && self.proposal.workspace.is_current(&self.workspace)
     }
@@ -697,7 +698,7 @@ impl ApplicantSetupReviews {
         before_initialization: impl FnOnce(),
     ) -> (NamedEnrollmentResult, Option<bool>) {
         let (result, setup) =
-            self.confirm_named_with_fresh_proof(config, location, review_id, |_| {});
+            self.confirm_named_with_fresh_proof(config, location, review_id, true, |_| {});
         let Some(setup) = setup else {
             return (result, None);
         };
@@ -755,7 +756,7 @@ impl ApplicantSetupReviews {
         location: &Path,
         review_id: Uuid,
     ) -> Result<(EnrollmentReceipt, WritingStoreInitialization), Unconfirmed> {
-        let (_, setup) = self.confirm_named_with_fresh_proof(config, location, review_id, |_| {});
+        let (_, setup) = self.confirm_named_with_fresh_proof(config, location, review_id, true, |_| {});
         let setup = setup
             .filter(FreshWritingSetup::current)
             .ok_or(Unconfirmed)?;
@@ -778,7 +779,7 @@ impl ApplicantSetupReviews {
         review_id: Uuid,
         observe: impl FnMut(Cut),
     ) -> NamedEnrollmentResult {
-        self.confirm_named_with_fresh_proof(config, location, review_id, observe)
+        self.confirm_named_with_fresh_proof(config, location, review_id, false, observe)
             .0
     }
 
@@ -787,19 +788,28 @@ impl ApplicantSetupReviews {
         config: &Path,
         location: &Path,
         review_id: Uuid,
+        writing_requested: bool,
         mut observe: impl FnMut(Cut),
     ) -> (NamedEnrollmentResult, Option<FreshWritingSetup>) {
         let proposal = {
             let Ok(mut current) = self.0.lock() else {
                 return (NamedEnrollmentResult::Held, None);
             };
-            if current.attempt.is_some() {
+            if let Some(attempt) = &current.attempt {
+                if attempt.writing_requested != writing_requested {
+                    return (NamedEnrollmentResult::Held, None);
+                }
                 drop(current);
                 return (self.check_named(config, location, review_id), None);
             }
             let Some(proposal) = current.proposal.as_ref().cloned() else {
                 return (NamedEnrollmentResult::Held, None);
             };
+            // A different confirmation purpose cannot consume the existing
+            // reviewed intention or be interpreted as approval to prepare storage.
+            if proposal.writing_requested != writing_requested {
+                return (NamedEnrollmentResult::Held, None);
+            }
             let Some((reviewed_config, anchor)) = &proposal.control else {
                 return (NamedEnrollmentResult::Held, None);
             };
@@ -846,7 +856,7 @@ impl ApplicantSetupReviews {
             && let Ok(mut root) = proposal.intent.writing_root.lock()
             && let Some(root) = root.as_mut()
         {
-            if completed_fresh {
+            if writing_requested && completed_fresh {
                 fresh_receipt = Some(settled.receipt.clone());
             }
             root.settled = Some(settled);
