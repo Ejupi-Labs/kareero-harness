@@ -3,7 +3,7 @@
 use super::{continuity::EventQueue, *};
 use std::os::unix::fs::FileExt;
 
-const STAGED: &CStr = c"applicant-settlement.pending";
+pub(super) const STAGED: &CStr = c"applicant-settlement.pending";
 const PUBLISHED: &CStr = c"applicant-settlement";
 const HEADER: &[u8] = b"kareero-applicant-settlement-v1\n";
 const COMPLETION: &[u8] = b"kareero-settlement-complete-v1\n";
@@ -134,7 +134,7 @@ pub(super) struct PublishedSettlementContinuity {
 }
 
 impl PublishedSettlementContinuity {
-    pub(super) fn current(&mut self) -> bool {
+    pub(super) fn current(&self) -> bool {
         self.file.current() && self.staging.current() && self.file.current()
     }
 }
@@ -164,7 +164,7 @@ impl PublishedSettlement {
     ) -> Option<PublishedSettlementContinuity> {
         let staging = AbsentReadNames::observe(parent, &[STAGED]).ok()?;
         let file = self.matching_file_continuity(parent)?;
-        let mut observed = PublishedSettlementContinuity { file, staging };
+        let observed = PublishedSettlementContinuity { file, staging };
         observed.current().then_some(observed)
     }
 }

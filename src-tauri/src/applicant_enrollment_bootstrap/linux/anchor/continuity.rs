@@ -122,7 +122,10 @@ impl OriginalContinuity {
 
 /// Preserve the absence of exact names during a passive read and its reply.
 /// The independently opened parent descriptor carries no account or registry lock.
-pub(super) struct AbsentReadNames {
+#[derive(Clone)]
+pub(super) struct AbsentReadNames(Arc<Mutex<AbsentReadNamesState>>);
+
+struct AbsentReadNamesState {
     parent: File,
     names: &'static [&'static CStr],
     events: Option<EventQueue>,
@@ -145,15 +148,21 @@ impl AbsentReadNames {
                 | libc::IN_DELETE_SELF
                 | libc::IN_ATTRIB,
         )?;
-        let mut observed = Self {
+        let observed = Self(Arc::new(Mutex::new(AbsentReadNamesState {
             parent,
             names,
             events: Some(events),
-        };
+        })));
         observed.current().then_some(observed).ok_or(Unconfirmed)
     }
 
-    pub(super) fn current(&mut self) -> bool {
+    pub(super) fn current(&self) -> bool {
+        self.0.lock().is_ok_and(|mut state| state.current())
+    }
+}
+
+impl AbsentReadNamesState {
+    fn current(&mut self) -> bool {
         let Some(events) = self.events.as_mut() else {
             return false;
         };

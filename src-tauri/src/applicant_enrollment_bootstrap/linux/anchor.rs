@@ -1049,13 +1049,13 @@ pub(crate) struct PendingNamedReceipt {
 }
 
 impl PendingNamedReceipt {
-    pub(crate) fn release(mut self) -> Option<(EnrollmentReceipt, bool)> {
+    pub(crate) fn release(self) -> Option<(EnrollmentReceipt, bool)> {
         let current = self.registry.current()
             && self.control_names.current()
             && self.registry_names.current()
             && self
                 .publication
-                .as_mut()
+                .as_ref()
                 .is_none_or(PublishedSettlementContinuity::current)
             && self.registry.current();
         current.then_some((self.receipt, self.publication.is_some()))

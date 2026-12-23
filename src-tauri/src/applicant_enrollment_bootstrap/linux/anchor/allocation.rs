@@ -489,10 +489,8 @@ pub(super) fn read_named_receipt(
     presentation: &ApplicantReviewPresentation,
     settled: &SettledNamedEnrollment,
 ) -> Result<PendingNamedReceipt, Unconfirmed> {
-    let mut control_names = AbsentReadNames::observe(outer.path.last(), &[PENDING])?;
+    let control_names = AbsentReadNames::observe(outer.path.last(), &[PENDING])?;
     let original = PreparedRegistryRead::admit(outer)?;
-    let mut registry_names =
-        AbsentReadNames::observe(&original.allocated.child, REGISTRY_SIDECARS)?;
     if let Some(expected) = settled.preparation_digest {
         if preparation_digest(&original.control_log)? != expected {
             return Err(Unconfirmed);
@@ -524,14 +522,14 @@ pub(super) fn read_named_receipt(
         .publication
         .as_ref()
         .and_then(|publication| publication.matching_continuity(outer.path.last()));
-    if !original.current() || !control_names.current() || !registry_names.current() {
+    if !original.current() || !control_names.current() {
         return Err(Unconfirmed);
     }
     Ok(PendingNamedReceipt {
         receipt,
         registry: original.continuity.clone(),
         control_names,
-        registry_names,
+        registry_names: original.registry_names.clone(),
         publication,
     })
 }
@@ -539,6 +537,7 @@ pub(super) fn read_named_receipt(
 pub(super) fn read_returning<T>(
     outer: &HeldControl<'_>,
     settlement: &settlement::HeldSettlement,
+    control_names: &AbsentReadNames,
     project: impl FnOnce(ReturningSnapshot) -> T,
 ) -> Result<T, Unconfirmed> {
     let read = PreparedRegistryRead::admit(outer)?;
@@ -560,7 +559,7 @@ pub(super) fn read_returning<T>(
         let original_root =
             pair.open_writing_root(evidence.writing_child, &evidence.writing_original);
         let active_root = pair.open_writing_root(result.active_child, &result.active_root);
-        original_root.is_ok() && active_root.is_ok() && read.current()
+        original_root.is_ok() && active_root.is_ok() && read.current() && control_names.current()
     };
     if !current() {
         return Err(Unconfirmed);
@@ -581,6 +580,7 @@ pub(super) fn with_first_active(
     outer: &HeldControl<'_>,
     settlement: &settlement::HeldSettlement,
     ancestry: &OriginalContinuity,
+    control_names: &AbsentReadNames,
     visit: &mut dyn FnMut(
         &dyn crate::saved_goal_entries::HeldApplicantSelection,
     ) -> Result<(), crate::saved_goal_entries::Unavailable>,
@@ -606,20 +606,27 @@ pub(super) fn with_first_active(
     let root = pair.open_writing_root(evidence.writing_child, &evidence.writing_original)?;
     read.continuity.observe(&root, false)?;
     let profile = outer.data_parent.as_ref().ok_or(Unconfirmed)?;
-    struct PendingPhysicalRead([OriginalContinuity; 4]);
+    struct PendingPhysicalRead {
+        originals: [OriginalContinuity; 4],
+        required_absence: [AbsentReadNames; 2],
+    }
     impl ApplicantContinuity for PendingPhysicalRead {
         fn current(&self) -> bool {
-            self.0.iter().all(OriginalContinuity::current)
+            self.originals.iter().all(OriginalContinuity::current)
+                && self.required_absence.iter().all(AbsentReadNames::current)
         }
     }
-    // These monitor queues contain no account, registry or SQLite lock. They
-    // only remember loss of physical continuity across computation/release.
-    let continuity = Arc::new(PendingPhysicalRead([
-        ancestry.clone(),
-        settlement.continuity(),
-        profile.continuity.clone(),
-        read.continuity.clone(),
-    ]));
+    // These observations contain no account, registry or SQLite lock. They
+    // only remember loss of physical proof across computation and release.
+    let continuity = Arc::new(PendingPhysicalRead {
+        originals: [
+            ancestry.clone(),
+            settlement.continuity(),
+            profile.continuity.clone(),
+            read.continuity.clone(),
+        ],
+        required_absence: [control_names.clone(), read.registry_names.clone()],
+    });
     let current = || {
         read.current()
             && preparation_digest(&read.control_log).ok() == Some(evidence.preparation_digest)
@@ -629,6 +636,7 @@ pub(super) fn with_first_active(
                 .open_writing_root(evidence.writing_child, &evidence.writing_original)
                 .is_ok()
             && read.current()
+            && control_names.current()
     };
     struct FirstSelection<'a> {
         profile: &'a File,
@@ -826,6 +834,7 @@ struct PreparedRegistryRead<'a> {
     records: Vec<Record>,
     consent: Box<dyn PassiveRegistryConsent + 'a>,
     continuity: OriginalContinuity,
+    registry_names: AbsentReadNames,
 }
 
 impl<'a> PreparedRegistryRead<'a> {
@@ -884,6 +893,7 @@ impl<'a> PreparedRegistryRead<'a> {
         let name = reserved_name(&outer.original)?;
         let child = held_child(outer.review.workspace(), &name)?.ok_or(Unconfirmed)?;
         continuity.observe(&child, false)?;
+        let registry_names = AbsentReadNames::observe(&child, REGISTRY_SIDECARS)?;
         let main = open_child(&child, REGISTRY, libc::O_PATH)?;
         let journal = open_child(&child, JOURNAL, libc::O_RDONLY)?;
         continuity.observe(&main, true)?;
@@ -906,6 +916,7 @@ impl<'a> PreparedRegistryRead<'a> {
             records,
             consent,
             continuity,
+            registry_names,
         };
         if !held.current() {
             return Err(Unconfirmed);
@@ -942,13 +953,11 @@ impl<'a> PreparedRegistryRead<'a> {
             && self.continuity.current()
             && self.allocated.still_current()
             && control_matches().unwrap_or(false)
-            && REGISTRY_SIDECARS.iter().all(|sidecar| {
-                observed_leaf(&self.allocated.child, sidecar).is_ok_and(|found| found.is_none())
-            })
             && matches!(
                 compare_originals(&self.allocated.objects(), &self.records[3..]),
                 Ok(PreparationStatus::OriginalPairCreated)
             )
+            && self.registry_names.current()
             && self.continuity.current()
     }
 }

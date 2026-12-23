@@ -32,6 +32,7 @@ struct ReturnCustody<'a> {
     settlement: &'a HeldSettlement,
     parent: File,
     ancestry: OriginalContinuity,
+    control_names: &'a AbsentReadNames,
 }
 
 impl PassiveRegistryConsent for &ReturnCustody<'_> {
@@ -39,6 +40,7 @@ impl PassiveRegistryConsent for &ReturnCustody<'_> {
         self.workspace.original_route_is_current()
             && self.ancestry.current()
             && self.settlement.current(&self.parent)
+            && self.control_names.current()
     }
 }
 
@@ -82,9 +84,13 @@ pub(crate) fn read_returning<T>(
     workspace: &Path,
     project: impl FnOnce(ReturningSnapshot) -> T,
 ) -> Result<T, Unconfirmed> {
-    with_returning_control(config, workspace, |original, settlement, _| {
-        allocation::read_returning(original, settlement, project)
-    })
+    with_returning_control(
+        config,
+        workspace,
+        |original, settlement, _, control_names| {
+            allocation::read_returning(original, settlement, control_names, project)
+        },
+    )
 }
 
 /// Shared existing-only account custody. The visitor runs before either the
@@ -92,7 +98,12 @@ pub(crate) fn read_returning<T>(
 fn with_returning_control<T>(
     config: &Path,
     workspace: &Path,
-    visit: impl FnOnce(&HeldControl<'_>, &HeldSettlement, &OriginalContinuity) -> Result<T, Unconfirmed>,
+    visit: impl FnOnce(
+        &HeldControl<'_>,
+        &HeldSettlement,
+        &OriginalContinuity,
+        &AbsentReadNames,
+    ) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     let data_parent = ReviewWorkspace::open(workspace)?;
     let (mut path, components) = account_config_path(config)?;
@@ -117,6 +128,7 @@ fn with_returning_control<T>(
     }
     let receipt_file = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
     ancestry.observe(&receipt_file, true)?;
+    let control_names = AbsentReadNames::observe(path.last(), &[PENDING, settlement::STAGED])?;
     let (control, origin, digest) = read_published_control(&path, &receipt_file)?;
     let settlement = HeldSettlement::open(path.last(), &digest)?;
     let evidence = settlement.evidence();
@@ -133,6 +145,7 @@ fn with_returning_control<T>(
         settlement: &settlement,
         parent: path.last().try_clone()?,
         ancestry: ancestry.clone(),
+        control_names: &control_names,
     };
     check_scope(
         &scope,
@@ -149,7 +162,7 @@ fn with_returning_control<T>(
         review: Box::new(scope),
         context: origin.recovery_context,
     };
-    visit(&original, &settlement, &ancestry)
+    visit(&original, &settlement, &ancestry, &control_names)
 }
 
 /// The stock main-window issuer has no durable grant and accepts no identity
@@ -190,9 +203,13 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
         if goal.is_nil() {
             return Err(Unavailable);
         }
-        with_returning_control(&self.config, profile, |original, settlement, ancestry| {
-            allocation::with_first_active(original, settlement, ancestry, visit)
-        })
+        with_returning_control(
+            &self.config,
+            profile,
+            |original, settlement, ancestry, control_names| {
+                allocation::with_first_active(original, settlement, ancestry, control_names, visit)
+            },
+        )
         .map_err(|_| Unavailable)
     }
 }
