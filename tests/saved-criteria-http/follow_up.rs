@@ -882,7 +882,8 @@ mod follow_up {
         }
         assert_eq!(fs::read_to_string(&completed).unwrap(), format!("{stage}:{expected}"));
         fs::remove_file(completed).unwrap();
-        println!("open search HTTP stage {stage}: {expected} requests");
+        let unit = if expected == 1 { "request" } else { "requests" };
+        println!("open search HTTP stage {stage}: {expected} {unit}");
     }
 
     #[test]
