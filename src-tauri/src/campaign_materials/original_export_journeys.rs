@@ -454,7 +454,7 @@ fn assert_binding(
 fn recover_one(owner: &MaterialsOwner<'_>, receipts: &[ExportReceipt], index: usize) -> Stored {
     let root = owner.workspace();
     let receipt = &receipts[index];
-    let words = if index % 2 == 0 {
+    let words = if index.is_multiple_of(2) {
         ORIGINAL_WORDS
     } else {
         REVERSED_WORDS

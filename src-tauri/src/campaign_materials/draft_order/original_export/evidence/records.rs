@@ -37,7 +37,7 @@ pub(super) enum Phase {
     },
     ExportCompleted {
         binding: ExportBinding,
-        file: FileBinding,
+        file: Box<FileBinding>,
     },
 }
 

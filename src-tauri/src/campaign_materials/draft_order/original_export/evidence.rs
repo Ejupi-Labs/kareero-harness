@@ -673,7 +673,7 @@ impl ExportLedger {
                         &claimed.digest,
                         Phase::ExportCompleted {
                             binding: old.binding.clone(),
-                            file: file.clone(),
+                            file: Box::new(file.clone()),
                         },
                         guard,
                     )
@@ -722,7 +722,7 @@ impl ExportLedger {
             else {
                 return Err(Unconfirmed);
             };
-            if &binding.claim != claim || saved != file {
+            if &binding.claim != claim || saved.as_ref() != file {
                 return Err(Unconfirmed);
             }
             Ok(())

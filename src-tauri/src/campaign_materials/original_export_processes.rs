@@ -262,12 +262,20 @@ fn controlled_case(scope: Uuid, case: &str) -> Result<(), Unconfirmed> {
             Ok(())
         });
     }
-    let writer = matches!(purpose, "replace" | "after-loss");
-    with_materials(scope, writer, |owner| {
-        if purpose == "replace" {
+    if purpose == "replace" {
+        // Replacement invalidates even the live owner. Require both the
+        // specific inner refusal and loss of that exact held operation.
+        let mut exercised = false;
+        let result = with_materials(scope, true, |owner| {
             attempt_substitution(owner, detail);
-            return Ok(());
-        }
+            assert!(owner.recheck().is_err());
+            exercised = true;
+            Ok(())
+        });
+        assert!(exercised && result.is_err());
+        return Ok(());
+    }
+    with_materials(scope, purpose == "after-loss", |owner| {
         assert_passive(owner, || match purpose {
             "recover" => {
                 let receipts: Vec<ExportReceipt> = get(owner.workspace(), RECEIPTS);
