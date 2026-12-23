@@ -12,6 +12,13 @@ MATCHES = 'Text matches · 5 paragraphs. Page layout and CV approval require sep
 ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 TERMS = cv.VALUES | {'description term', 'term'}
+COMPARE_ACTIVATION = 'panta-cv-compare-activation'
+COMPARE_STATUS = 'panta-cv-compare-status'
+COMPARE_LIST = 'panta-cv-compare-list'
+COMPARE_PARAGRAPH = 'panta-cv-compare-paragraph'
+COMPARE_ATTRIBUTION = 'panta-cv-compare-attribution'
+COMPARE_SOURCES = 'panta-cv-compare-sources'
+COMPARE_VISIBLE = 'panta-cv-compare-visible'
 
 
 def action_label(action, version):
@@ -73,8 +80,12 @@ def live_file(tree, seed):
                                'length': [length_row], 'inspect': [inspect]}
 
 
-def paired_details(tree, heading, pairs, reason):
+def paired_details(tree, heading, pairs, reason, *, strict=False):
     _, rows = after_heading(tree, heading, reason)
+    if strict:
+        end = next((index for index, row in enumerate(rows) if row['role'] == 'heading'), len(rows))
+        rows = rows[:end]
+        cv.require(len({row['address'] for row in rows}) == len(rows), reason)
     labels = set(label for label, _ in pairs)
     terms = []
     for label in labels:
@@ -87,12 +98,29 @@ def paired_details(tree, heading, pairs, reason):
         end = terms[index + 1][0] if index + 1 < len(terms) else len(rows)
         value_node, value = matching_value(rows[start + 1:end], expected, reason)
         result.append((label, value, [term, value_node]))
+    if strict:
+        values = [(node, expected) for label, value, (term, definition) in result
+                  for node, expected in ((term, label), (definition, value))]
+        for node, expected in values:
+            projections = [row for row in rows if row == node or cv.descendant(node, row)]
+            textual = [row for row in projections if row['role'] in TERMS and cv.text_values(row)]
+            cv.require(all(cv.text_values(row) == {expected} and 'VISIBLE' in row['states']
+                           and 'EDITABLE' not in row['states'] for row in textual), reason)
+            cv.require(all(cv.descendant(parent, child) for parent, child in zip(textual, textual[1:])), reason)
+        for row in rows:
+            cv.require('EDITABLE' not in row['states'], reason)
+            if cv.text_values(row):
+                if row['role'] in TERMS:
+                    cv.require(any(row == parent or cv.descendant(parent, row) for parent, _ in values), reason)
+                elif not cv.children(rows, row):
+                    cv.require(False, reason)
     return result
 
 
-def inspected_file(tree, seed, version, byte_length, confirmed=None):
+def inspected_file(tree, seed, version, byte_length, confirmed=None, comparison=False):
     reason = 'panta-cv-file-inspect'
-    control = cv.unique(cv.named_controls(tree, action_label('Compare saved text', version), cv.BUTTONS), reason)
+    action = 'Back to file check' if comparison else 'Compare saved text'
+    control = cv.unique(cv.named_controls(tree, action_label(action, version), cv.BUTTONS), reason)
     back = cv.unique(cv.named_controls(tree, action_label('Back', version), cv.BUTTONS), reason)
     status = cv.exact_value(tree, f'File confirmed · {FILENAME} · Version {version}. This check verifies the file only.', reason)
     pairs = [
@@ -110,48 +138,159 @@ def inspected_file(tree, seed, version, byte_length, confirmed=None):
             **{label: rows for label, _, rows in details}}
 
 
-def comparison_details(tree, seed, version):
-    reason = 'panta-cv-file-text'
-    status = cv.exact_value(tree, MATCHES, reason)
-    back = cv.unique(cv.named_controls(tree, action_label('Back to file check', version), cv.BUTTONS), reason)
-    file_status = cv.exact_value(tree, f'File confirmed · {FILENAME} · Version {version}. This check verifies the file only.', reason)
-    candidates = []
-    for owner in tree:
-        if owner['role'] != 'list' or 'VISIBLE' not in owner['states']:
+def visible_file_binding(groups):
+    return tuple((label, tuple(frozenset(cv.text_values(row)) for row in rows))
+                 for label, rows in groups.items() if label not in ('compare', 'back'))
+
+
+def passage_projection(rows, expected, reason):
+    projections = [row for row in rows if row['role'] in cv.VALUES and cv.text_values(row) == {expected}]
+    cv.require(bool(projections) and all('VISIBLE' in row['states'] and 'EDITABLE' not in row['states']
+                                       for row in projections), reason)
+    # One paragraph can be represented at several levels. Two sibling
+    # projections are independent occurrences, even with identical text.
+    cv.require(all(cv.descendant(parent, child) for parent, child in zip(projections, projections[1:])), reason)
+    return projections
+
+
+def passage_nodes(item, rows, words, source, position):
+    cv.require(not any('EDITABLE' in row['states'] or row['role'] in (*cv.BUTTONS, *cv.CHECKBOXES, 'entry')
+                       for row in rows), COMPARE_PARAGRAPH)
+    text = passage_projection(rows, words, COMPARE_PARAGRAPH)
+    attribution = passage_projection(rows, source, COMPARE_ATTRIBUTION)
+    cv.require(rows.index(text[-1]) < rows.index(attribution[0]) and
+               not any(cv.descendant(word, caption) or cv.descendant(caption, word)
+                       for word in text for caption in attribution), COMPARE_ATTRIBUTION)
+    markers = []
+    for row in rows:
+        values = cv.text_values(row)
+        explicit_marker = row['role'] in ('list marker', 'list item marker')
+        # AT-SPI also maps native ordered-list markers to text/static nodes.
+        # This can identify only an independent leading ordinal of this item.
+        text_marker = row['role'] in ('text', 'static') and values == {f'{position}.'}
+        if explicit_marker or text_marker:
+            cv.require('VISIBLE' in row['states'] and values in ({f'{position}.'}, {str(position)})
+                       and row['address'][:-1] == item['address'] and not cv.children(rows, row)
+                       and rows.index(row) < rows.index(text[0]), COMPARE_PARAGRAPH)
+            markers.append(row)
+        elif row['role'] in cv.VALUES and values:
+            cv.require(row in text or row in attribution, COMPARE_PARAGRAPH)
+        elif row['role'] == 'paragraph' and not values:
+            cv.require(bool(cv.children(rows, row)), COMPARE_PARAGRAPH)
+        elif row['role'] not in cv.VALUES and values and not cv.children(rows, row):
+            cv.require(False, COMPARE_PARAGRAPH)
+    cv.require(len(markers) <= 1, COMPARE_PARAGRAPH)
+
+    def painted(projections):
+        return next((row for row in reversed(projections) if row['rect'] and min(row['rect'][2:]) > 0), projections[-1])
+
+    return [painted(text), painted(attribution)]
+
+
+def comparison_details(tree, seed, version, bound_file=None):
+    status = cv.exact_value(tree, MATCHES, COMPARE_STATUS)
+    back = cv.unique(cv.named_controls(tree, action_label('Back to file check', version), cv.BUTTONS), COMPARE_STATUS)
+    confirmed_message = f'File confirmed · {FILENAME} · Version {version}. This check verifies the file only.'
+    file_status = cv.exact_value(tree, confirmed_message, COMPARE_STATUS)
+    cv.require(cv.text_values(status) == {MATCHES} and cv.text_values(file_status) == {confirmed_message}, COMPARE_STATUS)
+    if bound_file is not None:
+        byte_length, confirmed, expected_binding = bound_file
+        try:
+            actual = inspected_file(tree, seed, version, byte_length, confirmed, comparison=True)
+        except cv.CheckFailure:
+            raise cv.CheckFailure(COMPARE_STATUS) from None
+        cv.require(visible_file_binding(actual) == expected_binding, COMPARE_STATUS)
+    heading = cv.exact_value(tree, 'Text sources', COMPARE_SOURCES, {'heading'})
+    cv.require(cv.text_values(heading) == {'Text sources'}, COMPARE_SOURCES)
+    cv.require(tree.index(file_status) < tree.index(back) < tree.index(status) < tree.index(heading), COMPARE_LIST)
+    area = tree[tree.index(status) + 1:tree.index(heading)]
+    owner = cv.unique([row for row in area if row['role'] == 'list'], COMPARE_LIST)
+    cv.require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states'] and
+               not cv.descendant(status, owner) and not cv.descendant(back, owner), COMPARE_LIST)
+    for row in area:
+        if row == owner or cv.descendant(owner, row):
             continue
-        items = [row for row in cv.children(tree, owner) if row['role'] == 'list item' and 'VISIBLE' in row['states']]
-        if items and cv.readonly(cv.children(tree, items[0]), 'Opportunity'):
-            candidates.append(items)
-    items = cv.unique(candidates, reason)
+        if cv.descendant(status, row):
+            cv.require(cv.text_values(row) in (set(), {MATCHES}) and 'EDITABLE' not in row['states'], COMPARE_LIST)
+        elif not (cv.descendant(row, owner) or cv.descendant(row, heading)):
+            cv.require(not cv.text_values(row), COMPARE_LIST)
+    owned = cv.children(tree, owner)
+    cv.require(all(row in area for row in owned) and len({row['address'] for row in (owner, *owned)}) == len(owned) + 1,
+               COMPARE_LIST)
+    items = [row for row in owned if row['role'] == 'list item']
+    cv.require(len(items) == 5 and all('VISIBLE' in item['states'] and 'EDITABLE' not in item['states']
+                                     for item in items) and
+               not any(cv.descendant(parent, child) for parent in items for child in items), COMPARE_LIST)
+    cv.require([item['address'] for item in items] == sorted(item['address'] for item in items), COMPARE_LIST)
+    cv.require(all(row in items or any(cv.descendant(item, row) for item in items) or
+                   (not cv.text_values(row) and any(cv.descendant(row, item) for item in items))
+                   for row in owned), COMPARE_LIST)
     expected = [(cv.publication(seed, 'chosen')['title'], 'Opportunity'),
                 (cv.ORIGINAL, 'Profile fact 1'), (cv.ORIGINAL, 'Profile fact 1'),
                 (cv.ORIGINAL, 'Profile fact 2'), (cv.REVISED, 'Profile fact 2')]
-    cv.require(len(items) == len(expected), reason)
-    groups = {'status': [status], 'back': [back], 'file-status': [file_status]}
+    groups = {'status': [status], 'back': [back], 'file-status': [file_status], 'source-heading': [heading]}
     for index, (item, (words, source)) in enumerate(zip(items, expected), 1):
         rows = cv.children(tree, item)
-        paragraphs = [row for row in rows if row['role'] == 'paragraph' and 'VISIBLE' in row['states']]
-        paragraph = cv.unique(paragraphs, reason)
-        cv.require(words in cv.text_values(paragraph), reason)
-        attribution = cv.exact_value(rows, source, reason)
-        cv.require(rows.index(paragraph) < rows.index(attribution), reason)
-        groups[f'paragraph-{index}'] = [paragraph, attribution]
+        groups[f'paragraph-{index}'] = passage_nodes(item, rows, words, source, index)
     a, b = seed['facts']
     pairs = [('Profile fact 1', b['id']), ('Fact revision', b['revision']),
              ('Profile fact 2', a['id']), ('Fact revision', a['revision'])]
-    for index, (_, _, values) in enumerate(paired_details(tree, 'Text sources', pairs, reason)):
+    for index, (_, _, values) in enumerate(paired_details(tree, 'Text sources', pairs, COMPARE_SOURCES, strict=True)):
         groups[f'source-{index}'] = values
-    return groups
+    identity = (owner['address'], tuple(item['address'] for item in items), heading['address'],
+                tuple((name, tuple((node['address'], node['role']) for node in nodes)) for name, nodes in groups.items()))
+    return identity, groups
+
+
+def read_comparison(window, seed, version, bound_file=None):
+    last_failure = COMPARE_STATUS
+
+    def ready(tree):
+        nonlocal last_failure
+        try:
+            comparison_details(tree, seed, version, bound_file)
+            return True
+        except cv.CheckFailure as failed:
+            last_failure = str(failed)
+            return False
+
+    try:
+        initial = window.wait(ready, COMPARE_STATUS)
+    except cv.CheckFailure as failed:
+        if str(failed) == COMPARE_STATUS:
+            raise cv.CheckFailure(last_failure) from None
+        raise
+    identity, groups = comparison_details(initial, seed, version, bound_file)
+    required = set(groups)
+    seen = set()
+
+    def collect(tree, viewport):
+        current, current_groups = comparison_details(tree, seed, version, bound_file)
+        cv.require(current == identity, COMPARE_LIST)
+        seen.update(name for name, rows in current_groups.items() if all(cv.in_view(row, viewport) for row in rows))
+
+    window.scan(collect, lambda: seen == required, COMPARE_VISIBLE)
+    cv.require(seen == required, COMPARE_VISIBLE)
 
 
 def inspect_and_compare(window, seed, version, byte_length, prefix, mark, confirmed=None):
     reason = 'panta-cv-file-inspect'
     cv.activate(window, action_label('Inspect exported CV', version), reason)
-    cv.read_groups(window, lambda tree: inspected_file(tree, seed, version, byte_length, confirmed), reason)
+    binding = None
+
+    def file_groups(tree):
+        nonlocal binding
+        result = inspected_file(tree, seed, version, byte_length, confirmed)
+        observed = visible_file_binding(result)
+        cv.require(binding is None or binding == observed, reason)
+        binding = observed
+        return result
+
+    cv.read_groups(window, file_groups, reason)
     mark(prefix + '-file-inspected')
-    reason = 'panta-cv-file-text'
-    cv.activate(window, action_label('Compare saved text', version), reason)
-    cv.read_groups(window, lambda tree: comparison_details(tree, seed, version), reason)
+    cv.require(binding is not None, reason)
+    cv.activate(window, action_label('Compare saved text', version), COMPARE_ACTIVATION)
+    read_comparison(window, seed, version, (byte_length, confirmed, binding))
     mark(prefix + '-saved-text-compared')
     reason = 'panta-cv-file-return'
     cv.activate(window, action_label('Back to file check', version), reason, reverse=True)

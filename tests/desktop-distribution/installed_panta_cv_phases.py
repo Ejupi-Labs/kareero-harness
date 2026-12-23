@@ -17,6 +17,9 @@ REOPEN_STEPS = (
 )
 FAILURES = SOURCED_FAILURES | {
     'panta-cv-publication', 'panta-cv-file-review', 'panta-cv-file-save',
-    'panta-cv-file-inspect', 'panta-cv-file-text', 'panta-cv-file-return',
+    'panta-cv-file-inspect', 'panta-cv-file-return',
+    'panta-cv-compare-activation', 'panta-cv-compare-status', 'panta-cv-compare-list',
+    'panta-cv-compare-paragraph', 'panta-cv-compare-attribution', 'panta-cv-compare-sources',
+    'panta-cv-compare-visible',
     'panta-cv-history-review', 'panta-cv-current-draft',
 }
