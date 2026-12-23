@@ -159,7 +159,9 @@ fn first_reservation_actor() {
 
     require_disposable_publication_account().unwrap();
     pause("ready", None);
-    let root = dirs::data_local_dir().unwrap().join("com.ejupilabs.kareero");
+    let root = dirs::data_local_dir()
+        .unwrap()
+        .join("com.ejupilabs.kareero");
     let receipts: Vec<Value> =
         serde_json::from_reader(std::fs::File::open(root.join("test-receipts.json")).unwrap())
             .unwrap();
@@ -183,17 +185,17 @@ fn first_reservation_actor() {
     let read = |lookup: &Lookup| read_first_reservation(&root, lookup, operation);
     let mode = std::env::var("KAREERO_INSPECTION_RESERVATION_CASE").unwrap();
     let proposal = |binding: &SavedBinding, lock| AdmissionReservation {
-            request: AdmissionRequest {
-                operation_id: operation.into(),
-                binding: binding.clone(),
-                intent: AdmissionIntent::Start {},
-            },
-            attempt_id: "original-first-attempt".into(),
-            requested_configuration: configuration.clone(),
-            store_witness: Uuid::new_v4(),
-            first_snapshot: true,
-            lock,
-        };
+        request: AdmissionRequest {
+            operation_id: operation.into(),
+            binding: binding.clone(),
+            intent: AdmissionIntent::Start {},
+        },
+        attempt_id: "original-first-attempt".into(),
+        requested_configuration: configuration.clone(),
+        store_witness: Uuid::new_v4(),
+        first_snapshot: true,
+        lock,
+    };
     let trace = |point: &str, reservation: &AdmissionReservation| {
         let digest = sha256(&serde_json::to_vec(reservation).unwrap());
         println!("RESERVATION PAYLOAD {point} {digest}");
@@ -208,48 +210,82 @@ fn first_reservation_actor() {
         assert_eq!(entry.reservation.attempt_id, "original-first-attempt");
         assert_eq!(entry.reservation.requested_configuration, configuration);
         assert!(entry.reservation.first_snapshot);
-        assert_eq!(read(&reference(0, false)).unwrap().operation, Some(entry.clone()));
+        assert_eq!(
+            read(&reference(0, false)).unwrap().operation,
+            Some(entry.clone())
+        );
         let competitor = read(&peer).expect("competing saved version is still readable");
         assert_eq!(competitor.operation, Some(entry.clone()));
         assert_eq!(competitor.latest_for_binding, None);
         assert_eq!(competitor.store, custody.store);
         trace("reservation-cold", &entry.reservation);
-        pause("reservation-cold", Some(&serde_json::to_value(&entry.reservation.request.binding).unwrap()));
+        pause(
+            "reservation-cold",
+            Some(&serde_json::to_value(&entry.reservation.request.binding).unwrap()),
+        );
     } else if mode == "empty" {
         let custody = read(&selected).expect("intact unused custody");
-        assert!(custody.operation.is_none() && custody.latest_for_binding.is_none() && custody.store.is_none());
+        assert!(
+            custody.operation.is_none()
+                && custody.latest_for_binding.is_none()
+                && custody.store.is_none()
+        );
         pause("reservation-empty", None);
     } else if mode == "unresolved" {
-        assert_eq!(read(&selected), None, "damaged or interrupted custody is unresolved");
+        assert_eq!(
+            read(&selected),
+            None,
+            "damaged or interrupted custody is unresolved"
+        );
         pause("reservation-unresolved", None);
     } else if mode == "refuse" || mode == "race-lose" {
-        let lookup = if mode == "race-lose" { &peer } else { &selected };
-        let result = qualify_first_reservation(&root, lookup, |proved, lock| {
-            let mut reservation = proposal(proved, lock);
-            reservation.request.operation_id = "competing-first-reservation".into();
-            reservation.attempt_id = "competing-first-attempt".into();
-            reservation
-        }, &|_| panic!("a contending reservation may not reach custody commit"));
+        let lookup = if mode == "race-lose" {
+            &peer
+        } else {
+            &selected
+        };
+        let result = qualify_first_reservation(
+            &root,
+            lookup,
+            |proved, lock| {
+                let mut reservation = proposal(proved, lock);
+                reservation.request.operation_id = "competing-first-reservation".into();
+                reservation.attempt_id = "competing-first-attempt".into();
+                reservation
+            },
+            &|_| panic!("a contending reservation may not reach custody commit"),
+        );
         assert_eq!(result, ReservationResult::Refused);
         pause("reservation-refused", None);
     } else if mode == "force-loss" {
         let submitted = RefCell::new(None);
-        let result = qualify_first_reservation(&root, &selected, |proved, lock| {
-            let reservation = proposal(proved, lock);
-            *submitted.borrow_mut() = Some(reservation.clone());
-            reservation
-        }, &|point| {
-            let submitted = submitted.borrow();
-            let reservation = submitted.as_ref().unwrap();
-            trace(point, reservation);
-            pause(point, Some(&serde_json::to_value(&reservation.request.binding).unwrap()));
-            if point == "reservation-after-commit" {
-                // Closing an ordinary descriptor on this inode drops the
-                // process-wide SQLite POSIX reservation. The original owner must
-                // report uncertainty despite the already durable custody row.
-                drop(std::fs::File::open(root.join("campaign-reviewed-materials.sqlite3")).unwrap());
-            }
-        });
+        let result = qualify_first_reservation(
+            &root,
+            &selected,
+            |proved, lock| {
+                let reservation = proposal(proved, lock);
+                *submitted.borrow_mut() = Some(reservation.clone());
+                reservation
+            },
+            &|point| {
+                let submitted = submitted.borrow();
+                let reservation = submitted.as_ref().unwrap();
+                trace(point, reservation);
+                pause(
+                    point,
+                    Some(&serde_json::to_value(&reservation.request.binding).unwrap()),
+                );
+                if point == "reservation-after-commit" {
+                    // Closing an ordinary descriptor on this inode drops the
+                    // process-wide SQLite POSIX reservation. The original owner must
+                    // report uncertainty despite the already durable custody row.
+                    drop(
+                        std::fs::File::open(root.join("campaign-reviewed-materials.sqlite3"))
+                            .unwrap(),
+                    );
+                }
+            },
+        );
         assert_eq!(result, ReservationResult::Uncertain);
         pause("reservation-uncertain", None);
     } else {
@@ -258,33 +294,75 @@ fn first_reservation_actor() {
         let peer_binding = check(&root, &peer, &|| true).ok().unwrap().binding;
         assert_eq!(binding.content_digest, peer_binding.content_digest);
         assert_ne!(binding.file_version_id, peer_binding.file_version_id);
-        assert_eq!(check(&root, &reference(0, false), &|| true).ok().unwrap().binding, binding);
-        assert_eq!(qualify_first_reservation(&root, &selected, |_, lock| proposal(&peer_binding, lock), &|_| panic!("crossed original reached the commit")), ReservationResult::Refused);
+        assert_eq!(
+            check(&root, &reference(0, false), &|| true)
+                .ok()
+                .unwrap()
+                .binding,
+            binding
+        );
+        assert_eq!(
+            qualify_first_reservation(
+                &root,
+                &selected,
+                |_, lock| proposal(&peer_binding, lock),
+                &|_| panic!("crossed original reached the commit")
+            ),
+            ReservationResult::Refused
+        );
         let empty = read(&selected).expect("intact unused custody");
-        assert!(empty.operation.is_none() && empty.latest_for_binding.is_none() && empty.store.is_none());
+        assert!(
+            empty.operation.is_none()
+                && empty.latest_for_binding.is_none()
+                && empty.store.is_none()
+        );
         let submitted = RefCell::new(None);
-        assert_eq!(qualify_first_reservation(&root, &reference(0, false), |proved, lock| {
-            assert_eq!(proved, &binding);
-            let reservation = proposal(proved, lock);
-            *submitted.borrow_mut() = Some(reservation.clone());
-            reservation
-        }, &|point| {
-            trace(point, submitted.borrow().as_ref().unwrap());
-            pause(point, Some(&serde_json::to_value(&binding).unwrap()));
-        }), ReservationResult::Confirmed);
+        assert_eq!(
+            qualify_first_reservation(
+                &root,
+                &reference(0, false),
+                |proved, lock| {
+                    assert_eq!(proved, &binding);
+                    let reservation = proposal(proved, lock);
+                    *submitted.borrow_mut() = Some(reservation.clone());
+                    reservation
+                },
+                &|point| {
+                    trace(point, submitted.borrow().as_ref().unwrap());
+                    pause(point, Some(&serde_json::to_value(&binding).unwrap()));
+                }
+            ),
+            ReservationResult::Confirmed
+        );
         let custody = read(&selected).expect("committed custody");
         let entry = custody.operation.expect("exact submitted operation");
         assert_eq!(entry.reservation, submitted.into_inner().unwrap());
         assert_eq!(entry.phase, ReservationPhase::Unpublished);
         assert_eq!(custody.latest_for_binding, Some(entry));
-        assert_eq!(qualify_first_reservation(&root, &peer, |proved, lock| {
-            let mut reservation = proposal(proved, lock);
-            reservation.request.operation_id = "competing-first-reservation".into();
-            reservation.attempt_id = "competing-first-attempt".into();
-            reservation
-        }, &|_| panic!("first custody already consumed")), ReservationResult::Refused);
-        assert_eq!(read_first_reservation(&root, &peer, "competing-first-reservation").unwrap().operation, None);
-        pause("reservation-confirmed", Some(&serde_json::to_value(&binding).unwrap()));
+        assert_eq!(
+            qualify_first_reservation(
+                &root,
+                &peer,
+                |proved, lock| {
+                    let mut reservation = proposal(proved, lock);
+                    reservation.request.operation_id = "competing-first-reservation".into();
+                    reservation.attempt_id = "competing-first-attempt".into();
+                    reservation
+                },
+                &|_| panic!("first custody already consumed")
+            ),
+            ReservationResult::Refused
+        );
+        assert_eq!(
+            read_first_reservation(&root, &peer, "competing-first-reservation")
+                .unwrap()
+                .operation,
+            None
+        );
+        pause(
+            "reservation-confirmed",
+            Some(&serde_json::to_value(&binding).unwrap()),
+        );
     }
     let child = root.join("saved-cv-inspection");
     for leaf in ["saved-cv-inspection.json", "saved-cv-inspection-admission"] {

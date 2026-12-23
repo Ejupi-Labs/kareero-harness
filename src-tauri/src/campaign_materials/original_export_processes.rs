@@ -442,7 +442,9 @@ fn published_reservation_writer_actor() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account;
     require_disposable_publication_account().unwrap();
     super::reservation_writer_pause("WRITER READY");
-    let root = dirs::data_local_dir().unwrap().join("com.ejupilabs.kareero");
+    let root = dirs::data_local_dir()
+        .unwrap()
+        .join("com.ejupilabs.kareero");
     let receipts: Vec<ExportReceipt> = get(&root, RECEIPTS);
     assert_eq!(receipts.len(), 4);
     let route = std::env::var("KAREERO_INSPECTION_WRITER_CASE").unwrap();

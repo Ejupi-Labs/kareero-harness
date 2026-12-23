@@ -246,12 +246,15 @@ pub(super) fn read_saved_cv_with_claim(
         bytes: retained_bytes,
         review: retained_review(claimed.material.draft.clone(), review),
     });
-    Ok((HistoricalSavedCv {
-        version,
-        adoption,
-        token: claimed.material.token.clone(),
-        content,
-    }, claimed))
+    Ok((
+        HistoricalSavedCv {
+            version,
+            adoption,
+            token: claimed.material.token.clone(),
+            content,
+        },
+        claimed,
+    ))
 }
 
 fn claimed_draft(
@@ -270,7 +273,11 @@ fn claimed_draft(
         return Ok(None);
     }
     let ancestry = saved_ancestry(db, draft, revision, &material)?;
-    Ok(Some(ClaimedDraft { input, ancestry, material }))
+    Ok(Some(ClaimedDraft {
+        input,
+        ancestry,
+        material,
+    }))
 }
 
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]

@@ -183,7 +183,8 @@ impl Reference {
         &self,
         owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
     ) -> Result<HistoricalSavedCv, Reason> {
-        let saved = self.with_original_entry(|entry| super::original_export::verify(owner, entry))
+        let saved = self
+            .with_original_entry(|entry| super::original_export::verify(owner, entry))
             .map_err(|_| Reason::Evidence)?;
         if saved.version.binding().opportunity.goal_id != self.goal().to_string() {
             return Err(Reason::Evidence);
@@ -412,7 +413,8 @@ impl OriginalObservation {
         let reference = Reference::parse(&self.reference)?;
         let root = owner.workspace();
         self.physical_current(owner)?;
-        let (proof, saved) = reference.with_original_entry(|entry| FirstReservationProof::open(owner, entry))
+        let (proof, saved) = reference
+            .with_original_entry(|entry| FirstReservationProof::open(owner, entry))
             .map_err(|_| Reason::Evidence)?;
         if saved.version.binding() != self.saved.version.binding()
             || saved.token != self.saved.token

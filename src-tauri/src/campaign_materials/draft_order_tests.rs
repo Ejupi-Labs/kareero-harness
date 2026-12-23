@@ -4142,7 +4142,11 @@ fn reservation_writer_pause(message: &str) {
     println!("{message}");
     std::io::stdout().flush().unwrap();
     let mut reply = String::new();
-    std::io::stdin().lock().take(18).read_line(&mut reply).unwrap();
+    std::io::stdin()
+        .lock()
+        .take(18)
+        .read_line(&mut reply)
+        .unwrap();
     assert_eq!(reply, "continue\n");
     crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
 }
@@ -4153,7 +4157,14 @@ fn reservation_writer_arm(root: &Path, pause_first: bool) {
         assert!(writer.borrow().is_none());
         let original = crate::store_file::StoreFile::bind(root, super::super::FILE, true).unwrap();
         let identity = original.witness().unwrap();
-        *writer.borrow_mut() = Some(ReservationWriter {root: root.to_owned(), original, identity, pause_first, before: 0, acquired: 0});
+        *writer.borrow_mut() = Some(ReservationWriter {
+            root: root.to_owned(),
+            original,
+            identity,
+            pause_first,
+            before: 0,
+            acquired: 0,
+        });
     });
 }
 
@@ -4172,14 +4183,18 @@ pub(crate) fn reservation_writer_point(root: &Path, point: &str, connection: Opt
     use std::io::Write;
     RESERVATION_WRITER.with(|writer| {
         let mut writer = writer.borrow_mut();
-        let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else { return; };
+        let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else {
+            return;
+        };
         if let Some(connection) = connection {
             // The Linux native StoreFile implementation uses symlink_metadata
             // exclusively. No additional inode descriptor can release this hold.
-            assert!(writer.original.witness().unwrap() == writer.identity
-                && crate::career_document_db::original_handle(connection)
-                && !connection.is_autocommit()
-                && crate::career_document_db::reserved_byte_held(writer.identity.1));
+            assert!(
+                writer.original.witness().unwrap() == writer.identity
+                    && crate::career_document_db::original_handle(connection)
+                    && !connection.is_autocommit()
+                    && crate::career_document_db::reserved_byte_held(writer.identity.1)
+            );
             writer.acquired += 1;
             if writer.pause_first && writer.acquired == 1 {
                 reservation_writer_pause(&format!("WRITER HELD {point}"));

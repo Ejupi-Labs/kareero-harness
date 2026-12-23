@@ -370,7 +370,8 @@ fn resolve(
 ) -> Result<(ClaimBinding, FileBinding, HistoricalSavedCv, ClaimedDraft), Unconfirmed> {
     let root = owner.workspace();
     original.settled(owner)?;
-    let (saved, snapshot) = historical_file::read_saved_cv_with_claim(root, entry, true).map_err(|_| Unconfirmed)?;
+    let (saved, snapshot) =
+        historical_file::read_saved_cv_with_claim(root, entry, true).map_err(|_| Unconfirmed)?;
     original.settled(owner)?;
     let claim = read_with_store(root, |db, named| {
         original

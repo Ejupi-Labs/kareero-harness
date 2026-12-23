@@ -808,20 +808,27 @@ pub(crate) fn setup(
 #[path = "ordinary_inspection_access_tests.rs"]
 mod access_tests;
 
-
 #[cfg(test)]
-fn observe_qualification_child(held: &Held, inspection: &Inspection, passive: bool) -> Result<(), Unconfirmed> {
+fn observe_qualification_child(
+    held: &Held,
+    inspection: &Inspection,
+    passive: bool,
+) -> Result<(), Unconfirmed> {
     let child = open_child(&held.records.workspace, CHILD, DIRECTORY)?;
     require(ObjectWitness::original(&child, true)? == inspection.child)?;
     let provision = open_child(&child, PROVISION, libc::O_PATH)?;
     let ledger = open_child(&child, LEDGER, libc::O_PATH)?;
-    require(ObjectWitness::original(&provision, false)? == inspection.provision
-        && ObjectWitness::original(&ledger, false)? == inspection.ledger)?;
+    require(
+        ObjectWitness::original(&provision, false)? == inspection.provision
+            && ObjectWitness::original(&ledger, false)? == inspection.ledger,
+    )?;
     held.account.parents.continuity.observe(&child, false)?;
     held.account.parents.continuity.observe(&provision, true)?;
     // The test custody writer alone owns the allowed journal/ledger transition.
     held.account.parents.continuity.observe(&ledger, passive)?;
-    if passive { *held.child_entries.borrow_mut() = Some(Names::new(&child, None)?); }
+    if passive {
+        *held.child_entries.borrow_mut() = Some(Names::new(&child, None)?);
+    }
     checked_close(ledger)?;
     checked_close(provision)?;
     checked_close(child)?;
@@ -831,15 +838,30 @@ fn observe_qualification_child(held: &Held, inspection: &Inspection, passive: bo
 #[cfg(test)]
 fn release_qualification(held: Held, source: &OriginalObservation) -> Result<(), Unconfirmed> {
     let verified = &held.verified;
-    let records = (held.records.origin_bytes.clone(), held.records.chain.clone(), held.records.terminal.clone());
+    let records = (
+        held.records.origin_bytes.clone(),
+        held.records.chain.clone(),
+        held.records.terminal.clone(),
+    );
     let mut result = held.source_current(source, true);
-    if held.child_names.settled().is_err() || held.current().is_err() { result = Err(Unconfirmed); }
+    if held.child_names.settled().is_err() || held.current().is_err() {
+        result = Err(Unconfirmed);
+    }
     let actual = release(held.records, held.data_lock, held.configuration_lock, None);
     require(actual? == verified.binding)?;
     held.child_names.settled()?;
     held.log_writes.settled()?;
-    if let Some(entries) = held.child_entries.borrow().as_ref() { entries.settled()?; }
-    after_release(&held.account, &verified.binding, (&records.0, &records.1, &records.2), &held.former, &held.materials, verified)?;
+    if let Some(entries) = held.child_entries.borrow().as_ref() {
+        entries.settled()?;
+    }
+    after_release(
+        &held.account,
+        &verified.binding,
+        (&records.0, &records.1, &records.2),
+        &held.former,
+        &held.materials,
+        verified,
+    )?;
     result
 }
 
@@ -847,22 +869,50 @@ fn release_qualification(held: Held, source: &OriginalObservation) -> Result<(),
 pub(crate) fn qualify_first_reservation(
     root: &Path,
     lookup: &Lookup,
-    proposal: impl FnOnce(&SavedBinding, crate::saved_cv_inspection::contract::AdmissionLockWitness) -> crate::saved_cv_inspection::contract::AdmissionReservation,
+    proposal: impl FnOnce(
+        &SavedBinding,
+        crate::saved_cv_inspection::contract::AdmissionLockWitness,
+    ) -> crate::saved_cv_inspection::contract::AdmissionReservation,
     boundary: &dyn Fn(&str),
 ) -> crate::saved_cv_inspection::contract::ReservationResult {
-    use crate::saved_cv_inspection::{contract::ReservationResult::*, native_custody::reserve_first_child};
-    let Ok(held) = Held::open(root, false) else { return Refused; };
-    let Ok(source) = held.read_source(lookup) else { return Refused; };
-    let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else { return Refused; };
-    if observe_qualification_child(&held, inspection, false).is_err() { return Refused; }
+    use crate::saved_cv_inspection::{
+        contract::ReservationResult::*, native_custody::reserve_first_child,
+    };
+    let Ok(held) = Held::open(root, false) else {
+        return Refused;
+    };
+    let Ok(source) = held.read_source(lookup) else {
+        return Refused;
+    };
+    let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else {
+        return Refused;
+    };
+    if observe_qualification_child(&held, inspection, false).is_err() {
+        return Refused;
+    }
     let result = {
         let parent = || held.current();
         let owner = held.owner(&parent);
-        let Ok(proof) = source.prepare_first_reservation(&owner) else { return Refused; };
+        let Ok(proof) = source.prepare_first_reservation(&owner) else {
+            return Refused;
+        };
         let current = || source.physical_current(&owner).is_ok();
-        reserve_first_child(&owner, &child_witnesses(inspection), setup.generation, source.version(), &proof, &current, proposal, boundary)
+        reserve_first_child(
+            &owner,
+            &child_witnesses(inspection),
+            setup.generation,
+            source.version(),
+            &proof,
+            &current,
+            proposal,
+            boundary,
+        )
     };
-    if release_qualification(held, &source).is_ok() { result } else { Uncertain }
+    if release_qualification(held, &source).is_ok() {
+        result
+    } else {
+        Uncertain
+    }
 }
 
 #[cfg(test)]
@@ -873,14 +923,24 @@ pub(crate) fn read_first_reservation(
 ) -> Option<crate::saved_cv_inspection::contract::AdmissionCustody> {
     let held = Held::open(root, false).ok()?;
     let source = held.read_source(lookup).ok()?;
-    let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else { return None; };
+    let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else {
+        return None;
+    };
     // A cold observer has no authorized writer. Preserve the exact ledger bytes.
     observe_qualification_child(&held, inspection, true).ok()?;
     let value = {
         let guard = || held.current();
         let owner = held.owner(&guard);
         let current = || source.physical_current(&owner).is_ok();
-        crate::saved_cv_inspection::native_custody::read_first_child(&owner, &child_witnesses(inspection), setup.generation, source.version(), operation, &current).ok()?
+        crate::saved_cv_inspection::native_custody::read_first_child(
+            &owner,
+            &child_witnesses(inspection),
+            setup.generation,
+            source.version(),
+            operation,
+            &current,
+        )
+        .ok()?
     };
     release_qualification(held, &source).ok()?;
     Some(value)
