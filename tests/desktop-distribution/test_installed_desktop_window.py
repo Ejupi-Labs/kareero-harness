@@ -88,7 +88,11 @@ class DesktopControls(unittest.TestCase):
         name = "Include a confirmed fact"
         item = control(name, "check box")
         item["states"].add("FOCUSED")
-        rows = [item]
+        root = dict(control("", "application"), id=0, parent=None, depth=0, states={"VISIBLE"})
+        scroll = dict(control("", "scroll pane"), id=1, parent=0, depth=1, states=ENABLED | {"FOCUSED"})
+        document = dict(control("", "document web"), id=2, parent=1, depth=2, states=ENABLED | {"FOCUSED"})
+        item.update(id=3, parent=2, depth=3)
+        rows = [root, scroll, document, item]
         driver.client = Mock(return_value=VIEW)
         driver.snapshot = Mock(return_value=rows)
         driver.key = Mock()

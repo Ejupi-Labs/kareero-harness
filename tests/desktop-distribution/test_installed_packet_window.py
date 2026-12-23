@@ -54,6 +54,15 @@ def record(name, role="paragraph", rect=(10, 10, 500, 35), states=ENABLED, text=
             "states": set(states), "labelled_by": name, "text": text, "description": "", "selected": ()}
 
 
+def form_snapshot(field):
+    root = dict(record("", "application", states={"VISIBLE"}), id=0, parent=None, depth=0)
+    focused = ENABLED | {"FOCUSED", "FOCUSABLE"}
+    scroll = dict(record("", "scroll pane", states=focused), id=1, parent=0, depth=1)
+    document = dict(record("", "document web", states=focused), id=2, parent=1, depth=2)
+    field.update(id=3, parent=2, depth=3)
+    return [root, scroll, document, field]
+
+
 class Observations(unittest.TestCase):
     def test_opening_failure_reports_only_fixed_visible_states(self):
         for label, reason in [
@@ -147,11 +156,12 @@ class Observations(unittest.TestCase):
         name = "Why are you applying?"
         driver = object.__new__(window.Window)
         field = record(name, "entry", states=ENABLED | {"FOCUSED", "FOCUSABLE", "EDITABLE"})
+        rows = form_snapshot(field)
         driver.client = Mock(return_value=VIEW)
         driver.active = Mock()
-        driver.snapshot = Mock(return_value=[field])
+        driver.snapshot = Mock(return_value=rows)
         driver.key = Mock()
-        driver.wait = lambda predicate, reason, seconds=15: [field] if predicate([field]) else fail(reason)
+        driver.wait = lambda predicate, reason, seconds=15: rows if predicate(rows) else fail(reason)
 
         def fail(reason):
             raise CheckFailure(reason)
@@ -188,7 +198,7 @@ class Observations(unittest.TestCase):
         name = "Include " + window.CONTRIBUTION
         driver = object.__new__(window.Window)
         field = record(name, "check box", states=ENABLED | {"FOCUSED", "FOCUSABLE"})
-        rows = [field]
+        rows = form_snapshot(field)
         driver.client = Mock(return_value=VIEW)
         driver.snapshot = Mock(return_value=rows)
         driver.key = Mock()
@@ -208,7 +218,7 @@ class Observations(unittest.TestCase):
                 select()
             field["name"] = name
             driver.key.reset_mock()
-            rows.append(dict(field))
+            rows.append(dict(field, id=4))
             with self.assertRaisesRegex(CheckFailure, "^packet-fact-duplicate$"):
                 select()
             rows.pop()
