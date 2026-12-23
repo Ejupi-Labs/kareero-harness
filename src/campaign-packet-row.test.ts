@@ -615,9 +615,13 @@ it.each(['current row', 'later Back', 'inactive window', 'selected text'] as con
     original.focus();
     if (decision === 'inactive window') vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     if (decision === 'selected text') {
+      const selectedText = document.getSelection()!;
+      selectedText.removeAllRanges();
       const range = document.createRange();
       range.selectNodeContents(original);
-      document.getSelection()!.addRange(range);
+      selectedText.addRange(range);
+      expect(selectedText.toString()).toBe(label);
+      expect(selectedText.isCollapsed).toBe(false);
     }
     refresh.click();
     if (decision === 'current row' || decision === 'later Back') expect(document.activeElement).toBe(refresh);
@@ -625,9 +629,16 @@ it.each(['current row', 'later Back', 'inactive window', 'selected text'] as con
     refresh.click();
     expect(actions).toEqual(['list', 'list']);
     if (decision === 'later Back') back.focus();
-    if (decision === 'selected text') document.getSelection()!.removeAllRanges();
     const focus = vi.spyOn(HTMLElement.prototype, 'focus');
     finish(result); await wait();
+    if (decision === 'selected text') {
+      expect(document.getSelection()!.toString()).toBe(label);
+      expect(original.isConnected).toBe(true);
+      expect(original.getAttribute('aria-disabled')).toBe('true');
+      document.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      await wait();
+    }
     expect(focus).not.toHaveBeenCalled();
     if (decision === 'current row') expect(document.activeElement).toBe(refresh);
     if (decision === 'later Back') expect(document.activeElement).toBe(back);
