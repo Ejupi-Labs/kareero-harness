@@ -79,6 +79,27 @@ fn entered_version(dir: &Path) -> PacketVersion {
 }
 
 #[test]
+fn any_retained_manual_evidence_prevents_delivery_even_with_a_provider_label() {
+    let home = tempfile::tempdir().unwrap();
+    let saved = entered_version(home.path());
+    let mut source = saved.reviewed.source;
+    source.vacancy_id = id();
+    source.provider = "Panta".into();
+    source.reference_state = "saved".into();
+    assert!(source.manual_observation.is_some());
+    assert_eq!(
+        require_delivery_evidence(&source).unwrap_err().code,
+        "manual_listing_read_only"
+    );
+    source.manual_observation = None;
+    source.reference_state = "entered".into();
+    assert_eq!(
+        require_delivery_evidence(&source).unwrap_err().code,
+        "manual_listing_read_only"
+    );
+}
+
+#[test]
 fn an_entered_packet_reopens_from_its_own_facts_after_a_profile_edit() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
