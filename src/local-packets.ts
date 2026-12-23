@@ -236,6 +236,24 @@ export function packetAdapter(call: Caller = invoke, expected?: ManualEvidenceEx
       if (!validSaved(v, op, op.operationId) || !matchesManualEvidence(v.reviewed.source, expected) || v.operation.digest !== op.digest) throw mismatch();
       return v;
     },
+    async closeUnfinished(op: Operation): Promise<Saved | null> {
+      // Only a pending save for this entered job can be closed. The Browser
+      // editor also has a recovery slot, but no authority to close a save.
+      if (!isPacketOperation(op, op) || Object.keys(op).length !== 4 || !isGoalId(op.goalId) ||
+        typeof op.vacancyId !== 'string' || !op.vacancyId.startsWith('manual:') ||
+        !isGoalId(op.vacancyId.slice('manual:'.length)) ||
+        (expected && (expected.listing.goalId !== op.goalId || 'manual:' + expected.listing.listingId !== op.vacancyId)))
+        throw mismatch();
+      const original = { ...op };
+      const v = await request('close_unfinished_packet_save', { ...original });
+      if (!obj(v) || Object.keys(v).length !== 2) throw mismatch();
+      if (v.status === 'saved' && validSaved(v.version, original, original.operationId) &&
+        matchesManualEvidence(v.version.reviewed.source, expected) && v.version.operation.digest === original.digest)
+        return v.version;
+      if (v.status === 'closed' && isPacketOperation(v.operation, original) && Object.keys(v.operation).length === 4 &&
+        v.operation.operationId === original.operationId && v.operation.digest === original.digest) return null;
+      throw mismatch();
+    },
     async get(s: AssessmentScope, id: string): Promise<Saved | null> {
       const v = await request('get_application_packet', { ...s, operationId: id });
       if (v === null) return null;
