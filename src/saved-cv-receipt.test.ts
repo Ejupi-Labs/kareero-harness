@@ -4539,7 +4539,9 @@ it('preserves the pending inspection result through a current draft comparison a
   document.dispatchEvent(new Event('selectionchange'));
   pending.deliver({ state: 'setup_available', binding: view.proof.binding }); await flush();
   const before = view.call.mock.calls.length;
-  await click(button(view.host, compareToday));
+  // A non-pointer activation can leave this selection in place. Explicitly
+  // focusing the action would itself move the selection in the browser.
+  button(view.host, compareToday)!.click(); await flush();
   expect(view.call.mock.calls).toHaveLength(before);
   expect(selection.anchorNode).toBe(text);
   selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flush();
