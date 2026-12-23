@@ -63,9 +63,15 @@ fn controlled_actor() {
     let (observed, role) = match &request {
         Request::Create { admission, .. } => (admission.scope, "birth/create"),
         Request::Verify { scope, .. } => (*scope, "birth/verify"),
-        Request::Materials { scope, writable, .. } => (
+        Request::Materials {
+            scope, writable, ..
+        } => (
             *scope,
-            if *writable { "birth/materials-write" } else { "birth/materials-read" },
+            if *writable {
+                "birth/materials-write"
+            } else {
+                "birth/materials-read"
+            },
         ),
     };
     observation::at_start(observed, role);

@@ -10,8 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod records;
 pub(crate) mod observation;
+mod records;
 mod tests;
 use records::{MAX_LOG, MAX_ORIGIN, Originals, Publication};
 

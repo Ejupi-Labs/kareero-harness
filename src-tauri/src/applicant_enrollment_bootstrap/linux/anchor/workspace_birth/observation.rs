@@ -26,8 +26,13 @@ fn observe(scope: Uuid, role: &str, phase: &str) {
         return;
     };
     assert_eq!(enabled, "1");
-    assert!(!role.is_empty() && role.len() <= 80 && role.bytes().all(|c|
-        c.is_ascii_alphanumeric() || matches!(c, b'/' | b'-' | b'_')));
+    assert!(
+        !role.is_empty()
+            && role.len() <= 80
+            && role
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'-' | b'_'))
+    );
     // SAFETY: this reads the effective identity of the current test process.
     let uid = unsafe { libc::geteuid() };
     assert_ne!(uid, 0);
@@ -40,20 +45,39 @@ fn observe(scope: Uuid, role: &str, phase: &str) {
     let ready = directory.join(format!("{stem}.ready"));
     let reply = directory.join(format!("{stem}.go"));
     assert!(matches!(fs::symlink_metadata(&reply), Err(e) if e.kind() == ErrorKind::NotFound));
-    let mut event = OpenOptions::new().create_new(true).write(true).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW).open(&ready).unwrap();
-    event.write_all(format!("{role}\n{scope}\n").as_bytes()).unwrap();
+    let mut event = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&ready)
+        .unwrap();
+    event
+        .write_all(format!("{role}\n{scope}\n").as_bytes())
+        .unwrap();
     event.sync_all().unwrap();
     checked_close(event).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        assert!(Instant::now() < deadline, "independent observer unavailable");
-        match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&reply) {
+        assert!(
+            Instant::now() < deadline,
+            "independent observer unavailable"
+        );
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&reply)
+        {
             Ok(mut file) => {
                 let meta = file.metadata().unwrap();
-                assert!(meta.is_file() && meta.uid() == uid && meta.nlink() == 1
-                    && meta.mode() & 0o7777 == 0o600 && meta.len() <= 3);
+                assert!(
+                    meta.is_file()
+                        && meta.uid() == uid
+                        && meta.nlink() == 1
+                        && meta.mode() & 0o7777 == 0o600
+                        && meta.len() <= 3
+                );
                 let mut bytes = Vec::new();
                 (&mut file).take(4).read_to_end(&mut bytes).unwrap();
                 checked_close(file).unwrap();
