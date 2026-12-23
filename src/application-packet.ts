@@ -32,6 +32,7 @@ import { followPacketVisit, updatePacketStatus } from './application-packet-visi
 import { focusWorkspaceControl } from './workspace-focus';
 
 export type ApplicationProfile = {
+  factVisitState(): 'new' | 'resume' | 'review';
   openFact(place: HTMLElement, back: () => void): () => void;
 };
 
@@ -61,7 +62,6 @@ export function mountApplicationPacket(
   const captured = scope.vacancyId.startsWith('browser:');
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
   let closeFact: (() => void) | null = null;
-  let firstFactPrompt: { add: HTMLButtonElement; refresh: () => void } | null = null;
   let closeApplication: (() => void) | null = null;
   let visit: ReturnType<typeof followPacketVisit> | undefined;
   let quietFinish = false;
@@ -211,7 +211,7 @@ export function mountApplicationPacket(
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
-      if (here() && host.contains(b) && (!busy || run === leaveListing)) run();
+      if (!closeFact && !b.disabled && here() && host.contains(b) && (!busy || run === leaveListing)) run();
     };
     return b;
   }
@@ -245,7 +245,7 @@ export function mountApplicationPacket(
     return row;
   }
   function ownsQuestion(control: HTMLElement) {
-    return !localListing || (here() && host.isConnected && host.contains(control));
+    return !localListing || (!closeFact && here() && host.isConnected && host.contains(control));
   }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
     const input = multi ? el('textarea') : el('input');
@@ -330,29 +330,39 @@ export function mountApplicationPacket(
   function focusInContext(control: HTMLElement) {
     focusWorkspaceControl(control, control.closest<HTMLElement>('[data-focus-context]'));
   }
-  function offerFirstFact(panel: HTMLElement, evidence: EvidenceSource, profile: ApplicationProfile) {
+  function offerFirstFact(
+    panel: HTMLElement, evidence: EvidenceSource, profile: ApplicationProfile,
+    showFacts: () => void,
+  ) {
     const prompt = el('div');
     prompt.className = 'application-first-fact';
     prompt.dataset.focusContext = '';
-    const title = el('h3', 'What experience supports this application?');
-    const hint = el('p', 'Both documents need a confirmed project or job. Add one to your profile, then choose whether to include it.');
-    const add = button('Add a career fact', openProfile);
-    // Focus returns here on Back. Wait for a new press before reopening.
-    add.onkeydown = event => {
-      if (event.key === 'Enter' && event.repeat) event.preventDefault();
-    };
-    const retry = button('Check career facts again', refresh);
-    retry.hidden = true;
-    prompt.append(title, hint, add, retry);
     panel.append(prompt);
-    firstFactPrompt = { add, refresh };
+    let add: HTMLButtonElement;
+    let retry: HTMLButtonElement;
 
-    function restoreQuestions() {
-      draw();
-      const replacement = firstFactPrompt;
-      if (replacement) focusInContext(replacement.add);
-      return replacement;
+    function ask() {
+      const state = profile.factVisitState();
+      const title = el('h3', 'What experience supports this application?');
+      const hint = el('p', state === 'review'
+        ? 'Check the existing confirmation before starting another fact. Your answers are still here.'
+        : state === 'resume'
+          ? 'Your unfinished fact is kept while this app is open. Finish it before choosing whether to include it.'
+          : 'Both documents need a confirmed project or job. Add one to your profile, then choose whether to include it.');
+      add = button(state === 'review' ? 'Review fact save' : state === 'resume' ? 'Resume career fact' : 'Add a career fact', () => {
+        // A confirmation can finish while the person is answering the application.
+        // Never turn a request to resume or check into a blank new project.
+        if (profile.factVisitState() !== state || recovery?.read() !== null) refresh();
+        else openProfile();
+      });
+      add.onkeydown = event => {
+        if (event.key === 'Enter' && event.repeat) event.preventDefault();
+      };
+      retry = button('Check career facts again', refresh);
+      retry.hidden = true;
+      prompt.replaceChildren(title, hint, add, retry);
     }
+    ask();
 
     function refresh() {
       if (!here() || busy || !host.contains(prompt)) return;
@@ -377,47 +387,63 @@ export function mountApplicationPacket(
           return;
         }
         if (!current.facts.length) {
-          // A receipt can arrive after this first read. Keep a passive check
-          // within reach so the person need not enter the same fact again.
-          announce('No confirmed facts yet. If you just saved one, check again before adding another. Your answers are still here.');
+          const state = profile.factVisitState();
+          announce(state === 'resume'
+            ? 'Your answers are here. Resume your unfinished fact when you are ready.'
+            : state === 'review'
+              ? 'Your answers are here. Review the existing save or check career facts again.'
+              : 'No confirmed facts yet. If you just saved one, check again before adding another. Your answers are still here.');
           focusInContext(add);
           return;
         }
-        // Only the confirmed facts may change. In particular, do not call
-        // correct(), which would rebase an earlier draft on the latest save.
+        // Only the confirmed facts may change. Never rebase the draft here.
         context = { ...before, facts: current.facts };
-        notice = 'Your answers are here. Choose which confirmed facts to include.';
-        draw();
-        const first = host.querySelector<HTMLInputElement>('[data-packet-focus^="fact-"]');
+        prompt.remove();
+        showFacts();
+        announce('Your answers are here. Choose which confirmed facts to include.');
+        const first = panel.querySelector<HTMLInputElement>('[data-packet-focus^="fact-"]');
         if (first) focusInContext(first);
       });
     }
 
     function openProfile() {
       if (closeFact || !host.isConnected || !host.contains(prompt)) return;
-      if (recovery?.read() !== null) {
-        refresh();
-        return;
-      }
       const step = el('section');
       step.className = 'application-fact-visit';
       const origin = el('p', evidence.goalTitle + ' · ' + evidence.listingTitle);
       const note = el('p', 'Your application stays open. Confirming a fact saves it to Career profile only.');
       const place = el('div');
       step.append(origin, note, place);
-      firstFactPrompt = null;
-      host.replaceChildren(step);
+      prompt.replaceChildren(step);
+      // The form stays mounted. Only resume controls that were enabled before this visit.
+      const suspended = [...panel.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement | HTMLSelectElement>(
+        'input:enabled, textarea:enabled, button:enabled, select:enabled',
+      )];
+      const resume = suspended.map(control => {
+        control.disabled = true;
+        const value = control.value;
+        const checked = control instanceof HTMLInputElement && control.checked;
+        return () => {
+          if (control.value !== value) control.value = value;
+          if (control instanceof HTMLInputElement && control.type === 'checkbox') control.checked = checked;
+          control.disabled = false;
+        };
+      });
+      function restore() {
+        for (const enable of resume) enable();
+        ask();
+        focusInContext(add);
+      }
       try {
         closeFact = profile.openFact(place, () => {
           if (!here() || !host.isConnected || !host.contains(step) || !closeFact) return;
           closeFact();
           closeFact = null;
-          // Recreate the accessible questions from the original live draft.
-          // The old detached controls must never become part of this visit again.
-          restoreQuestions()?.refresh();
+          restore();
+          refresh();
         });
       } catch {
-        restoreQuestions();
+        restore();
         announce('Career profile could not open. Your answers are still here.');
       }
     }
@@ -450,7 +476,7 @@ export function mountApplicationPacket(
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
     if (selected && !captured) panel.append(source(selected.source));
     const canAdd = localListing && !context.facts.length && !!selected && !!profile;
-    if (canAdd) offerFirstFact(panel, selected.source, profile);
+    if (canAdd) offerFirstFact(panel, selected.source, profile, showFacts);
     const approve = tick('I approve this motivation for the letter', draft.narrativeApproved, (v) => {
       draft.narrativeApproved = v;
     });
@@ -484,39 +510,38 @@ export function mountApplicationPacket(
       ),
       approve.l,
     );
-    if (!canAdd) panel.append(el('h3', 'Confirmed career facts'));
-    if (!context.facts.length && !canAdd)
-      panel.append(
-        el(
-          'p',
-          'Which project or job supports this application? Add and confirm it in Career profile, then return to this listing.',
-        ),
-      );
-    for (const f of context.facts) {
-      const pick = draft.facts.find((p) => p.id === f.id);
-      const chooser = tick('Include ' + f.contribution, !!pick, (on) => {
-        // A live checkbox has already changed before its change event.
-        // Keep the draft in sync. The active read observes this edit too.
-        if (localListing && (!alive || !host.contains(panel))) return;
-        const current = localListing ? draft.facts.find((p) => p.id === f.id) : pick;
-        if (localListing && on === !!current) return;
-        if (on && !current)
-          draft.facts.push({
-            id: f.id,
-            revision: f.revision,
-            cv: f.contribution,
-            letter: f.contribution,
-            wordingApproved: false,
-          });
-        else if (!on) draft.facts = draft.facts.filter((p) => p.id !== f.id);
-        if (localListing) syncWordings();
-        else {
-          draw();
-          panelFocus('fact-' + f.id);
-        }
-      });
-      chooser.input.dataset.packetFocus = 'fact-' + f.id;
-      panel.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
+    function showFacts() {
+      const available = doc.createDocumentFragment();
+      available.append(el('h3', 'Confirmed career facts'));
+      if (!context.facts.length)
+        available.append(el('p', 'Which project or job supports this application? Add and confirm it in Career profile, then return to this listing.'));
+      for (const f of context.facts) {
+        const pick = draft.facts.find((p) => p.id === f.id);
+        const chooser = tick('Include ' + f.contribution, !!pick, (on) => {
+          // A live checkbox has already changed before its change event.
+          // Keep the draft in sync. The active read observes this edit too.
+          if (localListing && (!alive || !host.contains(panel))) return;
+          const current = localListing ? draft.facts.find((p) => p.id === f.id) : pick;
+          if (localListing && on === !!current) return;
+          if (on && !current)
+            draft.facts.push({
+              id: f.id,
+              revision: f.revision,
+              cv: f.contribution,
+              letter: f.contribution,
+              wordingApproved: false,
+            });
+          else if (!on) draft.facts = draft.facts.filter((p) => p.id !== f.id);
+          if (localListing) syncWordings();
+          else {
+            draw();
+            panelFocus('fact-' + f.id);
+          }
+        });
+        chooser.input.dataset.packetFocus = 'fact-' + f.id;
+        available.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
+      }
+      panel.insertBefore(available, review.parentNode === panel ? review : null);
     }
     function wordingGroup(p: FactWording, index: number) {
       const f = context.facts.find((f) => f.id === p.id);
@@ -580,6 +605,7 @@ export function mountApplicationPacket(
         draw(true);
       });
     }, true);
+    if (!canAdd) showFacts();
     const wordingGroups = new Map<FactWording, NonNullable<ReturnType<typeof wordingGroup>>>();
     function syncWordings() {
       for (const [fact, item] of wordingGroups) {
@@ -1158,7 +1184,6 @@ export function mountApplicationPacket(
   }
   function draw(focus = false) {
     if (!here()) return;
-    firstFactPrompt = null;
     cancelFeedback?.();
     confirmation = null;
     const panel = el('section');
@@ -1304,7 +1329,6 @@ export function mountApplicationPacket(
     host.removeAttribute('aria-busy');
     closeFact?.();
     closeFact = null;
-    firstFactPrompt = null;
     closeApplication?.();
   }
   open();

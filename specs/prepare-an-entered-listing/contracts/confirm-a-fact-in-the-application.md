@@ -52,11 +52,11 @@ versions promise recovery after the application exits.
 Before confirmation a person can enter the project description, return
 to their answers and come back with its source. Give that unfinished
 experience a truthful way back. Use **Resume career fact** when the
-live profile has an unfinished contribution. Use **Check saved fact**
+live profile has an unfinished contribution. Use **Review fact save**
 when its confirmation still needs attention. Otherwise offer **Add a
 career fact**. Show what remains available only while the app stays open.
 Do not infer progress from a prior click, a matching contribution, an
-empty result or the age of an outstanding request. Expose only the return
+empty result or the age of an outstanding request. If the save resolves before activation, recheck the facts without starting a new project. Expose only the return
 state of the shared profile, never an extra copy of its text.
 
 Keep the job, source and the actual name, contact, motivation and approval

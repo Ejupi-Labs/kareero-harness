@@ -710,6 +710,10 @@ export function createCareerProfile(options: Options) {
   function focusIn() { if (!restoring) focusVersion++; }
   return {
     readFact: adapter.get,
+    factVisitState(): 'new' | 'resume' | 'review' {
+      if (attempt) return 'review';
+      return draft ? 'resume' : 'new';
+    },
     openFact(el: HTMLElement, back: () => void) {
       if (container || disposed) throw new Error('profile_unavailable');
       applicationReturn = back;
