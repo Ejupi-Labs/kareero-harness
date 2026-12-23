@@ -1154,6 +1154,47 @@ mod controlled_page_evidence {
                     &role_evidence,
                     &output,
                 );
+                if std::env::var_os("KAREERO_RECORD_CONTROLLED_CV_DISPLAY").is_some() {
+                    use base64::{Engine as _, engine::general_purpose::STANDARD};
+                    let case = if long { "flowing-cv" } else { "short-cv" };
+                    let destination = Path::new("/build/inspection-correction-evidence").join(case);
+                    let display: Value = load_fixture(&destination, "display-source.json");
+                    assert_eq!(display["schema"], "controlled-saved-cv-display-v1");
+                    assert_eq!(display["historyReference"], references(&receipt)[2]);
+                    assert_eq!(display["verification"], json!(AdmissionCheck::SavedBinding {
+                        binding: file.original.binding().clone(),
+                    }));
+                    assert_eq!(display["readback"], json!({"outcome":"confirmed", "attempt":attempt}));
+                    assert_eq!(display["text"]["evidence"], json!(attempt.text_evidence));
+                    let exported_pages = display["pages"].as_array().unwrap();
+                    assert_eq!(exported_pages.len(), pages.pages.len());
+                    let mut raw_texts = Vec::new();
+                    for (exported, expected) in exported_pages.iter().zip(&pages.pages) {
+                        assert_eq!(exported["evidence"], json!(pages.key));
+                        assert_eq!(exported["key"], json!(expected.key));
+                        assert_eq!(exported["width"], expected.width);
+                        assert_eq!(exported["height"], expected.height);
+                        let image = STANDARD.decode(exported["imageData"].as_str().unwrap()
+                            .strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+                        let text = exported["text"].as_str().unwrap();
+                        assert_eq!(artifacts.page(file.original.binding(), &pages, expected.key.ordinal),
+                            Some((image, text.to_owned())));
+                        raw_texts.push(text);
+                    }
+                    let text_digest = crate::contract::sha256(&serde_json::to_vec(&raw_texts).unwrap());
+                    assert_eq!(text_digest, attempt.text_evidence.as_ref().unwrap().ordered_text_digest);
+                    assert_eq!(display["text"]["orderedText"], raw_texts.join("\n"));
+                    assert_eq!(display["earlierReview"]["operation"], json!(receipt.revision));
+                    assert_eq!(display["earlierReview"]["document"], json!(receipt.document));
+                    assert_eq!(display["currentDraft"]["binding"], json!(receipt.binding));
+                    assert_eq!(display["currentDraft"]["head"]["parent"], json!(receipt.revision));
+                    assert_ne!(display["currentDraft"]["head"]["operation"], json!(receipt.revision));
+                    assert_ne!(display["currentDraft"]["review"]["draft"]["paragraphs"],
+                        display["earlierReview"]["draft"]["paragraphs"]);
+                    assert!(display["currentDraft"]["review"]["document"].is_null());
+                    assert_eq!(display["verification"]["binding"]["opportunity"]["context"]["kind"],
+                        if long { "panta" } else { "campaign" });
+                }
                 let leaf = root.join(format!(
                     "saved-cv-render-{}/decode/text-1.txt",
                     attempt.attempt_id
