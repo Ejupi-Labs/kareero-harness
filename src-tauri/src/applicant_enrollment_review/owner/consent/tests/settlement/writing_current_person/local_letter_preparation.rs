@@ -251,6 +251,12 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
     let work = Material::synthetic();
     let proof = local::with_current(config, root, |guard| {
         let expected = guard.expect(work.inputs())?;
+        let mut switched = json!(expected.intent);
+        assert_eq!(switched["version"], "v2");
+        switched["version"] = json!("v1");
+        let first: Intent = serde_json::from_value(switched).unwrap();
+        assert!(guard.verify_intent(&first, work.inputs()).is_err());
+        assert!(guard.admit(&first, work.inputs()).is_err());
         let mut changed = work.clone();
         changed.request.language = "fr-CH".into();
         assert!(guard.admit(&expected.intent, changed.inputs()).is_err());
@@ -371,7 +377,7 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
         .is_err()
     );
     let mut value = serde_json::to_value(proof.intent()).unwrap();
-    value["version"] = json!("v2");
+    value["version"] = json!("v3");
     assert!(serde_json::from_value::<Intent>(value).is_err());
     let mut value = serde_json::to_value(proof.intent()).unwrap();
     value["expected"] = json!("not a native expectation");
