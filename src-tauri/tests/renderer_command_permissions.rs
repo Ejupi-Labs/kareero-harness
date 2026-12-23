@@ -52,6 +52,46 @@ fn registered_main_commands() -> BTreeSet<&'static str> {
 }
 
 #[test]
+fn handler_conditions_belong_to_one_command_and_never_hide_the_next() {
+    let list = r#"before,
+        #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+        first::read,
+        #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+        second::setup,
+        last::after"#;
+    let (all, optional) = command_inventory(list).unwrap();
+    assert_eq!(all, BTreeSet::from(["before", "read", "setup", "after"]));
+    assert_eq!(optional, BTreeSet::from(["read", "setup"]));
+    for malformed in [
+        "",
+        "one, one",
+        "first::one, other::one",
+        "one,,two",
+        "one two",
+        "one, #[cfg(test)] two",
+        "one, #[cfg(all(target_os =",
+        "one, #[cfg(all(target_os = \"linux\", feature = \"cv-inspection-workspace\"))]",
+        "one, #[cfg(all(target_os = \"linux\", feature = \"cv-inspection-workspace\"))] #[cfg(test)] two",
+    ] {
+        assert!(command_inventory(malformed).is_none());
+    }
+}
+
+#[test]
+fn only_the_optional_linux_cv_commands_receive_their_own_main_window_permissions() {
+    let expected = [
+        ("allow-check-saved-campaign-cv-inspection", "check_saved_campaign_cv_inspection"),
+        ("allow-setup-saved-campaign-cv-inspection", "setup_saved_campaign_cv_inspection"),
+        ("allow-move-saved-materials-entry", "move_saved_materials_entry"),
+    ];
+    let (_, optional) = main_command_inventory();
+    assert_eq!(optional, expected.map(|(_, command)| command).into_iter().collect());
+    for (permission, command) in expected {
+        assert_local_presentation_command(permission, command);
+    }
+}
+
+#[test]
 fn registered_main_commands_have_bundled_permissions() {
     let (capabilities, manifests) = compiled_acl();
     let granted: BTreeSet<_> = permission_ids(&capabilities)
