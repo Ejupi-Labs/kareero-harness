@@ -484,7 +484,7 @@ function versionWithFirstFact(fact: Fact): Saved {
   return saved;
 }
 
-function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = false) {
+function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = false, seeded?: "other" | "exact") {
   const base = capturedApplicationPeer();
   const captures = [publicOriginal, publicNeighbor, publicOther];
   const frozen = [finishedOriginal, publicVersion(base.namesakeVersion, publicNeighbor), publicVersion(secondGoalVersion, publicOther)];
@@ -495,6 +495,14 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
     vacancies: state.vacancies.map(old => old.provider === 'Browser' ? vacancy(captures.find(capture => browserAssessmentId(capture) === old.id)!) : old),
     context: { ...state.context, selectedVacancyId: browserAssessmentId(item), selectedVacancy: vacancy(item) } });
   let state = { ...selected(base.session(), publicOriginal), packet: null } as AgentSnapshot;
+  if (seeded) {
+    saved.set(scope.vacancyId, [finishedOriginal]);
+    const item = seeded === 'other' ? publicNeighbor : publicOriginal;
+    const packet = seeded === 'other' ? frozen[1] : finishedOriginal;
+    state = { ...selected(state, item), packet: { vacancyId: browserAssessmentId(item),
+      operationId: packet.operation.operationId, version: packet.version,
+      facts: packet.reviewed.facts.map(({ id, revision }) => ({ id, revision })) } };
+  }
   const otherState = selected(base.otherSession(), publicOther);
   const calls: typeof base.calls = [];
   const requestsBy = (command: string) => calls.filter(([name]) => name === command).map(([, args]) => args);
@@ -511,11 +519,13 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
     throw new Error('The saved receipt acknowledgement was lost');
   };
   const reservations: (string | null)[] = [];
+  let attachmentReply = () => structuredClone({ packet: expectedOriginal, attachments: publicFiles }) as unknown;
+  let linkedReply = () => structuredClone([publicNeighbor, publicOriginal]);
   const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
     calls.push([command, structuredClone(args)]);
     const input = args?.input as AssessmentScope;
     switch (command) {
-      case 'get_goal_browser_listings': return structuredClone(args?.goalId === goal.id ? [publicNeighbor, publicOriginal] : [publicOther]);
+      case 'get_goal_browser_listings': return args?.goalId === goal.id ? linkedReply() : structuredClone([publicOther]);
       case 'get_goal_agent_session': return structuredClone(input.goalId === goal.id ? state : otherState);
       case 'list_profile_facts':
         return fromEmptyProfile ? { facts: structuredClone(profileFacts) } : base.native(command, args);
@@ -548,9 +558,9 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
         if (request.action.kind === 'use_reviewed_packet') {
           expect(request).toEqual({ goalId: goal.id, expectedRevision: state.revision, requestId,
             action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: finishedOriginal.operation.operationId } });
-          expect(state.context.selectedVacancyId).toBe(scope.vacancyId);
+          if (!seeded) expect(state.context.selectedVacancyId).toBe(scope.vacancyId);
           expect(saved.get(scope.vacancyId)).toEqual([finishedOriginal]);
-          state = { ...state, revision: state.revision + 1, packet: { vacancyId: scope.vacancyId,
+          state = { ...selected(state, publicOriginal), revision: state.revision + 1, assessment: null, packet: { vacancyId: scope.vacancyId,
             operationId: finishedOriginal.operation.operationId, version: finishedOriginal.version,
             facts: finishedOriginal.reviewed.facts.map(({ id, revision }) => ({ id, revision })) } };
           return structuredClone(state);
@@ -584,7 +594,7 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
         expect(args).toEqual({ input: { operation: expectedOriginal.operation, version: expectedOriginal.version } });
         expect(currentFactsUnavailable).toBe(false);
         expect(saved.get(scope.vacancyId)).toEqual([expectedOriginal]);
-        return structuredClone({ packet: expectedOriginal, attachments: publicFiles });
+        return attachmentReply();
       case 'preview_application_packet':
         expect(args).toEqual({ input: expectedOriginal.reviewed.draft });
         reviewed = structuredClone(expectedOriginal);
@@ -610,6 +620,8 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
     loseCurrentFacts: () => { currentFactsUnavailable = true; },
     restoreCurrentFacts: () => { currentFactsUnavailable = false; },
     contextWith: (reply: typeof contextReply) => { contextReply = reply; },
+    attachmentsWith: (reply: typeof attachmentReply) => { attachmentReply = reply; },
+    linkedWith: (reply: typeof linkedReply) => { linkedReply = reply; },
     checkWith: (reply: () => unknown) => { checkReply = reply; }, saveWith: (reply: (review: Saved) => unknown) => { saveReply = reply; } };
 }
 
@@ -639,6 +651,92 @@ function assertFirstCapturedAnswers(view: ReturnType<typeof mount>) {
   expect(field(panel, 'Why are you applying?').value).toBe(draft1.narrative);
   expect(checkbox(panel, 'I approve this motivation for the letter').checked).toBe(true);
 }
+
+describe('continuing from the personal saved-search packet into the local attachment decision', () => {
+  async function openPair(peer: ReturnType<typeof publicApplicationPeer>) {
+    const view = mount(peer);
+    await view.openGoal();
+    await press(button(view.root, 'Search saved vacancies'));
+    await press(button(view.root, 'Search saved vacancies'));
+    const row = view.agentRow(publicOriginal);
+    await press(button(row, 'View browser listing'));
+    const detail = view.root.querySelector<HTMLElement>('.agent-listing-detail')!;
+    await press(button(detail, resume));
+    await press(historyRow(view.panel(), finishedOriginal));
+    await press(button(view.panel(), 'Review Word attachments'));
+    const packet = view.panel();
+    const next = button(packet, 'Continue to Gmail in Agent');
+    expect(packet.textContent).toContain(publicOriginal.commitReceiptId);
+    for (const file of publicFiles) expect(packet.textContent).toContain(file.sha256);
+    return { view, detail, row, packet, next };
+  }
+
+  it('cancels the switch then adopts once and returns to the same personal attachment comparison', async () => {
+    const peer = publicApplicationPeer(false, true, 'other');
+    installPeer(peer);
+    const { view, detail, row, packet, next } = await openPair(peer);
+    const before = peer.session();
+    await press(next);
+    const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain(publicOriginal.commitReceiptId);
+    expect(area.textContent).toContain(browserAssessmentId(publicNeighbor));
+    expect(peer.session()).toEqual(before);
+    await press(button(area, 'Cancel'));
+    expect(view.panel()).toBe(packet);
+    expect(document.activeElement).toBe(next);
+    expect(peer.session()).toEqual(before);
+    await press(next);
+    await press(button(area, 'Use these reviewed documents'));
+    expect(area.textContent).toContain('Open Connections to connect a Gmail account');
+    expect(peer.session().packet?.operationId).toBe(finishedOriginal.operation.operationId);
+    const chosen = peer.session();
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(2);
+    await press(button(area, 'Return to saved documents'));
+    expect(view.panel()).toBe(packet);
+    expect(document.activeElement).toBe(next);
+    await press(next);
+    expect(buttons(area, 'Use these reviewed documents')).toHaveLength(0);
+    expect(area.textContent).toContain('Open Connections to connect a Gmail account');
+    await press(button(area, 'Return to saved documents'));
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(2);
+    expect(peer.session()).toEqual(chosen);
+    await press(button(packet, 'Back to saved version'));
+    assertSaved(view, finishedOriginal, goal, publicOriginal);
+    await press(button(view.panel(), 'Back to listing'));
+    expect(document.activeElement).toBe(button(detail, resume));
+    await press(button(detail, 'Back to saved results'));
+    expect(document.activeElement).toBe(button(row, 'View browser listing'));
+    expect(peer.saved()).toEqual([finishedOriginal]);
+    expect(peer.session().applications).toEqual([]);
+  });
+
+  it('blocks changed ordered attachment evidence before a deliberate switch', async () => {
+    const peer = publicApplicationPeer(false, true, 'other');
+    installPeer(peer);
+    const { view, next, packet } = await openPair(peer);
+    await press(next);
+    const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    peer.attachmentsWith(() => ({ packet: finishedOriginal, attachments: [...publicFiles].reverse() }));
+    await press(button(area, 'Use these reviewed documents'));
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(peer.session().context.selectedVacancyId).toBe(browserAssessmentId(publicNeighbor));
+    await press(button(area, 'Return to saved documents'));
+    expect(view.panel()).toBe(packet);
+    expect(document.activeElement).toBe(next);
+  });
+
+  it('refuses a changed linked source before moving from the current personal comparison', async () => {
+    const peer = publicApplicationPeer(false, true, 'other');
+    installPeer(peer);
+    const { view, next, packet } = await openPair(peer);
+    peer.linkedWith(() => [publicNeighbor]);
+    await press(next);
+    expect(view.panel()).toBe(packet);
+    expect(buttons(view.root, 'Use these reviewed documents')).toHaveLength(0);
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(peer.session().context.selectedVacancyId).toBe(browserAssessmentId(publicNeighbor));
+  });
+});
 
 it('holds real application and first-fact answers through attempted Search and workspace exits, then returns deliberately', async () => {
   const peer = publicApplicationPeer(true, true);
