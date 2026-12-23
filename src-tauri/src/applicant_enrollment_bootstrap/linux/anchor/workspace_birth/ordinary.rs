@@ -896,9 +896,7 @@ impl HeldRecords {
 fn after_release(
     account: &Account,
     binding: &MaterialsWorkspace,
-    original: &[u8],
-    chain: &[u8],
-    terminal: &[u8],
+    records: (&[u8], &[u8], &[u8]),
     former: &CStr,
     materials: &MaterialOriginals,
     expected: &VerifiedPublication,
@@ -915,6 +913,7 @@ fn after_release(
         &binding.terminal,
         ordinary_records::MAX_LOG,
     )?;
+    let (original, chain, terminal) = records;
     require(bytes == original && chain_bytes == chain && terminal_bytes == terminal)?;
     current_leaf(
         account.parents.config.path.last(),
@@ -1123,10 +1122,18 @@ fn publish(
     exact_names(&held.workspace, &[MATERIALS_DATABASE])?;
     absent(data, WORKSPACE)?;
     movement.current()?;
-    movement.sequence.borrow_mut().begin_move()?;
-    // Deliberately retain kernel no-replace as the final winner decision. An
-    // older creator can establish the final name in this exact last gap.
     consent.point(observe, "before-move")?;
+    // A competing creator or a substituted directory may have appeared while
+    // the user still had a chance to withdraw. Never expose a stale sibling.
+    prepared()?;
+    {
+        let owner = held.owner(account, &working, false, &prepared);
+        original_export::check_ordinary_origin(&owner, true)?;
+    }
+    require(MaterialOriginals::read(account, &held.workspace, true)? == originals)?;
+    prepared()?;
+    movement.sequence.borrow_mut().begin_move()?;
+    // The kernel still decides the name if an older writer enters the last gap.
     rename(data, &sibling, WORKSPACE)?;
     movement.current()?;
     movement.sequence.borrow_mut().finish_move()?;
@@ -1210,9 +1217,7 @@ fn publish(
     after_release(
         account,
         &binding,
-        &origin_bytes,
-        &chain,
-        &terminal,
+        (&origin_bytes, &chain, &terminal),
         &sibling,
         &originals,
         &verified,
@@ -1305,9 +1310,7 @@ fn verify_existing(
     after_release(
         account,
         &binding,
-        &origin_bytes,
-        &chain,
-        &terminal,
+        (&origin_bytes, &chain, &terminal),
         &former,
         &materials,
         &verified,
