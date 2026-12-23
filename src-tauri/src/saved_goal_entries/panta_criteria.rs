@@ -1,5 +1,6 @@
 //! Local form choices for a person's currently open saved goal.
 use serde::Serialize;
+#[cfg(target_os = "linux")]
 use serde_json::Value;
 use std::sync::Arc;
 use tauri::{State, WebviewWindow};
@@ -23,15 +24,27 @@ mod linux;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use linux::Receipt;
 
+/// Inspect the whole invoke envelope so a second anchor outside `input`
+/// cannot be ignored. Tauri supplies the original parsed JSON body.
+#[cfg(target_os = "linux")]
+pub(super) fn criteria_input(body: &tauri::ipc::InvokeBody) -> Option<&Value> {
+    let tauri::ipc::InvokeBody::Json(payload) = body else {
+        return None;
+    };
+    let envelope = payload.as_object().filter(|map| map.len() == 1)?;
+    envelope.get("input").filter(|input| input.is_object())
+}
+
 #[tauri::command]
 pub(crate) async fn read_panta_search_criteria(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: Value,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, CriteriaError> {
     #[cfg(target_os = "linux")]
     {
         let caller = super::Caller::from_window(&window)?;
+        let input = criteria_input(request.body()).cloned().ok_or(CriteriaError::Unavailable)?;
         let worker_caller = caller.clone();
         let entries = Arc::clone(&state);
         let receipt = tauri::async_runtime::spawn_blocking(move || {
@@ -47,7 +60,7 @@ pub(crate) async fn read_panta_search_criteria(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (window, state, input);
+        let _ = (window, state, request);
         Err(CriteriaError::Unavailable)
     }
 }
@@ -56,11 +69,12 @@ pub(crate) async fn read_panta_search_criteria(
 pub(crate) async fn change_panta_search_criteria(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: Value,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, CriteriaError> {
     #[cfg(target_os = "linux")]
     {
         let caller = super::Caller::from_window(&window)?;
+        let input = criteria_input(request.body()).cloned().ok_or(CriteriaError::Validation)?;
         let worker_caller = caller.clone();
         let entries = Arc::clone(&state);
         let receipt = tauri::async_runtime::spawn_blocking(move || {
@@ -76,7 +90,7 @@ pub(crate) async fn change_panta_search_criteria(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (window, state, input);
+        let _ = (window, state, request);
         Err(CriteriaError::Unavailable)
     }
 }

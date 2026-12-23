@@ -5,12 +5,17 @@ use crate::{
     vacancies::Geography,
 };
 use panta_source::ReviewedBrief;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error, MapAccess, Visitor, value::MapAccessDeserializer},
+};
 use serde_json::Value;
 use std::{
     ffi::{CStr, CString},
+    fmt,
     fs::{File, Metadata, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
+    marker::PhantomData,
     os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}},
     sync::Arc,
     time::{Duration, Instant},
@@ -31,6 +36,47 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Opti
     Option::<T>::deserialize(d)
 }
 
+/// Derived struct deserialization also accepts positional arrays. Every
+/// structured value in this contract is a keyed JSON object. Forward map keys
+/// directly to the derived visitor to retain its missing and duplicate checks.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a keyed object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Object<T>, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Object::<T>::deserialize(d).map(|object| object.0)
+}
+
+fn nullable_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::<Object<T>>::deserialize(d).map(|field| field.map(|object| object.0))
+}
+
+fn nullable_location<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Geography>, D::Error> {
+    match Option::<String>::deserialize(d)?.as_deref() {
+        None => Ok(None),
+        Some("physical_ch") => Ok(Some(Geography::PhysicalCh)),
+        Some("remote_ch_eligible") => Ok(Some(Geography::RemoteChEligible)),
+        Some("multi_country_ch") => Ok(Some(Geography::MultiCountryCh)),
+        Some(_) => Err(D::Error::custom("invalid location")),
+    }
+}
+
 fn uuid(value: &str) -> Result<Uuid, CriteriaError> {
     validate_id(value).map_err(|_| CriteriaError::Validation)?;
     Uuid::parse_str(value).map_err(|_| CriteriaError::Validation)
@@ -46,7 +92,7 @@ struct Criteria {
     terms: String,
     #[serde(deserialize_with = "nullable")]
     canton: Option<String>,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "nullable_location")]
     location: Option<Geography>,
     internship_only: bool,
 }
@@ -83,7 +129,7 @@ struct ChangeInput {
     goal_id: String,
     expected_revision: String,
     request_id: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "nullable_object")]
     criteria: Option<Criteria>,
 }
 
@@ -94,7 +140,7 @@ pub(crate) struct Snapshot {
     revision: String,
     #[serde(deserialize_with = "nullable")]
     request_id: Option<String>,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "nullable_object")]
     criteria: Option<Criteria>,
 }
 
@@ -126,9 +172,11 @@ impl ProfileIdentity {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record {
     version: u8,
+    #[serde(deserialize_with = "object")]
     profile: ProfileIdentity,
     goal_created_at: String,
     base_revision: String,
+    #[serde(deserialize_with = "object")]
     snapshot: Snapshot,
 }
 
@@ -263,7 +311,7 @@ impl Directory {
         if bytes.len() as u64 != before.len() || !same_state(&before, &after) || !same_state(&after, &named) {
             return Err(CriteriaError::Unavailable);
         }
-        let record: Record = serde_json::from_slice(&bytes).map_err(|_| CriteriaError::Unavailable)?;
+        let Object(record): Object<Record> = serde_json::from_slice(&bytes).map_err(|_| CriteriaError::Unavailable)?;
         record.validate(goal, &self.profile)?;
         Ok(Some(RecordFile { file, record, bytes, identity: after }))
     }
@@ -418,7 +466,7 @@ impl Entries {
     }
 
     pub(crate) fn read_criteria(&self, caller: &Caller, input: Value) -> Result<Receipt, CriteriaError> {
-        let input: ReadInput = serde_json::from_value(input).map_err(|_| CriteriaError::Unavailable)?;
+        let Object(input): Object<ReadInput> = serde_json::from_value(input).map_err(|_| CriteriaError::Unavailable)?;
         let handle = uuid(&input.entry).map_err(|_| CriteriaError::Unavailable)?;
         let goal = uuid(&input.goal_id).map_err(|_| CriteriaError::Unavailable)?;
         self.criteria_operation(caller, handle, goal, false, |entry, saved, directory, _| {
@@ -435,7 +483,7 @@ impl Entries {
     }
 
     pub(crate) fn change_criteria(&self, caller: &Caller, input: Value) -> Result<Receipt, CriteriaError> {
-        let input: ChangeInput = serde_json::from_value(input).map_err(|_| CriteriaError::Validation)?;
+        let Object(input): Object<ChangeInput> = serde_json::from_value(input).map_err(|_| CriteriaError::Validation)?;
         let handle = uuid(&input.entry)?;
         let goal = uuid(&input.goal_id)?;
         uuid(&input.request_id)?;
