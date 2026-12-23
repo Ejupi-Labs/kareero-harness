@@ -1,4 +1,5 @@
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
+import { isListingEnterModifier, listingEnterKey } from './listing-decision';
 import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import type { RetainedSearchEntry } from './retained-search-entry';
 import { mountApplicationPacket } from './application-packet';
@@ -115,6 +116,47 @@ export function mountVacancySearch(
   status.setAttribute('role', 'status');
   const body = el('div');
   host.replaceChildren(body, status);
+  // The result/review controls are replaced while a native button press
+  // can still be down (Enter activates on keydown; Space may activate on
+  // keyup). Keep the physical press for the lifetime of this tool, even
+  // when its original button has been disconnected by the action.
+  const keyLifetime = new AbortController();
+  const presses = new Map<string, { start: KeyboardEvent; owner: HTMLButtonElement; modifierChanged: boolean }>();
+  const activationKey = (event: KeyboardEvent) => event.key === 'Enter' ? listingEnterKey(event)
+    : event.key === ' ' || event.key === 'Spacebar' ? 'Space' : null;
+  const modifiers = (event: KeyboardEvent) => {
+    if (isListingEnterModifier(event)) for (const press of presses.values()) press.modifierChanged = true;
+  };
+  const inBody = (target: EventTarget | null): target is HTMLElement =>
+    target instanceof HTMLElement && target === doc.activeElement && target.isConnected && body.contains(target);
+  const keys = { capture: true, signal: keyLifetime.signal };
+  doc.addEventListener('keydown', event => {
+    const key = activationKey(event);
+    if (!key) { modifiers(event); return; }
+    if (event.isComposing) return;
+    const previous = presses.get(key);
+    const held = !!previous && !previous.start.defaultPrevented && (event.repeat || previous.modifierChanged);
+    if (!held) presses.delete(key);
+    const target = event.target;
+    if (!inBody(target)) return;
+    if (held || (event.repeat && target instanceof HTMLButtonElement)) {
+      event.preventDefault();
+      return;
+    }
+    if (target instanceof HTMLButtonElement && !event.defaultPrevented && !event.repeat &&
+      !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
+      presses.set(key, { start: event, owner: target, modifierChanged: false });
+    }
+  }, keys);
+  doc.addEventListener('keyup', event => {
+    const key = activationKey(event);
+    if (!key) { modifiers(event); return; }
+    const previous = presses.get(key);
+    presses.delete(key);
+    if (key === 'Space' && previous && !previous.start.defaultPrevented &&
+      inBody(event.target) && event.target !== previous.owner) event.preventDefault();
+  }, keys);
+  doc.defaultView?.addEventListener('blur', () => presses.clear(), keys);
   function action(label: string, run: () => void, primary = false) {
     const button = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     button.type = 'button';
@@ -585,8 +627,11 @@ export function mountVacancySearch(
   }
   function drawResult(parent: HTMLElement, current: VacancyResult) {
     const disposition = {
-      matches: 'Matching leads', empty: 'No listings returned for this search.',
-      filtered_out: 'The returned listings did not meet the chosen evidence filters.',
+      matches: 'Matching leads',
+      empty: lastRequest?.operation === 'next_page' ? 'No listings returned on the latest page.' : 'No listings returned for this search.',
+      filtered_out: lastRequest?.operation === 'next_page'
+        ? 'The listings on the latest page did not meet the chosen evidence filters.'
+        : 'The returned listings did not meet the chosen evidence filters.',
       partial: 'The search is incomplete. More leads or evidence may exist.',
       detail: 'Selected listing checked.', failed: errorCopy(current.errorCode, current.retryAfterMs),
     };
@@ -775,7 +820,7 @@ export function mountVacancySearch(
       const result = await entry.list();
       return alive ? result : null;
     },
-    dispose() { alive = false; reads.dispose(); reading.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
+    dispose() { alive = false; keyLifetime.abort(); presses.clear(); reads.dispose(); reading.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
   };
 }
 
