@@ -275,7 +275,7 @@ pub(super) mod tests {
     use crate::{
         campaign::draft_order_fixture,
         campaign_document_packet::Scope,
-        campaign_materials::{FactChoice, NarrativeChoice, Request, Reviews, lookup},
+        campaign_materials::{FactChoice, NarrativeChoice, Request, Reviews},
         career_documents::{DocumentStore, inspect},
         goal_store::GoalStore,
         goals::CreateGoalInput,
@@ -505,7 +505,7 @@ pub(super) mod tests {
     #[cfg(target_os = "linux")]
     mod renderer_invocation {
         use super::*;
-        use crate::campaign_materials_commands;
+        use crate::{campaign_materials::lookup, campaign_materials_commands};
         use serde_json::{Value, json};
         use std::{env, process::Command, sync::Arc};
         use tauri::{
