@@ -92,6 +92,7 @@ type ListingInspection = {
   body: HTMLElement;
   preparation?: { dispose(): void };
   cancelPreparationRead?: () => void;
+  browserPersonal?: boolean;
 };
 
 function isLocalSearch(request: Request): request is SavedSearchRequest {
@@ -514,6 +515,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       heldRetryEvents.add(event);
     } else if (target === retrySearch && !event.repeat && !event.defaultPrevented && acceptsInput(retrySearch)) {
       retryPresses.set(key, { start: event, modifierChanged: false });
+    } else if (listingInspection?.browserPersonal && detail.contains(target) &&
+      target instanceof HTMLButtonElement && !target.disabled && !event.repeat &&
+      !event.defaultPrevented && acceptsInput(target)) {
+      // A personal editor can return through the detail to its original
+      // result before the original activation key has been released.
+      heldSearchKeys.add(key);
     }
   }, keyOptions);
   doc.addEventListener('keyup', event => {
@@ -1472,6 +1479,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   function browserPreparation(inspection: ListingInspection, listing: BrowserListing) {
+    inspection.browserPersonal = true;
     const body = inspection.body;
     const retained = structuredClone(listing);
     const contents = el('div');
@@ -1496,8 +1504,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       let interrupted = false;
       const interrupt = () => { interrupted = true; };
       const options = { capture: true, signal: controller.signal };
-      for (const event of ['focusin', 'input', 'pointerdown', 'keydown', 'copy', 'visibilitychange'])
+      for (const event of ['focusin', 'input', 'pointerdown', 'copy', 'visibilitychange'])
         doc.addEventListener(event, interrupt, options);
+      doc.addEventListener('keydown', event => {
+        if (!heldRetryEvents.has(event) && !(heldSearchKeys.size && isListingEnterModifier(event))) interrupt();
+      }, options);
       doc.addEventListener('selectionchange', () => {
         if (doc.getSelection()?.isCollapsed === false) interrupt();
       }, options);

@@ -163,7 +163,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (letter) void open(letter.original.operationId, checkLetter);
   });
   checkLetter.setAttribute('aria-describedby', letterMessage.id);
-  section.append(heading, exit);
+  const scopeHint = doc.createElement('p');
+  scopeHint.className = 'supporting';
+  scopeHint.textContent = 'Campaign document reviews for this goal. Reopen a Browser or manual listing to see its application versions.';
+  section.append(heading, exit, scopeHint);
   if (letter) section.append(letterMessage, checkLetter);
   section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement);
   host.replaceChildren(section);
