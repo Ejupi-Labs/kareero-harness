@@ -7,7 +7,7 @@ import types
 import unittest
 from unittest.mock import Mock, PropertyMock, patch
 
-from installed_inbox_check import CheckFailure, require
+from installed_inbox_check import CheckFailure, FIREFOX_FAILURES, require
 
 
 def load_popup():
@@ -94,7 +94,8 @@ def picker_rows(name="", role="file chooser", field_name="Location:", raw="/veri
     ancestry = (("application", "Firefox"),)
     parents = (*ancestry, (role, name))
     # AT-SPI may report a decorated outer frame larger than its X client viewport.
-    root = dict(row(name, role, ancestors=ancestry, rect=(-5, -24, 410, 629)), path=(1, 0))
+    root = dict(row(name, role, ancestors=ancestry, rect=(-5, -24, 410, 629)),
+                path=(1, 0), native_path="/synthetic/outer")
     field = dict(row(field_name, "entry", ancestors=parents, focused=True, rect=(20, 40, 350, 30)),
                  path=(1, 0, 0), raw_text=raw, labelled_by="")
     return [root, field]
@@ -125,6 +126,23 @@ def nested_picker(*, location=False, raw="/verified/listing.xpi"):
     return result
 
 
+def native_node(role, name, states, children=(), owner=PID):
+    node = Mock()
+    node.getRoleName.return_value = role
+    node.name = name
+    node.description = ""
+    node.getState.return_value.contains.side_effect = states.__contains__
+    node.childCount = len(children)
+    node.getChildAtIndex.side_effect = lambda index: children[index]
+    node.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(x=20, y=30, width=350, height=30)
+    node.getAttributes.return_value = []
+    node.queryText.return_value.characterCount = 0
+    node.queryText.return_value.getText.return_value = ""
+    node.get_process_id.return_value = owner
+    node.path = f"/synthetic/{role.replace(' ', '_')}/{id(node)}"
+    return node
+
+
 class FirefoxPopupControls(unittest.TestCase):
     def failure(self, reason):
         return self.assertRaisesRegex(CheckFailure, "^" + reason + "$")
@@ -139,9 +157,9 @@ class FirefoxPopupControls(unittest.TestCase):
             chosen = firefox.accessible_picker(rows, x_titles, VIEW)
             self.assertIs(firefox.picker_location(chosen, VIEW), rows[1])
         for bad in (title + " ", title.replace(".xpi/.zip", ".zip"), title + " (copy)", FILE_TITLE):
-            with self.subTest(bad=bad), self.failure("firefox-file-picker-accessible"):
+            with self.subTest(bad=bad), self.failure("firefox-file-picker-caption"):
                 firefox.accessible_picker(picker_rows(bad), captions, VIEW)
-        with self.failure("firefox-file-picker-accessible"):
+        with self.failure("firefox-file-picker-caption"):
             firefox.accessible_picker(picker_rows(""), (title + " (copy)",), VIEW)
 
     def test_require_the_exact_synthetic_fields_and_full_visible_time(self):
@@ -190,6 +208,10 @@ class FirefoxPopupControls(unittest.TestCase):
                 firefox.picker_properties(changed, str(PID), PID, MAIN)
         with self.failure("firefox-file-picker-owner"):
             firefox.picker_properties(PICKER_PROPERTIES, "901", PID, MAIN)
+        for changed in (PICKER_PROPERTIES.replace(f'"{FILE_TITLE}"', 'unquoted'),
+                        PICKER_PROPERTIES + f'_NET_WM_NAME(UTF8_STRING) = "{FILE_TITLE}"\n'):
+            with self.failure("firefox-file-picker-caption"):
+                firefox.picker_properties(changed, str(PID), PID, MAIN)
 
     def test_chooser_appears_between_window_list_and_keyboard_observation(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
@@ -255,7 +277,7 @@ class FirefoxPopupControls(unittest.TestCase):
         for caption, rows in ((("Unexpected window",), picker_rows(FILE_TITLE)),
                               ((FILE_TITLE,), picker_rows("Open File")),
                               ((), picker_rows()), ((FILE_TITLE,), picker_rows("Other window"))):
-            with self.failure("firefox-file-picker-accessible"):
+            with self.failure("firefox-file-picker-caption"):
                 firefox.accessible_picker(rows, caption, VIEW)
         named = picker_rows(FILE_TITLE, "dialog")
         self.assertIsNone(firefox.accessible_picker(named, (FILE_TITLE,), VIEW))
@@ -275,31 +297,16 @@ class FirefoxPopupControls(unittest.TestCase):
         web = dict(stable[1], ancestors=POPUP, path=(2, 0, 0))
         self.assertIsNone(firefox.accessible_picker([stable[0], web], (FILE_TITLE,), VIEW))
         duplicate = dict(stable[1], path=(1, 0, 1))
-        with self.failure("firefox-file-picker-accessible"):
+        with self.failure("firefox-file-picker-focus"):
             firefox.accessible_picker([*stable, duplicate], (FILE_TITLE,), VIEW)
         duplicate["states"] = duplicate["states"] - {"FOCUSED"}
         self.assertIsNone(firefox.picker_location(firefox.accessible_picker([*stable, duplicate], (FILE_TITLE,), VIEW), VIEW))
         self.assertEqual(firefox.picker_location(firefox.accessible_picker(stable, (FILE_TITLE,), VIEW), VIEW), stable[1])
 
     def test_native_tree_discards_a_good_field_when_a_later_observation_fails(self):
-        def native_node(role, name, states, children=()):
-            node = Mock()
-            node.getRoleName.return_value = role
-            node.name = name
-            node.description = ""
-            node.getState.return_value.contains.side_effect = states.__contains__
-            node.childCount = len(children)
-            node.getChildAtIndex.side_effect = list(children)
-            node.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(x=20, y=30, width=350, height=30)
-            node.getAttributes.return_value = []
-            node.queryText.return_value.characterCount = 0
-            node.queryText.return_value.getText.return_value = ""
-            node.get_process_id.return_value = PID
-            return node
-
         visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
         field = native_node("entry", "Location:", visible | {"FOCUSED", "FOCUSABLE", "EDITABLE"})
-        sibling = native_node("label", "Other", visible)
+        sibling = native_node("label", "Other", set())
         chooser = native_node("file chooser", FILE_TITLE, visible | {"ACTIVE"}, [field, sibling])
         application = native_node("application", "Firefox", visible, [chooser])
         desktop = native_node("desktop frame", "Desktop", visible, [application])
@@ -312,6 +319,7 @@ class FirefoxPopupControls(unittest.TestCase):
              patch.object(firefox, "get_text", return_value=""), patch.object(firefox, "relations", return_value=""):
             complete = firefox.firefox_tree(PID, chooser_only=True)
             self.assertIsNotNone(firefox.picker_location(firefox.accessible_picker(complete, (FILE_TITLE,), VIEW), VIEW))
+            self.assertTrue(any(item["role"] == "label" and item["name"] == "Other" for item in complete))
             for failure in ("sibling", "state", "name"):
                 chooser.getChildAtIndex.side_effect = [field, sibling]
                 application.getChildAtIndex.side_effect = [chooser]
@@ -324,10 +332,88 @@ class FirefoxPopupControls(unittest.TestCase):
                 if failure == "name":
                     with patch.object(type(sibling), "name", new_callable=PropertyMock, create=True) as name:
                         name.side_effect = RuntimeError("unavailable name")
-                        self.assertIsNone(firefox.firefox_tree(PID, chooser_only=True))
+                        with self.failure("firefox-file-picker-incomplete"):
+                            firefox.firefox_tree(PID, chooser_only=True)
                 else:
-                    with self.subTest(failure=failure):
-                        self.assertIsNone(firefox.firefox_tree(PID, chooser_only=True))
+                    with self.subTest(failure=failure), self.failure("firefox-file-picker-incomplete"):
+                        firefox.firefox_tree(PID, chooser_only=True)
+
+    def test_only_the_proven_background_document_is_opaque_to_the_chooser_observation(self):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        content = native_node("heading", "Debugging content", visible)
+        document = native_node("document web", firefox.DEBUG, visible, [content])
+        frame = native_node("frame", MAIN_ROW[4], visible, [document])
+        field = native_node("entry", "Location:", visible | {"FOCUSED", "FOCUSABLE", "EDITABLE"})
+        chooser = native_node("file chooser", FILE_TITLE, visible | {"ACTIVE"}, [field])
+        app = native_node("application", "Firefox", visible, [frame, chooser])
+        other = native_node("application", "Other", visible, owner=PID + 1)
+        desktop = native_node("desktop frame", "Desktop", visible, [app, other])
+        registry = Mock()
+        registry.getDesktop.return_value = desktop
+        constants = {"STATE_" + name: name for name in firefox.STATES}
+        with patch.multiple(firefox.pyatspi, create=True, Registry=registry, DESKTOP_COORDS=0,
+                            RELATION_LABELLED_BY=1, **constants), \
+             patch.object(firefox, "normalize", side_effect=lambda text: " ".join(text.split())), \
+             patch.object(firefox, "get_text", return_value=""), patch.object(firefox, "relations", return_value=""), \
+             patch.object(firefox, "belongs", side_effect=lambda candidate, expected: candidate == expected):
+            document.getChildAtIndex.side_effect = RuntimeError("background inaccessible")
+            rows = firefox.firefox_tree(PID, chooser_only=True, browser_caption=MAIN_ROW[4])
+            self.assertTrue(any(item["role"] == "document web" for item in rows))
+            self.assertIsNotNone(firefox.picker_location(firefox.accessible_picker(rows, (FILE_TITLE,), VIEW), VIEW))
+            document.getChildAtIndex.assert_not_called()
+            for caption in (None, "Different — Mozilla Firefox"):
+                with self.failure("firefox-file-picker-roots"):
+                    firefox.firefox_tree(PID, chooser_only=True, browser_caption=caption)
+            document.getChildAtIndex.side_effect = lambda index: [content][index]
+            full = firefox.firefox_tree(PID)
+            self.assertTrue(any(item["name"] == "Debugging content" for item in full))
+
+            desktop.childCount = 1
+            desktop.getChildAtIndex.side_effect = lambda index: [other][index]
+            with self.failure("firefox-file-picker-registry"):
+                firefox.firefox_tree(PID, chooser_only=True, browser_caption=MAIN_ROW[4])
+            desktop.childCount = 2
+            desktop.getChildAtIndex.side_effect = lambda index: [app, other][index]
+            for owner in (PID, None, 0):
+                other.get_process_id.return_value = owner
+                with self.subTest(owner=owner), self.failure("firefox-file-picker-registry"):
+                    firefox.firefox_tree(PID, chooser_only=True, browser_caption=MAIN_ROW[4])
+            other.get_process_id.return_value = PID + 1
+            app.getChildAtIndex.side_effect = [frame, RuntimeError("unavailable native root")]
+            with self.failure("firefox-file-picker-roots"):
+                firefox.firefox_tree(PID, chooser_only=True, browser_caption=MAIN_ROW[4])
+            app.getChildAtIndex.side_effect = lambda index: [frame, chooser][index]
+            chooser.childCount = 2
+            chooser.getChildAtIndex.side_effect = lambda index: [field, document][index]
+            document.getChildAtIndex.side_effect = RuntimeError("embedded document")
+            rows = firefox.firefox_tree(PID, chooser_only=True, browser_caption=MAIN_ROW[4])
+            with self.failure("firefox-file-picker-shape"):
+                firefox.accessible_picker(rows, (FILE_TITLE,), VIEW)
+
+    def test_single_and_named_dialog_shapes_refuse_hidden_competitors_and_focus(self):
+        for role in ("file chooser", "dialog"):
+            rows = picker_rows(FILE_TITLE, role)
+            parents = rows[1]["ancestors"]
+            if role == "dialog":
+                rows.extend(dict(row(name, kind, ancestors=parents), path=(1, 0, index))
+                            for index, (name, kind) in enumerate((("Open", "button"), ("Cancel", "button"),
+                                                                ("", "tree table")), 2))
+            self.assertIsNotNone(firefox.accessible_picker(rows, (FILE_TITLE,), VIEW))
+            hidden = dict(row("Hidden", "text", ancestors=parents), path=(1, 0, 7), states={"FOCUSED"})
+            with self.failure("firefox-file-picker-focus"):
+                firefox.accessible_picker([*rows, hidden], (FILE_TITLE,), VIEW)
+            rows[1]["states"].discard("FOCUSED")
+            with self.failure("firefox-file-picker-focus"):
+                firefox.accessible_picker([*rows, hidden], (FILE_TITLE,), VIEW)
+            rows[1]["states"].add("FOCUSED")
+            for competing_role in ("dialog", "file chooser"):
+                peer = dict(row("", competing_role, ancestors=rows[0]["ancestors"]), path=(1, 1), states=set())
+                with self.subTest(role=role, peer=competing_role), self.failure("firefox-file-picker-shape"):
+                    firefox.accessible_picker([*rows, peer], (FILE_TITLE,), VIEW)
+
+    def test_final_failure_allowlist_contains_the_fixed_chooser_categories(self):
+        for category in ("registry", "roots", "incomplete", "caption"):
+            self.assertIn("firefox-file-picker-" + category, FIREFOX_FAILURES)
 
     def test_hidden_outer_chooser_cannot_be_authorized_by_the_showing_inner(self):
         rows = nested_picker(location=True)
@@ -350,24 +436,25 @@ class FirefoxPopupControls(unittest.TestCase):
     def test_incomplete_native_observation_waits_before_typing_and_return(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
         session.wait_for_picker = Mock(return_value=PICKER)
-        session.picker_owner = Mock(return_value=(PICKER, (FILE_TITLE,)))
+        session.picker_owner = Mock(return_value=(PICKER, (FILE_TITLE,), MAIN_ROW[4]))
         session.process = Mock(pid=PID)
         session.window_viewport = Mock(return_value=VIEW)
         session.wait_for_location = Mock()
         session.wait_for_dismissal = Mock()
         complete = picker_rows(FILE_TITLE)
-        for observations, issued in (([complete, None], ["key"]), ([complete, complete, None], ["key", "type"])):
-            with self.subTest(issued=issued), patch.object(firefox, "firefox_tree", side_effect=[*observations, None]), \
-                 patch.object(firefox.time, "monotonic", side_effect=[0, 0, *([0] * (len(observations) - 1)), 0, 30]), \
+        for observations, issued in (([complete], ["key"]), ([complete, complete], ["key", "type"])):
+            incomplete = firefox.PickerIncomplete("firefox-file-picker-incomplete")
+            with self.subTest(issued=issued), patch.object(firefox, "firefox_tree", side_effect=[*observations, incomplete]), \
+                 patch.object(firefox.time, "monotonic", side_effect=[0, 0, *([0] * len(observations)), 0, 30]), \
                  patch.object(firefox.time, "sleep"), patch.object(firefox, "input_command") as input_call:
-                with self.failure("firefox-file-picker-accessible"):
+                with self.failure("firefox-file-picker-incomplete"):
                     session.load_file()
                 self.assertEqual([call.args[1] for call in input_call.call_args_list], issued)
 
     def test_complete_reobservation_recovers_without_using_partial_rows(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
         session.wait_for_picker = Mock(return_value=PICKER)
-        session.picker_owner = Mock(return_value=(PICKER, (FILE_TITLE,)))
+        session.picker_owner = Mock(return_value=(PICKER, (FILE_TITLE,), MAIN_ROW[4]))
         session.process = Mock(pid=PID)
         session.window_viewport = Mock(return_value=VIEW)
         session.wait_for_location = Mock()
@@ -378,6 +465,8 @@ class FirefoxPopupControls(unittest.TestCase):
         def observe(*args, **kwargs):
             value = next(observations)
             events.append("complete" if value is not None else "incomplete")
+            if value is None:
+                raise firefox.PickerIncomplete("firefox-file-picker-roots")
             return value
 
         with patch.object(firefox, "firefox_tree", side_effect=observe), \
@@ -387,6 +476,26 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual(events, ["incomplete", "complete", "key", "incomplete", "complete", "type",
                                   "incomplete", "complete", "key"])
         self.assertEqual(session.picker_owner.call_count, 12)
+
+    def test_native_observation_refusals_do_not_authorize_the_next_input(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.wait_for_picker = Mock(return_value=PICKER)
+        session.picker_owner = Mock(return_value=(PICKER, (FILE_TITLE,), MAIN_ROW[4]))
+        session.process = Mock(pid=PID)
+        session.window_viewport = Mock(return_value=VIEW)
+        session.wait_for_location = Mock()
+        session.wait_for_dismissal = Mock()
+        complete = picker_rows(FILE_TITLE)
+        for reason in ("registry", "roots", "incomplete", "caption", "shape", "focus"):
+            category = "firefox-file-picker-" + reason
+            for observations, issued in (([], []), ([complete], ["key"]),
+                                         ([complete, complete], ["key", "type"])):
+                with self.subTest(reason=reason, issued=issued), \
+                     patch.object(firefox, "firefox_tree", side_effect=[*observations, CheckFailure(category)]), \
+                     patch.object(firefox.time, "monotonic", return_value=0), \
+                     patch.object(firefox, "input_command") as input_call, self.failure(category):
+                    session.load_file()
+                self.assertEqual([call.args[1] for call in input_call.call_args_list], issued)
 
     def test_one_active_gtk_chooser_contains_an_inactive_browsing_widget(self):
         before = nested_picker()
@@ -401,7 +510,7 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertTrue({"ACTIVE", "EDITABLE"} <= set(firefox.STATES))
         # A visible inner descriptive name is not a competing window title.
         self.assertEqual(firefox.picker_identity(firefox.accessible_picker(after, (), VIEW, pinned)), pinned)
-        with self.failure("firefox-file-picker-accessible"):
+        with self.failure("firefox-file-picker-caption"):
             firefox.accessible_picker(after, ("Open File",), VIEW, pinned)
 
     def test_nested_chooser_rejects_disconnected_or_competing_windows_and_web_content(self):
