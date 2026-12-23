@@ -690,3 +690,137 @@ fn entered_packet_cannot_be_used_for_portal_or_mail_delivery() {
     }
     assert!(crate::application_actions::application_history(f.root()).unwrap().is_empty());
 }
+
+#[test]
+fn persisted_entered_or_missing_packet_has_no_mail_authority() {
+    for manual_source in [true, false] {
+        let f = Fixture::new();
+        f.fact(None, "Independent synthetic research.");
+        let app = f.review(FIRST, "fixture/saved-mail-boundary");
+        let entered = manual(&f, Some(FIRST), TITLE, None);
+        let store = Store::new(f.root());
+        let (before, ()) = store
+            .checkpoint(FIRST, |_, session| {
+                let app = session.application(&app.id)?;
+                if manual_source {
+                    app.review.vacancy_id = manual_id(&entered);
+                } else {
+                    app.review.packet_operation_id = new_id();
+                }
+                app.review_digest = delivery::review_digest(&app.review)?;
+                Ok(())
+            })
+            .unwrap();
+        let digest = before.applications[0].review_digest.clone();
+        let account_error = if manual_source {
+            "manual_listing_read_only"
+        } else {
+            "stale_packet"
+        };
+        let recovery_error = if manual_source {
+            "manual_listing_read_only"
+        } else {
+            "packet_not_found"
+        };
+        let mail = FakeMail::default();
+        let live = LiveOperations::default();
+        assert_eq!(
+            update(
+                f.root(),
+                &mail,
+                UpdateInput {
+                    goal_id: FIRST.into(),
+                    request_id: new_id(),
+                    expected_revision: before.revision,
+                    action: UpdateAction::ApproveApplication {
+                        application_id: app.id.clone(),
+                        review_digest: digest.clone(),
+                    },
+                }
+            )
+            .unwrap_err()
+            .code,
+            account_error
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(delivery::batch(
+                f.root(),
+                &live,
+                &mail,
+                BatchInput {
+                    goal_id: FIRST.into(),
+                    request_id: new_id(),
+                    expected_revision: before.revision,
+                    expires_at: (OffsetDateTime::now_utc() + time::Duration::minutes(2))
+                        .format(&Rfc3339)
+                        .unwrap(),
+                    applications: vec![BatchItem {
+                        application_id: app.id.clone(),
+                        review_digest: digest,
+                    }],
+                }
+            ))
+            .unwrap_err()
+            .code,
+            recovery_error
+        );
+        assert_eq!(f.session(FIRST).revision, before.revision);
+        let mandate = new_id();
+        let (approved, ()) = store
+            .checkpoint(FIRST, |_, session| {
+                let app = session.application(&app.id)?;
+                app.status = DeliveryStatus::Approved;
+                app.mandate_id = Some(mandate.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            tauri::async_runtime::block_on(delivery::send(
+                f.root(),
+                &live,
+                &mail,
+                SendInput {
+                    goal_id: FIRST.into(),
+                    request_id: new_id(),
+                    expected_revision: approved.revision,
+                    application_id: app.id.clone(),
+                    mandate_id: mandate,
+                }
+            ))
+            .unwrap_err()
+            .code,
+            account_error
+        );
+        assert_eq!(f.session(FIRST).revision, approved.revision);
+        let (uncertain, ()) = store
+            .checkpoint(FIRST, |_, session| {
+                let app = session.application(&app.id)?;
+                app.status = DeliveryStatus::Uncertain;
+                app.attempt_id = Some(new_id());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            tauri::async_runtime::block_on(delivery::reconcile(
+                f.root(),
+                &live,
+                &mail,
+                ReconcileInput {
+                    goal_id: FIRST.into(),
+                    request_id: new_id(),
+                    expected_revision: uncertain.revision,
+                    application_id: app.id.clone(),
+                }
+            ))
+            .unwrap_err()
+            .code,
+            recovery_error
+        );
+        assert_eq!(
+            serde_json::to_value(f.session(FIRST)).unwrap(),
+            serde_json::to_value(&uncertain).unwrap()
+        );
+        assert_eq!(mail.accounts.load(Ordering::SeqCst), 0);
+        assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
+    }
+}
