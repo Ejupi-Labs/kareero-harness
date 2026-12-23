@@ -32,13 +32,17 @@ fn goal(root: &Path) -> Uuid {
 }
 
 fn fact(root: &Path, contribution: &str) -> FactChoice {
+    fact_with_source(root, contribution, "Synthetic work log")
+}
+
+fn fact_with_source(root: &Path, contribution: &str, source: &str) -> FactChoice {
     let confirmation = ConfirmationInput {
         request_id: Uuid::new_v4().to_string(),
         fact_id: None,
         expected_revision: None,
         kind: "employment".into(),
         contribution: contribution.into(),
-        source: "Synthetic work log".into(),
+        source: source.into(),
     };
     let ConfirmationResult::Committed { current_fact, .. } =
         ProfileFactStore::new(root).confirm(confirmation).unwrap()
@@ -2898,6 +2902,7 @@ fn campaign_order_subprocess() {
                 );
             });
         }
+        SOURCED_CV_SEED_ACTION => seed_disposable_sourced_cv(root),
         _ => panic!("unknown synthetic action"),
     }
 }
@@ -2916,6 +2921,178 @@ const SOURCED_CV_SEED_ACTION: &str = "seed-disposable-sourced-cv";
 const SOURCED_CV_SEED_SCHEMA: &str = "installed-sourced-cv-seed-v1";
 const SOURCED_CV_SENTENCE: &str = "I checked 12 deliveries on 8 March 2024.";
 const SOURCED_CV_SOURCES: [&str; 2] = ["Warehouse shift note A", "Warehouse shift note B"];
+
+// The installed visit consumes this one private receipt after the producer exits.
+// Read the actual stored grants rather than deriving a new expiry from the clock.
+fn sourced_cv_publication(
+    db: &Connection,
+    goal_id: Uuid,
+    posting: &str,
+    adoption: &draft_order_fixture::Adoption,
+) -> serde_json::Value {
+    let Scope::Campaign(campaign_id) = &adoption.scope else {
+        panic!("expected a campaign publication");
+    };
+    let lookup = |id: &str| -> serde_json::Value {
+        let raw: String = db
+            .query_row("SELECT receipt FROM requests WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let assessment = lookup(&adoption.assessment.to_string());
+    let assessment_review_id = assessment["assessmentOnlyReviewId"].as_str().unwrap();
+    let assessment_review = lookup(assessment_review_id);
+    let assessment_scope = &assessment_review["assessmentOnly"];
+    assert_eq!(assessment_review["kind"], "retained_assessment_review");
+    assert_eq!(assessment_scope["goalId"], json!(goal_id));
+    assert_eq!(assessment_scope["campaignId"], json!(campaign_id));
+    let observation = &assessment_review["observation"];
+    assert_eq!(
+        assessment_scope["verificationId"],
+        observation["verificationId"]
+    );
+    assert_eq!(observation["identity"]["authority"], "greenhouse");
+    assert_eq!(observation["identity"]["tenant"], "synthetic");
+    assert_eq!(observation["identity"]["postingId"], posting);
+    assert_eq!(observation["title"], "Synthetic warehouse role");
+    assert_eq!(
+        observation["sourceUrl"],
+        json!(format!("https://boards.greenhouse.io/synthetic/jobs/{posting}"))
+    );
+
+    let mut statement = db
+        .prepare(
+            "SELECT receipt FROM requests WHERE json_extract(receipt,'$.kind')='retained_vacancy_adoption'
+         AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?1
+         AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?2
+         AND json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')=?3 LIMIT 2",
+        )
+        .unwrap();
+    let records = statement
+        .query_map(
+            params![goal_id.to_string(), campaign_id.to_string(), adoption.assessment.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let [raw] = records.as_slice() else {
+        panic!("expected one retained adoption");
+    };
+    let adopted: serde_json::Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(adopted["status"], "adopted");
+    assert_eq!(adopted["selection"], json!(adoption.selection));
+    assert_eq!(adopted["eligibility"]["observationRevision"], *observation);
+    let adoption_review_id = adopted["reviewId"].as_str().unwrap();
+    let adoption_review = lookup(adoption_review_id);
+    assert_eq!(adoption_review["kind"], "retained_vacancy_adoption_review");
+    assert_eq!(
+        adoption_review["adoptAssessmentOnly"],
+        adopted["adoptAssessmentOnly"]
+    );
+    assert_eq!(adoption_review["reviewDigest"], adopted["reviewDigest"]);
+    let assessment_expires = assessment_scope["expiresAt"].as_i64().unwrap();
+    let adoption_expires = adopted["adoptAssessmentOnly"]["expiresAt"].as_i64().unwrap();
+    json!({
+        "campaignId": campaign_id,
+        "assessmentId": adoption.assessment,
+        "assessmentReviewId": assessment_review_id,
+        "adoptionReviewId": adoption_review_id,
+        "adoptionId": adopted["adoptionId"],
+        "assessmentExpiresAt": assessment_expires,
+        "adoptionExpiresAt": adoption_expires,
+        "selection": adoption.selection,
+        "observation": observation,
+    })
+}
+
+fn seed_disposable_sourced_cv(root: &Path) {
+    assert!(root.is_absolute() && root.canonicalize().unwrap().as_path() == root);
+    assert!(
+        fs::read_dir(root).unwrap().next().is_none(),
+        "use an empty disposable desktop profile"
+    );
+    tauri::async_runtime::block_on(async {
+        let goal_id = goal(root);
+        let namesake = draft_order_fixture::assessment_only(root, goal_id, "43").await;
+        let chosen = draft_order_fixture::assessment_only(root, goal_id, "42").await;
+        assert_ne!(chosen.selection, namesake.selection);
+        let contribution = format!("{SOURCED_CV_SENTENCE}\n\n{SOURCED_CV_SENTENCE}");
+        let facts: Vec<_> = SOURCED_CV_SOURCES
+            .iter()
+            .map(|source| fact_with_source(root, &contribution, source))
+            .collect();
+        let reviews = Reviews::default();
+        let letter = reviews
+            .review(root, material(&chosen, Kind::Letter, facts.clone()))
+            .unwrap();
+        let letter_file = reviews.save(root, &letter.operation).unwrap();
+        let cv = reviews
+            .review(root, material(&chosen, Kind::Cv, facts))
+            .unwrap();
+        let view = selected(root, &cv);
+        assert_eq!(view.head.ordinal, 1);
+        assert!(view.head.parent.is_none() && view.previous.is_none());
+        assert!(view.review.draft.authored_wording.is_none());
+        assert_eq!(view.head.order, order_for(&view.review.draft));
+        let facts = &view.review.draft.facts;
+        assert_eq!(facts.len(), 2);
+        assert_ne!(facts[0].id, facts[1].id);
+        assert_ne!(facts[0].revision, facts[1].revision);
+        for (fact, source) in facts.iter().zip(SOURCED_CV_SOURCES) {
+            assert_eq!(fact.source, source);
+            assert_eq!(fact.contribution, contribution);
+        }
+        assert_eq!(material_counts(root), (2, 1, 0));
+        let materials = store(root, false).unwrap().unwrap();
+        assert_eq!(
+            schema_version(&materials.db).unwrap(),
+            (super::super::APP, 2, 7)
+        );
+        assert_eq!(
+            materials.db.query_row("SELECT count(*) FROM cv_order_saves", [], |row| row.get::<_, i64>(0)).unwrap(),
+            0
+        );
+        drop(materials);
+
+        let db = Connection::open_with_flags(
+            root.join("campaigns.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap();
+        let namesake = sourced_cv_publication(&db, goal_id, "43", &namesake);
+        let chosen = sourced_cv_publication(&db, goal_id, "42", &chosen);
+        drop(db);
+        assert_eq!(json!(view.binding.scope.publication), chosen["observation"]);
+        let now = campaign::now();
+        let valid_until = [&chosen, &namesake]
+            .into_iter()
+            .flat_map(|publication| {
+                [
+                    publication["assessmentExpiresAt"].as_i64().unwrap(),
+                    publication["adoptionExpiresAt"].as_i64().unwrap(),
+                ]
+            })
+            .min()
+            .unwrap();
+        assert!(valid_until > now && valid_until <= now + 600);
+        println!("{}", json!({
+            "schema": SOURCED_CV_SEED_SCHEMA,
+            "goalId": goal_id,
+            "goalTitle": "Synthetic warehouse goal",
+            "chosen": chosen,
+            "namesake": namesake,
+            "validUntil": valid_until,
+            "binding": view.binding,
+            "root": view.root,
+            "rootContentDigest": view.review.content_digest,
+            "facts": view.review.draft.facts,
+            "letter": {"operation": letter.operation, "file": letter_file},
+        }));
+    });
+}
 
 #[test]
 fn installed_sourced_cv_seed_has_one_unedited_draft_and_two_bound_publications() {
