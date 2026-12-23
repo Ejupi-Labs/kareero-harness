@@ -109,3 +109,7 @@ A warm confirmation without independent settlement, deliberate Check, remembered
 A person returning to a completed first confirmation in the same running desktop should receive the same answer about their original record as after an ordinary restart. A logically similar record with different original bytes cannot establish the positive completed proof. This includes a change that decodes to the same fields, with the same receipt and number of records.
 
 Keep the earlier behavior for a known warm confirmation that could not complete its independent restart publication. Never infer restart authority from memory or from the receipt alone. Retain the original known result without restart verification only under the previously defined incomplete or unavailable publication conditions. Never claim a changed, independently witnessed prefix was the one completed.
+
+## Personally assess a verified opening
+
+When I deliberately review a previously verified posting for an existing goal, the desktop can use the current first applicant’s own workspace for [a separate local decision](../reuse-verified-vacancy-across-goals/spec.md#decide-how-this-opening-fits-my-current-goal). I can choose confirmed facts in Career profile without assigning old data to a new owner. I can reopen my own decision. No public read or other feature’s visitor gains this authority.
