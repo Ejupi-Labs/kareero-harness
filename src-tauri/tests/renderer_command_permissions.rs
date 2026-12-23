@@ -4,8 +4,8 @@ use std::path::Path;
 use tauri::ipc::Origin;
 use tauri::utils::{
     acl::{
-        APP_ACL_KEY, ExecutionContext, capability::Capability, get_capabilities, manifest::Manifest,
-        resolved::Resolved,
+        APP_ACL_KEY, ExecutionContext, capability::Capability, get_capabilities,
+        manifest::Manifest, resolved::Resolved,
     },
     config::{Config, parse::read_from},
     platform::Target,
@@ -91,7 +91,11 @@ fn personal_writing_registration_is_only_for_linux() {
     let entries: Vec<_> = main_handler_entries()
         .filter(|entry| entry.rsplit("::").next() == Some(WRITING_COMMAND))
         .collect();
-    assert_eq!(entries.len(), 1, "Expected one writing command registration");
+    assert_eq!(
+        entries.len(),
+        1,
+        "Expected one writing command registration"
+    );
     let lines: Vec<_> = entries[0].lines().map(str::trim).collect();
     assert_eq!(
         lines,
