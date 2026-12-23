@@ -128,6 +128,33 @@ class KeyboardEvidence(unittest.TestCase):
             cv.activate_publication(journey, action, context)
         journey.key.assert_not_called()
 
+    def test_verified_publication_allows_one_return_for_exact_current_focused_binding(self):
+        context = 'Inspector · greenhouse / synthetic / 42'
+        action = 'Review documents for this vacancy'
+        initial = self.publication_rows()
+        focused = self.publication_rows(focused=True)
+        view = (0, 0, 100, 100)
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(initial, view), (initial, view), (focused, view), (focused, view)])
+        journey.key = Mock()
+        with patch.object(cv.time, 'sleep'):
+            cv.activate_publication(journey, action, context)
+        self.assertEqual([call.args for call in journey.key.call_args_list], [('Tab',), ('Return',)])
+
+    def test_verified_publication_stops_after_first_tab_if_binding_retires(self):
+        context = 'Inspector · greenhouse / synthetic / 42'
+        action = 'Review documents for this vacancy'
+        initial = self.publication_rows()
+        replacement = self.publication_rows()
+        replacement[-1]['id'] = 'another-review'
+        view = (0, 0, 100, 100)
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(initial, view), (initial, view), (replacement, view)])
+        journey.key = Mock()
+        with patch.object(cv.time, 'sleep'), self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-activation$'):
+            cv.activate_publication(journey, action, context)
+        journey.key.assert_called_once_with('Tab')
+
     def test_real_campaign_projection_keeps_the_application_and_only_frame_controls(self):
         rows = self.owned_rows()
         rows.append(dict(row('outside', 'application', 'label', 'Goal title'), pid=42))
