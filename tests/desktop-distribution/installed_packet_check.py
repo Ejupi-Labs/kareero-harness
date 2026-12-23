@@ -46,7 +46,20 @@ FAILURES = {
     "fact-review", "goal-save", "listing-review", "listing-link", "assessment-review", "assessment-save",
     "packet-review", "packet-save", "reopen-assessment", "reopen-packet", "prohibited-control",
     "export-unavailable", "return-focus", "window-close", "scope-retirement",
-    "native-state", "record-drift", "delegated-effect", "export-state", "export-content"
+    "native-state", "record-drift", "delegated-effect", "export-state", "export-content",
+    "packet-open-control", "packet-open-editor", "packet-motivation", "packet-motivation-approval",
+    "packet-fact-selection", "packet-cv-wording", "packet-letter-wording",
+    "packet-preview-action", "packet-preview-ready",
+    "packet-overview-scan", "packet-overview-heading", "packet-overview-listing",
+    "packet-overview-address", "packet-overview-excerpt", "packet-overview-provenance",
+    "packet-document-scan", "packet-documents-unseen", "packet-cv-contribution",
+    "packet-letter-document", "packet-letter-motivation", "packet-letter-contribution",
+    "packet-evidence-disclosure", "packet-evidence-scan", "packet-evidence-contribution",
+    "packet-evidence-source", "packet-save-action", "packet-save-ready", "packet-save-timestamp",
+    "reopen-packet-control", "reopen-packet-history", "reopen-packet-version", "reopen-packet-open",
+    "reopen-packet-ready", "reopen-packet-timestamp", "reopen-packet-receipt-mismatch",
+    "packet-export-action", "packet-export-scan", "packet-export-confirmation",
+    "packet-export-cv", "packet-export-letter",
 }
 
 

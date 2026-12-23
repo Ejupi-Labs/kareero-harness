@@ -531,7 +531,7 @@ class Window:
         input_command("xdotool", "mousemove", str(left + 8), str(top + height // 2),
                       "click", "--repeat", str(count), str(direction), reason=reason)
 
-    def scan(self, collect, done, reason):
+    def scan(self, collect, done, reason, incomplete_reason=None):
         deadline = time.monotonic() + 24
         # Sweep from the current view, then the document top, then down. Each
         # observation uses the active installed window and its current client bounds.
@@ -541,7 +541,8 @@ class Window:
                 self.wheel(4, 36, reason)
                 time.sleep(0.17)
             for _ in range(passes):
-                require(time.monotonic() < deadline, reason)
+                if not time.monotonic() < deadline:
+                    raise CheckFailure(incomplete_reason() if incomplete_reason else reason)
                 tree = self.snapshot()
                 if tree:
                     collect(tree, self.client())
@@ -550,16 +551,20 @@ class Window:
                 if phase == 2:
                     self.wheel(5, 2, reason)
                     time.sleep(0.13)
-        raise CheckFailure(reason)
+        raise CheckFailure(incomplete_reason() if incomplete_reason else reason)
 
-    def observe(self, *values, reason):
+    def observe(self, *values, reason, missing_reasons=()):
         seen = set()
 
         def collect(tree, viewport):
             text = visible_text(tree, viewport)
             seen.update(value for value in values if value in text)
 
-        self.scan(collect, lambda: len(seen) == len(set(values)), reason)
+        def incomplete_reason():
+            return next((failure for value, failure in missing_reasons if value not in seen), reason)
+
+        self.scan(collect, lambda: len(seen) == len(set(values)), reason,
+                  incomplete_reason if missing_reasons else None)
 
     def read_timestamp(self, kind, reason):
         found = set()
@@ -571,13 +576,29 @@ class Window:
         self.scan(collect, lambda: len(found) == 1, reason)
         return next(iter(found))
 
-    def observe_documents(self, reason):
+    def observe_documents(self):
         seen = set()
 
         def collect(tree, viewport):
             seen.update(document_marks(tree, viewport))
 
-        self.scan(collect, lambda: DOCUMENT_MARKS <= seen, reason)
+        def incomplete_reason():
+            if not seen:
+                return "packet-documents-unseen"
+            if "cv-contribution" not in seen:
+                return "packet-cv-contribution"
+            if not {"letter-motivation", "letter-contribution"} & seen:
+                return "packet-letter-document"
+            if "letter-motivation" not in seen:
+                return "packet-letter-motivation"
+            if "letter-contribution" not in seen:
+                return "packet-letter-contribution"
+            return "packet-document-scan"
+
+        # The same sweep still requires every document marker. Only an exhausted
+        # sweep reports which marker was missing; input and window errors keep
+        # their own failure reason.
+        self.scan(collect, lambda: DOCUMENT_MARKS <= seen, "packet-document-scan", incomplete_reason)
 
     def no_delivery(self):
         tree = self.wait(bool, "prohibited-control")
@@ -612,12 +633,21 @@ class Window:
 
         self.scan(collect, lambda: bool(matched), reason)
 
-    def read_packet(self, reason, review=False):
-        self.observe("Review both documents" if review else "Version 1", TITLE, GOAL,
-                     ADDRESS, EXCERPT, "Source unverified", reason=reason)
-        self.observe_documents(reason)
-        self.disclose("Evidence used in this version", reason)
-        self.observe(CONTRIBUTION, SOURCE, reason=reason)
+    def read_packet(self, review=False):
+        heading = "Review both documents" if review else "Version 1"
+        self.observe(heading, TITLE, GOAL, ADDRESS, EXCERPT, "Source unverified",
+                     reason="packet-overview-scan",
+                     missing_reasons=((heading, "packet-overview-heading"),
+                                      (TITLE, "packet-overview-listing"),
+                                      (GOAL, "packet-overview-listing"),
+                                      (ADDRESS, "packet-overview-address"),
+                                      (EXCERPT, "packet-overview-excerpt"),
+                                      ("Source unverified", "packet-overview-provenance")))
+        self.observe_documents()
+        self.disclose("Evidence used in this version", "packet-evidence-disclosure")
+        self.observe(CONTRIBUTION, SOURCE, reason="packet-evidence-scan",
+                     missing_reasons=((CONTRIBUTION, "packet-evidence-contribution"),
+                                      (SOURCE, "packet-evidence-source")))
 
     def prepare(self):
         self.click("Career profile", "fact-review")
@@ -694,29 +724,33 @@ class Window:
         self.return_focus(assess)
         self.mark("assessment-returned")
 
-        packet = self.manual_action("Prepare application packet", "packet-review")
-        self.click(packet, "packet-review")
-        self.expect("Review CV and cover letter", reason="packet-review")
-        self.type("Why are you applying?", MOTIVATION, "packet-review")
-        self.toggle("I approve this motivation for the letter", "packet-review")
-        self.toggle("Include " + CONTRIBUTION, "packet-review")
-        for label in ("CV wording", "Cover letter wording"):
-            field = self.focus(label, ENTRIES, "packet-review")
-            require(field["text"] == CONTRIBUTION, "packet-review")
-        self.click("Review CV and cover letter", "packet-review")
-        self.expect("Save reviewed version", reason="packet-review")
-        self.read_packet("packet-review", review=True)
+        self.prepare_packet()
+        return tuple(self.observations)
+
+    def prepare_packet(self):
+        packet = self.manual_action("Prepare application packet", "packet-open-control")
+        self.click(packet, "packet-open-control")
+        self.expect("Review CV and cover letter", reason="packet-open-editor")
+        self.type("Why are you applying?", MOTIVATION, "packet-motivation")
+        self.toggle("I approve this motivation for the letter", "packet-motivation-approval")
+        self.toggle("Include " + CONTRIBUTION, "packet-fact-selection")
+        for label, reason in (("CV wording", "packet-cv-wording"),
+                              ("Cover letter wording", "packet-letter-wording")):
+            field = self.focus(label, ENTRIES, reason)
+            require(field["text"] == CONTRIBUTION, reason)
+        self.click("Review CV and cover letter", "packet-preview-action")
+        self.expect("Save reviewed version", reason="packet-preview-ready")
+        self.read_packet(review=True)
         self.mark("packet-reviewed")
-        self.click("Save reviewed version", "packet-save")
-        self.expect("Export Word documents", reason="packet-save")
-        self.read_packet("packet-save")
-        self.saved_packet_time = self.read_timestamp("packet", "packet-save")
+        self.click("Save reviewed version", "packet-save-action")
+        self.expect("Export Word documents", reason="packet-save-ready")
+        self.read_packet()
+        self.saved_packet_time = self.read_timestamp("packet", "packet-save-timestamp")
         self.no_delivery()
         self.mark("packet-saved")
         self.click("Back to listing", "return-focus")
         self.return_focus(packet)
         self.mark("packet-returned")
-        return tuple(self.observations)
 
     def reopen_and_export(self):
         goal = re.compile(re.escape("Open goal, " + GOAL + ", ") + r"(?:Most recent goal|Last confirmed in this session)")
@@ -753,24 +787,27 @@ class Window:
         self.return_focus(assess)
         self.mark("assessment-returned")
 
-        packet = self.manual_action("Prepare application packet", "reopen-packet")
-        self.click(packet, "reopen-packet")
+        packet = self.manual_action("Prepare application packet", "reopen-packet-control")
+        self.click(packet, "reopen-packet-control")
         history = re.compile("Open version 1 · (" + STAMP + ")")
-        row = self.expect(history, reason="reopen-packet")
+        row = self.expect(history, reason="reopen-packet-history")
         all_versions = controls(self.snapshot(), re.compile(r"Open version [0-9]+ · .+"), BUTTONS)
-        require(len(all_versions) == 1, "reopen-packet")
+        require(len(all_versions) == 1, "reopen-packet-version")
         saved_time = history.fullmatch(row["name"]).group(1)
-        self.click(row["name"], "reopen-packet")
-        self.expect("Export Word documents", reason="reopen-packet")
-        self.read_packet("reopen-packet")
-        self.saved_packet_time = self.read_timestamp("packet", "reopen-packet")
-        require(self.saved_packet_time == saved_time, "reopen-packet")
+        self.click(row["name"], "reopen-packet-open")
+        self.expect("Export Word documents", reason="reopen-packet-ready")
+        self.read_packet()
+        self.saved_packet_time = self.read_timestamp("packet", "reopen-packet-timestamp")
+        require(self.saved_packet_time == saved_time, "reopen-packet-receipt-mismatch")
         self.mark("original-packet-reopened")
         self.no_delivery()
         self.mark("delivery-controls-absent")
 
-        self.click("Export Word documents", "export-unavailable")
-        self.observe("Files saved on this device.", "CV:", "Cover letter:", reason="export-unavailable")
+        self.click("Export Word documents", "packet-export-action")
+        self.observe("Files saved on this device.", "CV:", "Cover letter:", reason="packet-export-scan",
+                     missing_reasons=(("Files saved on this device.", "packet-export-confirmation"),
+                                      ("CV:", "packet-export-cv"),
+                                      ("Cover letter:", "packet-export-letter")))
         self.mark("word-export-confirmed")
         self.click("Back to listing", "return-focus")
         self.return_focus(packet)
