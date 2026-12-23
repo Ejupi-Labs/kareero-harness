@@ -106,3 +106,7 @@ A person opening Settings or preparing a Campaign cover letter in the local Linu
 A confirmed profile can exist without writing storage. If setup failed or the person had already enrolled without storage, keep the profile usable. Explain unavailability without offering another enrollment as a repair, promising saved words or creating anything on Check. The local direction still has no effect on a generated letter.
 
 Only the Linux main document can receive the new command. A browser page, a different window, an unsupported platform and a replaced document cannot acquire authority through a presentation signal. Preserve the existing applicant and assessment permissions.
+
+## Enroll from the installed application
+
+An ordinary Linux user can start personal writing through the first named applicant review, with or without a previously saved fact, and recover the same direction through Settings after normal restart. Verify the first launch before any application data exists and independently repeat through a fact created in the ordinary interface. One confirmed enrollment and one deliberate direction Save produce their original receipts, and passive reopening, source and Check preserve them. A held first launch remains an explicit product gap. Use the [installed applicant walkthrough](installed-applicant-walkthrough.md) to qualify this scope under FR-001, FR-004, FR-006 and SC-003–SC-004.
