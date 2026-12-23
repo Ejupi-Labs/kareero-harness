@@ -1,5 +1,8 @@
 use super::*;
-use crate::{campaign_document_packet::Scope, vacancy_assessment::{Selection, matching::ObservationVersion}};
+use crate::{
+    campaign_document_packet::Scope,
+    vacancy_assessment::{Selection, matching::ObservationVersion},
+};
 
 const PAGE: usize = 20;
 
@@ -75,24 +78,34 @@ fn current_draft_candidate(
         return Err(Error::ReviewUnavailable);
     }
     crate::campaign_document_packet::with_draft_source(
-        root, scope, assessment, &source.selection, &source.publication,
+        root,
+        scope,
+        assessment,
+        &source.selection,
+        &source.publication,
         |eligibility, _, _, expires_at| {
-            if eligibility.goal_id != goal || eligibility.assessment_id != assessment
-                || eligibility.observation_revision != source.publication || expires_at <= now()
+            if eligibility.goal_id != goal
+                || eligibility.assessment_id != assessment
+                || eligibility.observation_revision != source.publication
+                || expires_at <= now()
             {
                 return Err(Error::ReviewUnavailable);
             }
             let publication = &eligibility.observation_revision;
             match scope {
-                Scope::Campaign(campaign) => Ok(json!({"version":1,"status":"candidate","goalId":goal,
+                Scope::Campaign(campaign) => {
+                    Ok(json!({"version":1,"status":"candidate","goalId":goal,
                     "campaignId":campaign,"assessmentId":assessment,"title":publication.title,
                     "organization":publication.organization,"officialIdentity":publication.identity,
-                    "candidateDigest":matching::candidate_digest(campaign, eligibility)?})),
-                Scope::Panta { context, .. } => Ok(json!({"version":1,"status":"candidate","sourceKind":"panta_local",
+                    "candidateDigest":matching::candidate_digest(campaign, eligibility)?}))
+                }
+                Scope::Panta { context, .. } => Ok(
+                    json!({"version":1,"status":"candidate","sourceKind":"panta_local",
                     "goalId":goal,"contextId":context,"assessmentId":assessment,"title":publication.title,
                     "organization":publication.organization,"officialIdentity":publication.identity,
                     "candidateDigest":digest(&("panta-packet-candidate-v1", context, eligibility))?,
-                    "vacancyId":source.selection.vacancy_id,"selection":source.selection,"eligibility":eligibility})),
+                    "vacancyId":source.selection.vacancy_id,"selection":source.selection,"eligibility":eligibility}),
+                ),
             }
         },
     )
@@ -260,7 +273,16 @@ pub(super) fn execute(root: &Path, input: Input, at: i64) -> Result<Value> {
         } => {
             if let Some(source) = draft_source {
                 ids(version, &[goal_id, context_id, assessment_id])?;
-                current_draft_candidate(root, goal_id, Scope::Panta { goal: goal_id, context: context_id }, assessment_id, source)
+                current_draft_candidate(
+                    root,
+                    goal_id,
+                    Scope::Panta {
+                        goal: goal_id,
+                        context: context_id,
+                    },
+                    assessment_id,
+                    source,
+                )
             } else {
                 panta_candidate(root, version, goal_id, context_id, assessment_id, None, at)
             }
@@ -289,7 +311,13 @@ pub(super) fn execute(root: &Path, input: Input, at: i64) -> Result<Value> {
         } => {
             ids(version, &[goal_id, campaign_id, assessment_id])?;
             if let Some(source) = draft_source {
-                current_draft_candidate(root, goal_id, Scope::Campaign(campaign_id), assessment_id, source)
+                current_draft_candidate(
+                    root,
+                    goal_id,
+                    Scope::Campaign(campaign_id),
+                    assessment_id,
+                    source,
+                )
             } else {
                 get(root, goal_id, campaign_id, assessment_id, at)
             }
