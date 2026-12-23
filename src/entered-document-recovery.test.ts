@@ -53,7 +53,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture() {
+function fixture(acknowledgement?: Promise<void>) {
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
   let review: Reviewed | undefined;
@@ -112,9 +112,11 @@ function fixture() {
         expect(input).toEqual(operation);
         expect(committed).toBeNull();
         expect(review).toBeDefined();
-        // The native receipt becomes durable before the controlled response is lost.
+        // The native receipt is durable before the delayed or lost acknowledgement.
         committed = { operation, version: 1, savedAt, reviewed: structuredClone(review!) };
-        throw new Error('Acknowledgement unavailable');
+        if (!acknowledgement) throw new Error('Acknowledgement unavailable');
+        await acknowledgement;
+        return structuredClone(committed);
       case 'check_application_packet_save':
         expect(input).toEqual(operation);
         return committed && structuredClone(committed);
@@ -244,11 +246,7 @@ async function enter(view: View, entry: Surface, item: Entered) {
 
 function calls(command: string) { return native.mock.calls.filter(([name]) => name === command); }
 
-it.each(surface)('recovers the original entered document save from the other entry after %s preparation', async firstEntry => {
-  const f = fixture();
-  const secondEntry = firstEntry === 'Direct' ? 'Agent' : 'Direct';
-  const first = f.mount();
-  await enter(first, firstEntry, original);
+async function reviewEnteredPair(first: View) {
   const editor = packet(first);
   type(input(editor, 'Why are you applying?'), motivation);
   input(editor, 'I approve this motivation for the letter').click();
@@ -260,6 +258,65 @@ it.each(surface)('recovers the original entered document save from the other ent
   expect(packet(first).textContent).toContain(cvText);
   expect(packet(first).textContent).toContain(letterText);
   expect(calls('save_application_packet')).toHaveLength(0);
+}
+
+it.each(['workspace reveal', 'later scroll'] as const)('settles an entered save after the pending heading moves into view and a %s', async mode => {
+  let acknowledge!: () => void;
+  const f = fixture(new Promise<void>(resolve => { acknowledge = resolve; }));
+  const first = f.mount();
+  await enter(first, 'Direct', original);
+  await reviewEnteredPair(first);
+  const page = document.documentElement;
+  const start = page.scrollTop;
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.matches('.packet-editor > h2') && this.parentElement?.textContent?.includes('Check this save'))
+      return new DOMRect(24, 200 - page.scrollTop, 450, 32);
+    return originalRect.call(this);
+  });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((position?: number | ScrollToOptions) => {
+    if (typeof position !== 'object' || position.top === undefined) return;
+    page.scrollTop += position.top - window.scrollY;
+    queueMicrotask(() => page.dispatchEvent(new Event('scroll')));
+  });
+  try {
+    page.scrollTop = 500;
+    await activate(button(packet(first), 'Save reviewed version'));
+    expect(calls('save_application_packet')).toHaveLength(1);
+    expect(document.activeElement).toBe(packet(first).querySelector('h2'));
+    expect(scroll).toHaveBeenCalled();
+    expect(page.scrollTop).toBe(190);
+    if (mode === 'later scroll') {
+      page.scrollTop += 48;
+      page.dispatchEvent(new Event('scroll'));
+    }
+    acknowledge();
+    await flush();
+    if (mode === 'later scroll') {
+      expect(page.scrollTop).toBe(238);
+      expect(JSON.parse(localStorage.getItem(storageKey(original))!)).toEqual(operation);
+      await activate(button(packet(first), 'Check this save'));
+    }
+    expect(calls('check_application_packet_save')).toHaveLength(mode === 'later scroll' ? 1 : 0);
+    expect(button(packet(first), 'Export Word documents')).toBeTruthy();
+    expect(localStorage.getItem(storageKey(original))).toBeNull();
+    expect(f.saved?.operation).toEqual(operation);
+    expect(calls('save_application_packet')).toHaveLength(1);
+    expect(f.unexpectedEffects).toEqual([]);
+  } finally {
+    acknowledge();
+    scroll.mockRestore();
+    bounds.mockRestore();
+    page.scrollTop = start;
+  }
+});
+
+it.each(surface)('recovers the original entered document save from the other entry after %s preparation', async firstEntry => {
+  const f = fixture();
+  const secondEntry = firstEntry === 'Direct' ? 'Agent' : 'Direct';
+  const first = f.mount();
+  await enter(first, firstEntry, original);
+  await reviewEnteredPair(first);
   await activate(button(packet(first), 'Save reviewed version'));
   expect(f.saved?.operation).toEqual(operation);
   expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
