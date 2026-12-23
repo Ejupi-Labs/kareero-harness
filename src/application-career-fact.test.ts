@@ -489,6 +489,7 @@ describe.each([false, true])('First career fact while preparing a local applicat
     v.unchanged();
     expect(v.host.textContent).not.toContain('Include ' + description);
     expect(v.host.textContent).toContain('Check career facts again');
+    expect(v.host.textContent).not.toContain('Add a career fact');
     if (problem === 'pending') expect(localStorage.getItem(marker)).toBe('unreadable');
     if (problem === 'unavailable') {
       v.button('Check career facts again');
