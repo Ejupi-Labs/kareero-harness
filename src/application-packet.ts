@@ -41,13 +41,14 @@ export function mountApplicationPacket(
   function open() {
     if (recovery) {
       const current = recovery.read();
-      unreadable = current === 'unreadable';
       checkedAbsent = false;
-      if (current === 'unreadable') {
+      if (current === 'unreadable' || (current === null && pending)) {
+        unreadable = true;
         notice = 'Kareero could not read the previous save for this listing. Try again before preparing a new version.';
         draw(true);
         return;
       }
+      unreadable = false;
       pending = current;
       if (pending) {
         notice = 'Check the previous save to find out whether your documents were saved.';
@@ -450,7 +451,7 @@ export function mountApplicationPacket(
         } else {
           const reservation = recovery.reserve(op);
           if (reservation === 'unavailable') {
-            notice = 'Kareero could not keep a record of this request. Nothing was sent for saving. Your review is still here.';
+            notice = 'Kareero could not store the recovery details. Your documents were not saved. Your review is still here.';
             return;
           }
           if (reservation !== 'ready') {
@@ -461,6 +462,7 @@ export function mountApplicationPacket(
           }
         }
         pending = op;
+        preview = null;
         checkedAbsent = false;
       }
       try {
@@ -506,7 +508,9 @@ export function mountApplicationPacket(
         panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
       }
     }
-    if (unreadable) {
+    if (!recovery && !context) {
+      panel.append(button('Load packet', load));
+    } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
     } else if (pending) {
       panel.append(
