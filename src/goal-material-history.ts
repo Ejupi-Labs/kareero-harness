@@ -1,3 +1,5 @@
+import { localDirectionSource } from './campaign-local-letter';
+import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import { invoke } from '@tauri-apps/api/core';
@@ -15,7 +17,7 @@ import type { SavedDocument } from './career-documents';
 let historyNumber = 0;
 
 export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
-export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke, initialLetter?: HistoryLetterEntry) {
+export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke, initialLetter?: HistoryLetterEntry, writingPreferences?: WritingPreferenceAdapter) {
   const doc = host.ownerDocument;
   const heading = doc.createElement('h1');
   heading.textContent = 'Document review history';
@@ -24,6 +26,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   catalogMessage.setAttribute('role', 'status');
   reviewMessage.setAttribute('role', 'status');
   const list = doc.createElement('ul'), detail = doc.createElement('section');
+  let localDirection: ReturnType<typeof localDirectionSource> | undefined;
   const rows = new Map<string, MaterialReview>();
   const receipts = new SavedCvReceipts(goalId, call);
   const heldFiles = new Set<string>();
@@ -757,6 +760,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     displayedReview = current;
     cvDetail = undefined;
+    localDirection?.dispose(); localDirection = undefined;
     detail.replaceChildren();
     const title = doc.createElement('h2'); title.tabIndex = -1;
     title.textContent = found.draft.source.listingTitle;
@@ -771,6 +775,11 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       showFile(id);
     }
     appendMaterialText(detail, found);
+    if (found.localLetter && writingPreferences) {
+      localDirection = localDirectionSource(doc, writingPreferences, found.localLetter.direction,
+        () => currentHost() && displayedReview === current);
+      detail.append(localDirection.panel);
+    }
     if (found.draft.request.kind === 'cv') {
       const anchor = { goalId, review: found.operation };
       detail.append(...recoveryControls(found, anchor, current));
@@ -899,6 +908,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     retainedPageSelection?.abort(); retainedStatusSelection?.abort();
     for (const pending of progress.values()) pending.waiting?.abort();
     for (const interaction of heldInteractions) interaction.abort();
+    localDirection?.dispose();
     gestures.abort(); textInteraction.dispose(); section.remove();
   } };
 }

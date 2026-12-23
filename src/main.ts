@@ -475,7 +475,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (route.kind !== 'goal-material-history') return;
         route = from;
         render('open-material-history');
-      }, options.careerDocumentsInvoke, route.letter);
+      }, options.careerDocumentsInvoke, route.letter, writingPreferences);
       return;
     }
     if (route.kind === 'agent') {

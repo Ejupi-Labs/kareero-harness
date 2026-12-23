@@ -1,3 +1,4 @@
+import type { LocalLetterExpected, LocalLetterIntent } from './campaign-local-letter';
 import { createLetterFileService } from './campaign-letter-file';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { invoke } from '@tauri-apps/api/core';
@@ -14,7 +15,9 @@ import type { OpenCareerProfile } from './campaign-cv-wording-editor';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
+export const LOCAL_LETTER_PREPARATION_ENABLED = false;
+
+type Options = WritingPreferenceAccess & { localLetterPreparation?: boolean; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -213,6 +216,20 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     catalogue: (goalId, before) => readMaterialHistoryPage(call, goalId, before),
     list: (goalId, before, operationId) => readMaterialPage(call, goalId, before, operationId),
     async review(input: MaterialRequest) { try { const r = await call('review_campaign_material', { input }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
+    ...((options.localLetterPreparation ?? LOCAL_LETTER_PREPARATION_ENABLED) ? {
+      async checkLocalLetter(request: MaterialRequest) {
+        try {
+          const response = await call('review_campaign_material', { input: { action: 'check_local_letter', request } });
+          return object(response) ? { outcome: 'available' as const, value: response as unknown as LocalLetterExpected } : { outcome: 'unavailable' as const };
+        } catch { return { outcome: 'unavailable' as const }; }
+      },
+      async prepareLocalLetter(request: MaterialRequest, intent: LocalLetterIntent) {
+        try {
+          const response = await call('review_campaign_material', { input: { action: 'prepare_local_letter', request, intent } });
+          return object(response) ? { outcome: 'available' as const, value: response as unknown as MaterialReview } : { outcome: 'unavailable' as const };
+        } catch (reason) { return { outcome: reason === 'stale_evidence' ? 'stale' as const : 'unavailable' as const }; }
+      },
+    } : {}),
     async present(operation: MaterialOperation) { try { const r = await call('present_campaign_material', { input: { operation } }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
     async save(operation: MaterialOperation) { try { const r = await call('save_campaign_material', { input: { operation } }); return object(r) && object(r.operation) && object(r.document) ? { outcome: 'available', value: { operation: r.operation as MaterialOperation, document: r.document as SavedDocument } } : { outcome: 'unavailable' }; } catch (reason) { return { outcome: reason === 'draft_owns_review' ? 'draft_owned' : 'unavailable' }; } },
     async check(operation: MaterialOperation) { try { const r = await call('check_campaign_material', { input: { operation } }); if (object(r) && object(r.operation) && r.outcome === 'saved' && object(r.document)) return { outcome: 'saved', operation: r.operation as MaterialOperation, document: r.document as SavedDocument }; if (object(r) && object(r.operation) && r.outcome === 'not_observed' && r.document === null) return { outcome: 'not_observed', operation: r.operation as MaterialOperation }; return { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },

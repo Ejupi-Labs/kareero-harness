@@ -19,3 +19,17 @@
 @media (max-width: 32rem) {
   .letter-direction-reference { padding: .75rem; }
 }
+
+.local-letter-passage {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.local-letter-choice {
+  margin-block: 1.25rem;
+  padding-block: 1rem;
+  border-block-start: 1px solid currentColor;
+}
+.local-letter-choice button {
+  max-width: 100%;
+  white-space: normal;
+}
