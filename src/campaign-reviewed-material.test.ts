@@ -1211,17 +1211,35 @@ describe('deliberate local Campaign letter preparation', () => {
           { kind: 'fact', id: fact.id, revision: fact.revision, factKind: fact.kind, source: fact.source, text: fact.contribution }] }],
     } } };
   }
-  async function localSetup(scope = context) {
+  function finishedLocalValue(input: MaterialRequest, sourceFacts = [fact]) {
+    const french = input.language === 'fr-CH';
+    const greeting = french ? 'Madame, Monsieur,' : 'Gentili Signore e Signori,';
+    const application = french ? 'Je présente ma candidature.' : 'Presento la mia candidatura.';
+    const closing = french ? 'Veuillez agréer mes salutations distinguées.' : 'Porgo cordiali saluti.';
+    const selected = value(input, sourceFacts);
+    return { ...selected, localLetter: { direction, letter: {
+      version: 'v2', language: input.language, style: 'regular', applicability: 'verified_empty', role: title,
+      passages: [{ slot: 'application', segments: [{ kind: 'generated', text: greeting }, { kind: 'generated', text: application }] },
+        { slot: 'evidence', segments: [...selected.draft.facts.flatMap((source, i) => [
+          { kind: 'generated', text: `Evidence ${i + 1}` },
+          { kind: 'fact', id: source.id, revision: source.revision, factKind: source.kind, source: source.source, text: source.contribution },
+        ]), ...(input.narrative ? [{ kind: 'generated', text: 'Selected passage:' },
+          { kind: 'narrative', fileVersionId: input.narrative.fileVersionId, contentDigest: input.narrative.contentDigest, text: input.narrative.excerpt }] : []),
+        { kind: 'generated', text: closing }] }],
+    } } };
+  }
+  async function localSetup(scope = context, writerVersion: 'v1' | 'v2' = 'v1') {
     const preferences = writingPreferenceFixture();
     const app = setup(scope, { writingPreferences: preferences.adapter, onWritingCareerProfile: vi.fn(), readLetter: vi.fn(async () => null) });
-    const check = vi.fn(async (_input: MaterialRequest) => ({ outcome: 'available', value: expected }));
-    const prepare = vi.fn(async (input: MaterialRequest, _intent: unknown) => ({ outcome: 'available', value: localValue(input) }));
-    Object.assign(app.service, { checkLocalLetter: check, prepareLocalLetter: prepare });
+    const check = vi.fn(async (_input: MaterialRequest) => ({ outcome: 'available', value: { ...expected, intent: { ...intent, version: writerVersion } } }));
+    const prepare = vi.fn(async (input: MaterialRequest, _intent: unknown) => ({ outcome: 'available', value: writerVersion === 'v1' ? localValue(input) : finishedLocalValue(input) }));
+    const recover = vi.fn(async (input: MaterialRequest, _intent: unknown): Promise<unknown> => ({ status: 'found', review: writerVersion === 'v1' ? localValue(input) : finishedLocalValue(input) }));
+    Object.assign(app.service, { checkLocalLetter: check, prepareLocalLetter: prepare, recoverLocalLetter: recover });
     await flush();
     const field = app.control<HTMLInputElement>('language'); field.value = 'it'; field.dispatchEvent(new Event('input'));
     app.control<HTMLInputElement>('fact-'+fact.id).click();
     await flush();
-    return { ...app, check, prepare };
+    return { ...app, check, prepare, recover };
   }
   it('checks one exact operation before composing, shows generated and literal evidence once and keeps source-only review separately', async () => {
     const app = await localSetup();
@@ -1243,6 +1261,62 @@ describe('deliberate local Campaign letter preparation', () => {
       expect(app.control('edit-letter')).toBeTruthy();
       expect(app.service.save).not.toHaveBeenCalled(); expect(app.service.review).not.toHaveBeenCalled();
     } finally { app.view.dispose(); }
+  });
+
+  it('uses the exact native V2 choice and shows all of the original letter in Word order', async () => {
+    const app = await localSetup(context, 'v2');
+    try {
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      expect(app.prepare).toHaveBeenCalledExactlyOnceWith(app.check.mock.calls[0][0], { ...intent, version: 'v2' });
+      expect([...app.root.querySelectorAll('.local-letter-passage')].map(node => node.textContent)).toEqual([
+        'Gentili Signore e Signori,', 'Presento la mia candidatura.', 'Evidence 1', fact.contribution, 'Porgo cordiali saluti.',
+      ]);
+      expect(app.control('save')).toBeTruthy();
+      expect(app.service.review).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  it.each(['v1', 'v2'] as const)('rejects a valid other-version original for a reviewed %s intent', async writerVersion => {
+    const app = await localSetup(context, writerVersion);
+    try {
+      app.prepare.mockImplementationOnce(async input => ({ outcome: 'available', value: writerVersion === 'v1' ? finishedLocalValue(input) : localValue(input) }));
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      expect(app.control('review-heading')).toBeNull();
+      expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+      expect(app.control('check-review')).toBeTruthy();
+      expect(app.service.review).not.toHaveBeenCalled();
+      expect(app.service.save).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  it.each(['it', 'fr-CH'])('validates the complete V2 %s structure and rejects crossed sources, counts and versions', language => {
+    const facts: Fact[] = [fact, { ...fact, id: id(89), revision: id(90), contribution: 'Second contribution.\n\nAnother exact line.' },
+      { ...fact, id: id(91), revision: id(92), kind: 'project', contribution: 'A project contribution.' }];
+    const narrative = { excerpt: 'Original narrative.\n\nSecond exact line.', fileVersionId: id(93), contentDigest: 'a'.repeat(64) };
+    const original = finishedLocalValue({ ...context, operationId: operation.operationId, kind: 'letter', language,
+      facts: facts.map(({ id, revision, contribution }) => ({ id, revision, wording: contribution })), narrative }, facts);
+    const valid = (review: typeof original) => validLocalLetterProjection(review.localLetter, review as MaterialReview);
+    expect(valid(original)).toBe(true);
+    const corruptions: Array<(review: typeof original) => void> = [
+      review => { review.localLetter.letter.version = 'v1'; },
+      review => { review.localLetter.letter.version = 'unknown'; },
+      review => { review.localLetter.letter.passages[0].slot = 'evidence'; },
+      review => { review.localLetter.letter.passages[0].segments.shift(); },
+      review => { review.localLetter.letter.passages[0].segments.push({ kind: 'generated', text: 'Extra words' }); },
+      review => { review.localLetter.letter.passages[1].segments.pop(); },
+      review => { review.localLetter.letter.passages[1].segments.push({ kind: 'generated', text: 'Extra closing' }); },
+      review => { review.localLetter.letter.passages[1].segments.unshift({ kind: 'generated', text: 'Extra intro' }); },
+      review => { const segments = review.localLetter.letter.passages[1].segments; [segments[1], segments[3]] = [segments[3], segments[1]]; },
+      review => { const segments = review.localLetter.letter.passages[1].segments; segments[7].text = 'Changed narrative'; },
+      review => { const segments = review.localLetter.letter.passages[1].segments; segments[segments.length - 1].text = '\n'.repeat(64) + 'Closing'; },
+      review => { Object.assign(review.localLetter.letter.passages[0].segments[0], { source: 'Applicant' }); },
+    ];
+    for (const corrupt of corruptions) {
+      const changed = structuredClone(original); corrupt(changed);
+      expect(valid(changed)).toBe(false);
+    }
   });
 
   it.each(['prepare', 'save', 'check'] as const)(
@@ -1295,8 +1369,9 @@ describe('deliberate local Campaign letter preparation', () => {
         vi.mocked(app.service.check).mockResolvedValueOnce({ outcome: 'saved', operation, document: saved });
         recover.click(); await flush();
         if (step === 'prepare') {
-          expect(app.prepare).toHaveBeenCalledTimes(2);
-          expect(app.prepare.mock.calls[1]).toEqual(original);
+          expect(app.prepare).toHaveBeenCalledTimes(1);
+          expect(app.recover).toHaveBeenCalledExactlyOnceWith(...original);
+          expect(app.control('save')).toBeNull();
           expect(app.service.save).not.toHaveBeenCalled();
         } else {
           expect(app.service.check).toHaveBeenLastCalledWith(operation);
@@ -1467,6 +1542,111 @@ describe('deliberate local Campaign letter preparation', () => {
     expect(await service.review(revision)).toBeNull();
   });
 
+  it('displays the effective V2 Word body with the personal replacements, exact whitespace and unchanged original', async () => {
+    const narrative = { excerpt: 'Original narrative.\n\nSecond exact line.', fileVersionId: id(93), contentDigest: 'a'.repeat(64) };
+    const request = { ...context, operationId: operation.operationId, kind: 'letter' as const, language: 'it',
+      facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative };
+    const original = finishedLocalValue(request) as MaterialReview;
+    const local = original.localLetter!;
+    const originalWords = local.letter.passages.flatMap(passage => passage.segments.map(segment => segment.text));
+    const [greeting, application, intro, contribution, excerptIntro, excerpt, closing] = originalWords;
+    const evidence = [intro, contribution, excerptIntro, excerpt];
+    type Wording = import('./campaign-letter-draft').LetterWording;
+    type Revision = import('./campaign-letter-draft').LetterRevision;
+    const before: Wording = { opening: '', motivation: '', closing: '' };
+    const wording: Wording = { opening: '  My opening.\nSecond line.', motivation: 'My reason & plans.\n\nA second paragraph.  ', closing: 'My farewell.' };
+    let revision: Revision = { id: id(90), ordinal: 1, original: original.operation, parent: null,
+      author: 'local_person', savedAt: '2026-12-01T10:00:00Z', before, wording, changedSlots: ['opening', 'motivation', 'closing'] };
+    const anchor = { original: original.operation };
+    let substitute = false;
+    const call = vi.fn(async (command: string) => {
+      if (command === 'read_campaign_letter_file_view') return id(91);
+      if (command === 'retire_campaign_letter_file_review') return null;
+      if (command === 'review_campaign_letter_file') return { status: 'current', canSave: true, presentation: id(92), file: {
+        input: { anchor, revisionId: revision.id }, contents: { title, revision, facts: request.facts, narrative,
+          localLetter: substitute ? localValue(request).localLetter : local }, filename: 'Cover letter.docx',
+        byteLength: 200, contentDigest: 'a'.repeat(64), reviewDigest: 'b'.repeat(64),
+      } };
+      throw new Error('Unexpected edited-letter command ' + command);
+    });
+    const root = document.body.appendChild(document.createElement('main'));
+    let sequence = 100;
+    const editor = mountCampaignLetterEditor(root, { original, editable: true, revision,
+      makeRequestId: () => id(++sequence), file: createLetterFileService(call, anchor, original), onBack() {}, save: async input => {
+        expect(input.expectedParent).toBe(revision.id);
+        revision = { ...revision, id: id(++sequence), ordinal: revision.ordinal + 1, parent: revision.id, before: revision.wording,
+          wording: input.wording, changedSlots: (Object.keys(input.wording) as (keyof Wording)[]).filter(slot => input.wording[slot] !== revision.wording[slot]) };
+        return { status: 'saved', revision };
+      } });
+    const button = (label: string) => [...root.querySelectorAll('button')].find(item => item.textContent === label)!;
+    const read = button('Review letter file'), save = button('Save this document'), panel = read.parentElement!;
+    const words = () => [...panel.querySelectorAll('p.profile-text, p.local-letter-passage')].map(node => node.textContent);
+    const labels = () => [...panel.querySelectorAll('p.profile-text, p.local-letter-passage')].map(node =>
+      (node.classList.contains('profile-text') ? node.previousElementSibling : node.nextElementSibling)?.textContent);
+    const retained = root.querySelector('[aria-labelledby="campaign-letter-sources"]')!;
+    const click = async (control: HTMLButtonElement) => { control.focus(); control.click(); await flush(); await flush(); };
+    async function author(next: Wording) {
+      const fields = [...root.querySelectorAll('textarea')];
+      Object.values(next).forEach((value, index) => {
+        fields[index].value = value;
+        fields[index].dispatchEvent(new Event('input'));
+      });
+      await click(button('Save letter draft'));
+      await click(read);
+      expect(save.hidden).toBe(false);
+      expect(fields.map(field => field.value)).toEqual(Object.values(next));
+      expect([...retained.querySelectorAll('.local-letter-passage')].map(node => node.textContent)).toEqual(originalWords);
+    }
+    try {
+      expect(root.textContent).toContain('Opening replaces the local greeting');
+      expect(root.textContent).toContain('Closing replaces the local sign-off');
+      await click(read);
+      expect(words()).toEqual([wording.opening, application, wording.motivation, ...evidence, wording.closing]);
+      expect(labels()).toEqual(['Opening · You', 'Local composition · Application', 'Motivation · You', 'Local composition',
+        `Confirmed fact · ${fact.source} · Fact ${fact.id} · Revision ${fact.revision}`, 'Local composition',
+        `Selected narrative · Version ${narrative.fileVersionId} · SHA-256 ${narrative.contentDigest}`, 'Closing · You']);
+      expect(panel.textContent).not.toContain(greeting);
+      expect(panel.textContent).not.toContain(closing);
+      // Rust str::trim treats U+0085 as whitespace and preserves U+FEFF.
+      await author({ opening: '\u0085\u2007\n', motivation: wording.motivation, closing: wording.closing });
+      expect(words()).toEqual([greeting, application, wording.motivation, ...evidence, wording.closing]);
+      await author({ opening: '', motivation: '\u0085', closing: ' \u205f\u3000\n' });
+      expect(words()).toEqual([greeting, application, ...evidence, closing]);
+      expect(labels()[0]).toBe('Local composition · Opening');
+      expect(labels().at(-1)).toBe('Local composition · Closing');
+      await author({ opening: '\uFEFF', motivation: ' \uFEFF ', closing: '\u200B' });
+      expect(words()).toEqual(['\uFEFF', application, ' \uFEFF ', ...evidence, '\u200B']);
+      substitute = true;
+      await click(read);
+      expect(save.hidden).toBe(true);
+      expect(panel.textContent).toContain('review could not be confirmed');
+      expect(words()).toEqual(['\uFEFF', application, ' \uFEFF ', ...evidence, '\u200B']);
+    } finally { editor.dispose(); }
+  });
+
+  it('holds an edited V2 file reply beyond the Word paragraph budget while ignoring whitespace-only overrides', async () => {
+    const request = { ...context, operationId: operation.operationId, kind: 'letter' as const, language: 'it',
+      facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const original = finishedLocalValue(request) as MaterialReview;
+    const anchor = { original: original.operation };
+    const makeRevision = (opening: string): import('./campaign-letter-draft').LetterRevision => ({ id: id(90), ordinal: 1,
+      original: original.operation, parent: null, author: 'local_person', savedAt: '2026-12-01T10:00:00Z',
+      before: { opening: '', motivation: '', closing: '' }, wording: { opening, motivation: '', closing: '' }, changedSlots: ['opening'] });
+    let revision = makeRevision('Line\n'.repeat(58) + 'Line');
+    const call = vi.fn(async (command: string) => command === 'review_campaign_letter_file'
+      ? { status: 'current', canSave: true, presentation: id(92), file: { input: { anchor, revisionId: revision.id },
+          contents: { title, revision, facts: request.facts, narrative: null, localLetter: original.localLetter },
+          filename: 'Cover letter.docx', byteLength: 200, contentDigest: 'a'.repeat(64), reviewDigest: 'b'.repeat(64) } } : id(91));
+    const service = createLetterFileService(call, anchor, original);
+    try {
+      expect(await service.review(revision)).toMatchObject({ status: 'current', canSave: true });
+      revision = makeRevision('Line\n'.repeat(59) + 'Line');
+      expect(await service.review(revision)).toBeNull();
+      revision = makeRevision('\u0085\n'.repeat(100));
+      expect(await service.review(revision)).toMatchObject({ status: 'current', canSave: true });
+    } finally { service.dispose(); }
+  });
+
   it('renews an edited local Word review without losing its personal or original source words', async () => {
     const narrative = { excerpt: 'Original narrative.\n\nSecond exact line.', fileVersionId: id(93), contentDigest: 'a'.repeat(64) };
     const original = localValue({ ...context, operationId: operation.operationId, kind: 'letter', language: 'it',
@@ -1572,18 +1752,102 @@ describe('deliberate local Campaign letter preparation', () => {
     } finally { editor.dispose(); }
   });
 
-  it('holds a lost local result and retries the same exact expectation without calling source-only review', async () => {
+  it('recovers a lost local result without another preparation and needs a fresh presentation before saving', async () => {
     const app = await localSetup();
     try {
       app.prepare.mockImplementationOnce(async () => ({ outcome: 'unavailable' } as never));
       app.control('check-local-letter').click(); await flush();
       app.control('prepare-local-letter').click(); await flush();
-      expect(app.control('check-review')).toBeTruthy();
+      expect(app.control('check-review').textContent).toBe('Check this local letter');
       app.control('check-review').click(); await flush();
-      expect(app.prepare).toHaveBeenCalledTimes(2);
-      expect(app.prepare.mock.calls[1]).toEqual(app.prepare.mock.calls[0]);
+      expect(app.prepare).toHaveBeenCalledTimes(1);
+      expect(app.recover).toHaveBeenCalledExactlyOnceWith(...app.prepare.mock.calls[0]);
       expect(app.service.review).not.toHaveBeenCalled();
       expect(app.root.textContent).toContain('Vi sottopongo la mia candidatura.');
+      expect(app.control('save')).toBeNull();
+      expect(app.service.present).not.toHaveBeenCalled();
+      const original = localValue(app.prepare.mock.calls[0][0]) as MaterialReview;
+      vi.mocked(app.service.present).mockResolvedValueOnce({ outcome: 'available', value: original });
+      app.control('present-local-letter').click(); await flush();
+      expect(app.service.present).toHaveBeenCalledExactlyOnceWith(original.operation);
+      expect(app.control('save')).toBeTruthy();
+    } finally { app.view.dispose(); }
+  });
+
+  it.each(['v1', 'v2'] as const)('only offers a deliberate %s retry after a confirmed passive absence', async writerVersion => {
+    const app = await localSetup(context, writerVersion);
+    try {
+      app.prepare.mockImplementationOnce(async () => ({ outcome: 'unavailable' } as never));
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      expect(app.control('retry-local-letter')).toBeNull();
+      app.recover.mockResolvedValueOnce({ status: 'absent' });
+      app.control('check-review').click(); await flush();
+      expect(app.prepare).toHaveBeenCalledTimes(1);
+      expect(app.recover).toHaveBeenCalledExactlyOnceWith(...app.prepare.mock.calls[0]);
+      expect(app.control('retry-local-letter').textContent).toBe('Retry this local preparation');
+      app.control('retry-local-letter').click(); await flush();
+      expect(app.prepare).toHaveBeenCalledTimes(2);
+      expect(app.prepare.mock.calls[1]).toEqual(app.prepare.mock.calls[0]);
+      expect(app.control('save')).toBeNull();
+      expect(app.control('present-local-letter')).toBeTruthy();
+      expect(app.service.save).not.toHaveBeenCalled();
+      expect(app.service.review).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+
+  it.each(['unavailable', 'mixed absence', 'mixed found', 'crossed version', 'crossed request', 'crossed direction'] as const)(
+    'withdraws a retry offer on a %s recovery instead of replacing the original operation', async failure => {
+      const app = await localSetup(context, 'v2');
+      try {
+        app.prepare.mockImplementationOnce(async () => ({ outcome: 'unavailable' } as never));
+        app.control('check-local-letter').click(); await flush();
+        app.control('prepare-local-letter').click(); await flush();
+        app.recover.mockResolvedValueOnce({ status: 'absent' });
+        app.control('check-review').click(); await flush();
+        expect(app.control('retry-local-letter')).toBeTruthy();
+        const request = app.prepare.mock.calls[0][0];
+        const original = finishedLocalValue(request);
+        const invalid = structuredClone(original);
+        if (failure === 'crossed request') {
+          invalid.draft.request.operationId = id(95); invalid.operation = { ...invalid.operation, operationId: id(95) };
+        }
+        if (failure === 'crossed direction') {
+          Object.assign(invalid.localLetter.direction, { state: 'withdrawn', sourceReference: '30000000-0000-4000-8000-000000000001:1' });
+          invalid.localLetter.letter.applicability = 'withdrawn';
+        }
+        const bad = failure === 'unavailable' ? { status: 'unavailable' } : failure === 'mixed absence' ? { status: 'absent', review: original }
+          : failure === 'mixed found' ? { status: 'found', review: original, owner: 'other' }
+            : { status: 'found', review: failure === 'crossed version' ? localValue(request) : invalid };
+        app.recover.mockResolvedValueOnce(bad);
+        app.control('check-review').click(); await flush();
+        expect(app.control('retry-local-letter')).toBeNull();
+        expect(app.control('check-review')).toBeTruthy();
+        expect(app.root.textContent).toContain(request.operationId!);
+        expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+        expect(app.prepare).toHaveBeenCalledTimes(1);
+        expect(app.recover.mock.calls[1]).toEqual(app.recover.mock.calls[0]);
+      } finally { app.view.dispose(); }
+    });
+
+  it('retires a late absence and the active retry offer across preparation visits', async () => {
+    const app = await localSetup(context, 'v2');
+    try {
+      app.prepare.mockImplementationOnce(async () => ({ outcome: 'unavailable' } as never));
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      let finish!: (value: unknown) => void;
+      app.recover.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      app.control('check-review').click(); await flush();
+      app.view.unmount(); app.view.mount(app.root);
+      finish({ status: 'absent' }); await flush();
+      expect(app.control('retry-local-letter')).toBeNull();
+      app.recover.mockResolvedValueOnce({ status: 'absent' });
+      app.control('check-review').click(); await flush();
+      expect(app.control('retry-local-letter')).toBeTruthy();
+      app.view.unmount(); app.view.mount(app.root); await flush();
+      expect(app.control('retry-local-letter')).toBeNull();
+      expect(app.prepare).toHaveBeenCalledTimes(1);
     } finally { app.view.dispose(); }
   });
 

@@ -90,11 +90,11 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
       return { fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest, offset: 0, text: narrative.excerpt, nextOffset: null };
     if (command === 'review_campaign_material') {
       const action = input?.action;
-      const local = action === 'check_local_letter' || action === 'prepare_local_letter';
+      const local = action === 'check_local_letter' || action === 'prepare_local_letter' || action === 'recover_local_letter';
       const request = (local ? input?.request : input) as MaterialRequest;
       if (local) {
         expect(localLetter).toBeDefined();
-        expect(input).toEqual({ action, request, ...(action === 'prepare_local_letter' ? { intent: localExpectation.intent } : {}) });
+        expect(input).toEqual({ action, request, ...(action === 'check_local_letter' ? {} : { intent: localExpectation.intent }) });
         expect(request.kind).toBe('letter');
         expect(['it', 'fr-CH']).toContain(request.language);
         expect(request.narrative).toEqual(narrative);
@@ -115,7 +115,7 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
         })),
       ];
       let projection: LocalLetterProjection | undefined;
-      if (action === 'prepare_local_letter') {
+      if (action === 'prepare_local_letter' || action === 'recover_local_letter') {
         const language = request.language as keyof typeof composedWords;
         const [application, intro, excerpt] = composedWords[language];
         projection = { direction: localExpectation.direction, letter: {
@@ -127,10 +127,11 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
                 fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest }] }],
         } };
       }
-      return { operation: { operationId: request.operationId!, reviewDigest: 'e'.repeat(64) },
+      const review = { operation: { operationId: request.operationId!, reviewDigest: 'e'.repeat(64) },
         contentDigest: 'd'.repeat(64), state: 'reviewed', document: null,
         draft: { request, facts: [fact], paragraphs, eligibility: material.draft.eligibility, source: material.draft.source },
         ...(projection ? { localLetter: projection } : {}) };
+      return action === 'recover_local_letter' ? { status: 'found', review } : review;
     }
     throw new Error('Unexpected non-writing action ' + command);
   });
@@ -457,10 +458,12 @@ describe('default local letter preparation through the registered desktop', () =
       expect(language.value).toBe('it');
       if (reason === 'store_unavailable') {
         expect(language.disabled).toBe(true);
-        expect(app.root.textContent).toContain('Check or retry this exact review');
+        expect(app.root.textContent).toContain('Check this local letter');
         await app.clickField('check-review');
         await vi.waitFor(() => expect(app.field('review-heading').textContent).toBe('Review draft text'));
-        expect(requests()).toEqual([checked, prepared, prepared]);
+        expect(requests()).toEqual([checked, prepared, { ...prepared, action: 'recover_local_letter' }]);
+        expect(visibleButton(app.root, 'Save this document')).toBeUndefined();
+        expect(visibleButton(app.root, 'Review this letter before saving')).toBeDefined();
       } else {
         expect(language.disabled).toBe(false);
         expect(app.root.textContent).toContain('The writing direction or selected evidence changed.');
