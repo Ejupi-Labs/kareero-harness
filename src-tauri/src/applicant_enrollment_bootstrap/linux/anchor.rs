@@ -19,7 +19,8 @@ pub(super) use continuity::ExpectedDirectoryCreation;
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
 pub(crate) use returning::{FirstApplicantAuthority, ReturningSnapshot, read_returning};
-use settlement::PublishedSettlement;
+use continuity::AbsentReadNames;
+use settlement::{PublishedSettlement, PublishedSettlementContinuity};
 
 const CONTROL_DIRECTORY: &CStr = c"applicant-enrollment";
 const PENDING: &CStr = c"original.pending";
@@ -1042,16 +1043,21 @@ pub(crate) fn enroll_named_registry(
 pub(crate) struct PendingNamedReceipt {
     receipt: EnrollmentReceipt,
     registry: OriginalContinuity,
-    publication: Option<OriginalContinuity>,
+    control_names: AbsentReadNames,
+    registry_names: AbsentReadNames,
+    publication: Option<PublishedSettlementContinuity>,
 }
 
 impl PendingNamedReceipt {
-    pub(crate) fn release(self) -> Option<(EnrollmentReceipt, bool)> {
+    pub(crate) fn release(mut self) -> Option<(EnrollmentReceipt, bool)> {
         let current = self.registry.current()
+            && self.control_names.current()
+            && self.registry_names.current()
             && self
                 .publication
-                .as_ref()
-                .is_none_or(OriginalContinuity::current);
+                .as_mut()
+                .is_none_or(PublishedSettlementContinuity::current)
+            && self.registry.current();
         current.then_some((self.receipt, self.publication.is_some()))
     }
 }

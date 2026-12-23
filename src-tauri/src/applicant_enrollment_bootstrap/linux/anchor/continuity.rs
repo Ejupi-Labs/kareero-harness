@@ -120,6 +120,64 @@ impl OriginalContinuity {
     }
 }
 
+/// Preserve the absence of exact names during a passive read and its reply.
+/// The independently opened parent descriptor carries no account or registry lock.
+pub(super) struct AbsentReadNames {
+    parent: File,
+    names: &'static [&'static CStr],
+    events: Option<EventQueue>,
+}
+
+impl AbsentReadNames {
+    pub(super) fn observe(
+        parent: &File,
+        names: &'static [&'static CStr],
+    ) -> Result<Self, Unconfirmed> {
+        let parent = File::open(descriptor_path(parent))?;
+        let events = EventQueue::open()?;
+        events.watch(
+            &parent,
+            libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO
+                | libc::IN_MOVE_SELF
+                | libc::IN_DELETE_SELF
+                | libc::IN_ATTRIB,
+        )?;
+        let mut observed = Self {
+            parent,
+            names,
+            events: Some(events),
+        };
+        observed.current().then_some(observed).ok_or(Unconfirmed)
+    }
+
+    pub(super) fn current(&mut self) -> bool {
+        let Some(events) = self.events.as_mut() else {
+            return false;
+        };
+        let names = self.names;
+        let unchanged = |queue: &mut EventQueue| {
+            queue.drain(|_, name| {
+                if name.is_empty() || names.iter().any(|required| required.to_bytes() == name) {
+                    return Err(Unconfirmed);
+                }
+                Ok(())
+            })
+        };
+        let current = unchanged(events).is_ok()
+            && names.iter().all(|name| {
+                observed_leaf(&self.parent, name).is_ok_and(|found| found.is_none())
+            })
+            && unchanged(events).is_ok();
+        if !current {
+            self.events = None;
+        }
+        current
+    }
+}
+
 /// Observe unexpected content writes separately from the permanent original
 /// route and object watches. Only the pinned pager may open a write interval.
 pub(crate) struct PreparedRegistryContent(RefCell<PreparedRegistryContentState>);

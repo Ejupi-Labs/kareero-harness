@@ -128,12 +128,23 @@ pub(super) struct PublishedSettlement {
     bytes: Vec<u8>,
 }
 
+pub(super) struct PublishedSettlementContinuity {
+    file: OriginalContinuity,
+    staging: AbsentReadNames,
+}
+
+impl PublishedSettlementContinuity {
+    pub(super) fn current(&mut self) -> bool {
+        self.file.current() && self.staging.current() && self.file.current()
+    }
+}
+
 impl PublishedSettlement {
     pub(super) fn matches(&self, parent: &File) -> bool {
-        self.matching_continuity(parent).is_some()
+        self.matching_file_continuity(parent).is_some()
     }
 
-    pub(super) fn matching_continuity(&self, parent: &File) -> Option<OriginalContinuity> {
+    fn matching_file_continuity(&self, parent: &File) -> Option<OriginalContinuity> {
         let compare = || -> Result<Option<OriginalContinuity>, Unconfirmed> {
             let file = open_child(parent, PUBLISHED, libc::O_RDONLY | libc::O_NONBLOCK)?;
             let continuity = OriginalContinuity::new()?;
@@ -145,6 +156,13 @@ impl PublishedSettlement {
             .then_some(continuity))
         };
         compare().ok().flatten()
+    }
+
+    pub(super) fn matching_continuity(&self, parent: &File) -> Option<PublishedSettlementContinuity> {
+        let staging = AbsentReadNames::observe(parent, &[STAGED]).ok()?;
+        let file = self.matching_file_continuity(parent)?;
+        let mut observed = PublishedSettlementContinuity { file, staging };
+        observed.current().then_some(observed)
     }
 }
 

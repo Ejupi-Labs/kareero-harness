@@ -7,6 +7,11 @@ use crate::applicant_enrollment_review::ApplicantReviewPresentation;
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
+const REGISTRY_SIDECARS: &[&CStr] = &[
+    c"applicant-registry.sqlite3-wal",
+    c"applicant-registry.sqlite3-shm",
+];
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum AllocationPoint {
     BeforeCreate,
@@ -484,7 +489,9 @@ pub(super) fn read_named_receipt(
     presentation: &ApplicantReviewPresentation,
     settled: &SettledNamedEnrollment,
 ) -> Result<PendingNamedReceipt, Unconfirmed> {
+    let mut control_names = AbsentReadNames::observe(outer.path.last(), &[PENDING])?;
     let original = PreparedRegistryRead::admit(outer)?;
+    let mut registry_names = AbsentReadNames::observe(&original.allocated.child, REGISTRY_SIDECARS)?;
     if let Some(expected) = settled.preparation_digest {
         if preparation_digest(&original.control_log)? != expected {
             return Err(Unconfirmed);
@@ -516,14 +523,16 @@ pub(super) fn read_named_receipt(
         .publication
         .as_ref()
         .and_then(|publication| publication.matching_continuity(outer.path.last()));
-    original
-        .current()
-        .then(|| PendingNamedReceipt {
-            receipt,
-            registry: original.continuity.clone(),
-            publication,
-        })
-        .ok_or(Unconfirmed)
+    if !original.current() || !control_names.current() || !registry_names.current() {
+        return Err(Unconfirmed);
+    }
+    Ok(PendingNamedReceipt {
+        receipt,
+        registry: original.continuity.clone(),
+        control_names,
+        registry_names,
+        publication,
+    })
 }
 
 pub(super) fn read_returning<T>(
@@ -932,12 +941,7 @@ impl<'a> PreparedRegistryRead<'a> {
             && self.continuity.current()
             && self.allocated.still_current()
             && control_matches().unwrap_or(false)
-            && [
-                c"applicant-registry.sqlite3-wal",
-                c"applicant-registry.sqlite3-shm",
-            ]
-            .into_iter()
-            .all(|sidecar| {
+            && REGISTRY_SIDECARS.iter().all(|sidecar| {
                 observed_leaf(&self.allocated.child, sidecar).is_ok_and(|found| found.is_none())
             })
             && matches!(
