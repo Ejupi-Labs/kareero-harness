@@ -151,10 +151,7 @@ impl Reference {
     }
 
     #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
-    fn original(
-        &self,
-        owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
-    ) -> Result<HistoricalSavedCv, Reason> {
+    fn with_original_entry<T>(&self, action: impl FnOnce(SavedCvEntry<'_>) -> T) -> T {
         let anchor;
         let entry = match self {
             Self::DraftReceipt { receipt, .. } => SavedCvEntry::Receipt(receipt),
@@ -178,7 +175,16 @@ impl Reference {
                 }
             }
         };
-        let saved = super::original_export::verify(owner, entry).map_err(|_| Reason::Evidence)?;
+        action(entry)
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    fn original(
+        &self,
+        owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
+    ) -> Result<HistoricalSavedCv, Reason> {
+        let saved = self.with_original_entry(|entry| super::original_export::verify(owner, entry))
+            .map_err(|_| Reason::Evidence)?;
         if saved.version.binding().opportunity.goal_id != self.goal().to_string() {
             return Err(Reason::Evidence);
         }
@@ -393,6 +399,31 @@ impl OriginalObservation {
     ) -> Result<(), Reason> {
         owner.recheck().map_err(|_| Reason::Workspace)?;
         verify_sources(owner.workspace(), &self.sources)
+    }
+
+    /// Re-open the complete original before custody. Only the exact retained
+    /// Materials claim and physical witnesses survive into the reservation.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn prepare_first_reservation(
+        &self,
+        owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
+    ) -> Result<super::original_export::reservation_guard::FirstReservationProof, Reason> {
+        use super::original_export::reservation_guard::FirstReservationProof;
+        let reference = Reference::parse(&self.reference)?;
+        let root = owner.workspace();
+        self.physical_current(owner)?;
+        let (proof, saved) = reference.with_original_entry(|entry| FirstReservationProof::open(owner, entry))
+            .map_err(|_| Reason::Evidence)?;
+        if saved.version.binding() != self.saved.version.binding()
+            || saved.token != self.saved.token
+            || saved.adoption != self.saved.adoption
+            || saved.content != self.saved.content
+            || read_goal(root, &reference)? != self.goal
+        {
+            return Err(Reason::Evidence);
+        }
+        self.physical_current(owner)?;
+        Ok(proof)
     }
 
     pub(crate) fn recheck(

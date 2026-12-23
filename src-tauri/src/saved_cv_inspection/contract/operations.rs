@@ -78,8 +78,9 @@ pub struct AdmissionReservation {
     pub lock: AdmissionLockWitness,
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub enum ReservationResult {
     /// This call definitely made no reservation.
     Refused,

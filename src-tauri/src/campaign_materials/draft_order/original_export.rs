@@ -7,6 +7,11 @@ use super::*;
 use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::FreshWorkspace;
 use crate::career_document_db::{original_handle, reserved_byte_held};
 use crate::saved_cv_inspection::contract::{SavedLineage, sha256};
+use historical_file::ClaimedDraft;
+
+// Compiled by the ordinary qualification feature but deliberately uncalled by the app.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod reservation_guard;
 use crate::{
     applicant_enrollment_bootstrap::linux::{
         ObjectWitness, Unconfirmed, anchor::workspace_birth::MaterialsOwner,
@@ -362,10 +367,10 @@ fn resolve(
     owner: &MaterialsOwner<'_>,
     original: &Original,
     entry: SavedCvEntry<'_>,
-) -> Result<(ClaimBinding, FileBinding, HistoricalSavedCv), Unconfirmed> {
+) -> Result<(ClaimBinding, FileBinding, HistoricalSavedCv, ClaimedDraft), Unconfirmed> {
     let root = owner.workspace();
     original.settled(owner)?;
-    let saved = historical_file::read_saved_cv(root, entry, true).map_err(|_| Unconfirmed)?;
+    let (saved, snapshot) = historical_file::read_saved_cv_with_claim(root, entry, true).map_err(|_| Unconfirmed)?;
     original.settled(owner)?;
     let claim = read_with_store(root, |db, named| {
         original
@@ -404,7 +409,8 @@ fn resolve(
     let binding = saved.version.binding();
     let content = saved.content.as_ref().ok_or(Unconfirmed)?;
     require(
-        binding.valid()
+        ClaimBinding::new(&snapshot.input, &snapshot.material)? == claim
+            && binding.valid()
             && binding.file_version_id == document.file_version_id
             && binding.review.operation_id == claim.operation().to_string()
             && binding.review.review_digest == claim.review.review_digest
@@ -421,7 +427,7 @@ fn resolve(
     };
     require(file.valid_for(&claim))?;
     original.settled(owner)?;
-    Ok((claim, file, saved))
+    Ok((claim, file, saved, snapshot))
 }
 
 pub(super) fn verify(
@@ -430,7 +436,7 @@ pub(super) fn verify(
 ) -> Result<HistoricalSavedCv, Unconfirmed> {
     let original = Original::open(owner)?;
     let ledger = ExportLedger::open(owner, &original.object)?;
-    let (claim, file, saved) = resolve(owner, &original, entry)?;
+    let (claim, file, saved, _) = resolve(owner, &original, entry)?;
     ledger.verify(owner, &claim, &file)?;
     original.settled(owner)?;
     Ok(saved)
@@ -554,7 +560,7 @@ impl WinningSave<'_, '_> {
         let entry = SavedCvEntry::Receipt(receipt);
         if self.imported {
             let (original, ledger, expected) = self.reserved.as_mut().ok_or(Unconfirmed)?;
-            let (claim, file, _) = resolve(self.owner, original, entry)?;
+            let (claim, file, _, _) = resolve(self.owner, original, entry)?;
             require(claim == *expected)?;
             ledger.complete(self.owner, &claim, &file)?;
             self.point(Milestone::Completed);
