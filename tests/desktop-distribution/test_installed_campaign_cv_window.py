@@ -52,6 +52,55 @@ class KeyboardEvidence(unittest.TestCase):
                 with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-identity$'):
                     cv.publication_control(rows, action, context)
 
+    def test_verified_publication_cannot_move_through_a_retired_action_caption_or_row(self):
+        context = 'Inspector · greenhouse / synthetic / 42'
+        action = 'Review documents for this vacancy'
+        initial = [row('item', None, 'list item'),
+                   row('caption', 'item', 'paragraph', text=context),
+                   dict(row('review', 'item', 'push button', action, position=1,
+                            states={'FOCUSABLE', 'ENABLED', 'SENSITIVE'}),
+                        description=context, description_ids=('caption',))]
+        for changed in ('missing action', 'different action', 'different caption', 'different row'):
+            with self.subTest(changed=changed):
+                replacement = [dict(node, states=set(node['states'])) for node in initial]
+                if changed == 'missing action':
+                    replacement.pop()
+                elif changed == 'different action':
+                    replacement[2]['id'] = 'another-review'
+                elif changed == 'different caption':
+                    replacement[1]['id'] = 'another-caption'
+                    replacement[2]['description_ids'] = ('another-caption',)
+                else:
+                    replacement[0]['id'] = 'another-item'
+                    for node in replacement[1:]:
+                        node['parent'] = node['actual_parent'] = 'another-item'
+                journey = cv.Journey(Mock(), Mock())
+                view = (0, 0, 100, 100)
+                journey.snapshot = Mock(side_effect=[(initial, view), (replacement, view)])
+                journey.key = Mock()
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-activation$'):
+                    cv.activate_publication(journey, action, context)
+                journey.key.assert_not_called()
+
+    def test_verified_publication_rechecks_the_exact_binding_before_return(self):
+        context = 'Inspector · greenhouse / synthetic / 42'
+        action = 'Review documents for this vacancy'
+        initial = [row('item', None, 'list item'),
+                   row('caption', 'item', 'paragraph', text=context),
+                   dict(row('review', 'item', 'push button', action, position=1,
+                            states={'FOCUSABLE', 'ENABLED', 'SENSITIVE', 'FOCUSED'}),
+                        description=context, description_ids=('caption',))]
+        replacement = [dict(node) for node in initial]
+        replacement[1]['id'] = 'changed-caption'
+        replacement[2]['description_ids'] = ('changed-caption',)
+        journey = cv.Journey(Mock(), Mock())
+        view = (0, 0, 100, 100)
+        journey.snapshot = Mock(side_effect=[(initial, view), (initial, view), (replacement, view)])
+        journey.key = Mock()
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-activation$'):
+            cv.activate_publication(journey, action, context)
+        journey.key.assert_not_called()
+
     def test_real_campaign_projection_keeps_the_application_and_only_frame_controls(self):
         rows = self.owned_rows()
         rows.append(dict(row('outside', 'application', 'label', 'Goal title'), pid=42))
