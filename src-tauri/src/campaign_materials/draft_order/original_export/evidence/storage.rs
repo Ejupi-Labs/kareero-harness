@@ -32,14 +32,17 @@ pub(super) const ORIGIN_SETTLED: Names = Names {
     final_name: c"origin-settled.json",
     pending: c"origin-settled.json.pending",
 };
+#[cfg(test)]
 pub(super) const RESERVED: Names = Names {
     final_name: c"reserved.json",
     pending: c"reserved.json.pending",
 };
+#[cfg(test)]
 pub(super) const CLAIMED: Names = Names {
     final_name: c"claimed.json",
     pending: c"claimed.json.pending",
 };
+#[cfg(test)]
 pub(super) const COMPLETED: Names = Names {
     final_name: c"completed.json",
     pending: c"completed.json.pending",

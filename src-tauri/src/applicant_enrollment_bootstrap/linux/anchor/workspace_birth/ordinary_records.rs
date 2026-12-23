@@ -180,6 +180,7 @@ impl Publication {
         &self.original.preparation_name
     }
 
+    #[cfg(test)]
     pub fn recorded_preparation_name(bytes: &[u8]) -> Result<String, Unconfirmed> {
         let origin: Origin = decode(bytes)?;
         if !valid_id(origin.operation_id)

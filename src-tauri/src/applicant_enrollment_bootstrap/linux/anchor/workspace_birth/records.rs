@@ -2,13 +2,16 @@
 use super::*;
 use serde::de::DeserializeOwned;
 
+#[cfg(test)]
 pub(super) const PURPOSE: &str = "saved-cv-inspection-workspace-birth";
 pub(super) const MAX_PAYLOAD: usize = 8192;
+#[cfg(test)]
 pub(super) const MAX_LOG: usize = 16404;
 pub(super) const MAX_ORIGIN: usize = 8192;
 pub(super) const ZERO_DIGEST: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Phase {
@@ -16,6 +19,7 @@ pub(super) enum Phase {
     BirthSettled,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Origin {
@@ -31,6 +35,7 @@ pub(super) struct Origin {
     terminal_file: ObjectWitness,
     birth_digest: String,
 }
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Chain {
@@ -47,6 +52,7 @@ struct Chain {
     phase: Phase,
     workspace: Option<ObjectWitness>,
 }
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Terminal {
@@ -63,12 +69,14 @@ struct Terminal {
     origin_file: Option<ObjectWitness>,
 }
 
+#[cfg(test)]
 pub(super) struct Publication {
     pub origin: Origin,
     pub chain: Vec<u8>,
     pub terminal: Vec<u8>,
 }
 
+#[cfg(test)]
 pub(super) struct VerifiedBirth {
     pub operation_id: Uuid,
     pub birth_digest: String,
@@ -129,10 +137,12 @@ pub(super) fn frame_payload(bytes: &[u8]) -> Result<(&[u8], &[u8]), Unconfirmed>
         bytes.get(end + 1..).ok_or(Unconfirmed)?,
     ))
 }
+#[cfg(test)]
 fn frame_at<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<(T, &[u8]), Unconfirmed> {
     let (payload, rest) = frame_payload(bytes)?;
     Ok((decode(payload)?, rest))
 }
+#[cfg(test)]
 fn pair<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<(T, T), Unconfirmed> {
     if bytes.len() > MAX_LOG {
         return Err(Unconfirmed);
@@ -154,6 +164,7 @@ pub(super) struct Originals<'a> {
     pub chain: &'a ObjectWitness,
     pub terminal: &'a ObjectWitness,
 }
+#[cfg(test)]
 impl Originals<'_> {
     fn origin(&self, operation: Uuid, birth_digest: String) -> Origin {
         Origin {
@@ -171,6 +182,7 @@ impl Originals<'_> {
         }
     }
 }
+#[cfg(test)]
 impl Origin {
     fn chain(
         &self,
@@ -227,6 +239,7 @@ impl Origin {
         canonical(self)
     }
 }
+#[cfg(test)]
 impl Publication {
     pub fn reserve(originals: &Originals<'_>, operation: Uuid) -> Result<Self, Unconfirmed> {
         if operation.get_version_num() != 4 || originals.path.len() > 4096 {

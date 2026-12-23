@@ -1,24 +1,27 @@
 //! The independent record follows the original file, the winning Save
 //! transaction and the exact generated document. No page is credited here.
-use super::super::{
-    BoundDatabase, FILE, Reviews, StoreKind, StoredDocument, filename,
-    historical_inspection::original::{original_handle, reserved_byte_held},
-    initialize_materials, schema_version,
-};
+use super::super::{FILE, initialize_materials, schema_version};
+#[cfg(test)]
+use super::super::{BoundDatabase, Reviews, StoreKind, StoredDocument, filename};
+use crate::career_document_db::{original_handle, reserved_byte_held};
 use super::*;
 use crate::{
     applicant_enrollment_bootstrap::linux::{
         ObjectWitness, Unconfirmed,
-        anchor::workspace_birth::{FreshWorkspace, MaterialsOwner},
+        anchor::workspace_birth::MaterialsOwner,
     },
-    saved_cv_inspection::contract::{SavedLineage, sha256},
     store_file::StoreFile,
 };
 use std::fs::File;
+#[cfg(test)]
+use crate::{applicant_enrollment_bootstrap::linux::anchor::workspace_birth::FreshWorkspace,
+    saved_cv_inspection::contract::{SavedLineage, sha256}};
 
 mod evidence;
 pub(crate) use evidence::verify_materials_origin;
-use evidence::{ExportLedger, OriginReservation};
+use evidence::OriginReservation;
+#[cfg(test)]
+use evidence::ExportLedger;
 
 /// The observation callback belongs to the controlled child. It never crosses
 /// the desktop command boundary and cannot replace a writer or a returned value.
@@ -29,15 +32,23 @@ pub(super) enum Milestone {
     CreatedStore,
     InitializedStore,
     StoreSettled,
+    #[cfg(test)]
     BeforeClaim,
+    #[cfg(test)]
     ReservedClaim,
+    #[cfg(test)]
     PendingCommit,
+    #[cfg(test)]
     Committed,
+    #[cfg(test)]
     Claimed,
+    #[cfg(test)]
     Imported,
+    #[cfg(test)]
     Completed,
 }
 
+#[cfg(test)]
 impl Milestone {
     pub(super) const ALL: [Self; 12] = [
         Self::BeforeStoreReservation,
@@ -76,10 +87,12 @@ fn require(condition: bool) -> Result<(), Unconfirmed> {
     condition.then_some(()).ok_or(Unconfirmed)
 }
 
+#[cfg(test)]
 pub(super) fn create(owner: &MaterialsOwner<'_>, fresh: FreshWorkspace) -> Result<(), Unconfirmed> {
     create_observed(owner, fresh, &|_| {})
 }
 
+#[cfg(test)]
 pub(super) fn create_observed(
     owner: &MaterialsOwner<'_>,
     fresh: FreshWorkspace,
@@ -89,7 +102,8 @@ pub(super) fn create_observed(
     create_admitted(owner, &|step| {
         observe(step);
         Ok(())
-    })
+    })?;
+    check_origin(owner)
 }
 
 /// A separate ordinary, borrowed preparation owner supplies its one-use grant.
@@ -106,9 +120,11 @@ pub(crate) fn create_ordinary(
             Milestone::CreatedStore => "materials-created",
             Milestone::InitializedStore => "materials-initialized",
             Milestone::StoreSettled => "materials-settled",
+            #[cfg(test)]
             _ => return Err(Unconfirmed),
         })
-    })
+    })?;
+    check_ordinary_origin(owner, false)
 }
 
 fn create_admitted(
@@ -126,7 +142,7 @@ fn create_admitted(
     observe(Milestone::InitializedStore)?;
     reserved.settle(owner, &original)?;
     observe(Milestone::StoreSettled)?;
-    check_origin(owner)
+    Ok(())
 }
 
 fn initialize(
@@ -211,6 +227,7 @@ impl Original {
     }
 }
 
+#[cfg(test)]
 pub(super) fn check_origin(owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed> {
     let original = Original::open(owner)?;
     let _ = ExportLedger::open(owner, &original.object)?;
@@ -227,7 +244,13 @@ pub(crate) fn check_ordinary_origin(
     owner: &MaterialsOwner<'_>,
     pristine: bool,
 ) -> Result<(), Unconfirmed> {
-    check_origin(owner)?;
+    let original = Original::open(owner)?;
+    evidence::check_initial_origin(owner, &original.object)?;
+    let bound = store(owner.workspace(), false).map_err(|_| Unconfirmed)?.ok_or(Unconfirmed)?;
+    original.binding(owner, &bound.witness)?;
+    require(original_handle(&bound.db))?;
+    bound.db.close().map_err(|_| Unconfirmed)?;
+    original.settled(owner)?;
     if pristine {
         let original = Original::open(owner)?;
         let mut bound = store(owner.workspace(), false)
@@ -250,6 +273,7 @@ pub(crate) fn check_ordinary_origin(
     owner.recheck()
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ClaimBinding {
@@ -262,6 +286,7 @@ struct ClaimBinding {
     bytes: u32,
 }
 
+#[cfg(test)]
 impl ClaimBinding {
     fn new(input: &ExportInput, stored: &Stored) -> Result<Self, Unconfirmed> {
         validate_export(input).map_err(|_| Unconfirmed)?;
@@ -306,6 +331,7 @@ impl ClaimBinding {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct FileBinding {
@@ -314,6 +340,7 @@ struct FileBinding {
     saved_lineage: String,
 }
 
+#[cfg(test)]
 impl FileBinding {
     fn valid_for(&self, claim: &ClaimBinding) -> bool {
         let file = &self.document;
@@ -334,6 +361,7 @@ impl FileBinding {
 
 /// Independently re-read the ordinary claim, its full ancestry and the generated
 /// document. A display receipt, even with identical words, is only a lookup key.
+#[cfg(test)]
 fn resolve(
     owner: &MaterialsOwner<'_>,
     original: &Original,
@@ -400,6 +428,7 @@ fn resolve(
     Ok((claim, file, saved))
 }
 
+#[cfg(test)]
 pub(super) fn verify(
     owner: &MaterialsOwner<'_>,
     entry: SavedCvEntry<'_>,
@@ -414,6 +443,7 @@ pub(super) fn verify(
 
 /// Only this transaction's winner can publish the later phases. The ordinary
 /// receipt is independent of evidence, including after a lost acknowledgement.
+#[cfg(test)]
 pub(super) struct WinningSave<'a, 'scope> {
     owner: &'a MaterialsOwner<'scope>,
     observe: &'a dyn Fn(Milestone),
@@ -422,6 +452,7 @@ pub(super) struct WinningSave<'a, 'scope> {
     imported: bool,
 }
 
+#[cfg(test)]
 impl WinningSave<'_, '_> {
     pub(super) fn marker(&self) -> Result<BoundDatabase, Error> {
         self.owner.recheck().map_err(|_| Error::StoreUnavailable)?;
@@ -535,8 +566,10 @@ impl WinningSave<'_, '_> {
     }
 }
 
+#[cfg(test)]
 type SaveResult = (Result<ExportReceipt, Error>, Result<(), Unconfirmed>);
 
+#[cfg(test)]
 pub(super) fn save(
     owner: &MaterialsOwner<'_>,
     reviews: &Reviews,
@@ -545,6 +578,7 @@ pub(super) fn save(
     save_observed(owner, reviews, input, &|_| {})
 }
 
+#[cfg(test)]
 pub(super) fn save_observed(
     owner: &MaterialsOwner<'_>,
     reviews: &Reviews,

@@ -532,6 +532,7 @@ impl PreparedWorkspace {
             data_path: self.routes.data.clone(),
             uid: self.uid,
             image: self.image,
+            #[cfg(test)]
             disposable: false,
         };
         let consent = Consent {
@@ -539,6 +540,7 @@ impl PreparedWorkspace {
             issued: self.issued,
             pid: self.pid,
             operation: self.operation,
+            #[cfg(test)]
             withdrawn: Cell::new(false),
             used: Cell::new(false),
         };
@@ -547,6 +549,7 @@ impl PreparedWorkspace {
             &consent,
             home_lock,
             &|| self.routes.current(),
+            #[cfg(test)]
             &|_| Ok(()),
         )
     }

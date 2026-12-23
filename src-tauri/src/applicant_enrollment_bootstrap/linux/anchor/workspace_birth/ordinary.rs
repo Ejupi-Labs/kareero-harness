@@ -5,7 +5,9 @@ use super::{
     *,
 };
 use crate::campaign_materials::draft_order::original_export;
-use std::{collections::VecDeque, fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+use std::collections::VecDeque;
+#[cfg(test)]
+use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 
 #[path = "ordinary_preparation.rs"]
 pub(super) mod preparation;
@@ -17,6 +19,7 @@ const MATERIALS_LIMIT: usize = 16 * 1024;
 const NAME_EVENTS: u32 =
     libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO;
 
+#[cfg(test)]
 pub(super) const MILESTONES: &[&str] = &[
     "before-reserved-chain",
     "before-reserved-chain-sync",
@@ -68,6 +71,7 @@ fn require(value: bool) -> Result<(), Unconfirmed> {
 
 // Test admission is independent of every workspace witness. An arbitrary
 // developer invoking an ignored test cannot acquire this gate or choose paths.
+#[cfg(test)]
 fn disposable_account() -> Result<u32, Unconfirmed> {
     let uid = unsafe { libc::geteuid() };
     require(uid != 0 && uid == unsafe { libc::getuid() })?;
@@ -148,10 +152,12 @@ struct Account {
     data_path: PathBuf,
     uid: u32,
     image: ImageIdentity,
+    #[cfg(test)]
     disposable: bool,
 }
 
 impl Account {
+    #[cfg(test)]
     fn open(scope: Uuid) -> Result<Self, Unconfirmed> {
         let uid = disposable_account()?;
         let (home, config_path, data_path) = locations()?;
@@ -215,6 +221,7 @@ impl Account {
 
     fn current(&self) -> Result<(), Unconfirmed> {
         require(account_uid()? == self.uid && ImageIdentity::current()? == self.image)?;
+        #[cfg(test)]
         if self.disposable {
             require(disposable_account()? == self.uid)?;
         }
@@ -256,15 +263,17 @@ struct Consent<'a> {
     issued: Instant,
     pid: u32,
     operation: Uuid,
+    #[cfg(test)]
     withdrawn: Cell<bool>,
     used: Cell<bool>,
 }
 
 impl Consent<'_> {
     fn current(&self) -> Result<(), Unconfirmed> {
+        #[cfg(test)]
+        require(!self.withdrawn.get())?;
         require(
-            !self.withdrawn.get()
-                && self.pid == std::process::id()
+            self.pid == std::process::id()
                 && self.operation == self.account.parents.scope
                 && self.issued.elapsed() < Duration::from_secs(300),
         )?;
@@ -272,11 +281,12 @@ impl Consent<'_> {
     }
     fn point(
         &self,
-        observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
-        phase: &str,
+        #[cfg(test)] observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+        _phase: &str,
     ) -> Result<(), Unconfirmed> {
         self.current()?;
-        if observe(phase).is_err() {
+        #[cfg(test)]
+        if observe(_phase).is_err() {
             self.withdrawn.set(true);
         }
         self.current()
@@ -1025,6 +1035,7 @@ fn release(
     Ok(binding)
 }
 
+#[cfg(test)]
 fn publish(
     account: &Account,
     consent: &Consent<'_>,
@@ -1043,7 +1054,7 @@ fn publish_with_home_lock(
     consent: &Consent<'_>,
     home_lock: File,
     prepared_originals: &dyn Fn() -> Result<(), Unconfirmed>,
-    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+    #[cfg(test)] observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
 ) -> Result<(), Unconfirmed> {
     let parents = &account.parents;
     let config = parents.config.path.last();
@@ -1079,7 +1090,7 @@ fn publish_with_home_lock(
         entries.current()
     };
     let phase = |name: &str| {
-        consent.point(observe, name)?;
+        consent.point(#[cfg(test)] observe, name)?;
         basic()
     };
     let mut publication =
@@ -1158,7 +1169,7 @@ fn publish_with_home_lock(
             consent,
         };
         original_export::create_ordinary(&owner, fresh, &|name| {
-            consent.point(observe, name)?;
+            consent.point(#[cfg(test)] observe, name)?;
             owner.recheck()
         })?;
         original_export::check_ordinary_origin(&owner, true)?;
@@ -1172,7 +1183,7 @@ fn publish_with_home_lock(
     exact_names(&held.workspace, &[MATERIALS_DATABASE])?;
     absent(data, WORKSPACE)?;
     movement.current()?;
-    consent.point(observe, "before-move")?;
+    consent.point(#[cfg(test)] observe, "before-move")?;
     // A competing creator or a substituted directory may have appeared while
     // the user still had a chance to withdraw. Never expose a stale sibling.
     prepared()?;
@@ -1195,7 +1206,7 @@ fn publish_with_home_lock(
         true,
     )?;
     absent(data, &sibling)?;
-    consent.point(observe, "after-move")?;
+    consent.point(#[cfg(test)] observe, "after-move")?;
     let final_path = Path::new(&parents.workspace_path);
     let final_prepared = || {
         before()?;
@@ -1204,10 +1215,10 @@ fn publish_with_home_lock(
         require(MaterialOriginals::read(account, &held.workspace, false)? == originals)
     };
     final_prepared()?;
-    consent.point(observe, "before-parent-sync")?;
+    consent.point(#[cfg(test)] observe, "before-parent-sync")?;
     final_prepared()?;
     data.sync_all()?;
-    consent.point(observe, "after-parent-sync")?;
+    consent.point(#[cfg(test)] observe, "after-parent-sync")?;
     final_prepared()?;
     {
         let owner = held.owner(account, final_path, false, &final_prepared);
@@ -1218,7 +1229,7 @@ fn publish_with_home_lock(
     // During this final append the prior bytes change, but physical originals,
     // the move and independent Materials records continue to be revalidated.
     let final_phase = |name: &str| {
-        consent.point(observe, name)?;
+        consent.point(#[cfg(test)] observe, name)?;
         before()?;
         held.objects.current(parents)?;
         entries.settled()?;
@@ -1253,7 +1264,7 @@ fn publish_with_home_lock(
     require(verified.lifecycle == ordinary_records::Lifecycle::Published)?;
     parents.continuity.observe(&held.objects.chain, true)?;
     parents.continuity.observe(&held.objects.terminal, true)?;
-    consent.point(observe, "before-release")?;
+    consent.point(#[cfg(test)] observe, "before-release")?;
     before()?;
     held.current(account, WORKSPACE, &entries)?;
     require(MaterialOriginals::read(account, &held.workspace, false)? == originals)?;
@@ -1263,7 +1274,7 @@ fn publish_with_home_lock(
         held.terminal.clone(),
     );
     let binding = release(held, data_lock, config_lock, Some(home_lock))?;
-    consent.point(observe, "after-release")?;
+    consent.point(#[cfg(test)] observe, "after-release")?;
     after_release(
         account,
         &binding,
@@ -1278,6 +1289,7 @@ fn publish_with_home_lock(
     consent.current()
 }
 
+#[cfg(test)]
 fn verify_existing(
     account: &Account,
     observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
@@ -1371,11 +1383,13 @@ fn verify_existing(
     account.current()
 }
 
+#[cfg(test)]
 pub(super) fn ready_gate(mode: &str) -> Result<(), Unconfirmed> {
     require(matches!(mode, "publish" | "verify" | "decline" | "expired"))?;
     disposable_account().map(|_| ())
 }
 
+#[cfg(test)]
 pub(super) fn exercise(
     mode: &str,
     observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,

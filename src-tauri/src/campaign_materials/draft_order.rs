@@ -11,7 +11,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 mod historical_file;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 pub(crate) mod original_export;
 #[cfg(all(test, unix))]
 pub(super) use historical_file::row_reads as historical_row_reads;

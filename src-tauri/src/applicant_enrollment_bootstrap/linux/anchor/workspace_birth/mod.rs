@@ -1,15 +1,17 @@
-//! Linux native test-only prospective saved-CV inspection workspace ownership.
+//! Native prospective saved-CV workspace ownership and controlled test exercise.
 //! No application command, inspection generation or applicant grant is issued.
 use super::*;
 use std::{
     cell::{Cell, RefCell},
-    io::BufRead,
     os::fd::IntoRawFd,
-    process::{ChildStdout, Command, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+use std::{io::BufRead, process::{ChildStdout, Command, Output, Stdio}};
+
+#[cfg(test)]
 pub(crate) mod observation;
 pub(crate) mod ordinary;
 #[cfg(test)]
@@ -20,8 +22,11 @@ mod ordinary_records_tests;
 #[cfg(test)]
 mod ordinary_tests;
 mod records;
+#[cfg(test)]
 mod tests;
-use records::{MAX_LOG, MAX_ORIGIN, Originals, Publication};
+use records::{MAX_ORIGIN, Originals};
+#[cfg(test)]
+use records::{MAX_LOG, Publication};
 
 const CONTROL: &CStr = c"saved-cv-inspection-workspace-ownership";
 const WORKSPACE: &CStr = c"com.ejupilabs.kareero";
@@ -32,6 +37,7 @@ const TERMINAL: &CStr = c"workspace-terminal.log";
 const MATERIALS_CONTROL: &CStr = c"saved-cv-materials";
 const MATERIALS_DATABASE: &CStr = c"campaign-reviewed-materials.sqlite3";
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Step {
@@ -92,12 +98,14 @@ impl ImageIdentity {
 
 /// A controlled reader or creator remains a child of the same compiled native
 /// test image under the same effective account throughout an operation.
+#[cfg(test)]
 struct ProcessBoundary {
     account_uid: u32,
     actor_pid: u32,
     issuer_pid: u32,
     image: ImageIdentity,
 }
+#[cfg(test)]
 impl ProcessBoundary {
     fn open() -> Result<Self, Unconfirmed> {
         let boundary = Self {
@@ -124,12 +132,14 @@ impl ProcessBoundary {
         Ok(())
     }
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum WriterBoundary {
     ControlledCooperators,
     Unexcluded,
 }
+#[cfg(test)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Admission {
@@ -144,6 +154,7 @@ struct Admission {
     confirmation: bool,
     writer_boundary: WriterBoundary,
 }
+#[cfg(test)]
 struct CreationLease {
     admission: Admission,
     admitted_parents: Parents,
@@ -151,6 +162,7 @@ struct CreationLease {
     consumed: bool,
     withdrawn: bool,
 }
+#[cfg(test)]
 impl CreationLease {
     /// A synthetic fixture owner sends this over the controlled actor pipe.
     /// The live issuing process and this exact compiled image are independently
@@ -209,6 +221,7 @@ impl CreationLease {
     }
 }
 
+#[cfg(test)]
 fn scope_root(home: &Path, scope: Uuid) -> PathBuf {
     home.join(format!(".kareero-workspace-birth-test-{scope}"))
 }
@@ -225,6 +238,7 @@ struct Parents {
     workspace_path: String,
 }
 impl Parents {
+    #[cfg(test)]
     fn open(scope: Uuid) -> Result<Self, Unconfirmed> {
         if scope.get_version_num() != 4 {
             return Err(Unconfirmed);
@@ -386,6 +400,7 @@ fn read_bytes(
     Ok(bytes)
 }
 
+#[cfg(test)]
 struct WriteSteps {
     before: Step,
     before_sync: Step,
@@ -393,6 +408,7 @@ struct WriteSteps {
     closed: Step,
 }
 
+#[cfg(test)]
 fn write_bytes(
     parent: &File,
     leaf: &CStr,
@@ -459,6 +475,7 @@ struct Objects {
     control_witness: ObjectWitness,
 }
 impl Objects {
+    #[cfg(test)]
     fn open(
         parents: &Parents,
         exclusive: bool,
@@ -565,6 +582,7 @@ impl Objects {
             terminal: &self.terminal_witness,
         }
     }
+    #[cfg(test)]
     fn endpoints(&self, chain: &[u8], terminal: &[u8]) -> Result<(), Unconfirmed> {
         if read_bytes(&self.control, CHAIN, &self.chain_witness, MAX_LOG)? != chain
             || read_bytes(&self.control, TERMINAL, &self.terminal_witness, MAX_LOG)? != terminal
@@ -599,6 +617,7 @@ pub(crate) struct MaterialsWorkspace {
     chain_digest: String,
     terminal_digest: String,
 }
+#[cfg(test)]
 impl MaterialsWorkspace {
     fn verify(
         parents: &Parents,
@@ -680,6 +699,7 @@ impl MaterialsWorkspace {
 
 /// A process-local, single-use grant from the actual successful workspace
 /// creator. Nothing reopened from disk can reconstruct this grant.
+#[cfg(test)]
 pub(crate) struct FreshWorkspace {
     binding: MaterialsWorkspace,
     parents: Parents,
@@ -687,6 +707,7 @@ pub(crate) struct FreshWorkspace {
     workspace_events: continuity::EventQueue,
     configuration_events: continuity::EventQueue,
 }
+#[cfg(test)]
 impl FreshWorkspace {
     pub(crate) fn verify(mut self, owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed> {
         self.boundary.current()?;
@@ -727,6 +748,7 @@ impl FreshWorkspace {
     }
 }
 
+#[cfg(test)]
 fn create(
     lease: &mut CreationLease,
     mut observe: impl FnMut(Step, &mut CreationLease) -> Result<(), Unconfirmed>,
@@ -976,6 +998,7 @@ fn create(
     })
 }
 
+#[cfg(test)]
 struct HeldSettlement {
     workspace: File,
     origin: File,
@@ -986,6 +1009,7 @@ struct HeldSettlement {
     chain: Vec<u8>,
     terminal: Vec<u8>,
 }
+#[cfg(test)]
 impl HeldSettlement {
     fn open(parents: &Parents, exclusive: bool) -> Result<Self, Unconfirmed> {
         let objects = Objects::open(parents, exclusive, None, |_, _| Ok(()))?;
@@ -1143,6 +1167,7 @@ impl MaterialsOwner<'_> {
     }
 }
 
+#[cfg(test)]
 fn operate_existing<T>(
     scope: Uuid,
     writable: bool,
@@ -1214,6 +1239,7 @@ fn operate_existing<T>(
     outcome
 }
 
+#[cfg(test)]
 pub(crate) fn with_materials<T>(
     scope: Uuid,
     writable: bool,
@@ -1222,6 +1248,7 @@ pub(crate) fn with_materials<T>(
     operate_existing(scope, writable, action, || {})
 }
 
+#[cfg(test)]
 fn verify_existing(scope: Uuid, observe: impl FnOnce()) -> Result<ObjectWitness, Unconfirmed> {
     operate_existing(
         scope,
@@ -1235,6 +1262,7 @@ const MATERIALS_ADMISSION_READY: &str = "MATERIALS_WORKSPACE_ADMISSION_READY";
 
 /// Called once in the admitted, actual creator process. Use the same native
 /// lease and independent owner handshake as the prospective birth actor.
+#[cfg(test)]
 pub(crate) fn create_for_materials(scope: Uuid) -> Result<FreshWorkspace, Unconfirmed> {
     static USED: AtomicBool = AtomicBool::new(false);
     if USED.swap(true, Ordering::AcqRel) {
@@ -1268,6 +1296,7 @@ pub(crate) fn create_for_materials(scope: Uuid) -> Result<FreshWorkspace, Unconf
     create(&mut lease, |_, _| Ok(()))
 }
 
+#[cfg(test)]
 fn prepare_scope(scope: Uuid) -> Result<Parents, Unconfirmed> {
     let home = system_home()?;
     if scope.get_version_num() != 4
@@ -1306,6 +1335,7 @@ fn prepare_scope(scope: Uuid) -> Result<Parents, Unconfirmed> {
     Ok(parents)
 }
 
+#[cfg(test)]
 fn read_materials_admission_ready(
     output: &mut ChildStdout,
     operation: Uuid,
@@ -1351,6 +1381,7 @@ fn read_materials_admission_ready(
 /// test supplies the independent disposable account and excluded writer set.
 /// This prepares the fixed fresh parents, admits only a matching compiled test
 /// child, and keeps the original parent watches until that child has exited.
+#[cfg(test)]
 pub(crate) fn run_materials_creator(
     scope: Uuid,
     command: &mut Command,
