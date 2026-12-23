@@ -25,6 +25,12 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
   const root = draftFixture(context, identity);
   const view = draftFixture(context, identity, 2,
     kind === 'authored' ? root.head.order : [...root.head.order].reverse(), root.head);
+  const publication = { ...view.binding.scope.publication, sourceUrl: 'https://example.test/position',
+    apiUrl: 'https://example.test/observation', title: 'Warehouse role', observedAt: 123, organization: null, location: null };
+  for (const draft of [root, view]) {
+    draft.binding.scope.publication = publication;
+    draft.review.draft.eligibility.observationRevision = publication;
+  }
   if (kind === 'authored') {
     const fact = view.review.draft.facts[0];
     const wording = 'Recorded each delivery before dispatch.';
@@ -63,6 +69,8 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
   function pending() { current = { ...view, review: { ...view.review, state: 'save_pending', document: null } }; }
   function nextHead() {
     const next = draftFixture(context, identity, 3, [...view.head.order].reverse(), view.head);
+    next.binding.scope.publication = publication;
+    next.review.draft.eligibility.observationRevision = publication;
     if (kind === 'authored') {
       next.head.authoredWordingDigest = view.head.authoredWordingDigest;
       next.review.draft.authoredWording = structuredClone(view.review.draft.authoredWording);
