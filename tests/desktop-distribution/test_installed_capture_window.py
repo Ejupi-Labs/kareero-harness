@@ -111,7 +111,7 @@ class CapturedWindowControls(unittest.TestCase):
                 f"Lever public posting · {SECOND.posting_id} · Apr 20, 2026, 8:30 AM UTC · Reference {SECOND.receipt_id}"))
             driver.type.assert_called_once_with("Why are you applying?", capture.MOTIVATION, "capture-packet-motivation")
             self.assertEqual([item.args[0] for item in driver.toggle.call_args_list], [
-                "I approve this motivation for the letter", "Include " + capture.CONTRIBUTION,
+                "Include " + capture.CONTRIBUTION, "I approve this motivation for the letter",
                 "I confirm my revised wording matches this fact"])
             self.assertEqual(mark.call_args_list, [call(step) for step in (
                 "packet-opened", "packet-wording-approved", "packet-reviewed", "packet-saved", "packet-returned")])

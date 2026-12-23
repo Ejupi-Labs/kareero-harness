@@ -279,8 +279,8 @@ class Observations(unittest.TestCase):
         driver.observe.assert_called_once_with("Why are you applying?", reason="packet-motivation-question")
         driver.type.assert_called_once_with("Why are you applying?", window.MOTIVATION, "packet-motivation")
         self.assertEqual(driver.toggle.call_args_list, [
-            call("I approve this motivation for the letter", "packet-motivation-approval"),
-            call("Include " + window.CONTRIBUTION, "packet-fact-selection")])
+            call("Include " + window.CONTRIBUTION, "packet-fact-selection"),
+            call("I approve this motivation for the letter", "packet-motivation-approval")])
         self.assertEqual(driver.focus.call_args_list, [
             call("CV wording", window.ENTRIES, "packet-cv-wording"),
             call("Cover letter wording", window.ENTRIES, "packet-letter-wording")])

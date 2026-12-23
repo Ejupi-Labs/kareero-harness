@@ -71,3 +71,38 @@ class QuestionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "packet-motivation-clipped"):
             self.visit()
         self.window.key.assert_not_called()
+
+    def test_return_from_the_confirmed_fact_via_approval_to_the_named_answer(self):
+        for reason in ("packet-motivation", "capture-packet-motivation"):
+            choice = dict(field("Include a confirmed fact", True), role="check box")
+            choice["states"].add("CHECKED")
+            approval = dict(field("I approve this motivation for the letter", True), role="check box")
+            self.window.reset_mock()
+            self.window.snapshot.side_effect = [[choice], [approval], [self.answer]]
+            self.assertIs(self.visit(reason), self.answer)
+            self.assertEqual([call.args for call in self.window.key.call_args_list],
+                             [("shift+Tab", reason + "-focus")] * 2)
+
+    def test_exact_named_answer_without_editable_state_is_not_an_unrelated_field(self):
+        self.window.snapshot.return_value = [field("Name (optional)"), self.caption]
+        with self.assertRaisesRegex(ValueError, "packet-motivation-state"):
+            self.visit()
+        self.window.focused_in_view.assert_not_called()
+
+    def test_reject_a_wrong_role_and_a_name_conflicting_with_the_label_relation(self):
+        for answer, detail in ((dict(self.answer, role="check box"), "role"),
+                               (dict(self.answer, name="Name (optional)", labelled_by=question.QUESTION), "relation")):
+            self.window.snapshot.return_value = [answer]
+            with self.assertRaisesRegex(ValueError, "packet-motivation-" + detail):
+                self.visit()
+            self.window.focused_in_view.assert_not_called()
+
+    def test_editable_name_is_read_after_invalidating_the_readers_cached_properties(self):
+        node = Mock()
+        node.name = ""
+        node.clear_cache.side_effect = lambda: setattr(node, "name", question.QUESTION)
+        self.assertEqual(question.form_name(node, "entry", ("entry",)), question.QUESTION)
+        node.clear_cache.assert_called_once_with()
+        node.reset_mock()
+        question.form_name(node, "heading", ("entry",))
+        node.clear_cache.assert_not_called()
