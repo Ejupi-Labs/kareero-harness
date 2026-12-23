@@ -58,6 +58,19 @@ class ActivityRefusals(unittest.TestCase):
             with self.assertRaises(observe.Refusal):
                 publication.require_restored_edge(changed, 7, edge)
 
+    def test_inspection_requires_both_log_appends_around_one_child_creation(self):
+        def written(leaf):
+            return [(17, publication.IN_MODIFY, 0, leaf), (17, publication.IN_CLOSE_WRITE, 0, leaf)]
+        pair = written(b"workspace-chain.log") + written(b"workspace-terminal.log")
+        creation = (21, publication.IN_CREATE | publication.IN_ISDIR, 0, b"saved-cv-inspection")
+        expected = pair + [creation] + pair
+        publication.require_inspection_events(expected, 17, 21)
+        for changed in (expected[:-1], expected[1:], [creation] + pair + pair,
+                        expected + [creation], pair + [(22, *creation[1:])] + pair,
+                        pair[::-1] + [creation] + pair):
+            with self.assertRaises(observe.Refusal):
+                publication.require_inspection_events(changed, 17, 21)
+
     def test_move_requires_matching_cookie_and_watched_original(self):
         sibling = b".kareero-cv-synthetic.pending"
         directory = publication.IN_ISDIR
