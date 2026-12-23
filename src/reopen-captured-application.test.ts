@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { mountApp } from './main';
 import { browserAssessmentId, createBrowserInbox, type BrowserListing } from './browser-listings';
-import { createAgentAdapter, type AgentSnapshot, type AgentVacancy } from './local-agent-session';
+import { createAgentAdapter, type AgentSnapshot, type AgentVacancy, type AgentApplication, type AgentTurn } from './local-agent-session';
 import { savedTime } from './saved-opportunities';
 import type { Goal } from './local-goals';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
@@ -543,6 +543,13 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
           confirmedAt: confirmedFact.confirmedAt,
         } };
       }
+      case 'control_goal_agent_turn': {
+        const turn = state.turns.find(turn => turn.status === 'running')!;
+        expect(turn).toBeDefined();
+        expect(args).toEqual({ input: { goalId: goal.id, expectedRevision: state.revision, requestId, turnId: turn.id, action: 'stop' } });
+        state = { ...state, revision: state.revision + 1, turns: state.turns.map(item => item === turn ? { ...item, status: 'stopped' } : item) };
+        return structuredClone(state);
+      }
       case 'update_goal_agent_session': {
         const request = args?.input as { goalId: string; expectedRevision: number; requestId: string; action: { kind: string; vacancyId: string } };
         if (allowSavedSearch && request.action.kind === 'search_saved_vacancies') {
@@ -553,6 +560,21 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
               detail: 'The search covered saved vacancies for this goal.', createdAt: publicOriginal.payload.observedAt }],
             vacancies: [...state.vacancies].sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt)
               || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) };
+          return structuredClone(state);
+        }
+        if (seeded && request.action.kind === 'review_application') {
+          const action = { kind: 'review_application', accountId: 'local-gmail', accountGeneration: 'current-account',
+            recipient: 'workshop@synthetic.example', subject: 'Application from saved search', body: 'My reviewed documents are attached.' };
+          expect(request).toEqual({ goalId: goal.id, expectedRevision: state.revision, requestId, action });
+          expect(state.packet?.operationId).toBe(finishedOriginal.operation.operationId);
+          const application: AgentApplication = {
+            id: requestId, status: 'review', reviewDigest: 'a'.repeat(64), mandateId: null, receipt: null, followup: null,
+            review: { accountId: action.accountId, accountLabel: 'Synthetic Gmail account', accountGeneration: action.accountGeneration,
+              recipient: action.recipient, subject: action.subject, body: action.body, vacancyId: scope.vacancyId,
+              vacancyTitle: publicOriginal.payload.title, postingIdentity: 'b'.repeat(64), packetOperationId: finishedOriginal.operation.operationId,
+              packetVersion: finishedOriginal.version, attachments: publicFiles },
+          };
+          state = { ...state, revision: state.revision + 1, applications: [...state.applications, application] };
           return structuredClone(state);
         }
         if (request.action.kind === 'use_reviewed_packet') {
@@ -622,6 +644,7 @@ function publicApplicationPeer(fromEmptyProfile = false, allowSavedSearch = fals
     contextWith: (reply: typeof contextReply) => { contextReply = reply; },
     attachmentsWith: (reply: typeof attachmentReply) => { attachmentReply = reply; },
     linkedWith: (reply: typeof linkedReply) => { linkedReply = reply; },
+    startTurn: (turn: AgentTurn) => { state = { ...state, revision: state.revision + 1, turns: [turn] }; },
     checkWith: (reply: () => unknown) => { checkReply = reply; }, saveWith: (reply: (review: Saved) => unknown) => { saveReply = reply; } };
 }
 
@@ -767,6 +790,63 @@ describe('continuing from the personal saved-search packet into the local attach
     await settle();
     expect(view.root.querySelector('.agent-captured-mail')).toBeNull();
     assertSaved(view, finishedOriginal, goal, publicOriginal);
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+  });
+
+  it('uses the exact selected packet without a write and reviews the local email only after its separate activation', async () => {
+    const peer = publicApplicationPeer(false, true, 'exact');
+    installPeer(peer);
+    const { view, next, packet } = await openPair(peer, () => {});
+    await press(next);
+    const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(buttons(area, 'Use these reviewed documents')).toHaveLength(0);
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    const returnControl = button(area, 'Return to saved documents');
+    const account = area.querySelector<HTMLSelectElement>('#agent-account')!;
+    account.value = 'current-account';
+    account.dispatchEvent(new Event('change', { bubbles: true }));
+    setText(area, 'Recipient email', 'workshop@synthetic.example');
+    setText(area, 'Subject', 'Application from saved search');
+    setText(area, 'Message', 'My reviewed documents are attached.');
+    expect(returnControl.getAttribute('aria-disabled')).toBe('true');
+    const file = area.querySelector<HTMLDetailsElement>('.agent-attachment')!;
+    file.open = true;
+    expect(field(area, 'Message').value).toBe('My reviewed documents are attached.');
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    await press(button(area, 'Review application'));
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(2);
+    expect(peer.session().applications[0].status).toBe('review');
+    expect(peer.session().applications[0].review.attachments).toEqual(publicFiles);
+    expect(peer.session().applications[0].mandateId).toBeNull();
+    expect(peer.session().applications[0].receipt).toBeNull();
+    await press(button(area, 'Return to saved documents'));
+    expect(view.panel()).toBe(packet);
+    expect(document.activeElement).toBe(next);
+  });
+
+  it('preserves the current packet while stopping the exact running Agent turn before a renewed invitation', async () => {
+    const peer = publicApplicationPeer(false, true, 'other');
+    installPeer(peer);
+    const { view, next, packet } = await openPair(peer);
+    const running: AgentTurn = { id: requestId, goalId: goal.id, modelId: 'synthetic-model',
+      instruction: 'Find my next role', contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      status: 'running', modelCalls: 1, toolCalls: 0, entries: [] };
+    peer.startTurn(running);
+    await press(button(view.root, 'Check session'));
+    await press(next);
+    const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain('another unfinished session action');
+    expect(buttons(area, 'Use these reviewed documents')).toHaveLength(0);
+    await press(button(view.root, 'Stop turn'));
+    expect(peer.requestsBy('control_goal_agent_turn')).toHaveLength(1);
+    expect(peer.session().turns[0].status).toBe('stopped');
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    await press(button(area, 'Return to saved documents'));
+    expect(view.panel()).toBe(packet);
+    await press(next);
+    expect(button(area, 'Use these reviewed documents')).toBeTruthy();
+    await press(button(area, 'Cancel'));
+    expect(view.panel()).toBe(packet);
     expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(1);
   });
 
