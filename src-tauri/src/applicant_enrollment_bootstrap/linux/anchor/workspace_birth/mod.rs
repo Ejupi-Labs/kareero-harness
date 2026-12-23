@@ -24,6 +24,8 @@ mod ordinary_records;
 mod ordinary_records_tests;
 #[cfg(test)]
 mod ordinary_tests;
+#[cfg(test)]
+mod ordinary_inspection_actor;
 mod records;
 #[cfg(test)]
 mod tests;

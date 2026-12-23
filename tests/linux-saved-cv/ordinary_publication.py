@@ -63,6 +63,14 @@ PUBLISHED_SAVE_COUNTS = {
     "publishedSaveQualifiedClaims": 6, "publishedSaveOrdinaryClaims": 2,
 }
 
+INSPECTION_COUNTS = {
+    "inspectionCases": 2, "inspectionActors": 4, "inspectionPreparations": 6,
+    "inspectionCancellations": 2, "inspectionWithdrawals": 2, "inspectionStaleRefusals": 4,
+    "inspectionGenerations": 2, "inspectionSuppressedReplies": 1, "inspectionReplayRefusals": 1,
+    "inspectionSettledPrepareRefusals": 2, "inspectionColdActors": 2,
+    "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6, "inspectionUnwitnessedRefusals": 4,
+}
+
 IN_ATTRIB = 0x4
 IN_MODIFY = 0x2
 IN_CLOSE_WRITE = 0x8
@@ -715,7 +723,8 @@ class Actor:
             self.identity = current
             require(all(not os.readlink(fd).startswith(str(args.home)) for fd in (proc / "fd").iterdir()),
                     "ORDINARY_ACTOR")
-            counter = ("publishedSaveActors" if isinstance(self.case, PublishedCase) else
+            counter = ("inspectionActors" if isinstance(self, InspectionActor) else
+                       "publishedSaveActors" if isinstance(self.case, PublishedCase) else
                        "nativeChoiceActors" if isinstance(self.case, ChoiceCase) else "ordinaryActors")
             self.run.report[counter] += 1
         else:
@@ -788,6 +797,110 @@ class PublishedActor(Actor):
     def finish(self):
         self.activity.accept(self.nonempty())
         self.activity.finish(self.completed_process())
+
+
+INSPECTION_SELECTOR = ("applicant_enrollment_bootstrap::linux::anchor::workspace_birth::"
+                       "ordinary_inspection_actor::inspection_actor")
+INSPECTION_CHILD = observe.WORKSPACE + "/saved-cv-inspection"
+INSPECTION_PROVISION = INSPECTION_CHILD + "/saved-cv-inspection-provision.json"
+INSPECTION_LEDGER = INSPECTION_CHILD + "/saved-cv-inspection-custody.sqlite3"
+
+
+class InspectionActor(Actor):
+    def __init__(self, run, case, action):
+        require(isinstance(case, PublishedCase) and action in ("campaign", "panta", "cold"), "INSPECTION_ACTOR")
+        super().__init__(run, case, action, ())
+        self.command = ("--ignored", "--exact", INSPECTION_SELECTOR, "--nocapture", "--test-threads=1", "--format", "pretty")
+        self.test_prefix = f"test {INSPECTION_SELECTOR} ... "
+        self.activity = self
+        del self.environment["KAREERO_ORDINARY_CV_PUBLICATION_TEST"]
+        del self.environment["KAREERO_ORDINARY_CV_PUBLICATION_PAUSE"]
+        self.environment["KAREERO_INSPECTION_CASE"] = action
+
+    def accept(self, token):
+        require(token == "INSPECTION ready -", "INSPECTION_SEQUENCE")
+
+    def checkpoint(self, point, digest=None):
+        self.reply()
+        require(self.nonempty() == f"INSPECTION {point} {digest or '-'}", "INSPECTION_SEQUENCE")
+        self.attest()
+
+    def finish(self):
+        self.reply()
+        require(self.nonempty() == "INSPECTION COMPLETE", "INSPECTION_SEQUENCE")
+        require(self.completed_process(), "INSPECTION_ACTOR")
+
+
+def inspection_digests(case, baseline, journey, route):
+    import published_save_records
+    documents, _ = observe.documents_on_disk(case.root, baseline)
+    with observe.reader(case.root / observe.MATERIALS, 0x4b434d54) as db:
+        [(scope_raw,)] = observe.rows(db, 'SELECT scope FROM cv_drafts', 1)
+        scope = observe.closed_json(scope_raw)
+        revisions = [observe.closed_json(raw) for raw, in observe.rows(db, 'SELECT record FROM cv_draft_revisions ORDER BY ordinal', 4)]
+    require(tuple(doc.version for doc in documents) == journey.versions, "INSPECTION_RECORDS")
+    result = [observe.digest(records.canonical(published_save_records.saved_lineage(scope, journey.draft, revisions, index, documents[index], route))) for index in range(3)]
+    require(len(set(result)) == 3, "INSPECTION_RECORDS")
+    return result
+
+
+def require_inspection_events(events, control_watch, workspace_watch):
+    require(control_watch != workspace_watch, "INSPECTION_SEQUENCE")
+    pair = []
+    for leaf in (b"workspace-chain.log", b"workspace-terminal.log"):
+        pair.extend([(control_watch, IN_MODIFY, 0, leaf), (control_watch, IN_CLOSE_WRITE, 0, leaf)])
+    creation = (workspace_watch, IN_CREATE | IN_ISDIR, 0, b"saved-cv-inspection")
+    require(events == pair + [creation] + pair, "INSPECTION_SEQUENCE")
+
+
+def verify_inspection(case, before, current, previous_chain, previous_terminal, binding_digest):
+    require(set(current) == set(before) | {INSPECTION_CHILD, INSPECTION_PROVISION, INSPECTION_LEDGER}, "INSPECTION_RECORDS")
+    for leaf, entry in before.items():
+        actual = current[leaf]
+        require(identity(actual) == identity(entry), "INSPECTION_RECORDS")
+        if leaf not in (CHAIN, TERMINAL) and not entry.directory:
+            require(actual == entry, "INSPECTION_RECORDS")
+    chain = case.read(CHAIN, records.MAX_LOG)
+    terminal = case.read(TERMINAL, records.MAX_LOG)
+    require(chain.startswith(previous_chain) and terminal.startswith(previous_terminal), "INSPECTION_RECORDS")
+    chain_frames, term_frames = records.split_frames(chain, 5), records.split_frames(terminal, 5)
+    reserved = chain_frames[3][0]
+    operation, generation = reserved.get("setupOperationId"), reserved.get("generation")
+    require(observe.canonical_uuid(operation) and observe.canonical_uuid(generation) and operation != generation, "INSPECTION_RECORDS")
+    inspection = {"child": records.witness(current[INSPECTION_CHILD], True),
+                  "provision": records.witness(current[INSPECTION_PROVISION]),
+                  "ledger": records.witness(current[INSPECTION_LEDGER])}
+    prefix = previous_chain
+    chain_prev, term_prev = chain_frames[2][1], term_frames[2][1]
+    for index, phase in [(3, "setup_reserved"), (4, "setup_settled")]:
+        extra = {"setupOperationId": operation, "generation": generation, "bindingDigest": binding_digest,
+                 "inspection": inspection if index == 4 else None}
+        expected = dict(chain_frames[2][0], ordinal=index, previousDigest=observe.digest(chain_prev), phase=phase, **extra)
+        chain_prev = records.frame(expected)
+        require(chain_frames[index][1] == chain_prev, "INSPECTION_RECORDS")
+        prefix += chain_prev
+        expected = dict(term_frames[2][0], ordinal=index, previousDigest=observe.digest(term_prev), phase=phase,
+                        chainLength=len(prefix), chainDigest=observe.digest(prefix), **extra)
+        term_prev = records.frame(expected)
+        require(term_frames[index][1] == term_prev, "INSPECTION_RECORDS")
+    parent = current[INSPECTION_CHILD]
+    def pair(leaf):
+        entry = current[leaf]
+        return [[parent.device,parent.inode], [entry.device,entry.inode]]
+    raw = case.read(INSPECTION_PROVISION, 8192)
+    require(raw == records.canonical({"version": 1, "generation": generation,
+                                     "ledger": pair(INSPECTION_LEDGER), "provision": pair(INSPECTION_PROVISION)}), "INSPECTION_RECORDS")
+    with observe.reader(case.root / INSPECTION_LEDGER, 0x4b434943) as db:
+        require(db.execute("PRAGMA user_version").fetchone() == (1,), "INSPECTION_RECORDS")
+        require(observe.rows(db, "SELECT singleton,generation,reservations,first_operation FROM inspection_profile", 1) == [(1,generation,0,None)], "INSPECTION_RECORDS")
+        require(not observe.rows(db, "SELECT * FROM inspection_reservations", 0), "INSPECTION_RECORDS")
+        expected_schema = {
+            "inspection_profile": "CREATE TABLE inspection_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,reservations INTEGER NOT NULL CHECK(reservations>=0),first_operation TEXT) STRICT",
+            "inspection_reservations": "CREATE TABLE inspection_reservations(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,attempt TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,digest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (0,1,2))) STRICT",
+            "inspection_reservations_by_file": "CREATE INDEX inspection_reservations_by_file ON inspection_reservations(file_version,ordinal)",
+        }
+        require(dict(observe.rows(db, "SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL", 3)) == expected_schema, "INSPECTION_RECORDS")
+    return generation
 
 
 def require_retired_descriptors(actor, case, point):
@@ -1058,9 +1171,92 @@ class Run:
         self.report["publishedSaveColdReads"] += 1
         case.last = current
         self.remember(case)
-        return journey
+        return case, journey
+
+    def inspection(self, case, route, journey):
+        before = case.last
+        digests = inspection_digests(case, before, journey, route)
+        chain, terminal = case.read(CHAIN, records.MAX_LOG), case.read(TERMINAL, records.MAX_LOG)
+        self.no_actors()
+        report = self.report
+        with InspectionActor(self, case, route) as actor:
+            with Movement(case.root / DATA) as movement:
+                case.unchanged(before)
+                movement.watch_passive(case.root, before)
+                def passive(point, counter, digest=None):
+                    actor.checkpoint(point, digest)
+                    movement.quiet()
+                    case.unchanged(before)
+                    report[counter] += 1
+                passive("initial", "inspectionInitialChecks", digests[2])
+                passive("ordinary", "inspectionUnwitnessedRefusals")
+                passive("prepare-cancel", "inspectionPreparations", digests[2])
+                passive("cancelled", "inspectionCancellations")
+                passive("cancelled-refused", "inspectionStaleRefusals")
+                passive("prepare-withdraw", "inspectionPreparations", digests[2])
+                passive("withdrawn", "inspectionWithdrawals")
+                passive("withdrawn-refused", "inspectionStaleRefusals")
+                passive("prepare-winner", "inspectionPreparations", digests[2])
+                control_watch = movement.add(case.root / CONTROL, WATCH_MASK | IN_MODIFY | IN_CLOSE_WRITE)
+                workspace_watch = movement.add(case.root / observe.WORKSPACE, WATCH_MASK | IN_MODIFY | IN_CLOSE_WRITE)
+                if route == "campaign":
+                    actor.checkpoint("settled-withheld")
+                    report["inspectionSuppressedReplies"] += 1
+                else:
+                    actor.checkpoint("confirmed", digests[2])
+                events = movement.drain()
+                require_inspection_events(events, control_watch, workspace_watch)
+                current = case.snapshot()
+                generation = verify_inspection(case, before, current, chain, terminal, digests[2])
+                require(generation not in self.inspection_generations, "INSPECTION_RECORDS")
+                self.inspection_generations.add(generation)
+                report["inspectionGenerations"] += 1
+                movement.quiet()
+                for fd in (Path("/proc") / str(actor.process.pid) / "fd").iterdir():
+                    info = fd.stat()
+                    require((info.st_dev, info.st_ino) not in {(current[leaf].device, current[leaf].inode)
+                            for leaf in (INSPECTION_LEDGER, INSPECTION_PROVISION)}, "INSPECTION_ACTOR")
+            with Movement(case.root / DATA) as movement:
+                movement.watch_passive(case.root, current)
+                if route == "panta":
+                    actor.checkpoint("replay-refused")
+                    movement.quiet()
+                    case.unchanged(current)
+                    report["inspectionReplayRefusals"] += 1
+                actor.finish()
+                movement.quiet()
+                case.unchanged(current)
+        self.no_actors()
+        with Movement(case.root / DATA) as movement, InspectionActor(self, case, "cold") as actor:
+            case.unchanged(current)
+            movement.watch_passive(case.root, current)
+            for point, index in (("selected", 2), ("peer", 0), ("different", 1)):
+                actor.checkpoint(point, digests[index])
+                movement.quiet()
+                case.unchanged(current)
+                report["inspectionHistoricalChecks"] += 1
+            actor.checkpoint("ordinary")
+            movement.quiet()
+            case.unchanged(current)
+            report["inspectionUnwitnessedRefusals"] += 1
+            actor.checkpoint("settled-preparation-refused")
+            movement.quiet()
+            case.unchanged(current)
+            report["inspectionSettledPrepareRefusals"] += 1
+            actor.finish()
+            movement.quiet()
+        self.no_actors()
+        case.unchanged(current)
+        require(verify_inspection(case, before, current, chain, terminal, digests[2]) == generation, "INSPECTION_RECORDS")
+        case.unchanged(current)
+        report["inspectionColdActors"] += 1
+        report["inspectionCases"] += 1
+        case.last = current
+        self.retained[case.root.name] = current
 
     def execute(self):
+        self.inspection_generations = set()
+        require(all(self.report[key] == 0 for key in INSPECTION_COUNTS), "INSPECTION_COUNTS")
         require(len(MILESTONES) == 42 and all(self.report[key] == 0 for key in EXPECTED_COUNTS), "ORDINARY_COUNTS")
         case = self.specimen()
         require(self.publish(case))
@@ -1113,7 +1309,12 @@ class Run:
         require(all(self.report[key] == count for key, count in NATIVE_CHOICE_COUNTS.items()), "ORDINARY_COUNTS")
         require(all(self.report[key] == 0 for key in PUBLISHED_SAVE_COUNTS), "PUBLISHED_SAVE_COUNTS")
         self.report["case"] = "PUBLISHED_SAVE"
-        observe.distinct_journeys([self.published_save(route) for route in ("campaign", "panta")])
+        journeys = [(route, *self.published_save(route)) for route in ("campaign", "panta")]
+        observe.distinct_journeys([journey for _, _, journey in journeys])
+        require(all(self.report[key] == count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
+        self.report["case"] = "INSPECTION"
+        for route, case, journey in journeys:
+            self.inspection(case, route, journey)
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
@@ -1125,7 +1326,8 @@ class Run:
         require(all(self.report[key] == count for key, count in EXPECTED_COUNTS.items()), "ORDINARY_COUNTS")
         require(all(self.report[key] == count for key, count in NATIVE_CHOICE_COUNTS.items()), "ORDINARY_COUNTS")
         require(all(self.report[key] == count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
-        total_actors = EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"] + PUBLISHED_SAVE_COUNTS["publishedSaveActors"]
+        require(all(self.report[key] == count for key, count in INSPECTION_COUNTS.items()), "INSPECTION_COUNTS")
+        total_actors = EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"] + PUBLISHED_SAVE_COUNTS["publishedSaveActors"] + INSPECTION_COUNTS["inspectionActors"]
         require(len(self.identities) == total_actors and len(self.specimen_identities) == total_cases, "ORDINARY_COUNTS")
         return names
 

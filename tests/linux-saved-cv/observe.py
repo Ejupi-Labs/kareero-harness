@@ -976,6 +976,10 @@ PUBLICATION_COUNTS = (
     "publishedSaveCases", "publishedSaveActors", "publishedSavePreparations", "publishedSavePublications",
     "publishedSavePublicationColdReads", "publishedSaveIssues", "publishedSaveColdReads",
     "publishedSaveQualifiedClaims", "publishedSaveOrdinaryClaims",
+    "inspectionCases", "inspectionActors", "inspectionPreparations", "inspectionCancellations",
+    "inspectionWithdrawals", "inspectionStaleRefusals", "inspectionGenerations", "inspectionSuppressedReplies",
+    "inspectionReplayRefusals", "inspectionSettledPrepareRefusals", "inspectionColdActors", "inspectionInitialChecks",
+    "inspectionHistoricalChecks", "inspectionUnwitnessedRefusals",
 )
 
 
@@ -1039,7 +1043,7 @@ def main():
     parser.add_argument("--gid", type=int, required=True)
     parser.add_argument("--digest", required=True)
     args = parser.parse_args()
-    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v4", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
+    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v5", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
               "executableSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
     try:

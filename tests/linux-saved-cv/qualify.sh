@@ -11,7 +11,7 @@ ref=refs/heads/feature/verify-original-saved-cv
 phase=CANDIDATE
 revision= tree= executable= scope=
 if ! logs=$(mktemp -d "${RUNNER_TEMP:?}/kareero-cv-logs.XXXXXXXX" 2>/dev/null); then
-  printf '%s\n' '{"schema":"linux-saved-cv-v4","outcome":"INCOMPLETE","refusal":"STAGE"}' >&3
+  printf '%s\n' '{"schema":"linux-saved-cv-v5","outcome":"INCOMPLETE","refusal":"STAGE"}' >&3
   exit 1
 fi
 
@@ -56,7 +56,7 @@ finish() {
   if [[ -n "$report" ]]; then
     printf '%s\n' "$report" >&3
   else
-    printf '%s\n' '{"schema":"linux-saved-cv-v4","outcome":"INCOMPLETE","refusal":"REPORT"}' >&3
+    printf '%s\n' '{"schema":"linux-saved-cv-v5","outcome":"INCOMPLETE","refusal":"REPORT"}' >&3
     report_status=1
   fi
   exit "$report_status"
