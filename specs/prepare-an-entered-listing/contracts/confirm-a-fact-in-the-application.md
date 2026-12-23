@@ -95,6 +95,14 @@ open until that check passes. Compare the earlier and revised journey
 at compact and ordinary sizes, with keyboard, clear focus, dark theme
 and doubled text.
 
+## Return to a single experience question
+
+The manual and Browser [installed visits](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/51453431207/job/159000407025) both found the unfinished project and its Resume action. The strict read of the returned application then rejected conflicting live parents in the accessibility tree. Neither result identifies the affected element. Treat the full return as unconfirmed.
+
+- Keep one named experience group in place while the packet is open. Keep the question, guidance and the surrounding answer controls with their original parents through both visits. Put one fresh profile host inside the group and retire it before restoring answers. Keep old launch buttons, detached fields and their callbacks retired. Do not revive a stale Add or move answers between parents.
+- Keep the experience question distinct from the question about a specific project. Use one place in the group to explain the current step, the return and any delayed check. Preserve one live announcement per transition. Show one current action. Once returned, direct focus once to the relevant action, without a second jump on an empty read. Give a first unchecked fact focus only when the person has not moved on. Update confirmed choices within the experience group. Retain the recovery and conflict branches, retry and explicit consent.
+- Exercise both paths with normal Back, an unsuccessful open, a pending confirmation, delayed reads, a stale control and keyboard navigation. Establish the same original question, field parents, exact answers and approval. Check one live profile at a time, disposal, focus, later input and scroll preservation. In a real WebKit desktop visit verify the exact returned application and the unchecked choice after confirmation. The existing native form checks still require complete ownership, ancestry, values and agreement. Do not add a retry, trust a mismatched parent or substitute a DOM snapshot for the installed read.
+
 ## Acceptance
 
 1. Start with no confirmed facts. Use a manual job in a goal and a reviewed
