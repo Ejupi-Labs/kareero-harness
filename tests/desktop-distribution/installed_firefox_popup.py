@@ -948,13 +948,20 @@ def permission_offer(rows, viewport, pid, prior=None):
     notifications = [row for row in chrome if row["role"] == "notification"]
     relevant = [row for row in chrome if any(role == "notification" for role, _ in row["ancestors"])
                 and (row["name"] in PERMISSION_LABELS or row["name"] in ("Deny", "Allow"))]
+    # Exact visible permission fragments elsewhere in native chrome can be a
+    # competing or incomplete question. They must never establish absence or
+    # be combined with the verified notification's own controls.
+    permission_names = (*PERMISSION_LABELS, "Deny", "Allow")
+    visible_fragments = [row for row in chrome if "VISIBLE" in row["states"]
+                         and (row["name"] in permission_names or row.get("text") in permission_names)]
     active_states = {"SHOWING", "ACTIVE", "FOCUSED"}
     active_rows = [row for row in chrome if active_states & row["states"]]
     candidates = [root for root in notifications
                   if (prior is not None and root.get("native_path") == prior.notification[1])
                   or active_states & root["states"]
                   or any(picker_descendant(row, root) for row in (*relevant, *active_rows))]
-    if any(not any(picker_descendant(row, root) for root in candidates) for row in relevant):
+    if any(not any(picker_descendant(row, root) for root in candidates)
+           for row in (*relevant, *visible_fragments)):
         return PERMISSION_OFFER_AMBIGUOUS, None
     if not candidates:
         return "absent", None
