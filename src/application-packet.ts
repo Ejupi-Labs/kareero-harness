@@ -53,7 +53,7 @@ export function mountApplicationPacket(
   api: PacketApi = packetAdapter(),
   useInSession?: (item: Saved) => void,
   entry?: CapturedPacketEntry,
-  continueToGmail?: (review: CapturedAttachments, stillHere?: () => boolean, origin?: HTMLButtonElement) => void,
+  continueToGmail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
   resume?: Saved,
   profile?: ApplicationProfile,
 ) {
@@ -1128,8 +1128,9 @@ export function mountApplicationPacket(
         const sequence = ++continuationSequence;
         const stillHere = () => alive && host.isConnected && host.contains(next) && continuationSequence === sequence &&
           attachmentReview === review && !!saved && !pending && sameCapturedVersion(saved, value) && currentCapturedVersion(context, saved);
-        if (stillHere()) continueToGmail(structuredClone(review), stillHere, next);
+        if (stillHere()) continueToGmail(structuredClone(review), stillHere);
       }, true);
+      next.dataset.packetFocus = 'continue-to-gmail';
       actions.append(next);
     }
     actions.append(button('Back to saved version', () => {

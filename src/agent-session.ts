@@ -846,6 +846,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const reading = position.capture();
     const confirmed = await freshCaptured();
     if (!alive || owner !== localCapturedReturn || captured !== flow) return;
+    // The form stays editable while the two original files are checked.
+    // A draft started during that wait owns the session just like an older one.
+    if (dirtyMail() && mailDraft.binding === requestedMailBinding()) {
+      flow.busy = false;
+      capturedNotice('Your message is still open. Finish or clear the draft before returning.');
+      draw();
+      return;
+    }
     const stayed = waiting && active === doc.activeElement && reading();
     captured = null;
     localCapturedReturn = null;
@@ -1631,14 +1639,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       detailBack.hidden = true;
       body.append(editor);
       const scope = { goalId: goal.id, vacancyId: browserAssessmentId(retained) };
-      const back = async () => {
+      const leavePreparation = async (ownFocus: boolean, recheckFiles = false) => {
         if (!ownsInspection() || !inspection.preparation || checking || localCapturedReturn) return;
         checking = true;
         invitation++;
         inspection.cancelPreparationRead?.();
-        // Back is the editor's deliberate exit. Retire that editor before
-        // checking whether its original inspection can be shown again.
-        const ownFocus = editor.contains(doc.activeElement);
+        // A failed check must also retire the old comparison. Only the
+        // original listing can be restored after its own successful read.
         inspection.preparation.dispose();
         delete inspection.preparation;
         editor.remove();
@@ -1658,7 +1665,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (outcome !== 'current') { refuse(outcome, stayed); return; }
         inspection.sourceUnavailable = false;
         contents.hidden = false;
-        update('Saved listing loaded.');
+        update(recheckFiles ? 'The reviewed attachments could not be confirmed. Reopen the saved version to check the files again.' :
+          'Saved listing loaded.');
         if (stayed) {
           const viewport = doc.defaultView!;
           const shift = origin.getBoundingClientRect().top - top;
@@ -1667,8 +1675,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           revealWorkspaceControl(origin);
         }
       };
-      async function continueToMail(pair: CapturedAttachments, stillHere?: () => boolean, owner?: HTMLButtonElement) {
-        if (!owner || !editor.contains(owner) || editor.hidden || !stillHere?.() ||
+      const back = () => leavePreparation(editor.contains(doc.activeElement));
+      async function continueToMail(pair: CapturedAttachments, stillHere?: () => boolean) {
+        const owner = editor.querySelector<HTMLButtonElement>('[data-packet-focus="continue-to-gmail"]');
+        if (!owner || editor.hidden || !stillHere?.() ||
             !ownsInspection() || !inspection.preparation || checking || captured || !sameResult()) return;
         if (pair.packet.operation.goalId !== scope.goalId || pair.packet.operation.vacancyId !== scope.vacancyId ||
             !pair.packet.reviewed.source.browserObservation ||
@@ -1690,13 +1700,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
               confirmed = await currentSource();
             }
           }
-        } catch { /* Leave the original comparison available for a deliberate fresh check. */ }
+        } catch { /* An incomplete read cannot make the cached pair current. */ }
         const stayed = waiting();
-        if (!ownsInvitation() || !stayed) return;
+        if (!ownsInvitation()) return;
         if (!confirmed || !sameResult()) {
-          update('Could not confirm the linked listing or its reviewed documents. Check the original before continuing.');
+          await leavePreparation(stayed, true);
           return;
         }
+        if (!stayed) { update('Saved listing loaded.'); return; }
         const intent: CapturedMailIntent = { origin: 'goal', review: structuredClone(pair) };
         const target = mailTarget(intent, goal.id);
         if (!target) return;
@@ -1704,10 +1715,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           current: currentSource,
           restore(confirmed, waiting) {
             if (!ownsInspection() || !inspection.preparation) return;
+            if (!confirmed || !sameResult()) {
+              void leavePreparation(waiting, true);
+              return;
+            }
             editor.hidden = false;
             editor.inert = false;
-            update(confirmed ? 'Saved listing loaded.' :
-              'Could not confirm the original listing or reviewed documents. Check the saved documents before continuing.');
+            update('Saved listing loaded.');
             if (waiting && owner.isConnected && editor.contains(owner)) {
               const viewport = doc.defaultView!;
               const shift = owner.getBoundingClientRect().top - top;
@@ -1729,7 +1743,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         inspection.preparation = kind === 'assessment'
           ? mountVacancyAssessment(editor, scope, back)
           : mountApplicationPacket(editor, scope, back, undefined, undefined,
-            { origin: 'goal', listing: retained, goalTitle: goal.title }, (pair, stillHere, owner) => void continueToMail(pair, stillHere, owner), undefined, options.profile);
+            { origin: 'goal', listing: retained, goalTitle: goal.title }, (pair, stillHere) => void continueToMail(pair, stillHere), undefined, options.profile);
       } catch {
         editor.remove();
         refuse('changed', true);
