@@ -98,3 +98,7 @@ As a person returning to a saved goal, I want to record more than one employer r
 5. Keep the existing Check path for uncertain attempts, local follow-up notes and reminders, the current mail composition and the selected attachments. Preserve typed values across redraws. Support keyboard use, visible focus, live feedback and reading on narrow screens. Only the exact application owns a pending report or its result.
 
 This outcome extends [the saved session](contracts/record-employer-replies.md) for mail. It does not import provider messages, authenticate a sender, settle a delivery, revise an approval, correlate another channel, or change portal or prior-application records. Use the [walkthrough](quickstart.md#record-and-reopen-two-replies) to verify it.
+
+## Find accepted applications from the saved job
+
+A person who returns to a goal and searches its saved Browser listings can open the exact listing's recorded Gmail acceptances and their earlier employer replies from the personal inspection, without finding them again in an unrelated Applications list. The [history return contract](contracts/return-to-accepted-application-from-search.md) defines the compact action, exact original receipt admission, several matching records, available and unavailable reports, and in-place return. The [existing reply recorder](contracts/record-employer-replies.md) remains the sole deliberate local report action.
