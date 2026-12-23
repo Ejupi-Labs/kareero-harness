@@ -203,13 +203,22 @@ describe.each([false, true])('First career fact while preparing a local applicat
     v.unchanged();
   });
 
-  it('lets me check a fact that finishes saving after the application has returned', async () => {
+  it.each(['confirm', 'check'])('can see a late %s result after returning to the job', async operation => {
     const v = await setup(browser);
     v.answers();
     let settle!: (value: Committed) => void;
-    v.confirm.mockReturnValueOnce(new Promise(done => { settle = done; }));
+    const waiting = new Promise<Committed>(done => { settle = done; });
+    if (operation === 'confirm') v.confirm.mockReturnValueOnce(waiting);
+    else {
+      v.confirm.mockResolvedValueOnce({ outcome: 'failure', code: 'save_outcome_unknown', settled: false });
+      v.check.mockReturnValueOnce(waiting);
+    }
     v.reviewFact();
     v.button('Confirm and save');
+    if (operation === 'check') {
+      await flush();
+      v.button('Check save');
+    }
     v.button('Back to application');
     await flush();
     v.unchanged();
