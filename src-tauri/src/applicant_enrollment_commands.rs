@@ -168,18 +168,78 @@ pub(crate) enum NamedEnrollmentResult {
     },
 }
 
+impl NamedConfirmationInput {
+    fn prepare_writing(&self) -> Option<bool> {
+        if self.review_id.is_nil() {
+            return None;
+        }
+        match self.version {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct NamedConfirmationReply {
+    #[serde(flatten)]
+    enrollment: NamedEnrollmentResult,
+    #[serde(rename = "writingPrepared", skip_serializing_if = "Option::is_none")]
+    writing_prepared: Option<bool>,
+}
+
+impl From<NamedEnrollmentResult> for NamedConfirmationReply {
+    fn from(enrollment: NamedEnrollmentResult) -> Self {
+        Self {
+            enrollment,
+            writing_prepared: None,
+        }
+    }
+}
+
+impl NamedConfirmationReply {
+    fn for_review(
+        expected: Uuid,
+        enrollment: NamedEnrollmentResult,
+        prepared: Option<bool>,
+    ) -> Self {
+        let writing_prepared = match &enrollment {
+            NamedEnrollmentResult::Confirmed {
+                review_id,
+                presentation,
+                restart_verified: true,
+                ..
+            } if *review_id == expected && presentation.review_id == expected => prepared,
+            _ => None,
+        };
+        Self {
+            enrollment,
+            writing_prepared,
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn confirm_local_applicant<R: Runtime>(
     window: WebviewWindow<R>,
     input: NamedConfirmationInput,
-) -> NamedEnrollmentResult {
-    if input.version != 1 || input.review_id.is_nil() {
-        return NamedEnrollmentResult::Held;
-    }
+) -> NamedConfirmationReply {
+    let Some(prepare_writing) = input.prepare_writing() else {
+        return NamedEnrollmentResult::Held.into();
+    };
     run_named_action(
         window,
         move |_| Some(input.review_id),
-        |reviews, config, workspace, review_id| reviews.confirm_named(config, workspace, review_id),
+        move |reviews, config, workspace, review_id| {
+            if prepare_writing {
+                let (enrollment, prepared) =
+                    reviews.confirm_named_with_writing(config, workspace, review_id);
+                NamedConfirmationReply::for_review(review_id, enrollment, prepared)
+            } else {
+                reviews.confirm_named(config, workspace, review_id).into()
+            }
+        },
     )
     .await
 }
@@ -214,7 +274,7 @@ pub(crate) async fn check_local_applicant<R: Runtime>(
 }
 
 #[cfg(target_os = "linux")]
-async fn run_named_action<R: Runtime, T: Send + 'static>(
+async fn run_named_action<R: Runtime, T: Send + 'static, Reply>(
     window: WebviewWindow<R>,
     admit: impl FnOnce(&crate::applicant_enrollment_review::ApplicantSetupReviews) -> Option<T>,
     action: impl FnOnce(
@@ -222,34 +282,37 @@ async fn run_named_action<R: Runtime, T: Send + 'static>(
         &Path,
         &Path,
         T,
-    ) -> NamedEnrollmentResult
+    ) -> Reply
     + Send
     + 'static,
-) -> NamedEnrollmentResult {
+) -> Reply
+where
+    Reply: From<NamedEnrollmentResult> + Send + 'static,
+{
     use crate::applicant_enrollment_review::ApplicantSetupReviews;
     if window.label() != "main" {
-        return NamedEnrollmentResult::Held;
+        return NamedEnrollmentResult::Held.into();
     }
     let Some(reviews) = window.try_state::<ApplicantSetupReviews>() else {
-        return NamedEnrollmentResult::Held;
+        return NamedEnrollmentResult::Held.into();
     };
     let (Ok(config), Ok(workspace)) = (
         window.path().app_config_dir(),
         window.path().app_local_data_dir(),
     ) else {
-        return NamedEnrollmentResult::Held;
+        return NamedEnrollmentResult::Held.into();
     };
     let reviews = reviews.inner().clone();
     let Some(admitted) = admit(&reviews) else {
-        return NamedEnrollmentResult::Held;
+        return NamedEnrollmentResult::Held.into();
     };
     tauri::async_runtime::spawn_blocking(move || action(&reviews, &config, &workspace, admitted))
         .await
-        .unwrap_or(NamedEnrollmentResult::Held)
+        .unwrap_or_else(|_| NamedEnrollmentResult::Held.into())
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn run_named_action<R: Runtime, T: Send + 'static>(
+async fn run_named_action<R: Runtime, T: Send + 'static, Reply>(
     _window: WebviewWindow<R>,
     _admit: impl FnOnce(&crate::applicant_enrollment_review::ApplicantSetupReviews) -> Option<T>,
     _action: impl FnOnce(
@@ -257,11 +320,14 @@ async fn run_named_action<R: Runtime, T: Send + 'static>(
         &Path,
         &Path,
         T,
-    ) -> NamedEnrollmentResult
+    ) -> Reply
     + Send
     + 'static,
-) -> NamedEnrollmentResult {
-    NamedEnrollmentResult::Held
+) -> Reply
+where
+    Reply: From<NamedEnrollmentResult> + Send + 'static,
+{
+    NamedEnrollmentResult::Held.into()
 }
 
 type ReadEnrollment =

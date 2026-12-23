@@ -55,12 +55,14 @@ export function createApplicantReview(call: Call = invoke, correlation = newGoal
 export type NamedEnrollmentResult =
   | { status: 'ready' | 'held' | 'unknown' }
   | { status: 'original' | 'pending'; reviewId: string }
-  | { status: 'confirmed'; reviewId: string; presentation: ApplicantReviewPresentation; restartVerified?: boolean };
+  | { status: 'confirmed'; reviewId: string; presentation: ApplicantReviewPresentation; restartVerified?: boolean; writingPrepared?: boolean };
 
-export function createApplicantEnrollment(call: Call = invoke) {
+export function createApplicantEnrollment(call: Call = invoke, purpose: 'profile' | 'profile_and_writing' = 'profile') {
+  const disclosure: { preparesWriting?: true } = purpose === 'profile_and_writing' ? { preparesWriting: true } : {};
   const request = async (command: string, input: Record<string, unknown>, expected?: string): Promise<NamedEnrollmentResult> => {
     try {
-      const result = await call(command, { input: { version: 1, ...input } });
+      const prepareWriting = disclosure.preparesWriting && command === 'confirm_local_applicant';
+      const result = await call(command, { input: { version: prepareWriting ? 2 : 1, ...input } });
       if (!record(result)) return { status: 'held' };
       if (expected === undefined) {
         if (result.status === 'ready') return { status: 'ready' };
@@ -74,7 +76,12 @@ export function createApplicantEnrollment(call: Call = invoke) {
             && isGoalId(result.receipt.enrollmentGeneration) && isGoalId(result.receipt.selectionGeneration)) {
           const presentation = readPresentation(result.presentation);
           if (presentation?.reviewId === expected) {
-            return { status: 'confirmed', reviewId: expected, presentation, restartVerified: result.restartVerified === true };
+            const restartVerified = result.restartVerified === true;
+            return {
+              status: 'confirmed', reviewId: expected, presentation, restartVerified,
+              ...(prepareWriting && restartVerified && typeof result.writingPrepared === 'boolean'
+                ? { writingPrepared: result.writingPrepared } : {}),
+            };
           }
         }
       }
@@ -83,6 +90,7 @@ export function createApplicantEnrollment(call: Call = invoke) {
   };
 
   return {
+    ...disclosure,
     firstUse: () => request('check_local_applicant', { target: { action: 'first_use' } }),
     confirm: (reviewId: string) => request('confirm_local_applicant', { reviewId }, reviewId),
     check: (reviewId: string) => request('check_local_applicant', { target: { action: 'original', reviewId } }, reviewId),

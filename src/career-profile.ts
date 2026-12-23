@@ -40,7 +40,7 @@ export function createCareerProfile(options: Options) {
     : options.applicantReturn;
   let applicantReview: AbortController | null = null;
   let enrollmentResponse: object | null = null;
-  let applicantAttempt: { reviewId: string; phase: 'original' | 'saving' | 'pending' | 'checking' | 'confirmed' | 'held'; restartVerified?: boolean } | null = null;
+  let applicantAttempt: { reviewId: string; phase: 'original' | 'saving' | 'pending' | 'checking' | 'confirmed' | 'held'; restartVerified?: boolean; writingPrepared?: boolean } | null = null;
   let returnProbe: object | null = null;
   let returnEntry: string | null = null;
   let returnAttempt: ApplicantReturnAttempt | null = null;
@@ -131,7 +131,13 @@ export function createCareerProfile(options: Options) {
       const reviewing = setupPhase === 'reviewing';
       const status = reviewing ? 'Checking this workspace…' : setupPhase === 'held' ? applicantReviewUnavailable : '';
       const leave = button(enrollment ? 'Continue without writing preferences' : 'Back to Career profile', 'leave-applicant-setup', true);
-      const proposalCues = 'applicant-proposal-name applicant-proposal-workspace';
+      const discloseWriting = enrollment?.preparesWriting && applicantPresentation && !applicantAttempt;
+      const proposalCues = 'applicant-proposal-name applicant-proposal-workspace'
+        + (discloseWriting ? ' applicant-writing-disclosure' : '');
+      const writingStatus = applicantAttempt?.writingPrepared === true
+        ? ' You can now set writing preferences in Settings.'
+        : applicantAttempt?.writingPrepared === false
+          ? ' Writing preferences are unavailable. You can continue without them.' : '';
       const proposal = applicantPresentation ? `
         <div class="detail-body">
           <h2 tabindex="-1" data-focus="applicant-proposal-heading" aria-describedby="${proposalCues}">${applicantAttempt?.phase === 'confirmed' ? 'Confirmed applicant' : 'Proposed applicant'}</h2>
@@ -144,7 +150,7 @@ export function createCareerProfile(options: Options) {
         checking: 'Checking this enrollment…',
         pending: 'This enrollment could not yet be confirmed. Check the original request.',
         confirmed: applicantAttempt.restartVerified
-          ? 'Applicant confirmed for this workspace.'
+          ? 'Applicant confirmed for this workspace.' + writingStatus
           : 'Applicant confirmed for this workspace. Restart verification is unavailable.',
         held: applicantReviewUnavailable,
       }[applicantAttempt.phase] : '';
@@ -157,6 +163,7 @@ export function createCareerProfile(options: Options) {
         <div class="actions form-actions">${check}${leave}</div>` : applicantPresentation ? `
         ${proposal}
         ${enrollment ? '<p>Confirming creates a separate applicant and selects this workspace for their writing.</p>' : '<p>Confirmation is currently unavailable.</p>'}
+        ${discloseWriting ? '<p id="applicant-writing-disclosure">Kareero will also try to create empty space for writing preferences on this device. No direction will be saved.</p>' : ''}
         <div class="actions form-actions">${enrollment ? confirmApplicant + button('Edit display name', 'edit-applicant-name', true) : ''}${leave}</div>` : `
         <p class="intro" id="new-applicant-cue">A separate applicant would have their own writing preferences in this workspace.</p>
         <form id="applicant-review-form" novalidate>
@@ -369,7 +376,12 @@ export function createCareerProfile(options: Options) {
         && result.presentation.reviewId === reviewId ? result.presentation : null;
       applicantPresentation = presentation;
       const phase = presentation ? 'confirmed' : result.status === 'held' ? 'held' : 'pending';
-      applicantAttempt = { reviewId, phase, restartVerified: result.status === 'confirmed' && result.restartVerified === true };
+      const verified = result.status === 'confirmed' && result.restartVerified === true;
+      applicantAttempt = {
+        reviewId, phase, restartVerified: verified,
+        writingPrepared: verified && presentation && action === 'confirm' && enrollment.preparesWriting
+          ? result.writingPrepared : undefined,
+      };
       render(focusOwned('applicant-enrollment-status', before)
         ? phase === 'pending' ? 'check-applicant' : 'applicant-enrollment-status'
         : undefined);
