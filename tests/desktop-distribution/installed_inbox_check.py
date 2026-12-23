@@ -19,6 +19,7 @@ import time
 
 from installed_packet_question import CONTRIBUTION_DETAILS
 from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
+from installed_form_reader import FIRST_FACT_READER_FAILURES
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -352,7 +353,8 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
     if data['outcome'] == 'PASS':
         return data if steps == list(required) and data['reason'] == 'complete' else None
     if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str) and data['reason'] in failures
-            and len(steps) < len(required)):
+            and len(steps) < len(required)
+            and (data['reason'] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ['fact-draft-entered'])):
         return data
     return None
 

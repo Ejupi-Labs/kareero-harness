@@ -23,6 +23,33 @@ FIELDS = {"name", "labelled_by", "role", "text", "states", "rect", "id", "parent
 FORM_ROLES = ("entry", "text", "check box")
 KEYBOARD_STATES = {"FOCUSED", "FOCUSABLE", "EDITABLE"}
 
+DIAGNOSTIC_STAGES = {"first-fact-return-empty-reader", "first-fact-return-answers-reader"}
+DIAGNOSTICS = {"identity", "session", "owner", "tree", "tree-forward", "tree-final", "bridge-forward", "bridge-final",
+               "text", "label", "state", "rectangle", "row", "rows", "size", "duplicate", "unclassified",
+               "decode", "timeout", "transport"}
+FIRST_FACT_READER_FAILURES = {stage + "-" + diagnostic for stage in DIAGNOSTIC_STAGES for diagnostic in DIAGNOSTICS}
+
+
+def failure_message(error):
+    # Never serialize a native exception, its arguments, accessible names,
+    # object IDs, or source text. Only this fixed diagnostic vocabulary leaves
+    # a failed child's private file.
+    if isinstance(error, ValueError) and len(error.args) == 1 and isinstance(error.args[0], str):
+        name = error.args[0]
+        if name.startswith("reader-") and name[7:] in DIAGNOSTICS:
+            return ("reader-fault:" + name[7:]).encode("ascii")
+    return b"reader-fault:unclassified"
+
+
+def diagnostic_reason(window, category, payload):
+    stage = getattr(window, "_form_diagnostic", None)
+    if stage not in DIAGNOSTIC_STAGES:
+        return category + "-unavailable"
+    for diagnostic in DIAGNOSTICS:
+        if payload == ("reader-fault:" + diagnostic).encode("ascii"):
+            return stage + "-" + diagnostic
+    return stage + "-unclassified"
+
 
 def tree_index(rows):
     """Validate the private identity graph independently of the row order."""
@@ -106,33 +133,52 @@ def retire(child):
 def fresh_snapshot(window, require, category="form-reader"):
     window.active()
     child = None
+    failure = None
+    rows = None
     try:
         with tempfile.TemporaryFile() as output:
             try:
                 child = subprocess.Popen(["/usr/bin/python3", "-EsB", str(Path(__file__).resolve()),
                                           str(window.process.pid), window.generation],
                                          stdout=output, stderr=subprocess.DEVNULL, start_new_session=True)
-                require(child.wait(timeout=8) == 0, category + "-unavailable")
-                output.seek(0)
-                rows = decode_rows(output.read(MAX_REPLY + 1))
+                if child.wait(timeout=8) != 0:
+                    output.seek(0)
+                    failure = diagnostic_reason(window, category, output.read(128))
+                else:
+                    output.seek(0)
+                    try:
+                        rows = decode_rows(output.read(MAX_REPLY + 1))
+                    except (ValueError, TypeError):
+                        failure = diagnostic_reason(window, category, b"reader-fault:decode")
+            except subprocess.TimeoutExpired:
+                failure = diagnostic_reason(window, category, b"reader-fault:timeout")
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+                failure = diagnostic_reason(window, category, b"reader-fault:transport")
             finally:
                 if child is not None:
                     require(retire(child), category + "-retirement")
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
-        require(False, category + "-unavailable")
+    except OSError:
+        failure = diagnostic_reason(window, category, b"reader-fault:transport")
     finally:
         window.active()
+    require(failure is None, failure)
     return rows
 
 
 @contextmanager
-def form_observation(window):
+def form_observation(window, diagnostic=None):
+    if diagnostic is not None and diagnostic not in DIAGNOSTIC_STAGES:
+        raise ValueError("reader-diagnostic")
     previous = getattr(window, "_form_observation", False)
+    former_diagnostic = getattr(window, "_form_diagnostic", None)
     window._form_observation = True
+    if diagnostic is not None:
+        window._form_diagnostic = diagnostic
     try:
         yield
     finally:
         window._form_observation = previous
+        window._form_diagnostic = former_diagnostic
 
 
 def proc_identity(pid):
@@ -278,7 +324,10 @@ def read_form(pid, generation):
             if native_parent is not None and native_parent != desktop:
                 raise ValueError("reader-tree")
         elif native_parent != parent:
-            bridge.observe(node, parent, native_parent, position)
+            try:
+                bridge.observe(node, parent, native_parent, position)
+            except errors:
+                raise ValueError("reader-bridge-forward") from None
         role = native_role = node.getRoleName()
         states = flags(node)
         name = normalize(node.name)
@@ -322,8 +371,13 @@ def read_form(pid, generation):
         return roots
 
     roots = owned_roots()
-    for index, root in enumerate(roots):
-        walk(root, None, index, 0)
+    try:
+        for index, root in enumerate(roots):
+            walk(root, None, index, 0)
+    except ValueError as error:
+        if error.args == ("reader-tree",):
+            raise ValueError("reader-tree-forward") from None
+        raise
     for node, record in form_rows:
         check_node(node)
         node.clear_cache()
@@ -342,15 +396,18 @@ def read_form(pid, generation):
                 or node.childCount != child_count
                 or set(current_states) & KEYBOARD_STATES != set(record["states"]) & KEYBOARD_STATES
                 or parent is not None and parent.getChildAtIndex(position) != node):
-            raise ValueError("reader-tree")
+            raise ValueError("reader-tree-final")
         if record["labelled_by"]:
             if (current_states != record["states"] or normalize(node.name) != record["name"]
                     or text(node, required="EDITABLE" in current_states) != record["text"]
                     or label(node) != record["labelled_by"]):
-                raise ValueError("reader-tree")
-    bridge.verify(tree_nodes)
+                raise ValueError("reader-tree-final")
+    try:
+        bridge.verify(tree_nodes)
+    except errors:
+        raise ValueError("reader-bridge-final") from None
     if roots != owned_roots():
-        raise ValueError("reader-tree")
+        raise ValueError("reader-tree-final")
     tree_index(records)
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
@@ -368,11 +425,12 @@ def main():
     try:
         payload = json.dumps(read_form(int(sys.argv[1]), sys.argv[2]), ensure_ascii=False).encode()
         if len(payload) > MAX_REPLY:
-            return 1
+            raise ValueError("reader-size")
         decode_rows(payload)
         sys.stdout.buffer.write(payload)
         return 0
-    except Exception:
+    except Exception as error:
+        sys.stdout.buffer.write(failure_message(error))
         return 1
 
 

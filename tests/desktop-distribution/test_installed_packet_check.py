@@ -71,6 +71,33 @@ class InstalledPacketReceiptTests(unittest.TestCase):
             del broken['observations'][index]
             self.assertIsNone(check.checked_result(broken, self.pins, 0, first_fact=True))
 
+    def test_first_fact_reader_failure_is_admitted_only_after_the_unconfirmed_fact_draft(self):
+        from installed_form_reader import FIRST_FACT_READER_FAILURES
+        route = check.new_receipt(self.pins, first_fact=True)
+        steps = check.FIRST_FACT_STEPS
+        at = steps.index('fact-draft-entered') + 1
+        for reason in sorted(FIRST_FACT_READER_FAILURES):
+            with self.subTest(reason=reason):
+                valid = {**route, 'reason': reason, 'observations': list(steps[:at]),
+                         'viewports': [{'width': 960, 'height': 700}]}
+                result = check.checked_result(valid, self.pins, 0, first_fact=True)
+                self.assertEqual(result, valid)
+                self.assertFalse(check.accepted(result))
+                self.assertEqual(check.summary_exit(result), 42)
+                for end in (at - 1, at + 1, steps.index('assessment-returned') + 1):
+                    wrong = {**valid, 'observations': list(steps[:end])}
+                    result = check.checked_result(wrong, self.pins, 0, first_fact=True)
+                    self.assertIsNone(result)
+                    self.assertEqual(check.summary_exit(result), 1)
+                self.assertIsNone(check.checked_result({**valid, 'recordsSha256': 'b' * 64}, self.pins, 0, first_fact=True))
+                older = check.new_receipt(self.pins)
+                older.update(reason=reason, observations=list(check.STEPS[:check.STEPS.index('assessment-returned') + 1]),
+                             viewports=valid['viewports'])
+                self.assertIsNone(check.checked_result(older, self.pins, 0))
+                self.assertEqual(check.summary_exit(check.checked_result(valid, self.pins, 97, first_fact=True)), 1)
+                retired = check.checked_result({**valid, 'reason': 'packet-form-reader-retirement'}, self.pins, 0, first_fact=True)
+                self.assertEqual(check.summary_exit(retired), 1)
+
     def test_require_the_installed_release_and_both_complete_visits(self):
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
         for key in self.pins:
