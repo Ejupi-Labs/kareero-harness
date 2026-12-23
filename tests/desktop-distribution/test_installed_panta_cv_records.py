@@ -1,6 +1,7 @@
 """Refusal controls for the separate retained Panta and earlier Word CV path."""
 
 import copy
+from contextlib import closing
 import io
 from pathlib import Path
 import sqlite3
@@ -269,7 +270,7 @@ class PantaCvRecordsControls(unittest.TestCase):
         revisions = chain(s)
         binding = s['binding']
         scope = binding['scope']
-        with sqlite3.connect(':memory:') as db:
+        with closing(sqlite3.connect(':memory:')) as db:
             db.execute('CREATE TABLE cv_drafts(id,context_key,scope_key,scope,root,head)')
             db.execute('CREATE TABLE cv_draft_revisions(operation,draft,ordinal,record)')
             db.execute('INSERT INTO cv_drafts VALUES(?,?,?,?,?,?)', (binding['draftId'], shared.digest_json(scope['context']),
@@ -329,6 +330,28 @@ class PantaCvRecordsControls(unittest.TestCase):
                     node = node[key]
                 node[path[-1]] = replacement
                 records.check_wording_receipt(shared.compact(changed), shared.digest_json(changed), outcome, s, second, third, content)
+
+    def test_material_eligibility_accepts_only_the_native_value_map_representations(self):
+        import json
+        s = seed()
+        _, eligibility = publication_requests(s, s['chosen'])
+        chosen = s['chosen']
+        source = {'synthetic': True}
+        op = s['root']
+        request = {'operationId': op['operationId'], 'pantaContextId': chosen['pantaContextId'],
+                   'assessmentId': chosen['assessmentId'], 'selection': chosen['selection'], 'kind': 'cv',
+                   'language': 'en', 'facts': shared.expected_choices(s['facts']), 'narrative': None}
+        base = {'request': request, 'eligibility': eligibility, 'source': source, 'facts': s['facts'],
+                'paragraphs': shared.expected_paragraphs(s['facts'])}
+        for variant in (eligibility, json.loads(json.dumps(eligibility, sort_keys=True))):
+            value = base | {'eligibility': variant}
+            row = (op['operationId'], s['goalId'], op['reviewDigest'], None, None, shared.compact(value))
+            self.assertEqual(records.baseline_material(row, s, eligibility, source, 'cv', op), value)
+        for variant in (dict(reversed(list(eligibility.items()))), eligibility | {'extra': None},
+                        eligibility | {'selectedFacts': [s['facts'][0]]}):
+            row = (op['operationId'], s['goalId'], op['reviewDigest'], None, None, shared.compact(base | {'eligibility': variant}))
+            with self.failure():
+                records.baseline_material(row, s, eligibility, source, 'cv', op)
 
     def test_exact_native_word_body_rejects_an_extra_paragraph_or_hidden_content(self):
         texts = [shared.TITLE, shared.SENTENCE, shared.SENTENCE, shared.SENTENCE, shared.PROPOSAL]
