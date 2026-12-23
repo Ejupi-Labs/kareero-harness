@@ -1914,6 +1914,77 @@ describe('inspecting local saved vacancies from the current session', () => {
     } finally { install.mockRestore(); }
   });
 
+  it('restores Search controls at deliberate editor dismissal even if Back skips a pending source check', async () => {
+    const view = await opened();
+    let finish!: (value: BrowserListing[]) => void;
+    const pending = new Promise<BrowserListing[]>(resolve => { finish = resolve; });
+    const dispose = vi.fn();
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
+      const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
+      return { dispose };
+    });
+    try {
+      edit(view.root, 'agent-saved-terms', 'coastal team');
+      view.button('View browser listing').click(); await flush();
+      view.button('Prepare or reopen CV and letter').click(); await flush();
+      view.forGoal.mockReturnValueOnce(pending);
+      const leave = view.button('Back to listing'); leave.focus(); leave.click(); await flush();
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(view.button('Search saved vacancies').getAttribute('aria-disabled')).not.toBe('true');
+      const terms = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+      expect(terms.readOnly).toBe(false);
+      expect(terms.value).toBe('coastal team');
+      view.button('Back to saved results').click();
+      expect(document.activeElement).toBe(view.root.querySelector('#agent-saved-results'));
+      finish([]); await flush();
+      expect(view.button('Search saved vacancies').getAttribute('aria-disabled')).not.toBe('true');
+      expect(terms.readOnly).toBe(false);
+      expect(document.activeElement).toBe(view.root.querySelector('#agent-saved-results'));
+      expect(view.native).not.toHaveBeenCalled();
+    } finally { finish([]); install.mockRestore(); }
+  });
+
+  it('can stop the exact running turn without retiring the personal Browser editor or authorizing other mutations', async () => {
+    const view = await opened();
+    const running: AgentTurn = {
+      id: operationId, goalId, modelId: model.id, instruction: 'Find a job',
+      contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      status: 'running', modelCalls: 1, toolCalls: 0,
+      entries: [{ id: 'instruction', kind: 'instruction', text: 'Find a job', createdAt: at }],
+    };
+    const state = { ...view.state, revision: 4, turns: [running] };
+    view.native.mockResolvedValueOnce(state);
+    view.button('Check session').click(); await flush();
+    view.native.mockClear();
+    const dispose = vi.fn();
+    const field = document.createElement('input');
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(host => {
+      host.append(field); field.focus(); return { dispose };
+    });
+    try {
+      view.button('View browser listing').click(); await flush();
+      view.button('Prepare or reopen CV and letter').click(); await flush();
+      field.value = 'Unreviewed applicant answer';
+      const stop = view.button('Stop turn');
+      expect(stop.getAttribute('aria-disabled')).not.toBe('true');
+      view.native.mockResolvedValueOnce({ ...state, revision: 5, turns: [{ ...running, status: 'stopped' }] });
+      stop.click(); await flush();
+      expect(view.native.mock.calls).toEqual([['control_goal_agent_turn', { input: {
+        goalId, requestId, expectedRevision: 4, turnId: operationId, action: 'stop',
+      } }]]);
+      expect(view.root.textContent).toContain('Stopped');
+      expect(dispose).not.toHaveBeenCalled();
+      expect(field.isConnected).toBe(true);
+      expect(field.value).toBe('Unreviewed applicant answer');
+      expect(view.button('Search saved vacancies').getAttribute('aria-disabled')).toBe('true');
+      expect(view.button('Resume this turn').getAttribute('aria-disabled')).toBe('true');
+      view.button('Search saved vacancies').click();
+      view.button('Resume this turn').click();
+      await flush();
+      expect(view.native.mock.calls).toHaveLength(1);
+    } finally { install.mockRestore(); }
+  });
+
   it.each(['Enter', 'NumpadEnter'])('keeps the physical %s press across personal preparation and Back', async code => {
     const view = await opened();
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
