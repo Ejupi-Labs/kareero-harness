@@ -14,7 +14,7 @@ fn ordinary_publication_actor() {
     let result = if ordinary::ready_gate(&mode).is_err()
         || pause
             .as_ref()
-            .is_some_and(|point| point != "all" && !ordinary::MILESTONES.contains(&point.as_str()))
+            .is_some_and(|point| point != "all" && point != ordinary::NATIVE_PREPARED && !ordinary::MILESTONES.contains(&point.as_str()))
     {
         Err(Unconfirmed)
     } else {

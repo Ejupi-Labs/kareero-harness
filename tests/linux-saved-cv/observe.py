@@ -970,11 +970,13 @@ PUBLICATION_PREFIX = ".kareero-catalogue-"
 PUBLICATION_COUNTS = (
     "ordinaryCases", "ordinaryActors", "ordinaryColdReads", "ordinaryInterruptions",
     "ordinaryColdConfirmed", "ordinaryMoves", "ordinarySyncBoundaries",
+    "nativeChoiceCases", "nativeChoiceActors", "nativePreparations", "nativeDeclines",
+    "nativeCompetitionRefusals", "nativePublications", "nativeColdConfirmed",
 )
 
 
 def verify_retained(home, uid, retained, specimens):
-    require(type(specimens) is set and len(specimens) == 59, "ORDINARY_COUNTS")
+    require(type(specimens) is set and len(specimens) == 62, "ORDINARY_COUNTS")
     expected = {SCOPE_PREFIX + scope for scope in retained} | specimens
     for path in home.iterdir():
         require(path.name in expected, "ORDINARY_STATE")
@@ -1033,7 +1035,7 @@ def main():
     parser.add_argument("--gid", type=int, required=True)
     parser.add_argument("--digest", required=True)
     args = parser.parse_args()
-    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v2", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
+    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v3", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
               "executableSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
     try:

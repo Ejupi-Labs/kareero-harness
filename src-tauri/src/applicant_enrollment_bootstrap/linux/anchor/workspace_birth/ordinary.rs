@@ -1427,8 +1427,33 @@ fn verify_existing(
 }
 
 #[cfg(test)]
+pub(super) const NATIVE_PREPARED: &str = "native-preparation-reviewed";
+
+#[cfg(test)]
+fn exercise_native_choice(mode: &str, observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed> {
+    let (_, config, data) = resolve_locations()?;
+    let base = config.parent().ok_or(Unconfirmed)?;
+    // The test actor receives only its real XDG routes. Both names and the
+    // exact three missing components are independently expected before it
+    // calls the unexposed real preparation API.
+    require(base.parent() == data.parent() && !base.exists() && !data.exists())?;
+    let mut expected = vec![base.to_owned(), config.clone(), data.clone()];
+    expected.sort();
+    let prepared = PreparedWorkspace::prepare()?;
+    require(prepared.configuration_path() == config && prepared.workspace_path() == data.join("com.ejupilabs.kareero")
+        && prepared.missing_directories() == expected.as_slice()
+        && prepared.remaining_review_time().is_some() && !base.exists() && !data.exists())?;
+    observe(NATIVE_PREPARED)?;
+    if mode == "native-decline" {
+        drop(prepared);
+        return Err(Unconfirmed);
+    }
+    prepared.confirm()
+}
+
+#[cfg(test)]
 pub(super) fn ready_gate(mode: &str) -> Result<(), Unconfirmed> {
-    require(matches!(mode, "publish" | "verify" | "decline" | "expired"))?;
+    require(matches!(mode, "publish" | "verify" | "decline" | "expired" | "native-decline" | "native-confirm"))?;
     disposable_account().map(|_| ())
 }
 
@@ -1438,6 +1463,9 @@ pub(super) fn exercise(
     observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
 ) -> Result<(), Unconfirmed> {
     ready_gate(mode)?;
+    if matches!(mode, "native-decline" | "native-confirm") {
+        return exercise_native_choice(mode, observe);
+    }
     let operation = Uuid::new_v4();
     let account = Account::open(operation)?;
     if mode == "verify" {

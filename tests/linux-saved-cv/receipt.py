@@ -9,11 +9,17 @@ from case_results import CASES as PARENT_CASES
 
 
 ORIGINAL_SCHEMA = "linux-saved-cv-v1"
-SCHEMA = "linux-saved-cv-v2"
+PUBLICATION_SCHEMA = "linux-saved-cv-v2"
+SCHEMA = "linux-saved-cv-v3"
 PUBLICATION_EXPECTED = {
     "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
     "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
     "ordinaryMoves": 21, "ordinarySyncBoundaries": 269,
+}
+NATIVE_CHOICE_EXPECTED = {
+    "nativeChoiceCases": 3, "nativeChoiceActors": 4, "nativePreparations": 3,
+    "nativeDeclines": 1, "nativeCompetitionRefusals": 1,
+    "nativePublications": 1, "nativeColdConfirmed": 1,
 }
 PUBLICATION_REFUSALS = {
     "ORDINARY_GATE", "ORDINARY_ACTOR", "ORDINARY_SEQUENCE", "ORDINARY_RECORDS", "ORDINARY_MOVE",
@@ -38,7 +44,8 @@ COUNTS = (
     "ordinaryClaims", "interruptionWorkspaces", "coldReads",
 )
 IDENTITY = {"schema", "outcome", "case", "refusal", "executableSha256"}
-CURRENT_COUNTS = (*COUNTS, *PUBLICATION_EXPECTED)
+PUBLICATION_COUNTS = (*COUNTS, *PUBLICATION_EXPECTED)
+CURRENT_COUNTS = (*PUBLICATION_COUNTS, *NATIVE_CHOICE_EXPECTED)
 
 
 def unique_fields(pairs):
@@ -70,12 +77,13 @@ def observed(path: Path, executable):
     if len(data) > 4096:
         raise ValueError("excessive observation report")
     result = json.loads(data, object_pairs_hook=unique_fields)
-    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, ORIGINAL_SCHEMA):
+    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
         raise ValueError("unrecognized observation schema")
     current = result["schema"] == SCHEMA
-    counts = CURRENT_COUNTS if current else COUNTS
-    cases = CASE_NAMES | {"ORDINARY_PUBLICATION"} if current else CASE_NAMES
-    refusals = REFUSALS | PUBLICATION_REFUSALS if current else REFUSALS
+    publication = result["schema"] in (SCHEMA, PUBLICATION_SCHEMA)
+    counts = CURRENT_COUNTS if current else PUBLICATION_COUNTS if publication else COUNTS
+    cases = CASE_NAMES | {"ORDINARY_PUBLICATION"} if publication else CASE_NAMES
+    refusals = REFUSALS | PUBLICATION_REFUSALS if publication else REFUSALS
     if (
         set(result) != IDENTITY | set(counts)
         or result["executableSha256"] != executable or executable is None
@@ -89,8 +97,10 @@ def observed(path: Path, executable):
             "successfulWorkspaces": 2, "controlledClaims": 6,
             "ordinaryClaims": 2, "interruptionWorkspaces": 12,
         }
-        if current:
+        if publication:
             expected.update(PUBLICATION_EXPECTED)
+        if current:
+            expected.update(NATIVE_CHOICE_EXPECTED)
         if (
             result["case"] != "COMPLETE" or result["refusal"] != "NONE"
             or any(result[k] != expected[k] for k in expected)

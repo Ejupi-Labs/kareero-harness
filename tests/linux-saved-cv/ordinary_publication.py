@@ -48,6 +48,10 @@ TEST_SUMMARY = re.compile(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 m
 EXPECTED_COUNTS = {"ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
                    "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
                    "ordinaryMoves": 21, "ordinarySyncBoundaries": 269}
+NATIVE_PREPARED = "native-preparation-reviewed"
+NATIVE_CHOICE_COUNTS = {"nativeChoiceCases": 3, "nativeChoiceActors": 4, "nativePreparations": 3,
+                        "nativeDeclines": 1, "nativeCompetitionRefusals": 1,
+                        "nativePublications": 1, "nativeColdConfirmed": 1}
 
 IN_ATTRIB = 0x4
 IN_MODIFY = 0x2
@@ -173,6 +177,11 @@ class Activity:
 
 def require_created(events, parent, sibling):
     require(events == [(parent, IN_CREATE | IN_ISDIR, 0, sibling)], "ORDINARY_MOVE")
+
+
+def require_restored_edge(events, parent, edge):
+    require(events == [(parent, IN_CREATE | IN_ISDIR, 0, edge),
+                       (parent, IN_DELETE | IN_ISDIR, 0, edge)], "ORDINARY_MOVE")
 
 
 def require_move(events, parent, original, sibling):
@@ -372,8 +381,10 @@ class Case:
     def workspace(self, stage):
         if stage.workspace is None:
             return None
-        require(self.sibling is not None)
-        return DATA + "/" + (self.sibling if stage.workspace == "sibling" else FINAL)
+        if stage.workspace == "sibling":
+            require(self.sibling is not None)
+            return DATA + "/" + self.sibling
+        return DATA + "/" + FINAL
 
     def read(self, leaf, limit):
         return observe.read_private(self.root / leaf, self.args.uid, limit)
@@ -538,6 +549,47 @@ class Case:
             raise observe.Refusal("ORDINARY_RECORDS")
 
 
+class ChoiceCase(Case):
+    """The real account preparation starts with only an original private scope."""
+    def __init__(self, args):
+        self.args = args
+        self.root = args.home / (PREFIX + str(uuid.uuid4()))
+        self.root.mkdir(mode=0o700)
+        write_fixture(self.root / "unrelated-entry", b"synthetic retained content\n")
+        self.base = self.snapshot()
+        require(set(self.base) == {"", "unrelated-entry"})
+        self.objects = {}
+        self.immutable = {}
+        self.last = self.base
+        self.operation = None
+        self.sibling = None
+        self.stage_value = None
+        self.parent_names = {"configuration", CONFIG, DATA}
+        self.parents_complete = False
+
+    def locations_current(self):
+        if self.parents_complete:
+            super().locations_current()
+        else:
+            observe.private_directory(self.root, self.args.uid)
+            require(self.root.resolve(strict=True) == self.root, "ORDINARY_ACTOR")
+            self.unchanged(self.base)
+
+    def complete_parents(self):
+        require(not self.parents_complete, "ORDINARY_SEQUENCE")
+        current = self.snapshot()
+        self.base_current(current)
+        require(self.parent_names <= set(current) and all(current[name].directory for name in self.parent_names))
+        parents = {identity(current[name]) for name in self.parent_names | {""}}
+        require(len(parents) == len(self.parent_names) + 1, "ORDINARY_RECORDS")
+        # Only the three reviewed parent paths enter the new baseline. The
+        # existing terminal verifier requires the entire remaining inventory.
+        self.base = {**self.base, **{name: current[name] for name in self.parent_names}}
+        self.parents_complete = True
+        self.locations_current()
+        self.check_stage(STAGES["after-release"])
+
+
 class Actor:
     def __init__(self, run, case, action, pauses):
         self.run = run
@@ -633,7 +685,8 @@ class Actor:
             self.identity = current
             require(all(not os.readlink(fd).startswith(str(args.home)) for fd in (proc / "fd").iterdir()),
                     "ORDINARY_ACTOR")
-            self.run.report["ordinaryActors"] += 1
+            counter = "nativeChoiceActors" if isinstance(self.case, ChoiceCase) else "ordinaryActors"
+            self.run.report[counter] += 1
         else:
             require(self.identity == current, "ORDINARY_ACTOR")
 
@@ -739,9 +792,9 @@ class Run:
         require({entry.name for entry in Path("/proc").iterdir() if entry.name.isdigit()} == {str(os.getpid())},
                 "ORDINARY_RETIREMENT")
 
-    def specimen(self):
+    def specimen(self, native_choice=False):
         self.no_actors()
-        case = Case(self.args)
+        case = ChoiceCase(self.args) if native_choice else Case(self.args)
         original = identity(case.base[""])
         require(case.root.name not in self.retained and original not in self.specimen_identities)
         self.specimen_identities.add(original)
@@ -754,7 +807,8 @@ class Run:
             require(case.operation not in self.operations, "ORDINARY_RECORDS")
             self.operations.add(case.operation)
         self.retained[case.root.name] = case.last
-        self.report["ordinaryCases"] += 1
+        counter = "nativeChoiceCases" if isinstance(case, ChoiceCase) else "ordinaryCases"
+        self.report[counter] += 1
 
     def actor(self, case, action, pauses):
         return Actor(self, case, action, pauses)
@@ -792,8 +846,12 @@ class Run:
             movement.quiet()
         self.no_actors()
         case.unchanged(prior)
-        self.report["ordinaryColdReads"] += 1
-        self.report["ordinaryColdConfirmed"] += int(confirmed)
+        if isinstance(case, ChoiceCase):
+            require(confirmed, "ORDINARY_COUNTS")
+            self.report["nativeColdConfirmed"] += 1
+        else:
+            self.report["ordinaryColdReads"] += 1
+            self.report["ordinaryColdConfirmed"] += int(confirmed)
 
     def advance(self, case, movement, actor, pauses, stop=None, disposition=None, competing=None):
         case.unchanged()
@@ -861,6 +919,43 @@ class Run:
         self.cold(case, True)
         self.remember(case)
 
+    def native_choice(self, challenge):
+        require(challenge in ("decline", "competition", "confirm"), "ORDINARY_SEQUENCE")
+        case = self.specimen(native_choice=True)
+        mode = "native-decline" if challenge == "decline" else "native-confirm"
+        with Movement(case.root) as movement, self.actor(case, mode, (NATIVE_PREPARED,)) as actor:
+            initial = case.base
+            movement.watch_passive(case.root, initial)
+            case.unchanged(initial)
+            actor.reply()
+            actor.pause(NATIVE_PREPARED)
+            case.unchanged(initial)
+            movement.quiet()
+            self.report["nativePreparations"] += 1
+            if challenge == "competition":
+                competitor = case.root / "configuration"
+                competitor.mkdir(mode=0o700)
+                observe.private_directory(competitor, self.args.uid)
+                competitor.rmdir()
+                require_restored_edge(movement.drain(), movement.parent, b"configuration")
+                case.unchanged(initial)
+            actor.reply()
+            actor.finish("CONFIRMED" if challenge == "confirm" else "HELD")
+            if challenge == "confirm":
+                require(movement.drain() == [(movement.parent, IN_CREATE | IN_ISDIR, 0, b"configuration"),
+                                             (movement.parent, IN_CREATE | IN_ISDIR, 0, b"data")], "ORDINARY_MOVE")
+                case.complete_parents()
+                self.report["nativePublications"] += 1
+            else:
+                case.unchanged(initial)
+                counter = "nativeDeclines" if challenge == "decline" else "nativeCompetitionRefusals"
+                self.report[counter] += 1
+            movement.quiet()
+        self.no_actors()
+        if challenge == "confirm":
+            self.cold(case, True)
+        self.remember(case)
+
     def execute(self):
         require(len(MILESTONES) == 42 and all(self.report[key] == 0 for key in EXPECTED_COUNTS), "ORDINARY_COUNTS")
         case = self.specimen()
@@ -906,16 +1001,22 @@ class Run:
             self.cold(case, False)
             self.remember(case)
 
+        require(all(self.report[key] == count for key, count in EXPECTED_COUNTS.items()), "ORDINARY_COUNTS")
+        require(all(self.report[key] == 0 for key in NATIVE_CHOICE_COUNTS), "ORDINARY_COUNTS")
+        for challenge in ("decline", "competition", "confirm"):
+            self.native_choice(challenge)
+
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
-        require(names == set(self.retained) and len(names) == EXPECTED_COUNTS["ordinaryCases"], "ORDINARY_COUNTS")
+        require(names == set(self.retained) and len(names) == EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"], "ORDINARY_COUNTS")
         for name, inventory in self.retained.items():
             require(observe.canonical_uuid(name.removeprefix(PREFIX)), "ORDINARY_COUNTS")
             observe.unchanged(inventory, observe.snapshot(self.args.home / name, self.args.uid, physical=True))
         require(all(self.report[key] == count for key, count in EXPECTED_COUNTS.items()), "ORDINARY_COUNTS")
-        require(len(self.identities) == EXPECTED_COUNTS["ordinaryActors"]
-                and len(self.specimen_identities) == EXPECTED_COUNTS["ordinaryCases"], "ORDINARY_COUNTS")
+        require(all(self.report[key] == count for key, count in NATIVE_CHOICE_COUNTS.items()), "ORDINARY_COUNTS")
+        require(len(self.identities) == EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"]
+                and len(self.specimen_identities) == EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"], "ORDINARY_COUNTS")
         return names
 
 
