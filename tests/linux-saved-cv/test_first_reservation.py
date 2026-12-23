@@ -73,7 +73,7 @@ class FirstReservationControls(unittest.TestCase):
                 db.execute(publication.DATABASE_SCHEMA)
                 db.execute(published_save_records.MATERIALS_SCHEMA['cv_drafts'])
                 goal, context, draft, head, operation, token = (new_id() for _ in range(6))
-                selection = {'goalId': goal, 'vacancyId': new_id(), 'postingIndex': 0, 'revision': 1}
+                selection = {'goalId': goal, 'vacancyId': 'a' * 64, 'postingIndex': 0, 'revision': 'b' * 64}
                 anchor = {context_key: context, 'assessmentId': new_id(), 'selection': selection}
                 scope = {'context': anchor, 'publication': {'title': 'Synthetic original'}}
                 request = {'operationId': head, **anchor, 'kind': 'cv', 'language': 'en',
@@ -111,6 +111,19 @@ class FirstReservationControls(unittest.TestCase):
                                 row(operation, token, 0, selection={**selection, 'goalId': new_id()})):
                     with self.assertRaises(observe.Refusal):
                         check(changed)
+
+    def test_only_exact_source_close_events_during_the_native_writer(self):
+        from first_reservation import CLOSE, writer_source_closes
+
+        root = observe.WORKSPACE + '/'
+        self.assertEqual(writer_source_closes('campaign', 'before-held'),
+                         {root + leaf: CLOSE for leaf in ('career-profile.sqlite3', 'goal-vacancies.sqlite3')})
+        self.assertEqual(writer_source_closes('campaign', 'after-held'), {root + 'campaigns.sqlite3': CLOSE})
+        self.assertEqual(writer_source_closes('panta', 'before-held'), {})
+        self.assertEqual(writer_source_closes('panta', 'after-held'), {root + 'career-profile.sqlite3': CLOSE})
+        for route in ('campaign', 'panta'):
+            with self.assertRaises(observe.Refusal):
+                writer_source_closes(route, 'cold')
 
     def test_worker_must_reach_begin_before_the_real_lock_or_busy_refusal(self):
         from first_reservation import WriterActor

@@ -222,25 +222,51 @@ def unchanged_files(before, current, *, changed=(), added=()):
             require(actual == entry)
 
 
+def verify_review_append(before, after):
+    require(set(before) == set(after))
+    earlier = before['material_reviews']
+    history = after['material_reviews']
+    require(len(history) == len(earlier) + 1 and set(earlier) <= set(history))
+    require(all(after[table] == old for table, old in before.items() if table != 'material_reviews'))
+    [new] = set(history) - set(earlier)
+    require(len(new) == 9)
+    operation, goal, review, draft, token, raw, content, digest, attempted = new
+    require(observe.canonical_uuid(operation) and observe.canonical_uuid(goal) and observe.canonical_uuid(token)
+            and type(raw) is str and type(content) is bytes and 0 < len(content) <= 512 * 1024
+            and type(attempted) is int and attempted == 0
+            and not any(existing[0] == operation or existing[4] == token for existing in earlier)
+            and all(type(value) is str and observe.DIGEST.fullmatch(value) for value in (review, draft, digest)))
+    value = observe.closed_json(raw)
+    require(observe.digest(content) == digest and observe.digest(raw.encode()) == draft
+            and observe.digest(records.canonical([value, digest])) == review)
+
+    require(len(before['cv_drafts']) == 1 and len(before['cv_drafts'][0]) == 6)
+    _, _, _, scope_raw, _, head_operation = before['cv_drafts'][0]
+    scope = observe.closed_json(scope_raw)
+    context = scope['context']
+    routes = {'campaignId', 'pantaContextId'} & set(context)
+    require(len(routes) == 1)
+    [route] = routes
+    require(set(context) == {route, 'assessmentId', 'selection'}
+            and observe.canonical_uuid(context[route]) and observe.canonical_uuid(context['assessmentId']))
+    head = [row for row in earlier if row[0] == head_operation]
+    require(len(head) == 1 and head[0][1] == goal)
+    original_request = observe.closed_json(head[0][5])['request']
+    request = value['request']
+    other = 'pantaContextId' if route == 'campaignId' else 'campaignId'
+    require(request == {**original_request, 'operationId': operation}
+            and request['kind'] == 'cv' and request['selection'] == context['selection']
+            and request['selection']['goalId'] == goal and request[route] == context[route]
+            and request['assessmentId'] == context['assessmentId'] and other not in request)
+    return new
+
+
 def verify_writer_result(case, before, earlier_rows):
     current = case.snapshot()
     unchanged_files(before, current, changed=(ORIGINAL,))
     require(current[ORIGINAL] != before[ORIGINAL])
     observed = materials_rows(case)
-    history = observed.pop('material_reviews')
-    old_history = earlier_rows['material_reviews']
-    require(len(history) == len(old_history) + 1 and set(old_history) <= set(history))
-    require(observed == {table: value for table, value in earlier_rows.items() if table != 'material_reviews'})
-    [new] = set(history) - set(old_history)
-    operation, goal, review, draft, token, raw, content, digest, attempted = new
-    value = observe.closed_json(raw)
-    require(observe.canonical_uuid(operation) and observe.canonical_uuid(goal) and value['request']['operationId'] == operation
-            and value['request']['selection']['goalId'] == goal and attempted == 0
-            and not any(existing[0] == operation for existing in old_history)
-            and all(observe.DIGEST.fullmatch(value) for value in (review, draft, token, digest))
-            and observe.digest(content) == digest and observe.digest(raw.encode()) == draft
-            and observe.digest(records.canonical([value, digest])) == review)
-    observed['material_reviews'] = history
+    verify_review_append(earlier_rows, observed)
     return current, observed
 
 
@@ -286,6 +312,19 @@ SIDECAR = WRITES | {publication.IN_CREATE, publication.IN_ATTRIB, publication.IN
 LOCK_CREATION = WRITES | {publication.IN_CREATE, publication.IN_ATTRIB}
 
 
+def writer_source_closes(route, phase):
+    """The review path has write-capable readers of specific source stores."""
+    require(route in ('campaign', 'panta') and phase in ('before-held', 'after-held', 'whole'))
+    if route == 'campaign':
+        before = ('career-profile.sqlite3', 'goal-vacancies.sqlite3')
+        after = ('campaigns.sqlite3',)
+    else:
+        before = ()
+        after = ('career-profile.sqlite3',)
+    leaves = before if phase == 'before-held' else after if phase == 'after-held' else before + after
+    return {observe.WORKSPACE + '/' + name: CLOSE for name in leaves}
+
+
 def prepared_original(run, case, route, journey):
     initial = case.last
     bindings = publication.inspection_bindings(case, initial, journey, route)
@@ -316,7 +355,8 @@ def writer_first(run, case, route, journey):
         writer.begin('WRITER HELD store-begin')
         writer.finish()
         baseline, baseline_rows = verify_writer_result(case, initial, before_rows)
-        observe_events(movement, case, {ORIGINAL: WRITES, ORIGINAL + '-journal': SIDECAR})
+        observe_events(movement, case, {ORIGINAL: WRITES, ORIGINAL + '-journal': SIDECAR,
+                                        **writer_source_closes(route, 'whole')})
     run.no_actors()
     report['reservationWriterBaselines'] += 1
 
@@ -329,6 +369,7 @@ def writer_first(run, case, route, journey):
         writer.attest()
         require_actor_inode(writer, case, ORIGINAL, baseline[ORIGINAL])
         case.unchanged(baseline)
+        observe_events(movement, case, writer_source_closes(route, 'before-held'))
         with ReservationActor(run, case, 'refuse') as contender:
             contender.reply()
             contender.materials('REFUSED')
@@ -344,7 +385,8 @@ def writer_first(run, case, route, journey):
         writer.reply()
         writer.finish()
         confirmed_baseline, confirmed_rows = verify_writer_result(case, first, baseline_rows)
-        observe_events(movement, case, {ORIGINAL: WRITES, ORIGINAL + '-journal': SIDECAR})
+        observe_events(movement, case, {ORIGINAL: WRITES, ORIGINAL + '-journal': SIDECAR,
+                                        **writer_source_closes(route, 'after-held')})
     run.no_actors()
     require(ledger(case, confirmed_baseline, generation) is None)
     for _ in range(2):
@@ -400,13 +442,14 @@ def guard_first(run, case, route, journey):
             case.unchanged(held)
             loser.finish()
             case.unchanged(held)
+            movement.quiet()
             report['reservationPeerRefusals'] += 1
             writer.begin('WRITER BLOCKED')
             case.unchanged(held)
             require_actor_inode(winner, case, ORIGINAL, held[ORIGINAL])
             require_actor_inode(winner, case, LEDGER, held[LEDGER])
             require(ledger(case, held, generation) is None and materials_rows(case) == confirmed_rows)
-            observe_events(movement, case, {ORIGINAL: CLOSE})
+            observe_events(movement, case, {ORIGINAL: CLOSE, **writer_source_closes(route, 'whole')})
             report['reservationWriterGuardFirstBlocks'] += 1
             winner.reply()
             winner.payload('reservation-after-commit', digest, proof)
@@ -435,7 +478,8 @@ def guard_first(run, case, route, journey):
         writer.begin('WRITER HELD store-begin')
         writer.finish()
         final, final_rows = verify_writer_result(case, committed, confirmed_rows)
-        observe_events(movement, case, {ORIGINAL: WRITES, ORIGINAL + '-journal': SIDECAR})
+        observe_events(movement, case, {ORIGINAL: WRITES, ORIGINAL + '-journal': SIDECAR,
+                                        **writer_source_closes(route, 'whole')})
     run.no_actors()
     report['reservationWriterAfterRelease'] += 1
     require(ledger(case, final, generation, chosen, proof) == reservation)
