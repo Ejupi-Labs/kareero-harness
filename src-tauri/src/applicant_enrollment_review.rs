@@ -1,11 +1,38 @@
 //! Main-window entry to the native applicant Review.
 mod owner;
 #[cfg(target_os = "linux")]
-pub(crate) use owner::NamedRegistryPreparation;
+mod writing_command;
+#[cfg(target_os = "linux")]
+pub(crate) use owner::{FreshWritingSetup, NamedRegistryPreparation};
 pub(crate) use owner::{
     ApplicantReviewPresentation, ApplicantSetupReviews, ReviewAction, ReviewStatus,
 };
 use tauri::{Manager, Runtime, WebviewWindow};
+
+// The command's worker and parser are shared with the isolated native
+// caller. Ordinary command registration and window permission are separate.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub(crate) async fn manage_writing_preference<R: Runtime>(
+    window: WebviewWindow<R>,
+    input: writing_command::WritingCommandInput,
+) -> Option<writing_command::WritingCommandReply> {
+    let owner = window.try_state::<ApplicantSetupReviews>()?.inner().clone();
+    match writing_command::admit(window.label(), &owner, input)? {
+        writing_command::WritingAdmission::Reply(reply) => Some(reply),
+        writing_command::WritingAdmission::Work(work) => {
+            let config = window.path().app_config_dir().ok();
+            let workspace = window.path().app_local_data_dir().ok();
+            tauri::async_runtime::spawn_blocking(move || {
+                work.run(&owner, config.as_deref().zip(workspace.as_deref()), |_| {
+                    Ok(())
+                })
+            })
+            .await
+            .ok()
+        }
+    }
+}
 
 #[tauri::command]
 pub(crate) fn review_local_applicant<R: Runtime>(

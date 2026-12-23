@@ -11,7 +11,9 @@ use uuid::Uuid;
 #[cfg(target_os = "linux")]
 use crate::applicant_enrollment_bootstrap::linux::anchor::{FirstUseAnchor, ReviewWorkspace};
 #[cfg(target_os = "linux")]
-pub(crate) use consent::NamedRegistryPreparation;
+pub(crate) use consent::{FreshWritingSetup, NamedRegistryPreparation};
+#[cfg(target_os = "linux")]
+pub(super) use writing::WritingVisit;
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -141,6 +143,8 @@ struct CurrentReview {
     attempt: Option<Arc<Proposal>>,
     #[cfg(target_os = "linux")]
     returning: Option<returning::ReturnFlow>,
+    #[cfg(target_os = "linux")]
+    writing: writing::WritingVisits,
 }
 
 #[derive(Clone)]
@@ -155,6 +159,8 @@ impl Default for ApplicantSetupReviews {
             attempt: None,
             #[cfg(target_os = "linux")]
             returning: None,
+            #[cfg(target_os = "linux")]
+            writing: writing::WritingVisits::default(),
         })))
     }
 }
@@ -183,6 +189,7 @@ impl ApplicantSetupReviews {
             {
                 current.attempt = None;
                 current.returning = None;
+                current.writing.replace_document();
             }
         }
     }
@@ -207,6 +214,15 @@ impl ApplicantSetupReviews {
 
     pub(crate) fn confirm_named(&self, _: &Path, _: &Path, _: Uuid) -> NamedEnrollmentResult {
         NamedEnrollmentResult::Held
+    }
+
+    pub(crate) fn confirm_named_with_writing(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Uuid,
+    ) -> (NamedEnrollmentResult, Option<bool>) {
+        (NamedEnrollmentResult::Held, None)
     }
 
     pub(crate) fn check_named(&self, _: &Path, _: &Path, _: Uuid) -> NamedEnrollmentResult {
@@ -476,3 +492,5 @@ mod tests {
 mod consent;
 #[cfg(target_os = "linux")]
 mod returning;
+#[cfg(target_os = "linux")]
+mod writing;

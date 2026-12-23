@@ -9,24 +9,87 @@ use crate::applicant_enrollment_bootstrap::linux::{
     Cut, Unconfirmed,
     anchor::{
         PassiveRegistryConsent, PreparedRegistryContent, SettledNamedEnrollment,
-        enroll_named_registry, read_named_receipt,
+        WritingAccess, enroll_named_registry, read_named_receipt, with_protected_writing,
+        writing_store::{self, WritingStoreRequest, WritingStoreState},
     },
 };
 #[cfg(test)]
 use crate::applicant_enrollment_bootstrap::linux::{
-    PreparationStatus, anchor::prepare_named_registry,
+    PreparationStatus, anchor::{prepare_named_registry, writing_store::WritingStoreInitialization},
 };
 use crate::applicant_enrollment_bootstrap::linux::{
     ProvisionalEffect, ProvisionalEffectCustody, anchor::PublishedControl,
 };
+use crate::applicant_enrollment_commands::EnrollmentReceipt;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::fs::File;
+use std::path::PathBuf;
 
 use std::sync::{
-    MutexGuard,
+    MutexGuard, Weak,
     atomic::{AtomicBool, Ordering},
 };
+
+/// A fresh named completion can issue exactly one writing-store initialization.
+/// A returned receipt is neither this proof nor a way to reconstruct it.
+pub(crate) struct FreshWritingSetup {
+    receipt: EnrollmentReceipt,
+    custody: WritingSetupCustody,
+}
+
+enum WritingSetupCustody {
+    Live(LiveWritingSetup),
+    #[cfg(test)]
+    Fixture,
+}
+
+#[derive(Clone)]
+struct LiveWritingSetup {
+    owner: Weak<Mutex<CurrentReview>>,
+    proposal: Arc<Proposal>,
+    workspace: PathBuf,
+}
+
+impl LiveWritingSetup {
+    fn current(&self) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
+        // The account and writing custody may already be held. Do not wait on
+        // another proposal or page transition while those guards are live.
+        let Ok(current) = owner.try_lock() else {
+            return false;
+        };
+        let exact = current
+            .proposal
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &self.proposal))
+            && current
+                .attempt
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &self.proposal));
+        drop(current);
+        exact
+            && self.proposal.intent.permits_new_admission()
+            && self.proposal.workspace.is_current(&self.workspace)
+    }
+}
+
+impl FreshWritingSetup {
+    pub(crate) fn receipt(&self) -> &EnrollmentReceipt {
+        &self.receipt
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        match &self.custody {
+            WritingSetupCustody::Live(live) => live.current(),
+            #[cfg(test)]
+            WritingSetupCustody::Fixture => true,
+        }
+    }
+}
+
 struct Consent {
     named_confirmation_admitted: bool,
 }
@@ -614,6 +677,87 @@ impl ApplicantSetupReviews {
         self.confirm_named_observed(config, location, review_id, |_| {})
     }
 
+    /// Only an explicit fresh confirmation can authorize the separate empty
+    /// writing store. Enrollment is already settled before provisioning begins.
+    pub(crate) fn confirm_named_with_writing(
+        &self,
+        config: &Path,
+        location: &Path,
+        review_id: Uuid,
+    ) -> (NamedEnrollmentResult, Option<bool>) {
+        self.confirm_named_with_writing_observed(config, location, review_id, || {})
+    }
+
+    fn confirm_named_with_writing_observed(
+        &self,
+        config: &Path,
+        location: &Path,
+        review_id: Uuid,
+        before_initialization: impl FnOnce(),
+    ) -> (NamedEnrollmentResult, Option<bool>) {
+        let (result, setup) = self.confirm_named_with_fresh_proof(config, location, review_id, |_| {});
+        let Some(setup) = setup else {
+            return (result, None);
+        };
+        before_initialization();
+        let prepared = Self::prepare_empty_writing_store(config, location, setup).is_ok();
+        (result, Some(prepared))
+    }
+
+    fn prepare_empty_writing_store(
+        config: &Path,
+        location: &Path,
+        setup: FreshWritingSetup,
+    ) -> Result<(), Unconfirmed> {
+        let live = match &setup.custody {
+            WritingSetupCustody::Live(live) => live.clone(),
+            #[cfg(test)]
+            WritingSetupCustody::Fixture => return Err(Unconfirmed),
+        };
+        let mut permit = Some(writing_store::issue_confirmed_initialization(config, location, setup)?);
+        let pending = with_protected_writing(config, location, WritingAccess::Write, |held| {
+            writing_store::prepare(held, WritingStoreRequest::Initialize(&mut permit), |_| Ok(()))
+        })?;
+        if permit.is_some() || !live.current() {
+            return Err(Unconfirmed);
+        }
+        let settled = with_protected_writing(config, location, WritingAccess::Read, |held| {
+            if !live.current() {
+                return Err(Unconfirmed);
+            }
+            pending.release(held)
+        })?.outcome()?;
+        if !matches!(settled.outcome, WritingStoreState::Open)
+            || settled.snapshot.current.is_some()
+            || !settled.snapshot.previous.is_empty()
+            || settled.snapshot.pending.is_some()
+            || settled.snapshot.recent_change.is_some()
+            || !live.current()
+        {
+            return Err(Unconfirmed);
+        }
+        Ok(())
+    }
+
+    /// The isolated fixture tests consume the same one fresh completion proof,
+    /// while keeping later storage cuts separately controllable.
+    #[cfg(test)]
+    fn confirm_named_for_writing_store(
+        &self,
+        config: &Path,
+        location: &Path,
+        review_id: Uuid,
+    ) -> Result<(EnrollmentReceipt, WritingStoreInitialization), Unconfirmed> {
+        let (_, setup) = self.confirm_named_with_fresh_proof(config, location, review_id, |_| {});
+        let setup = setup.filter(FreshWritingSetup::current).ok_or(Unconfirmed)?;
+        let receipt = setup.receipt;
+        let permit = writing_store::issue_fixture_initialization(config, location, FreshWritingSetup {
+            receipt: receipt.clone(),
+            custody: WritingSetupCustody::Fixture,
+        })?;
+        Ok((receipt, permit))
+    }
+
     fn confirm_named_observed(
         &self,
         config: &Path,
@@ -621,22 +765,32 @@ impl ApplicantSetupReviews {
         review_id: Uuid,
         observe: impl FnMut(Cut),
     ) -> NamedEnrollmentResult {
+        self.confirm_named_with_fresh_proof(config, location, review_id, observe).0
+    }
+
+    fn confirm_named_with_fresh_proof(
+        &self,
+        config: &Path,
+        location: &Path,
+        review_id: Uuid,
+        mut observe: impl FnMut(Cut),
+    ) -> (NamedEnrollmentResult, Option<FreshWritingSetup>) {
         let proposal = {
             let Ok(mut current) = self.0.lock() else {
-                return NamedEnrollmentResult::Held;
+                return (NamedEnrollmentResult::Held, None);
             };
             if current.attempt.is_some() {
                 drop(current);
-                return self.check_named(config, location, review_id);
+                return (self.check_named(config, location, review_id), None);
             }
             let Some(proposal) = current.proposal.as_ref().cloned() else {
-                return NamedEnrollmentResult::Held;
+                return (NamedEnrollmentResult::Held, None);
             };
             let Some((reviewed_config, anchor)) = &proposal.control else {
-                return NamedEnrollmentResult::Held;
+                return (NamedEnrollmentResult::Held, None);
             };
             let Ok(mut consent) = proposal.intent.consent.lock() else {
-                return NamedEnrollmentResult::Held;
+                return (NamedEnrollmentResult::Held, None);
             };
             if proposal
                 .presentation
@@ -648,7 +802,7 @@ impl ApplicantSetupReviews {
                 || reviewed_config != config
                 || !anchor.available()
             {
-                return NamedEnrollmentResult::Held;
+                return (NamedEnrollmentResult::Held, None);
             }
             consent.named_confirmation_admitted = true;
             current.attempt = Some(Arc::clone(&proposal));
@@ -656,7 +810,7 @@ impl ApplicantSetupReviews {
             proposal
         };
         let Some(presentation) = proposal.presentation.as_ref() else {
-            return NamedEnrollmentResult::Held;
+            return (NamedEnrollmentResult::Held, None);
         };
         let confirmation = HeldNamedApplicantConfirmation {
             proposal: &proposal,
@@ -666,11 +820,21 @@ impl ApplicantSetupReviews {
         };
         // Only a writer that proved original finalization through close can
         // certify durability. Visible rows alone cannot settle uncertainty.
+        let mut completed_fresh = false;
+        let mut fresh_receipt = None;
         if let Ok(settled) =
-            confirmation.enroll_original_registry_observed(config, location, observe)
+            confirmation.enroll_original_registry_observed(config, location, |cut| {
+                if cut == Cut::SettlementComplete {
+                    completed_fresh = true;
+                }
+                observe(cut);
+            })
             && let Ok(mut root) = proposal.intent.writing_root.lock()
             && let Some(root) = root.as_mut()
         {
+            if completed_fresh {
+                fresh_receipt = Some(settled.receipt.clone());
+            }
             root.settled = Some(settled);
         }
         let result = self.check_named(config, location, review_id);
@@ -681,9 +845,24 @@ impl ApplicantSetupReviews {
                 .is_some_and(|active| Arc::ptr_eq(active, &proposal))
         });
         if still_present {
-            result
+            let setup = match (&result, fresh_receipt) {
+                (NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. }, Some(fresh))
+                    if *receipt == fresh && receipt.operation_id == proposal.operation => {
+                    let setup = FreshWritingSetup {
+                        receipt: fresh,
+                        custody: WritingSetupCustody::Live(LiveWritingSetup {
+                            owner: Arc::downgrade(&self.0),
+                            proposal: Arc::clone(&proposal),
+                            workspace: location.to_owned(),
+                        }),
+                    };
+                    setup.current().then_some(setup)
+                }
+                _ => None,
+            };
+            (result, setup)
         } else {
-            NamedEnrollmentResult::Held
+            (NamedEnrollmentResult::Held, None)
         }
     }
 
