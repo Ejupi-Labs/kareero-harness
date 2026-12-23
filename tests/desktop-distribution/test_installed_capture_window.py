@@ -272,6 +272,21 @@ class CapturedAttachmentControls(unittest.TestCase):
             driver.click.assert_not_called()
             mark.assert_not_called()
 
+    def test_only_the_additional_mode_continues_after_no_account(self):
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        driver, mark = Mock(), Mock()
+        for handback in (False, True):
+            with self.subTest(handback=handback), patch.multiple(capture, earlier_goal=Mock(), agent_open=Mock(),
+                    expect_unselected_packet=Mock(), open_saved_attachment_version=Mock(), packet_identity=Mock(),
+                    read_attachment_pair=Mock(), read_session_offer=Mock(), read_confirmed_session=Mock(),
+                    verify_no_account=Mock(), return_to_saved_pair=Mock()):
+                parent = Mock()
+                parent.attach_mock(capture.verify_no_account, 'no_account')
+                parent.attach_mock(capture.return_to_saved_pair, 'handback')
+                capture.review_attachments(driver, FIRST, second, ORIGINAL, FILES, mark, handback=handback)
+                self.assertEqual(parent.mock_calls, [call.no_account(driver)] +
+                    ([call.handback(driver, FIRST, second, ORIGINAL, FILES, mark)] if handback else []))
+
     def test_handback_checks_focus_before_navigation_and_reads_the_original_pair_again(self):
         second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
         driver, mark = Mock(), Mock()

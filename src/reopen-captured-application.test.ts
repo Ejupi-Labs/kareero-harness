@@ -371,10 +371,10 @@ describe('continuing from a saved Browser application to the ordinary email form
     expect(access.unexpected).toEqual([]);
     expect(external.fetch).not.toHaveBeenCalled();
   });
-  it('refuses a changed pair after a newly verified return to the same words', async () => {
+  it.each(['goal', 'agent'] as const)('refuses a changed pair after a newly verified return from %s to the same words', async origin => {
     const { access, read } = withAttachments();
     const view = mount(access);
-    await openPair(view, 'goal');
+    await openPair(view, origin);
     await press(button(view.panel(), 'Continue to Gmail in Agent'));
     await press(button(view.root, 'Use these reviewed documents'));
     await press(button(view.root, 'Return to saved documents'));
@@ -473,6 +473,38 @@ describe('continuing from a saved Browser application to the ordinary email form
     expect(panel.textContent).not.toContain('Returned to saved Version 2.');
     expect(buttons(panel, 'Review Word attachments')).toHaveLength(0);
     selection.removeAllRanges();
+  });
+  it.each([
+    ['get_packet_context', 'focus'], ['get_packet_context', 'scroll'],
+    ['get_application_packet', 'focus'], ['get_application_packet', 'scroll'],
+  ] as const)('honors later %s reading intent by %s before confirming the handback', async (held, intent) => {
+    const { access, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'agent');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    let finish!: () => void;
+    onPacketRead(async (command, value) => {
+      if (command === held) await new Promise<void>(resolve => { finish = resolve; });
+      return value;
+    });
+    await press(button(view.root, 'Return to saved documents'));
+    const panel = view.panel();
+    const other = button(panel, 'Back to listing');
+    const owner = panel.parentElement!;
+    const originalFocus = document.activeElement;
+    if (intent === 'focus') other.focus();
+    else {
+      owner.scrollTop = 42;
+      owner.dispatchEvent(new Event('scroll'));
+    }
+    finish();
+    await settle();
+    expect(view.panel()).toBe(panel);
+    expect(document.activeElement).toBe(intent === 'focus' ? other : originalFocus);
+    if (intent === 'scroll') expect(owner.scrollTop).toBe(42);
+    expect(panel.textContent).not.toContain('Returned to saved Version 2.');
+    expect(buttons(panel, 'Review Word attachments')).toHaveLength(0);
   });
   it.each(['goal', 'agent'] as const)('uses just the confirmed pair from %s for a blank message without reviewing or sending', async origin => {
     const { access, external, read } = withAttachments();
