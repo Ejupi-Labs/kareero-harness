@@ -32,13 +32,15 @@ NO_APPLICATION = "No application will be sent."
 UPGRADE_WARNING = "Saving upgrades the inbox. Older Kareero can’t open it."
 LOCAL_ALLOWED = "Local delivery is allowed."
 STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \(UTC\)")
-STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", "SELECTED")
+STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", "SELECTED", "ACTIVE", "EDITABLE")
 BUTTON_ROLES = BUTTONS + ("toggle button",)
 VISIBLE = {"VISIBLE", "SHOWING"}
 ENABLED = {"VISIBLE", "ENABLED", "SENSITIVE"}
 FILE_TITLES = ("Select Manifest File or Package (.xpi)", "Open File", "Open")
 PICKER_OWNER = "firefox-file-picker-owner"
 PICKER_ACCESSIBLE = "firefox-file-picker-accessible"
+PICKER_SHAPE = "firefox-file-picker-shape"
+PICKER_FOCUS = "firefox-file-picker-focus"
 PICKER_LOCATION = "firefox-file-picker-location"
 PICKER_READBACK = "firefox-file-picker-readback"
 PICKER_DISMISSAL = "firefox-file-picker-dismissal"
@@ -135,9 +137,17 @@ def firefox_tree(pid, *, chooser_only=False):
             state = node.getState()
             row = {"role": role, "name": name, "ancestors": ancestors, "path": path,
                    "states": {key for key in STATES if state.contains(getattr(pyatspi, "STATE_" + key))}}
-            if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"]:
+            in_picker = chooser_only and any(parent_role in ("dialog", "file chooser") for parent_role, _ in ancestors)
+            if in_picker and role == "document web":
+                # Preserve the existence of an embedded document for refusal, even
+                # if it is hidden. There is no reason to collect its contents.
+                records.append(row)
                 return
-            if "VISIBLE" in row["states"]:
+            if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"]:
+                if not in_picker and not (chooser_only and role == "dialog"):
+                    return
+            if "VISIBLE" in row["states"] or (in_picker and ("FOCUSED" in row["states"] or
+                    role in ("dialog", "file chooser"))) or (chooser_only and role in ("dialog", "file chooser")):
                 try:
                     rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
                     row["rect"] = (rect.x, rect.y, rect.width, rect.height)
@@ -147,6 +157,8 @@ def firefox_tree(pid, *, chooser_only=False):
                 row["description"] = normalize(node.description or "")
                 if role in ("dialog", "file chooser"):
                     row["caption"] = raw_name
+                    native_path = getattr(node, "path", None)
+                    row["native_path"] = str(native_path) if native_path else ""
                 if role in ("entry", "text") and "FOCUSED" in row["states"] and any(
                         parent_role in ("dialog", "file chooser") for parent_role, _ in ancestors) and not any(
                         parent_role == "document web" for parent_role, _ in ancestors):
@@ -188,6 +200,28 @@ def descends(row, root):
     return len(row["path"]) > len(root["path"]) and row["path"][:len(root["path"])] == root["path"]
 
 
+def picker_descendant(row, root):
+    parents = (*root["ancestors"], (root["role"], root["name"]))
+    return descends(row, root) and row["ancestors"][:len(parents)] == parents
+
+
+def picker_chain(root, inner):
+    return tuple((row["path"], row.get("native_path", ""), row["role"], tuple(role for role, _ in row["ancestors"]))
+                 for row in (root, inner) if row is not None)
+
+
+def picker_identity(chooser):
+    root, _, _, inner = chooser
+    return picker_chain(root, inner)
+
+
+def require_picker(chooser, identity):
+    # Separate shape loss from a momentary lack of a usable location. A nested
+    # observation must not silently become the older single-chooser shape.
+    require(chooser is not None, PICKER_FOCUS)
+    require(picker_identity(chooser) == identity, PICKER_SHAPE)
+
+
 def intersects(row, viewport):
     rect = row.get("rect")
     if not rect or min(rect[2:]) <= 0:
@@ -197,16 +231,45 @@ def intersects(row, viewport):
     return x < left + window_width and y < top + window_height and x + width > left and y + height > top
 
 
-def accessible_picker(rows, captions, viewport):
+def accessible_picker(rows, captions, viewport, identity=None):
     visible = [row for row in native(rows) if VISIBLE <= row["states"] and row["role"] != "document web"]
     choosers = [row for row in visible if row["role"] == "file chooser"]
     dialogs = [row for row in visible if row["role"] == "dialog"]
-    require(len(choosers) <= 1 and len(dialogs) <= 1, PICKER_ACCESSIBLE)
+    require(len(choosers) <= 2 and len(dialogs) <= 1, PICKER_SHAPE)
     if not choosers and not dialogs:
+        require(identity is None, PICKER_SHAPE)
         return None
-    root = choosers[0] if choosers else dialogs[0]
-    if choosers and dialogs:
-        require(descends(root, dialogs[0]) or descends(dialogs[0], root), PICKER_ACCESSIBLE)
+    inner = None
+    if len(choosers) == 2:
+        outer_and_inner = sorted(choosers, key=lambda row: len(row["path"]))
+        root, inner = outer_and_inner
+        require(not dialogs and "ACTIVE" in root["states"] and "ACTIVE" not in inner["states"]
+                and picker_descendant(inner, root), PICKER_SHAPE)
+        # A positional match by itself cannot establish that the GTK widgets are
+        # different native objects, or that a replacement is still the same one.
+        native_paths = [row.get("native_path") for row in (root, inner)]
+        require(all(native_paths) and native_paths[0] != native_paths[1], PICKER_SHAPE)
+    else:
+        root = choosers[0] if choosers else dialogs[0]
+        if choosers and dialogs:
+            require(descends(root, dialogs[0]) or descends(dialogs[0], root), PICKER_ACCESSIBLE)
+    require(identity is None or picker_chain(root, inner) == identity, PICKER_SHAPE)
+    # Check the whole selected outer subtree before filtering out web rows or
+    # nonshowing controls. Those nodes cannot lend authority to the native picker.
+    subtree = [row for row in rows if descends(row, root)]
+    require(all(picker_descendant(row, root) and row["role"] != "document web"
+                and not any(role == "document web" for role, _ in row["ancestors"]) for row in subtree), PICKER_SHAPE)
+    if inner is not None:
+        require(sum(row["role"] == "file chooser" for row in subtree) == 1
+                and not any(row["role"] == "dialog" for row in subtree), PICKER_SHAPE)
+        require(len({row["path"] for row in subtree}) == len(subtree), PICKER_SHAPE)
+        require(all(row["role"] not in ("dialog", "file chooser") or row["path"] in (root["path"], inner["path"])
+                    for row in native(rows)), PICKER_SHAPE)
+    elif any(row["role"] == "file chooser" for row in subtree):
+        # A browser widget that has not finished appearing cannot establish the
+        # older single-chooser shape. Wait for the complete nested observation.
+        return None
+    # Only the outer window contributes a caption in the nested GTK case.
     native_captions = [row.get("caption", row["name"]) for row in (root, *dialogs)]
     names = {caption for caption in (*captions, *native_captions) if caption}
     require(len(names) == 1 and names <= set(FILE_TITLES), PICKER_ACCESSIBLE)
@@ -215,26 +278,35 @@ def accessible_picker(rows, captions, viewport):
     rect = root.get("rect")
     if rect and min(rect[2:]) > 0 and not intersects(root, viewport):
         return None
-    content = [row for row in visible if descends(row, root)]
+    content = [row for row in visible if descends(row, inner if inner is not None else root)]
     if not choosers:
         buttons = {row["name"] for row in content if row["role"] in BUTTONS and in_view(row, viewport)}
         lists = [row for row in content if row["role"] in ("tree table", "table", "tree", "list")
                  and intersects(row, viewport)]
         if not {"Open", "Cancel"} <= buttons or not lists:
             return None
-    focused = [row for row in (root, *content) if "FOCUSED" in row["states"]]
-    require(len(focused) <= 1, PICKER_ACCESSIBLE)
-    return (root, content, focused[0]) if focused else None
+    if inner is not None:
+        focused = [row for row in (root, *subtree) if "FOCUSED" in row["states"]]
+        require(len(focused) <= 1, PICKER_FOCUS)
+        if focused:
+            require(VISIBLE <= focused[0]["states"] and picker_descendant(focused[0], inner), PICKER_FOCUS)
+        return root, content, focused[0] if focused else None, inner
+    else:
+        focused = [row for row in (root, *content) if "FOCUSED" in row["states"]]
+        require(len(focused) <= 1, PICKER_ACCESSIBLE)
+    return (root, content, focused[0], inner) if focused else None
 
 
 def picker_location(chooser, viewport):
     if chooser is None:
         return None
-    _, content, focused = chooser
+    _, content, focused, inner = chooser
     fields = [row for row in content if row["role"] in ("entry", "text") and {"FOCUSABLE", "FOCUSED"} & row["states"]
               and ENABLED <= row["states"] and in_view(row, viewport)
               and row["name"] in LOCATION_NAMES and row.get("labelled_by", "") in LOCATION_NAMES
               and "search" not in (row["description"] + " " + row.get("placeholder", "")).casefold()]
+    if inner is not None:
+        fields = [row for row in fields if {"FOCUSABLE", "EDITABLE"} <= row["states"]]
     return focused if len(fields) == 1 and fields[0] == focused else None
 
 
@@ -572,7 +644,7 @@ class FirefoxSession:
             time.sleep(0.1)
         raise CheckFailure("firefox-file-picker-dialog")
 
-    def observe_picker(self, target):
+    def observe_picker(self, target, identity=None):
         before = self.picker_owner(target)
         viewport = self.window_viewport(target, PICKER_OWNER)
         try:
@@ -580,13 +652,13 @@ class FirefoxSession:
         except CheckFailure:
             raise CheckFailure(PICKER_ACCESSIBLE) from None
         after = self.picker_owner(target)
-        return accessible_picker(rows, (*before[1], *after[1]), viewport), viewport
+        return accessible_picker(rows, (*before[1], *after[1]), viewport, identity), viewport
 
-    def wait_for_location(self, target, expected=None):
+    def wait_for_location(self, target, identity, expected=None):
         deadline = time.monotonic() + 15
         reason = PICKER_LOCATION if expected is None else PICKER_READBACK
         while time.monotonic() < deadline:
-            chooser, viewport = self.observe_picker(target)
+            chooser, viewport = self.observe_picker(target, identity)
             location = picker_location(chooser, viewport)
             if location is not None and (expected is None or location.get("raw_text") == expected):
                 return
@@ -615,22 +687,32 @@ class FirefoxSession:
     def load_file(self):
         target = self.wait_for_picker()
         deadline = time.monotonic() + 15
+        identity = None
         while time.monotonic() < deadline:
-            chooser, _ = self.observe_picker(target)
+            chooser, _ = self.observe_picker(target, identity)
             if chooser:
-                break
+                if identity is None:
+                    identity = picker_identity(chooser)
+                else:
+                    require_picker(chooser, identity)
+                if chooser[2] is not None:
+                    break
             time.sleep(0.12)
         else:
-            raise CheckFailure(PICKER_ACCESSIBLE)
+            raise CheckFailure(PICKER_FOCUS if identity is not None else PICKER_ACCESSIBLE)
         input_command("xdotool", "key", "--clearmodifiers", "ctrl+l", reason=PICKER_LOCATION)
 
-        self.wait_for_location(target)
-        chooser, viewport = self.observe_picker(target)
+        self.wait_for_location(target, identity)
+        chooser, viewport = self.observe_picker(target, identity)
+        require_picker(chooser, identity)
+        require(chooser[2] is not None, PICKER_FOCUS)
         require(picker_location(chooser, viewport) is not None, PICKER_LOCATION)
         input_command("xdotool", "type", "--clearmodifiers", "--delay", "6", "--", str(self.xpi), reason=PICKER_LOCATION)
 
-        self.wait_for_location(target, str(self.xpi))
-        chooser, viewport = self.observe_picker(target)
+        self.wait_for_location(target, identity, str(self.xpi))
+        chooser, viewport = self.observe_picker(target, identity)
+        require_picker(chooser, identity)
+        require(chooser[2] is not None, PICKER_FOCUS)
         location = picker_location(chooser, viewport)
         require(location is not None and location.get("raw_text") == str(self.xpi), PICKER_READBACK)
         input_command("xdotool", "key", "--clearmodifiers", "Return", reason=PICKER_READBACK)
