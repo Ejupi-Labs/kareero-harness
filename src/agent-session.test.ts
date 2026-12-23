@@ -1890,6 +1890,43 @@ describe('inspecting local saved vacancies from the current session', () => {
     } finally { install.mockRestore(); }
   });
 
+  it.each(['Enter', 'NumpadEnter'])('keeps the physical %s press across personal preparation and Back', async code => {
+    const view = await opened();
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
+      const button = document.createElement('button');
+      button.textContent = 'Back to listing';
+      button.onclick = back;
+      host.append(button);
+      button.focus();
+      return { dispose() {} };
+    });
+    const key = (node: Element, type: 'keydown' | 'keyup', repeat = false) => node.dispatchEvent(
+      new KeyboardEvent(type, { key: 'Enter', code, repeat, bubbles: true, cancelable: true }),
+    );
+    try {
+      view.button('View browser listing').click(); await flush();
+      const prepare = view.button('Prepare or reopen CV and letter');
+      prepare.focus();
+      expect(key(prepare, 'keydown')).toBe(true);
+      prepare.click();
+      expect(key(prepare, 'keydown', true)).toBe(false);
+      await flush();
+      const back = view.button('Back to listing');
+      expect(document.activeElement).toBe(back);
+      expect(key(back, 'keydown', true)).toBe(false);
+      key(back, 'keyup');
+      expect(key(back, 'keydown')).toBe(true);
+      back.click(); await flush();
+      expect(document.activeElement).toBe(prepare);
+      expect(key(prepare, 'keydown', true)).toBe(false);
+      key(prepare, 'keyup');
+      expect(key(prepare, 'keydown')).toBe(true);
+      key(prepare, 'keyup');
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(view.native).not.toHaveBeenCalled();
+    } finally { install.mockRestore(); }
+  });
+
   it('carries early typing, preparation and History through the real same-goal main route', async () => {
     const initial = deferred();
     const state = { ...withApplication('review', 3), vacancies: [browser, manualVacancy] };
@@ -1937,6 +1974,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       expect(document.activeElement).toBe(view.action('open-saved-search'));
       view.action('open-material-history').click(); await flush();
       expect(history).toHaveBeenCalledWith('list_campaign_materials', { input: { goalId, before: null } });
+      expect(view.root.textContent).toContain('Campaign document reviews for this goal. Reopen a Browser or manual listing to see its application versions.');
       view.button('Back to goal').click(); await flush(); await flush();
       expect(document.activeElement).toBe(view.action('open-material-history'));
       view.action('open-saved-search').click(); await flush();
