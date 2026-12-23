@@ -72,3 +72,80 @@ This is native evidence. Verify GTK initialization, keyboard cancellation,
 default focus, readable paths, confirmation and ordinary Today separately
 in the real desktop. Neither this run nor the compile check authorizes
 stock activation, an inspection or an application.
+
+## Exercise the first inspection choice on the original saved Word file
+
+Extend the reviewed v4 native exercise with two cases, reusing its two
+successful published Save specimens (Campaign and retained Panta). Retain
+all v4 observations, counts and protected inventories through the additional
+cases. Use the same first-attempt manual Ubuntu job, immutable test image,
+private account, fixed actor admission and checked process retirement. Also
+compile the optional Linux feature without test helpers. These observations
+qualify the native portion of the first ordinary increment. Installed
+main-window routing, receipt and History controls, focus and speech still
+require the independent desktop visit in T007D.
+
+Use a fixed ignored test entry in the admitted account. The test adapter may
+supply a synthetic live entry owner and report or withhold delivery at fixed
+barriers. Call the actual native Check, setup preparation, cancellation and
+confirmation implementation, including its workspace and custody owners.
+Never supply or precreate a setup generation, child, ledger, binding, consent
+identifier, successful outcome or historical association. Reconstruct the
+actual tagged saved-file references from the real Save and retained History
+identities. The separate observer derives expected bindings and effects from
+the original publication and saved-file evidence it retained during v4.
+
+For each source execute the following sequence.
+
+1. In a new actor, Check the qualified current saved version and require
+   Setup available with the exact native binding. Check the v4 unwitnessed
+   ordinary claim and require Unconfirmed. Prepare the qualified version,
+   cancel its actual native confirmation, then attempt its confirmation and
+   require refusal. Separately prepare again, withdraw that entry owner
+   before reservation and attempt confirmation of that withdrawn choice.
+   Require refusal. At each passive or refused operation, observe unchanged
+   files and directories and zero write, creation, rename or removal events,
+   including lock leaves, SQLite sidecars and both account logs. No setup
+   reservation or child exists.
+2. Acquire a fresh live entry owner, prepare the same qualified version and
+   confirm its single-use native choice explicitly. Independently decode and
+   compare the exact original account prefixes and new reserved and settled
+   frames, including the complete binding digest and single native operation
+   and generation. Verify one owner-private child at the original final
+   workspace, its original provision and ledger witnesses, initialized
+   generation, schema, empty attempt and decision state and closed handles.
+   Observe only the effects allowed by explicit setup. Original Materials,
+   Save evidence, actual Word versions and all unrelated inventories remain
+   unchanged. In Campaign, withhold the confirmed result after durable
+   settlement and retire the actor before delivery. In retained Panta,
+   require the truthful confirmation result and refuse a second confirmation
+   using the same consumed choice without further effects.
+3. After the creator has exited, use a distinct fresh actor with no inherited
+   handles, consent or successful reply. Reconstruct the exact tagged
+   historical references and Check the selected file and its equal-byte peer
+   and different-content qualified version from v4. Require Uninspected and
+   the independently expected distinct bindings for all three. Check the
+   unwitnessed ordinary claim again and require Unconfirmed. Attempt setup preparation for the selected file
+   and require no second preparation opportunity for settled custody. Independently verify
+   the original winner and unchanged full inventory and records across all
+   these cold operations, including the winner whose reply was withheld.
+
+Keep this observation scalar in a new closed v5 receipt. In addition to all
+v4 totals, require exactly two inspection cases, four new actors, six successful
+preparations, two cancellations, two pre-reservation owner withdrawals, four
+refused stale confirmations, two new settled generations, one suppressed
+settled reply, one refused consumed-choice replay, two refused settled
+preparations and two fresh cold actors.
+Require two positive initial Checks, six positive historical Checks and four
+unwitnessed-claim refusals, with independently observed no-effect intervals.
+Exercise report controls for missing, skipped, duplicated, reordered or
+unexpected activity, mismatched binding or generation, an unexpected durable
+or passive effect, missing retirement and incomplete or earlier-schema
+reports. A failed operation or incomplete independent observation or cleanup
+cannot pass. Publish only bounded category, count and build-identity fields.
+
+Keep the wider interruption and damage acceptance cases open until separately
+demonstrated. This exercise permits no ordinary application launch, page
+inspection, Start, Retry, render, model, provider, network, application or
+approval effect. It grants no old-profile upgrade, stock activation or
+release authority.
