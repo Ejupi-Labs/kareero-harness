@@ -674,7 +674,7 @@ describe('continuing from the personal saved-search packet into the local attach
   it('cancels the switch then adopts once and returns to the same personal attachment comparison', async () => {
     const peer = publicApplicationPeer(false, true, 'other');
     installPeer(peer);
-    const { view, detail, row, packet, next } = await openPair(peer);
+    const { view, detail, packet, next } = await openPair(peer);
     const before = peer.session();
     await press(next);
     const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
@@ -705,7 +705,7 @@ describe('continuing from the personal saved-search packet into the local attach
     await press(button(view.panel(), 'Back to listing'));
     expect(document.activeElement).toBe(button(detail, resume));
     await press(button(detail, 'Back to saved results'));
-    expect(document.activeElement).toBe(button(row, 'View browser listing'));
+    expect(document.activeElement).toBe(button(view.agentRow(publicOriginal), 'View browser listing'));
     expect(peer.saved()).toEqual([finishedOriginal]);
     expect(peer.session().applications).toEqual([]);
   });

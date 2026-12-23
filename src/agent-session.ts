@@ -315,13 +315,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const capturedControls = el('div', undefined, 'actions');
   const capturedForm = el('div');
   const returnHelp = el('p', undefined, 'supporting');
-  capturedArea.hidden = !captured;
   returnHelp.id = 'agent-attachment-return-help';
   returnHelp.hidden = true;
   capturedForm.addEventListener('input', syncCapturedReturn);
   capturedForm.addEventListener('change', syncCapturedReturn);
   capturedArea.append(capturedIdentity, capturedStatus, capturedCurrent, capturedControls, returnHelp, capturedForm);
-  panel.append(capturedArea);
+  if (captured) panel.append(capturedArea);
   const saved = section('Opportunities', 'agent-opportunities');
   saved.classList.add('agent-saved');
   const position = watchReadingPosition(doc);
@@ -847,7 +846,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const stayed = waiting && capturedArea.contains(doc.activeElement);
     captured = null;
     localCapturedReturn = null;
-    capturedArea.hidden = true;
+    capturedArea.remove();
     capturedIdentity.replaceChildren();
     capturedStatus.replaceChildren();
     capturedCurrent.replaceChildren();
@@ -1714,7 +1713,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         captured = { intent, target, phase: 'waiting', message: 'Checking the saved session…', basis: null, busy: false };
         editor.hidden = true;
         editor.inert = true;
-        capturedArea.hidden = false;
+        panel.insertBefore(capturedArea, saved);
         draw();
         focusWorkspaceControl(capturedArea.querySelector<HTMLElement>('h2')!);
         beginCaptured();
