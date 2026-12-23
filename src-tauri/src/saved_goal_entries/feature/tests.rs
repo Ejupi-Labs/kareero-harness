@@ -459,3 +459,30 @@ fn saved_material_navigation_keeps_the_original_goal_and_revokes_prior_handles()
             .is_err()
     );
 }
+
+#[test]
+fn one_current_materials_step_never_accepts_an_extra_navigation_request() {
+    use crate::saved_goal_entries::{MaterialsStep, materials_step};
+    use serde_json::json;
+    use tauri::ipc::InvokeBody;
+
+    let handle = Uuid::new_v4();
+    let input = json!({"entry":handle, "step":"open_history"});
+    let read = |value| materials_step(&InvokeBody::Json(value));
+    let (actual,step)=read(json!({"input":input})).unwrap();
+    assert_eq!(actual,handle);
+    assert!(matches!(step, MaterialsStep::OpenHistory));
+    for malformed in [
+        json!({"input":input, "step":"open_documents"}),
+        json!({"input":{"entry":handle,"step":"open_history","goalId":Uuid::new_v4()}}),
+        json!({"input":{"entry":handle,"step":"open_settings"}}),
+        json!({"input":{"entry":handle.simple().to_string(),"step":"open_history"}}),
+        json!({"input":{"entry":Uuid::nil(),"step":"open_history"}}),
+        json!({"input":[handle,"open_history"]}),
+        json!({"input":null}),
+        input,
+    ] {
+        assert!(read(malformed).is_err());
+    }
+    assert!(materials_step(&InvokeBody::Raw(vec![])).is_err());
+}
