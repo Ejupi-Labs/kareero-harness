@@ -122,6 +122,18 @@ class WorkspaceWindowTests(unittest.TestCase):
                 self.assertIn(failure.exception.reason, desktop.REASONS)
                 self.assertEqual(app.key.call_args_list, expected_keys)
 
+    def test_only_a_leaf_section_can_supply_the_empty_message(self):
+        for role, children, expected in (('section', 0, 'section-text'), ('section', 1, 'section'),
+                                         ('paragraph', 1, 'paragraph'), ('label', 0, 'label')):
+            with self.subTest(role=role, children=children):
+                self.assertEqual(desktop.reading_role(role, children), expected)
+        rows = today()
+        rows[-1]['role'] = desktop.reading_role('section', 0)
+        desktop.check_today(rows, VIEW, OWNER)
+        rows[-1]['role'] = desktop.reading_role('section', 1)
+        with self.assertRaises(desktop.WindowFailure):
+            desktop.check_today(rows, VIEW, OWNER)
+
     def test_today_requires_the_original_frame_and_complete_empty_goal_content(self):
         desktop.check_today(today(), VIEW, OWNER)
         for change in (lambda rows: rows[-1].update(name='Checking saved goals…'),
