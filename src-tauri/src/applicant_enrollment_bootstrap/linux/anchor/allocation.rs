@@ -450,7 +450,8 @@ pub(super) fn enroll_named_fresh_pair(
                     &presentation.workspace_code,
                 ))?
             };
-            let publication = held.preparation_digest().and_then(|preparation_digest| {
+            let preparation_digest = held.preparation_digest().ok();
+            let publication = preparation_digest.and_then(|preparation_digest| {
                 settlement::publish(
                     outer,
                     settlement::OriginalEnrollment {
@@ -463,10 +464,12 @@ pub(super) fn enroll_named_fresh_pair(
                     || created.original_is_current(&held, pair.workspace),
                     |cut| (observe.borrow_mut())(cut),
                 )
+                .ok()
             });
             enrolled = Some(SettledNamedEnrollment {
                 receipt,
-                publication: publication.ok(),
+                preparation_digest,
+                publication,
             });
             Ok(())
         },
@@ -480,8 +483,15 @@ pub(super) fn read_named_receipt(
     writing_root: &File,
     presentation: &ApplicantReviewPresentation,
     settled: &SettledNamedEnrollment,
-) -> Result<(EnrollmentReceipt, bool), Unconfirmed> {
+) -> Result<PendingNamedReceipt, Unconfirmed> {
     let original = PreparedRegistryRead::admit(outer)?;
+    if let Some(expected) = settled.preparation_digest {
+        if preparation_digest(&original.control_log)? != expected {
+            return Err(Unconfirmed);
+        }
+    } else if settled.publication.is_some() {
+        return Err(Unconfirmed);
+    }
     let reviewed = &outer.original.reviewed;
     let operation = super::super::registry::OwnedOperation {
         operation: Uuid::from_bytes(reviewed.operation),
@@ -502,13 +512,17 @@ pub(super) fn read_named_receipt(
     if receipt != settled.receipt {
         return Err(Unconfirmed);
     }
-    let restart_verified = settled
+    let publication = settled
         .publication
         .as_ref()
-        .is_some_and(|publication| publication.matches(outer.path.last()));
+        .and_then(|publication| publication.matching_continuity(outer.path.last()));
     original
         .current()
-        .then_some((receipt, restart_verified))
+        .then(|| PendingNamedReceipt {
+            receipt,
+            registry: original.continuity.clone(),
+            publication,
+        })
         .ok_or(Unconfirmed)
 }
 

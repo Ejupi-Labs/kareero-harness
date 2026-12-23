@@ -1005,6 +1005,7 @@ pub(crate) fn prepare_named_registry(
 
 pub(crate) struct SettledNamedEnrollment {
     pub(crate) receipt: EnrollmentReceipt,
+    preparation_digest: Option<[u8; 32]>,
     publication: Option<PublishedSettlement>,
 }
 
@@ -1036,6 +1037,25 @@ pub(crate) fn enroll_named_registry(
     allocation::enroll_named_fresh_pair(&held, content, presentation, observe, retain_root)
 }
 
+/// A computed receipt and the read-only event watches which can withhold it.
+/// No database, file lock or consent lease accompanies the pending reply.
+pub(crate) struct PendingNamedReceipt {
+    receipt: EnrollmentReceipt,
+    registry: OriginalContinuity,
+    publication: Option<OriginalContinuity>,
+}
+
+impl PendingNamedReceipt {
+    pub(crate) fn release(self) -> Option<(EnrollmentReceipt, bool)> {
+        let current = self.registry.current()
+            && self
+                .publication
+                .as_ref()
+                .is_none_or(OriginalContinuity::current);
+        current.then_some((self.receipt, self.publication.is_some()))
+    }
+}
+
 pub(crate) fn read_named_receipt(
     app_config: &Path,
     app_workspace: &Path,
@@ -1044,7 +1064,7 @@ pub(crate) fn read_named_receipt(
     writing_root: &File,
     presentation: &crate::applicant_enrollment_review::ApplicantReviewPresentation,
     settled: &SettledNamedEnrollment,
-) -> Result<(EnrollmentReceipt, bool), Unconfirmed> {
+) -> Result<PendingNamedReceipt, Unconfirmed> {
     let operation = scope.reviewed().operation;
     let context = scope.recovery_context();
     let held = hold_account_scope(

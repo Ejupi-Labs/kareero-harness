@@ -130,16 +130,21 @@ pub(super) struct PublishedSettlement {
 
 impl PublishedSettlement {
     pub(super) fn matches(&self, parent: &File) -> bool {
-        let compare = || -> Result<bool, Unconfirmed> {
+        self.matching_continuity(parent).is_some()
+    }
+
+    pub(super) fn matching_continuity(&self, parent: &File) -> Option<OriginalContinuity> {
+        let compare = || -> Result<Option<OriginalContinuity>, Unconfirmed> {
             let file = open_child(parent, PUBLISHED, libc::O_RDONLY | libc::O_NONBLOCK)?;
             let continuity = OriginalContinuity::new()?;
             continuity.observe(&file, true)?;
-            Ok(observed_leaf(parent, STAGED)?.is_none()
+            Ok((observed_leaf(parent, STAGED)?.is_none()
                 && matches_record(&file, &self.file, &self.bytes)?
                 && observed_leaf(parent, PUBLISHED)?.as_ref() == Some(&self.file)
                 && continuity.current())
+            .then_some(continuity))
         };
-        compare().unwrap_or(false)
+        compare().ok().flatten()
     }
 }
 
