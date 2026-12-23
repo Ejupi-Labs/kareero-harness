@@ -214,11 +214,12 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def test_bound_native_nested_unrecognized_title_uses_real_focus_transition_and_exact_path(self):
         registration = object()
-        for outer in ("dialog", "file chooser"):
-            with self.subTest(outer=outer):
+        for outer, title in (("dialog", OTHER_TITLE), ("file chooser", "Open File for temporary add-on")):
+            with self.subTest(outer=outer, title=title):
                 session = self.bound_session(registration)
-                before = bound_picker(registration, outer_role=outer)
-                after = bound_picker(registration, outer_role=outer, location=True)
+                session.picker_owner.return_value = (PICKER, (title,) * 4, MAIN_ROW[4])
+                before = bound_picker(registration, outer_role=outer, title=title)
+                after = bound_picker(registration, outer_role=outer, title=title, location=True)
                 with patch.object(firefox, 'firefox_tree', side_effect=[before, after, after, after, after]), \
                      patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox, 'input_command') as press:
                     session.load_file()
@@ -284,6 +285,20 @@ class FirefoxPopupControls(unittest.TestCase):
                  self.failure('firefox-file-picker-readback'):
                 session.load_file()
             self.assertEqual([call.args[1] for call in press.call_args_list], ['key', 'type'])
+
+    def test_bound_dismissal_rechecks_the_raw_x_title_even_as_focus_returns_to_main(self):
+        registration = object()
+        session = self.bound_session(registration)
+        pinned = firefox.picker_identity(firefox.accessible_picker(bound_picker(registration, location=True),
+            (OTHER_TITLE,) * 8, VIEW, bound_titles=((OTHER_TITLE,) * 4, (OTHER_TITLE,) * 4)))
+        candidate = [*PICKER_ROW[:4], OTHER_TITLE]
+        session.owned_windows = Mock(return_value=[MAIN_ROW, candidate])
+        session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+        conflicting = PICKER_PROPERTIES.replace(FILE_TITLE, 'Different title')
+        with patch.object(firefox, 'input_command', side_effect=[conflicting, str(PID)]) as read, \
+             self.failure('firefox-file-picker-caption-window-conflict'):
+            firefox.FirefoxSession.wait_for_dismissal(session, PICKER, pinned)
+        self.assertEqual([call.args[0] for call in read.call_args_list], ['xprop', 'xdotool'])
 
     def test_current_firefox_install_caption_requires_exact_agreement(self):
         title = "Select manifest.json file or .xpi/.zip archive"
