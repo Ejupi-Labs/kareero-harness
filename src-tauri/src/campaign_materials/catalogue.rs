@@ -74,7 +74,7 @@ struct Snapshot {
 }
 
 impl Reviews {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn catalogue(
         &self,
         root: &Path,
