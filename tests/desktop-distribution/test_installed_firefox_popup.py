@@ -1154,6 +1154,31 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.click_permission_offer(offer, 10)
                 self.assertEqual([call.args[1] for call in command.call_args_list], ["mousemove"])
 
+    def test_offer_settles_only_after_two_complete_consecutive_observations(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        _, offer = firefox.permission_offer(native_permission(), VIEW, PID)
+        session.observe_permission = Mock(side_effect=[("absent", None),
+            ("firefox-permission-prompt-unsettled", None), ("live", offer),
+            ("firefox-permission-prompt-unsettled", None), ("live", offer), ("live", offer)])
+        with self.permission_clock():
+            self.assertEqual(session.wait_permission_offer(15), offer)
+        self.assertEqual(session.observe_permission.call_count, 6)
+        changed = native_permission()
+        changed[-1]["native_path"] = "/changed"
+        session.observe_permission = Mock(side_effect=[("live", offer), firefox.permission_offer(changed, VIEW, PID)])
+        with self.permission_clock(), self.failure("firefox-permission-offer-changed"):
+            session.wait_permission_offer(15)
+
+    def test_an_active_or_unresolved_offer_immediately_before_send_refuses_activation(self):
+        for reason in ("firefox-permission-prompt-present", "firefox-permission-prompt-unsettled"):
+            session = self.send_session()
+            session.wait = Mock(return_value=True)
+            session.permission_clear = Mock(side_effect=CheckFailure(reason))
+            with self.failure(reason):
+                session.send_once()
+            session.key.assert_not_called()
+            self.assertFalse(session.send_started)
+
     def test_delivery_requires_one_exact_visible_receipt_and_settled_focus(self):
         result = row("Delivery result", "panel", description=firefox.RECEIPT)
         check = row("Check review status", "button", focused=True)
@@ -1182,6 +1207,7 @@ class FirefoxPopupControls(unittest.TestCase):
             return stamp
 
         session.grant = Mock(side_effect=grant)
+        session.permission_clear = Mock(return_value=True)
         session.focus = Mock()
         session.key = Mock()
         session.snapshot = Mock(return_value=[])
@@ -1210,6 +1236,22 @@ class FirefoxPopupControls(unittest.TestCase):
              patch.object(firefox.time, "sleep", side_effect=sleep):
             yield now
 
+    def mock_native_grant(self, session):
+        # Return-path controls start after a separately verified native
+        # activation. The independent offer tests exercise that activation.
+        def activate(original):
+            session.focus("Allow local delivery")
+            session.key("Return", "firefox-permission-prompt")
+            session.mark("firefox-native-grant-observed")
+            session.click(prompt()[-1], "firefox-permission-prompt")
+        session.grant_native_offer = Mock(side_effect=activate)
+
+    def mock_permission_presentation(self, session):
+        def present(raw):
+            require(session.fixture_selected(raw), "firefox-fixture")
+            return ("live" if any(item["name"] == firefox.PERMISSION_CAPTION for item in raw) else "absent"), None
+        session.observe_permission = Mock(side_effect=present)
+
     def grant_sequence(self, *sequence):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.observations.extend(firefox.FIREFOX_STEPS[:5])
@@ -1219,7 +1261,8 @@ class FirefoxPopupControls(unittest.TestCase):
         session.popup_rows = Mock(side_effect=lambda rows: (None, []) if rows == self.absent_popup() else (root, rows))
         session.fixture_selected = Mock(return_value=True)
         session.focus, session.key, session.click = Mock(), Mock(), Mock()
-        session.wait = Mock(return_value=prompt()[-1])
+        self.mock_native_grant(session)
+        self.mock_permission_presentation(session)
         session.open_popup = Mock()
         session.review = Mock(return_value=STAMP)
         session.read = Mock(return_value="2026-04-20T08:31:47.123Z")
@@ -1273,9 +1316,8 @@ class FirefoxPopupControls(unittest.TestCase):
         session.active = Mock(return_value=MAIN)
         session.viewport = Mock(return_value=VIEW)
         session.focus, session.key, session.click = Mock(), Mock(), Mock()
-        original_wait = session.wait
-        session.wait = Mock(side_effect=lambda predicate, reason, *args, **kwargs: prompt()[-1]
-                            if reason == "firefox-permission-prompt" else original_wait(predicate, reason, *args, **kwargs))
+        self.mock_native_grant(session)
+        session.owned_windows = Mock(return_value=[MAIN_ROW])
         if not real_reopen:
             session.open_popup = Mock()
         session.review = Mock(return_value=STAMP)
@@ -1371,6 +1413,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session.process = Mock(pid=PID)
         session.active = Mock(return_value=MAIN)
         session.viewport = Mock(return_value=VIEW)
+        session.owned_windows = Mock(return_value=[MAIN_ROW])
         session.key = Mock()
         with self.acquired_permissions(self.readable_unread_desktop(), self.readable_unread_desktop(history, focused=True)), \
              self.permission_clock(), self.failure("firefox-permission-evidence"):
@@ -1448,6 +1491,7 @@ class FirefoxPopupControls(unittest.TestCase):
         for reappeared in (prompt(), [root]):
             session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
             session.fixture_selected = Mock(return_value=True)
+            self.mock_permission_presentation(session)
             session.wait = Mock(side_effect=lambda predicate, *args, **kwargs: predicate(reappeared))
             session.click = Mock()
             with self.permission_clock():
@@ -1534,6 +1578,8 @@ class FirefoxPopupControls(unittest.TestCase):
         changed = [row("Read this listing", "button", focused=True),
                    row("Checking Firefox delivery permission. You can still read this listing.")]
         session.snapshot = Mock(side_effect=[ready, changed])
+        session.fixture_selected = Mock(return_value=True)
+        self.mock_permission_presentation(session)
         session.popup_rows = Mock(side_effect=lambda rows: (root, rows))
         session.key = Mock()
         session.wait = Mock()

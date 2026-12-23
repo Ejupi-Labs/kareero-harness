@@ -89,7 +89,9 @@ class FirefoxReceiptTests(unittest.TestCase):
         native = self.result['observations'].index('firefox-native-grant-observed')
         self.result.update(outcome='FAIL', observations=self.result['observations'][:native + 1],
                            viewports=self.result['viewports'][:2], recordsSha256=None, permissionReturn=None)
-        reasons = ('firefox-permission-prompt-present', 'firefox-permission-popup-absent',
+        reasons = ('firefox-permission-prompt-present', 'firefox-permission-prompt-unsettled',
+                   'firefox-permission-prompt-stale', 'firefox-permission-offer-ambiguous',
+                   'firefox-permission-offer-changed', 'firefox-permission-popup-absent',
                    'firefox-permission-off', 'firefox-permission-checking', 'firefox-permission-unavailable',
                    'firefox-permission-allowed-offscreen', 'firefox-permission-unread-incomplete',
                    'firefox-permission-evidence', 'firefox-permission-conflict')

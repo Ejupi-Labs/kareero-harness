@@ -1,5 +1,6 @@
 """Observe one installed Firefox delivery using native UI and physical input."""
 
+from collections import namedtuple
 from datetime import datetime
 import os
 from pathlib import Path
@@ -36,6 +37,10 @@ LOCAL_OFF_AFTER_REQUEST = "Local delivery is off. You can still read listings. C
 LOCAL_CHECKING = "Checking Firefox delivery permission. You can still read this listing."
 LOCAL_UNAVAILABLE = "Firefox delivery permission is unavailable. Reopen this popup to check again."
 PERMISSION_PROMPT_PRESENT = "firefox-permission-prompt-present"
+PERMISSION_PROMPT_UNSETTLED = "firefox-permission-prompt-unsettled"
+PERMISSION_PROMPT_STALE = "firefox-permission-prompt-stale"
+PERMISSION_OFFER_AMBIGUOUS = "firefox-permission-offer-ambiguous"
+PERMISSION_OFFER_CHANGED = "firefox-permission-offer-changed"
 PERMISSION_POPUP_ABSENT = "firefox-permission-popup-absent"
 PERMISSION_UNREAD_INCOMPLETE = "firefox-permission-unread-incomplete"
 PERMISSION_EVIDENCE = "firefox-permission-evidence"
@@ -50,6 +55,11 @@ PERMISSION_ANSWERS = {
 }
 PERMISSION_ANSWER_ROLES = {"paragraph", "section", "status bar"}
 PERMISSION_PROMPT_ROLES = ("label", "heading", "list item")
+PERMISSION_CAPTION = f"{ADDON} requests additional settings"
+PERMISSION_LABELS = (PERMISSION_CAPTION, "New permissions:", "New data collection:",
+                     "• Exchange messages with programs other than Firefox",
+                     "• The developer says the extension wants to collect: browsing activity, website content")
+PermissionOffer = namedtuple("PermissionOffer", "context notification evidence target")
 REVIEW_HEADINGS = {TITLE, "Listing details", "Listing excerpt"}
 CHANGED_PREVIEW = {"The page changed. Open the listing you want and read it again.",
                    "This preview is no longer available for sending. Read the listing again before trying."}
@@ -376,6 +386,9 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
         nonlocal visited
         visited += 1
         require(visited <= 2200 and len(ancestors) <= 55, "firefox-accessibility")
+        native_branch = not any(role == "document web" for role, _ in ancestors)
+        if native_branch:
+            node.clear_cache()
         role, raw_name = node.getRoleName(), node.name or ""
         if not isinstance(role, str) or not role or not isinstance(raw_name, str):
             raise FirefoxTreeIncomplete()
@@ -389,6 +402,18 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             raise FirefoxTreeIncomplete()
         if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"]:
             return
+        notification_branch = native_branch and (role == "notification" or
+                              any(parent_role == "notification" for parent_role, _ in ancestors))
+        if native_branch and (role == "application" or role == "frame" or notification_branch):
+            owner = node.get_process_id()
+            if type(owner) is not int or owner <= 0:
+                raise FirefoxTreeIncomplete()
+            native_path = getattr(node, "path", None)
+            row.update(owner=owner, native_path=str(native_path) if native_path else "")
+            if role == "application":
+                row["registration"] = node
+            if role == "frame":
+                row["caption"] = raw_name
         if "VISIBLE" in row["states"]:
             try:
                 rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
@@ -408,6 +433,11 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
                 row["raw_text"] = raw_field_text(node)
                 row["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
                 row["placeholder"] = field_placeholder(node)
+            records.append(row)
+        elif notification_branch or native_branch and role == "application":
+            # Keep the application registration and hidden native notification identities and states. They
+            # cannot establish current visibility or a permission answer.
+            row.update(rect=None, text="", description="")
             records.append(row)
         parents = (*ancestors, (role, name))
         subtree = children(node)
@@ -802,24 +832,83 @@ def listing_fields(rows, viewport):
     return found, stamps
 
 
-def grant_prompt(rows, viewport):
-    notifications = within(native(rows), "notification", "")
-    labels = {row["name"] for row in notifications if row["role"] in PERMISSION_PROMPT_ROLES
-              and in_view(row, viewport)}
-    if f"{ADDON} requests additional settings" not in labels:
+def native_identity(row):
+    return row.get("path"), row.get("native_path"), row.get("owner")
+
+
+def permission_context(rows, pid):
+    chrome = native(rows)
+    applications = [row for row in chrome if row["role"] == "application"]
+    frames = [row for row in chrome if row["role"] == "frame" and VISIBLE <= row["states"]]
+    if len(applications) != 1 or len(frames) != 1:
         return None
-    require({"New permissions:", "New data collection:",
-             "• Exchange messages with programs other than Firefox",
-             "• The developer says the extension wants to collect: browsing activity, website content"} <= labels,
-            "firefox-permission-prompt")
-    require(control(notifications, "Deny", BUTTONS, viewport, "firefox-permission-prompt") is not None,
-            "firefox-permission-prompt")
-    return control(notifications, "Allow", BUTTONS, viewport, "firefox-permission-prompt")
+    app, frame = applications[0], frames[0]
+    if (app.get("registration") is None or any(row.get("owner") != pid or not row.get("path")
+            or not row.get("native_path") for row in (app, frame)) or not picker_descendant(frame, app)
+            or not frame.get("caption", "").endswith("Mozilla Firefox")):
+        return None
+    return app["registration"], native_identity(app), native_identity(frame), frame["caption"]
 
 
-def prompt_present(rows):
-    return bool(named(within(native(rows), "notification", ""),
-                      f"{ADDON} requests additional settings", PERMISSION_PROMPT_ROLES))
+def permission_offer(rows, viewport, pid, prior=None):
+    """Classify one current native notification, retaining no inferred answer."""
+    context = permission_context(rows, pid)
+    if context is None:
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    if prior is not None and context != prior.context:
+        return PERMISSION_OFFER_CHANGED, None
+    chrome = native(rows)
+    if any(row["role"] in ("dialog", "file chooser") and
+           ({"VISIBLE", "SHOWING", "ACTIVE", "FOCUSED"} & row["states"]) for row in chrome):
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    frame = next(row for row in chrome if native_identity(row) == context[2])
+    notifications = [row for row in chrome if row["role"] == "notification"]
+    relevant = [row for row in chrome if any(role == "notification" for role, _ in row["ancestors"])
+                and (row["name"] in PERMISSION_LABELS or row["name"] in ("Deny", "Allow"))]
+    candidates = [root for root in notifications if "SHOWING" in root["states"] or
+                  any(picker_descendant(row, root) for row in relevant)]
+    if any(not any(picker_descendant(row, root) for root in candidates) for row in relevant):
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    if not candidates:
+        return "absent", None
+    if len(candidates) != 1:
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    root = candidates[0]
+    if root["name"] != "" or not picker_descendant(root, frame):
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    scope = [row for row in chrome if picker_descendant(row, root)]
+    identities = [native_identity(row) for row in (root, *scope)]
+    if (any(not path or not native_path or owner != pid for path, native_path, owner in identities)
+            or len({identity[0] for identity in identities}) != len(identities)
+            or len({identity[1] for identity in identities}) != len(identities)):
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    if any(row["role"] in ("dialog", "file chooser", "notification", "document web") for row in scope):
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    if any(row["role"] == "list item" and row["name"].startswith("• ")
+           and row["name"] not in PERMISSION_LABELS for row in scope):
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    required = [named(scope, label, PERMISSION_PROMPT_ROLES) for label in PERMISSION_LABELS]
+    required += [named(scope, label, BUTTONS) for label in ("Deny", "Allow")]
+    if any(len(matches) > 1 for matches in required):
+        return PERMISSION_OFFER_AMBIGUOUS, None
+    if prior is not None and native_identity(root) != prior.notification:
+        return PERMISSION_OFFER_CHANGED, None
+    if not ({"SHOWING", "ACTIVE", "FOCUSED"} & root["states"]) and not any(
+            {"SHOWING", "ACTIVE", "FOCUSED"} & row["states"] for row in scope):
+        if prior is not None and all(native_identity(row) in {item[0] for item in prior.evidence}
+                                     for row in relevant):
+            return PERMISSION_PROMPT_STALE, None
+        return PERMISSION_PROMPT_UNSETTLED, None
+    if not VISIBLE <= root["states"] or any(len(matches) != 1 for matches in required):
+        return PERMISSION_PROMPT_UNSETTLED, None
+    observed = [matches[0] for matches in required]
+    if not all(in_view(row, viewport) for row in observed) or not all(
+            ENABLED <= row["states"] for row in observed[-2:]):
+        return PERMISSION_PROMPT_UNSETTLED, None
+    evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"])
+                     for row in (root, *observed))
+    offer = PermissionOffer(context, native_identity(root), evidence, observed[-1])
+    return "live", offer
 
 
 def confirmed(rows, viewport):
@@ -843,6 +932,10 @@ class FirefoxSession:
         self.closed = False
         self.send_started = False
         self.permission_return = None
+        self.permission_context = None
+        self.permission_request_started = False
+        self.permission_prior = None
+        self.permission_click_started = False
         self.observations = []
         self.presentation_title = None
         self.load_binding = None
@@ -1351,7 +1444,8 @@ class FirefoxSession:
 
         def toolbar(rows):
             require(self.fixture_selected(rows), "firefox-toolbar")
-            if permission_deadline is not None and (prompt_present(rows) or popup(rows)[0] is not None):
+            if permission_deadline is not None and (self.observe_permission(rows)[0] not in ("absent", PERMISSION_PROMPT_STALE)
+                                                    or popup(rows)[0] is not None):
                 return interrupted
             require(popup(rows)[0] is None, "firefox-toolbar")
             bar = within(native(rows), "tool bar", "Navigation")
@@ -1366,7 +1460,7 @@ class FirefoxSession:
         def entry(rows):
             require(self.fixture_selected(rows), "firefox-toolbar")
             if permission_deadline is not None:
-                require(not prompt_present(rows), PERMISSION_PROMPT_PRESENT)
+                self.permission_clear(rows)
                 require(popup(rows)[0] is None, PERMISSION_CONFLICT)
             menu = native(rows)
             viewport = self.viewport()
@@ -1387,6 +1481,97 @@ class FirefoxSession:
         # The grant loop owns the remaining deadline and the new popup's admission.
         return True
 
+    def observe_permission(self, raw=None):
+        rows = self.permission_snapshot() if raw is None else raw
+        if not rows:
+            return PERMISSION_EVIDENCE, None
+        require(self.fixture_selected(rows), "firefox-fixture")
+        target = self.active()
+        original = self.owned_windows()
+        require(len(original) == 1 and original[0][0] == target, "firefox-window-identity")
+        viewport = self.viewport()
+        require(self.active() == target and self.owned_windows() == original, "firefox-window-identity")
+        context = permission_context(rows, self.process.pid)
+        if context is not None and context[3] != original[0][4]:
+            return PERMISSION_OFFER_CHANGED, None
+        if self.permission_context is not None and context != self.permission_context:
+            return PERMISSION_OFFER_CHANGED, None
+        return permission_offer(rows, viewport, self.process.pid, self.permission_prior)
+
+    def require_no_permission_offer(self, raw):
+        state, _ = self.observe_permission(raw)
+        require(state == "absent", PERMISSION_PROMPT_PRESENT if state == "live" else state)
+
+    def permission_clear(self, raw):
+        state, _ = self.observe_permission(raw)
+        if state in ("absent", PERMISSION_PROMPT_STALE):
+            return True
+        if state == "live":
+            raise CheckFailure(PERMISSION_PROMPT_PRESENT)
+        raise CheckFailure(state)
+
+    def wait_permission_offer(self, deadline):
+        initial = None
+        consecutive = False
+        reason = "firefox-permission-prompt"
+        while time.monotonic() < deadline:
+            state, offer = self.observe_permission()
+            if state == "live":
+                if initial is None:
+                    initial = offer
+                else:
+                    require(offer == initial, PERMISSION_OFFER_CHANGED)
+                    if consecutive:
+                        return offer
+                consecutive = True
+            else:
+                require(state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)
+                consecutive = False
+                reason = state if state != "absent" else "firefox-permission-prompt"
+            time.sleep(0.12)
+        raise CheckFailure(reason)
+
+    def click_permission_offer(self, offer, deadline):
+        reason = PERMISSION_OFFER_CHANGED
+        require(not self.permission_click_started and time.monotonic() < deadline, reason)
+        require(self.observe_permission() == ("live", offer), reason)
+        target = self.active()
+        require(self.x_focus(reason) == (int(target, 16), int(target, 16)), reason)
+        x, y, width, height = offer.target["rect"]
+        center = (x + width // 2, y + height // 2)
+        input_command("xdotool", "mousemove", str(center[0]), str(center[1]), reason=reason)
+        require(time.monotonic() < deadline and self.observe_permission() == ("live", offer), reason)
+        pointer = input_command("xdotool", "getmouselocation", "--shell", reason=reason)
+        coordinates = [re.findall(rf"^{axis}=(-?\d+)$", pointer, re.M) for axis in ("X", "Y")]
+        require(all(len(values) == 1 for values in coordinates)
+                and tuple(int(values[0]) for values in coordinates) == center, reason)
+        require(self.active() == target and self.x_focus(reason) == (int(target, 16), int(target, 16))
+                and time.monotonic() < deadline, reason)
+        self.permission_click_started = True
+        input_command("xdotool", "click", "1", reason="firefox-permission-prompt")
+
+    def grant_native_offer(self, original):
+        reason = "firefox-permission-prompt"
+        require(not self.permission_request_started, PERMISSION_OFFER_CHANGED)
+        self.permission_context = permission_context(original, self.process.pid)
+        require(self.permission_context is not None, PERMISSION_OFFER_AMBIGUOUS)
+        self.require_no_permission_offer(original)
+        self.focus("Allow local delivery", requesting=True)
+        raw = self.snapshot()
+        root, content = self.popup_rows(raw)
+        require(root is not None and not previous_delivery(content) and reviewed_listing(content)
+                and not named(content, "Send to Kareero", BUTTONS), reason)
+        require(control(content, "Allow local delivery", BUTTONS, root["rect"], reason, focused=True) is not None,
+                reason)
+        self.require_no_permission_offer(raw)
+        self.permission_request_started = True
+        self.key("Return", reason)
+        deadline = time.monotonic() + 15
+        offer = self.wait_permission_offer(deadline)
+        self.mark("firefox-native-grant-observed")
+        self.permission_prior = offer
+        self.click_permission_offer(offer, deadline)
+
     def popup_rows(self, rows):
         require(self.fixture_selected(rows), "firefox-fixture")
         root, content = popup(rows)
@@ -1396,7 +1581,7 @@ class FirefoxSession:
 
     def fresh_read_rows(self, raw):
         require(raw, PERMISSION_EVIDENCE)
-        require(not prompt_present(raw), PERMISSION_PROMPT_PRESENT)
+        self.permission_clear(raw)
         root, content = self.popup_rows(raw)
         require(root is not None, PERMISSION_POPUP_ABSENT)
         require(not previous_delivery(content), "firefox-duplicate-send")
@@ -1407,11 +1592,15 @@ class FirefoxSession:
         require(reason is None, reason or PERMISSION_EVIDENCE)
         return root, content
 
-    def focus(self, name, *, granted=False):
+    def focus(self, name, *, granted=False, requesting=False, sending=False):
         deadline = time.monotonic() + 15
         for _ in range(24):
             require(time.monotonic() < deadline, "firefox-focus")
             raw = self.permission_snapshot() if granted else self.snapshot()
+            if requesting:
+                self.require_no_permission_offer(raw)
+            if sending:
+                self.permission_clear(raw)
             root, rows = self.fresh_read_rows(raw) if granted else self.popup_rows(raw)
             require(root is not None, "firefox-focus")
             if control(rows, name, BUTTONS, root["rect"], "firefox-focus", focused=True):
@@ -1478,14 +1667,11 @@ class FirefoxSession:
         return self.review()
 
     def grant(self, stamp):
-        root, rows = self.popup_rows(self.snapshot())
+        original = self.snapshot()
+        root, rows = self.popup_rows(original)
         require(root is not None and not named(rows, "Send to Kareero", BUTTONS) and not previous_delivery(rows),
                 "firefox-duplicate-send")
-        self.focus("Allow local delivery")
-        self.key("Return", "firefox-permission-prompt")
-        button = self.wait(lambda rows: grant_prompt(rows, self.viewport()), "firefox-permission-prompt")
-        self.mark("firefox-native-grant-observed")
-        self.click(button, "firefox-permission-prompt")
+        self.grant_native_offer(original)
 
         # A native prompt can close or recreate the extension popup. Never grant twice.
         deadline = time.monotonic() + 16
@@ -1499,14 +1685,18 @@ class FirefoxSession:
                 # Missing accessibility data proves neither absence nor a refusal.
                 absence = None
                 reason = PERMISSION_EVIDENCE
-            elif prompt_present(raw):
-                require(self.fixture_selected(raw), "firefox-fixture")
-                absence = None
-                reason = PERMISSION_PROMPT_PRESENT
             else:
+                presentation, _ = self.observe_permission(raw)
+                if presentation not in ("absent", PERMISSION_PROMPT_STALE):
+                    absence = None
+                    reason = PERMISSION_PROMPT_PRESENT if presentation == "live" else presentation
+                    if presentation in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED):
+                        raise CheckFailure(reason)
+                    time.sleep(0.2)
+                    continue
                 root, content = self.popup_rows(raw)
                 if root is None:
-                    reason = PERMISSION_POPUP_ABSENT
+                    reason = PERMISSION_PROMPT_STALE if presentation == PERMISSION_PROMPT_STALE else PERMISSION_POPUP_ABSENT
                     now = time.monotonic()
                     if absence is None:
                         absence = now
@@ -1526,6 +1716,8 @@ class FirefoxSession:
                     reviewed_seen = reviewed_seen or reviewed
                     viewport = root["rect"]
                     reason = permission_answer(content, viewport)
+                    if reason == PERMISSION_EVIDENCE and presentation == PERMISSION_PROMPT_STALE:
+                        reason = PERMISSION_PROMPT_STALE
                     if reason == "allowed":
                         if reviewed or reviewed_seen:
                             if reopened or not reviewed:
@@ -1562,13 +1754,16 @@ class FirefoxSession:
         self.mark("firefox-local-delivery-allowed")
 
         def ready(rows):
+            self.permission_clear(rows)
             root, content = self.popup_rows(rows)
             require(root is not None and not previous_delivery(content), "firefox-duplicate-send")
             return control(content, "Send to Kareero", BUTTONS, root["rect"], "firefox-destination")
 
         self.wait(ready, "firefox-destination")
-        self.focus("Send to Kareero")
-        root, content = self.popup_rows(self.snapshot())
+        self.focus("Send to Kareero", sending=True)
+        raw = self.snapshot()
+        self.permission_clear(raw)
+        root, content = self.popup_rows(raw)
         require(root is not None and not previous_delivery(content), "firefox-duplicate-send")
         target = control(content, "Send to Kareero", BUTTONS, root["rect"], "firefox-focus", focused=True)
         require(target is not None, "firefox-focus")
