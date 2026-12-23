@@ -41,6 +41,12 @@ function exact(left: unknown, right: unknown): boolean {
     Object.keys(right).every((key) => exact(left[key], right[key]));
 }
 
+// A profile visit can add facts. It cannot change which observation or
+// saved version the applicant was editing, even if the job titles match.
+export function samePacketOrigin(left: PacketContext, right: PacketContext): boolean {
+  return exact(left.postings, right.postings) && exact(left.history, right.history);
+}
+
 function capture(value: unknown): value is BrowserListing {
   return validBrowserListing(value) &&
     fields(value, ['commitReceiptId', 'operationId', 'payloadSha256', 'payload']) &&

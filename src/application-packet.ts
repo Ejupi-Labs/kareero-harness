@@ -19,6 +19,7 @@ import type { AssessmentScope, EvidenceSource } from './local-assessments';
 import {
   currentCapturedVersion,
   sameCapturedVersion,
+  samePacketOrigin,
   selectedPacketVersion,
   validateCapturedContext,
   validateCapturedPacketRecord,
@@ -29,6 +30,10 @@ import {
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
 import { focusWorkspaceControl } from './workspace-focus';
+
+export type ApplicationProfile = {
+  openFact(place: HTMLElement, back: () => void): () => void;
+};
 
 let nextPacketLabel = 0;
 
@@ -41,10 +46,12 @@ export function mountApplicationPacket(
   entry?: CapturedPacketEntry,
   continueToGmail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
   resume?: Saved,
+  profile?: ApplicationProfile,
 ) {
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
+  let closeFact: (() => void) | null = null;
   let closeApplication: (() => void) | null = null;
   let visit: ReturnType<typeof followPacketVisit> | undefined;
   let quietFinish = false;
@@ -305,6 +312,86 @@ export function mountApplicationPacket(
     saved = null;
     preview = null;
   }
+  function offerFirstFact(panel: HTMLElement, evidence: EvidenceSource, profile: ApplicationProfile) {
+    const prompt = el('div');
+    prompt.className = 'application-first-fact';
+    prompt.dataset.focusContext = '';
+    const title = el('h3', 'What experience supports this application?');
+    const hint = el('p', 'Both documents need a confirmed project or job. Add one to your profile, then choose whether to include it.');
+    const add = button('Add a career fact', openProfile);
+    const retry = button('Check career facts again', refresh);
+    retry.hidden = true;
+    prompt.append(title, hint, add, retry);
+    panel.append(prompt);
+
+    function refresh() {
+      if (!here() || busy || !host.contains(prompt)) return;
+      const before = context;
+      const original = draft;
+      const selection = original.selection;
+      const pendingText = 'This application has a save to check. Your answers are still here. Resolve the save before continuing.';
+      retry.hidden = false;
+      if (recovery?.read() !== null) {
+        announce(pendingText);
+        return;
+      }
+      void action('facts', loadContext, current => {
+        if (!host.isConnected || !host.contains(prompt) || context !== before || draft !== original ||
+            draft.selection !== selection) return;
+        if (recovery?.read() !== null) {
+          announce(pendingText);
+          return;
+        }
+        if (!samePacketOrigin(before, current) || (current.history[0]?.version ?? 0) !== original.baseVersion) {
+          announce('The job or its saved versions changed. Your answers are still here. Check the listing before continuing.');
+          return;
+        }
+        if (!current.facts.length) {
+          retry.hidden = true;
+          announce('No confirmed facts yet. Your application answers are still here.');
+          focusWorkspaceControl(add);
+          return;
+        }
+        // Only the confirmed facts may change. In particular, do not call
+        // correct(), which would rebase an earlier draft on the latest save.
+        context = { ...before, facts: current.facts };
+        notice = 'Your answers are here. Choose which confirmed facts to include.';
+        draw();
+        const first = host.querySelector<HTMLInputElement>('[data-packet-focus^="fact-"]');
+        if (first) focusWorkspaceControl(first);
+      });
+    }
+
+    function openProfile() {
+      if (closeFact || !host.isConnected || !host.contains(prompt)) return;
+      if (recovery?.read() !== null) {
+        refresh();
+        return;
+      }
+      const step = el('section');
+      step.className = 'application-fact-visit';
+      const origin = el('p', evidence.goalTitle + ' · ' + evidence.listingTitle);
+      const note = el('p', 'Your application stays open. Confirming a fact saves it to Career profile only.');
+      const place = el('div');
+      step.append(origin, note, place);
+      host.replaceChildren(step);
+      try {
+        closeFact = profile.openFact(place, () => {
+          if (!here() || !host.isConnected || !host.contains(step) || !closeFact) return;
+          closeFact();
+          closeFact = null;
+          host.replaceChildren(panel);
+          focusWorkspaceControl(add);
+          refresh();
+        });
+      } catch {
+        host.replaceChildren(panel);
+        announce('Career profile could not open. Your answers are still here.');
+        focusWorkspaceControl(add);
+      }
+    }
+  }
+
   function editor(panel: HTMLElement) {
     if (context.postings.length > 1) {
       const label = el('label', 'Original posting');
@@ -328,6 +415,8 @@ export function mountApplicationPacket(
     }
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
     if (selected && !captured) panel.append(source(selected.source));
+    const canAdd = localListing && !context.facts.length && !!selected && !!profile;
+    if (canAdd) offerFirstFact(panel, selected.source, profile);
     const approve = tick('I approve this motivation for the letter', draft.narrativeApproved, (v) => {
       draft.narrativeApproved = v;
     });
@@ -360,9 +449,9 @@ export function mountApplicationPacket(
         2400,
       ),
       approve.l,
-      el('h3', 'Confirmed career facts'),
     );
-    if (!context.facts.length)
+    if (!canAdd) panel.append(el('h3', 'Confirmed career facts'));
+    if (!context.facts.length && !canAdd)
       panel.append(
         el(
           'p',
@@ -500,6 +589,7 @@ export function mountApplicationPacket(
     load: 'Loading the listing and saved versions…',
     open: 'Opening the saved CV and letter…',
     revise: 'Checking the latest listing and career facts…',
+    facts: 'Checking confirmed career facts for this application…',
     review: 'Preparing both documents for review…',
     save: 'Saving the reviewed CV and letter…',
     check: 'Checking this save…',
@@ -574,6 +664,8 @@ export function mountApplicationPacket(
         announce('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
         announce('The listing or saved versions could not be verified. Load the packet again or go back.');
+      } else if (kind === 'facts') {
+        announce('Kareero could not verify the listing and facts. Your answers are still here. Check again.');
       } else if (kind === 'open' || kind === 'revise') {
         announce('Kareero could not verify this version. Your work is still here. Try again or go back.');
       } else if (kind === 'attachments') {
@@ -1175,6 +1267,8 @@ export function mountApplicationPacket(
     cancelFeedback?.();
     visit?.stop();
     host.removeAttribute('aria-busy');
+    closeFact?.();
+    closeFact = null;
     closeApplication?.();
   }
   open();
