@@ -38,8 +38,13 @@ fn put(root: &Path, leaf: &str, value: &impl Serialize) {
 }
 
 fn get<T: DeserializeOwned>(root: &Path, leaf: &str) -> T {
-    let file = fs::File::open(root.join(leaf)).unwrap();
-    assert!(file.metadata().unwrap().len() <= 65536);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join(leaf))
+        .unwrap();
+    let info = file.metadata().unwrap();
+    assert!(info.is_file() && info.nlink() == 1 && info.len() <= 65536);
     serde_json::from_reader(file.take(65537)).unwrap()
 }
 
@@ -417,8 +422,12 @@ fn published_save_actor() {
             put(&root, RECEIPTS, &receipts);
         }
         "recover" => {
-            let receipts: Vec<ExportReceipt> = get(&root, RECEIPTS);
-            journeys::recover_published(&root, &receipts);
+            use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
+            with_published_materials(&root, false, |owner| {
+                let receipts: Vec<ExportReceipt> = get(owner.workspace(), RECEIPTS);
+                journeys::recover(owner, &receipts);
+            })
+            .expect("read the original four versions under the published owner");
         }
         _ => panic!("unknown published Materials operation"),
     }
