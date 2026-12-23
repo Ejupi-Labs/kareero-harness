@@ -3,6 +3,7 @@ mod feature;
 pub(crate) use feature::*;
 mod application_history;
 mod goal;
+pub(crate) mod panta_criteria;
 use crate::{
     goal_store::GoalStore,
     goals::{ErrorCode, GetGoalInput, Goal, GoalError},

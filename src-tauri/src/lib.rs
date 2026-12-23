@@ -516,6 +516,8 @@ pub fn run() {
             saved_goal_entries::enter_followed_companies,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
+            saved_goal_entries::panta_criteria::read_panta_search_criteria,
+            saved_goal_entries::panta_criteria::change_panta_search_criteria,
             get_goal,
             create_goal,
             list_saved_goals,

@@ -169,9 +169,8 @@ fn competing_writers_admit_one_revision_and_held_reply_refuses_changed_storage_o
     let one = f.open(&first, f.first);
     let two = f.open(&second, f.first);
     std::thread::scope(|scope| {
-        let write = |entries: &Entries, entry| f.change(entries, change(entry, f.first, "initial", Uuid::new_v4(), criteria()));
-        let a = scope.spawn(|| write(&first, one));
-        let b = scope.spawn(|| write(&second, two));
+        let a = scope.spawn(|| f.change(&first, change(one, f.first, "initial", Uuid::new_v4(), criteria())));
+        let b = scope.spawn(|| f.change(&second, change(two, f.first, "initial", Uuid::new_v4(), criteria())));
         let result = (a.join().unwrap(), b.join().unwrap());
         assert!(matches!(result, (Ok(_), Err(CriteriaError::Stale)) | (Err(CriteriaError::Stale), Ok(_))));
     });
@@ -217,4 +216,35 @@ fn malformed_linked_oversized_and_replaced_goal_storage_never_becomes_empty() {
     assert_eq!(f.read(&entries, entry, f.first).err(), Some(CriteriaError::Unavailable));
     let reopened = f.open(&entries, f.first);
     assert_eq!(f.read(&entries, reopened, f.first).err(), Some(CriteriaError::Unavailable));
+}
+
+#[test]
+fn abandoned_staging_is_never_used_as_a_setting_and_confirmed_removal_retires_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let entry = f.open(&entries, f.first);
+    let create = change(entry, f.first, "initial", Uuid::new_v4(), criteria());
+    let original = json!(f.change(&entries, create).unwrap().snapshot);
+    let staging = f.caller.profile.join(format!(".panta-search-criteria-{}.pending", f.first));
+    let provider = f.caller.profile.join("swiss-listing-access");
+    fs::create_dir(&provider).unwrap();
+    let ledger = provider.join("request-budget.sqlite3");
+    fs::write(&ledger, b"independent provider fixture").unwrap();
+    let remove = change(entry, f.first, original["revision"].as_str().unwrap(), Uuid::new_v4(), Value::Null);
+    let outside = f._temporary.path().join("outside");
+    fs::write(&outside, "different data").unwrap();
+    symlink(&outside, &staging).unwrap();
+    assert_eq!(json!(f.read(&entries, entry, f.first).unwrap().snapshot), original);
+    assert_eq!(f.change(&entries, remove.clone()).err(), Some(CriteriaError::Unavailable));
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "different data");
+    fs::remove_file(&staging).unwrap();
+    fs::write(&staging, "interrupted candidate with private terms").unwrap();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(json!(f.read(&entries, entry, f.first).unwrap().snapshot), original);
+    assert!(staging.exists());
+    let removed = f.change(&entries, remove).unwrap();
+    assert_eq!(json!(removed.snapshot)["criteria"], Value::Null);
+    assert!(!staging.exists());
+    assert_eq!(fs::read(&ledger).unwrap().as_slice(), b"independent provider fixture");
 }
