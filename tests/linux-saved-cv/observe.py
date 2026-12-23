@@ -693,14 +693,14 @@ def installed_image(path, expected_digest):
     return identity
 
 
-def process_credentials(proc, uid, gid):
+def process_credentials(proc, uid, gid, refusal="ISOLATION"):
     status = (proc / "status").read_text(encoding="ascii")
     require(len(status) <= 32768, "LIMIT")
     fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
     require(tuple(map(int, fields["Uid"].split())) == (uid,) * 4
             and tuple(map(int, fields["Gid"].split())) == (gid,) * 4
             and not fields["Groups"].split() and fields["NoNewPrivs"].strip() == "1"
-            and all(int(fields[key].strip(), 16) == 0 for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")), "ISOLATION")
+            and all(int(fields[key].strip(), 16) == 0 for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")), refusal)
     return int(fields["PPid"].strip())
 
 
@@ -716,23 +716,32 @@ def scope_names(home):
 
 def private_directory(path, uid):
     meta = path.lstat()
-    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == uid and stat.S_IMODE(meta.st_mode) == 0o700, "ISOLATION")
+    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == uid and stat.S_IMODE(meta.st_mode) == 0o700, "OBSERVER_PATHS")
 
 
 def isolation(executable, home, gate, uid, gid):
-    require(os.getpid() == 1 and uid > 0 and gid > 0 and os.getresuid() == (uid,) * 3
-            and os.getresgid() == (gid,) * 3 and not os.getgroups(), "ISOLATION")
-    require((executable, home, gate) == (SCOPE_ROOT / "test-image", SCOPE_ROOT / "home", SCOPE_ROOT / "observation"), "ISOLATION")
-    parent = SCOPE_ROOT.lstat()
-    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and parent.st_mode & 0o022 == 0, "ISOLATION")
-    private_directory(home, uid)
-    private_directory(gate, uid)
-    account = pwd.getpwuid(uid)
-    require(account.pw_dir == str(home) and account.pw_gid == gid
-            and {name for _, name in socket.if_nameindex()} == {"lo"}
-            and not scope_names(home) and not list(gate.iterdir()), "ISOLATION")
-    process_credentials(Path("/proc/self"), uid, gid)
-    return {name: os.readlink(Path("/proc/self/ns") / name) for name in ("pid", "mnt", "net", "ipc")}
+    refusal = "OBSERVER_CREDENTIALS"
+    try:
+        require(os.getpid() == 1 and uid > 0 and gid > 0 and os.getresuid() == (uid,) * 3
+                and os.getresgid() == (gid,) * 3 and not os.getgroups(), refusal)
+        process_credentials(Path("/proc/self"), uid, gid, refusal)
+        refusal = "OBSERVER_PATHS"
+        require((executable, home, gate) == (SCOPE_ROOT / "test-image", SCOPE_ROOT / "home", SCOPE_ROOT / "observation"), refusal)
+        parent = SCOPE_ROOT.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and parent.st_mode & 0o022 == 0, refusal)
+        private_directory(home, uid)
+        private_directory(gate, uid)
+        refusal = "OBSERVER_ACCOUNT"
+        account = pwd.getpwuid(uid)
+        require(account.pw_dir == str(home) and account.pw_uid == uid and account.pw_gid == gid, refusal)
+        refusal = "OBSERVER_NETWORK"
+        require({name for _, name in socket.if_nameindex()} == {"lo"}, refusal)
+        refusal = "OBSERVER_EMPTY"
+        require(not list(home.iterdir()) and not list(gate.iterdir()), refusal)
+        refusal = "OBSERVER_NAMESPACES"
+        return {name: os.readlink(Path("/proc/self/ns") / name) for name in ("pid", "mnt", "net", "ipc")}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refusal(refusal) from None
 
 
 def process_identity(pid, parent, uid, gid, executable, identity, namespaces, args):

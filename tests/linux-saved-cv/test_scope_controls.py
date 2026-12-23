@@ -1,0 +1,103 @@
+"""Synthetic controls for namespace entry and the private runtime layout."""
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from native_scope import require_private_mounts
+from receipt import fallback, observed
+
+
+HELPERS = Path(__file__).with_name("scope_helpers.sh").resolve()
+
+
+def shell_helper(code, *arguments, data=None):
+    return subprocess.run(
+        ["/bin/bash", "-c", 'source "$1"; shift; ' + code, "scope-control", str(HELPERS), *arguments],
+        input=data, capture_output=True, check=False,
+    )
+
+
+class RuntimeLayoutTests(unittest.TestCase):
+    def test_merged_runtime_aliases_are_compared_by_canonical_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "usr/bin").mkdir(parents=True)
+            (root / "usr/sbin").symlink_to("bin")
+            (root / "sbin").symlink_to("usr/sbin")
+            result = shell_helper('runtime_alias "$1" sbin', str(root))
+            self.assertEqual(result.returncode, 0)
+
+            (root / "sbin").unlink()
+            (root / "sbin").mkdir()
+            result = shell_helper('runtime_alias "$1" sbin', str(root))
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_alias_that_escapes_the_bound_runtime_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "usr").mkdir()
+            (root / "outside").mkdir()
+            (root / "usr/lib64").symlink_to("../outside")
+            (root / "lib64").symlink_to("usr/lib64")
+            result = shell_helper('runtime_alias "$1" lib64', str(root))
+            self.assertNotEqual(result.returncode, 0)
+
+
+class NamespaceInitTests(unittest.TestCase):
+    def test_only_outer_visible_pid_of_new_init_is_retained(self):
+        for vector in (b"NSpid:\t544\t1\n", b"NSpid:\t544\t23\t1\n"):
+            with self.subTest(vector=vector):
+                result = shell_helper("host_init_from_status", data=vector)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"544\n")
+
+    def test_missing_malformed_duplicate_and_non_init_are_refused(self):
+        for vector in (b"Name: synthetic\n", b"NSpid: 1\n", b"NSpid: 544 2\n",
+                       b"NSpid: 544 wrong 1\n", b"NSpid: 544 1\nNSpid: 555 1\n",
+                       b"NSpid: 1 1\n"):
+            with self.subTest(vector=vector):
+                result = shell_helper("host_init_from_status", data=vector)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+
+
+class MountIsolationTests(unittest.TestCase):
+    def test_private_runtime_and_fresh_mounts(self):
+        self.mounts = (
+            "1 0 0:1 /jail / rw - ext4 /dev/example rw\n"
+            "2 1 0:2 /usr /usr ro,nosuid,nodev - ext4 /dev/example rw\n"
+            "3 1 0:3 / /proc rw,nosuid,nodev,noexec - proc proc rw\n"
+            "4 1 0:4 / /tmp rw,nosuid,nodev,noexec - tmpfs tmpfs rw\n"
+            "5 1 0:5 / /run rw,nosuid,nodev,noexec - tmpfs tmpfs rw\n"
+            "6 1 0:6 / /dev rw,nosuid,noexec - tmpfs tmpfs rw\n"
+        )
+        require_private_mounts(self.mounts)
+        for damaged in (
+            self.mounts.replace("ro,nosuid,nodev", "rw,nosuid,nodev"),
+            self.mounts.replace("/proc rw,nosuid,nodev,noexec - proc proc", "/proc rw,nosuid,nodev,noexec - ext4 example"),
+            self.mounts.replace(" /tmp rw,nosuid,nodev,noexec -", " /tmp rw,nosuid,nodev,noexec shared:7 -"),
+            self.mounts.replace(" /run rw,nosuid,nodev,noexec -", " /run rw,nosuid,nodev,noexec master:7 -"),
+            self.mounts.replace("/dev rw,nosuid,noexec", "/dev rw,nosuid"),
+            self.mounts + self.mounts.splitlines()[1] + "\n",
+        ):
+            with self.subTest(damaged=damaged), self.assertRaises((ValueError, KeyError)):
+                require_private_mounts(damaged)
+
+
+class SetupReceiptTests(unittest.TestCase):
+    def test_fixed_refusals_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "observation"
+            for refusal in ("NAMESPACE_CREATE", "RUNTIME_LAYOUT", "MOUNT_PROC", "NATIVE_NAMESPACES",
+                            "NATIVE_NETWORK", "OBSERVER_ACCOUNT", "PRIVILEGE_DROP"):
+                result = fallback(refusal, "0" * 64)
+                self.assertEqual(result["refusal"], refusal)
+                path.write_text(json.dumps(result))
+                self.assertEqual(observed(path, "0" * 64), result)
+            path.write_text(json.dumps({**result, "refusal": "/private/unknown"}))
+            with self.assertRaises(ValueError):
+                observed(path, "0" * 64)
+        self.assertEqual(fallback("/private/unknown", "0" * 64)["refusal"], "REPORT")

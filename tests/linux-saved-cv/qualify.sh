@@ -22,7 +22,8 @@ finish() {
     # unshare waits for its PID-namespace init, and that namespace cannot
     # survive init's exit. Refuse any leaked mount in the outer namespace.
     if sudo -n /usr/bin/test -e "$scope/host-init"; then
-      if ! host_init=$(sudo -n /usr/bin/cat "$scope/host-init") || [[ ! $host_init =~ ^[0-9]+$ ]]; then
+      if [[ $(sudo -n /usr/bin/stat -c '%u:%g:%a:%h' "$scope/host-init") != 0:0:600:1 ]] || \
+         ! host_init=$(sudo -n /usr/bin/cat "$scope/host-init") || [[ ! $host_init =~ ^[1-9][0-9]*$ || $host_init == 1 ]]; then
         scope_retired=no
       else
         for check in {1..50}; do
@@ -31,7 +32,7 @@ finish() {
         done
         sudo -n /usr/bin/test ! -e "/proc/$host_init" || scope_retired=no
       fi
-    elif [[ $phase == OBSERVATION ]]; then
+    elif [[ $phase != STAGE && $phase != NAMESPACE_CREATE && $phase != NAMESPACE_ENTRY ]]; then
       scope_retired=no
     fi
     if [[ $scope_retired != yes ]] || ! mounts=$(findmnt -rn -o TARGET) || \
@@ -133,6 +134,7 @@ stage_helper() {
   [[ ${actual%% *} == "${expected%% *}" ]]
 }
 stage_helper scope.sh "$scope/scope.sh" 0500
+stage_helper scope_helpers.sh "$scope/scope_helpers.sh" 0400
 for helper in native_scope.py observe.py case_results.py; do
   stage_helper "$helper" "$scope/jail/kareero-cv-scope/helpers/$helper" 0444
 done
@@ -141,7 +143,7 @@ actual=$(sudo -n sha256sum -- "$scope/jail/kareero-cv-scope/test-image")
 [[ ${actual%% *} == "$executable" ]]
 require_source
 
-phase=ISOLATION
+phase=NAMESPACE_CREATE
 outer=()
 for namespace in mnt net pid ipc; do
   outer+=("$(stat -Lc %i "/proc/self/ns/$namespace")")
@@ -152,12 +154,28 @@ timeout --signal=TERM --kill-after=5s 12m sudo -n /usr/bin/unshare --mount --net
   3>&- >"$logs/observer.json" 2>"$logs/scope.log" || status=$?
 case "$status" in
   90) phase=CREDENTIALS ;;
-  91) phase=ISOLATION ;;
   92) phase=NSS ;;
   93) phase=IMAGE ;;
   94) phase=NATIVE_HANDLES ;;
+  95) phase=NATIVE_NAMESPACES ;;
+  96) phase=NATIVE_MOUNTS ;;
+  97) phase=NATIVE_NETWORK ;;
+  98) phase=NATIVE_PATHS ;;
+  99) phase=NSS_CONFIGURATION ;;
   124|137) phase=LIMIT ;;
   *)
-    if [[ -s "$logs/observer.json" ]]; then phase=OBSERVATION; fi ;;
+    if [[ -s "$logs/observer.json" ]]; then
+      phase=OBSERVATION
+    elif [[ $status == 0 ]]; then
+      phase=REPORT
+    elif [[ $(sudo -n /usr/bin/stat -c '%u:%g:%a:%h' "$scope/root-phase") == 0:0:600:1 ]]; then
+      # Only the fixed root-owned stage atoms may appear in public outcomes.
+      root_phase=$(sudo -n /usr/bin/cat "$scope/root-phase")
+      case "$root_phase" in
+        NAMESPACE_ENTRY|STAGED_SCOPE|RUNTIME_LAYOUT|MOUNT_RUNTIME|MOUNT_PROC|MOUNT_PRIVATE|DEVICE_SETUP|ACCOUNT_SETUP|PRIVILEGE_DROP)
+          phase=$root_phase ;;
+        *) phase=REPORT ;;
+      esac
+    fi ;;
 esac
 exit "$status"

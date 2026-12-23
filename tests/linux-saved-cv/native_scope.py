@@ -127,28 +127,50 @@ def require_credentials(uid, gid):
     require(Path("/proc/1/status").stat().st_ino == Path("/proc/self/status").stat().st_ino)
 
 
-def require_isolation(outer):
+def require_namespaces(outer):
     for name, host in zip(NAMESPACES, outer, strict=True):
         current = os.stat(f"/proc/self/ns/{name}").st_ino
         require(current != host and current == os.stat(f"/proc/1/ns/{name}").st_ino)
+
+
+def require_private_mounts(mountinfo):
     mounts = {}
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+    for line in mountinfo.splitlines():
         left, right = line.split(" - ", 1)
         fields = left.split()
+        require(len(fields) >= 6 and len(right.split()) >= 3)
         require(not any(field.startswith(("shared:", "master:")) for field in fields[6:]))
-        mounts[fields[4]] = (fields[5].split(","), right.split()[0])
-    require("ro" in mounts["/usr"][0])
-    require(mounts["/proc"][1] == "proc")
-    require(mounts["/tmp"][1] == "tmpfs" and mounts["/run"][1] == "tmpfs")
+        require(fields[4] not in mounts)
+        mounts[fields[4]] = (set(fields[5].split(",")), right.split()[0])
+    require({"ro", "nosuid", "nodev"} <= mounts["/usr"][0])
+    for path, filesystem in (("/proc", "proc"), ("/tmp", "tmpfs"), ("/run", "tmpfs")):
+        options, actual = mounts[path]
+        require(actual == filesystem and {"nosuid", "nodev", "noexec"} <= options)
+    options, actual = mounts["/dev"]
+    require(actual == "tmpfs" and {"nosuid", "noexec"} <= options)
+
+
+def require_mounts():
+    require_private_mounts(Path("/proc/self/mountinfo").read_text())
+
+
+def require_network():
     require(socket.if_nameindex() == [(1, "lo")])
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
         flags = fcntl.ioctl(control, 0x8913, struct.pack("16sH22x", b"lo", 0))
         require(not struct.unpack_from("H", flags, 16)[0] & 1)
     require(len(Path("/proc/net/route").read_text().splitlines()) == 1)
     ipv6 = Path("/proc/net/ipv6_route")
-    require(not ipv6.exists() or all(line.split()[-1] == "lo" for line in ipv6.read_text().splitlines()))
+    require(not ipv6.exists() or all(line.split() and line.split()[-1] == "lo"
+                                     for line in ipv6.read_text().splitlines()))
+
+
+def require_private_paths():
     require(Path.cwd() == SCOPE)
     require(not Path("/home").exists() and not Path("/root").exists())
+
+
+def require_account_configuration():
     require(Path("/etc/nsswitch.conf").read_text() == "passwd: files\ngroup: files\nshadow: files\n")
     for leaf in ("passwd", "group", "nsswitch.conf"):
         info = Path("/etc", leaf).lstat()
@@ -170,11 +192,18 @@ def main():
     uid, gid = map(int, sys.argv[1:3])
     digest = sys.argv[3]
     outer = list(map(int, sys.argv[4:]))
-    os.chdir(SCOPE)
+    try:
+        os.chdir(SCOPE)
+    except OSError:
+        return 98
     os.umask(0o077)
     checks = (
         (90, require_credentials, (uid, gid)),
-        (91, require_isolation, (outer,)),
+        (95, require_namespaces, (outer,)),
+        (96, require_mounts, ()),
+        (97, require_network, ()),
+        (98, require_private_paths, ()),
+        (99, require_account_configuration, ()),
         (92, native_home, (uid, gid)),
         (93, require_image, (digest,)),
         (94, require_handles, (uid, gid)),

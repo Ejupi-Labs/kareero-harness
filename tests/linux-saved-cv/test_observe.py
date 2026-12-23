@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 import observe as obs
@@ -14,6 +15,20 @@ def new_scope():
 
 
 class ObservationRefusals(unittest.TestCase):
+    def test_setup_refuses_before_actor_start_with_specific_category(self):
+        scope = obs.SCOPE_ROOT
+        arguments = (scope / "test-image", scope / "home", scope / "observation", 61001, 61001)
+        with patch.object(obs.os, "getpid", return_value=2):
+            with self.assertRaisesRegex(obs.Refusal, "^OBSERVER_CREDENTIALS$"):
+                obs.isolation(*arguments)
+        with (patch.object(obs.os, "getpid", return_value=1),
+              patch.object(obs.os, "getresuid", return_value=(61001,) * 3),
+              patch.object(obs.os, "getresgid", return_value=(61001,) * 3),
+              patch.object(obs.os, "getgroups", return_value=[]),
+              patch.object(obs, "process_credentials", return_value=0)):
+            with self.assertRaisesRegex(obs.Refusal, "^OBSERVER_PATHS$"):
+                obs.isolation(scope / "wrong-image", *arguments[1:])
+
     def test_gate_requires_exact_closed_ascii_values(self):
         scope = new_scope()
         good = f"recover/first\n{scope}\n".encode()
