@@ -88,6 +88,19 @@ def check_directory(path, owner):
             and stat.S_IMODE(info.st_mode) == 0o700 and path.resolve(strict=True) == path)
 
 
+def require_readable_ancestor(path):
+    # The native path walk opens every directory for reading, including ancestors.
+    try:
+        directory = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise CheckFailed() from None
+    try:
+        info = os.fstat(directory)
+        require(info.st_uid == 0 and not info.st_mode & 0o022 and os.access(path, os.X_OK))
+    finally:
+        os.close(directory)
+
+
 def checked_home():
     import pwd
     uid = os.geteuid()
@@ -99,8 +112,7 @@ def checked_home():
             and re.fullmatch(r"kareero-assessment\.[a-zA-Z0-9]{10}", home.parent.name))
     check_directory(home, uid)
     for ancestor in home.parents:
-        info = ancestor.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+        require_readable_ancestor(ancestor)
     require(not any(home.iterdir()))
     return home
 

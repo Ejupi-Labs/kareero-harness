@@ -76,7 +76,8 @@ jobs:
           sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home"
           sudo -n install -m 0550 -g "$account" "$binary" "$stage/assessment-tests"
           sudo -n install -m 0440 -g "$account" "$driver" "$stage/check.py"
-          sudo -n chmod 0711 "$stage"
+          sudo -n chgrp "$account" "$stage"
+          sudo -n chmod 0750 "$stage"
           # The service owns the entire process group, including the writer and reader.
           sudo -n systemd-run --quiet --wait --pipe --collect --uid="$account" --gid="$account" \
             --working-directory="$stage/home" --property=RuntimeMaxSec=480s --property=TimeoutStopSec=10s \
