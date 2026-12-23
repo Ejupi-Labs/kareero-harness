@@ -49,7 +49,7 @@ SOURCES = {
     ),
     "src-tauri/src/saved_goal_entries/panta_criteria_tests/reopen_search.rs": (
         "7fa5c4a450b107251e6204c6e2c1586217ca7a1d0f2fa33f2fdd1d29d55954c5",
-        "2f30267835c0bb2a8df18ee8bbdb2eee848ccde4efb972eb0bc8ba52ad96ca6a",
+        "02cd245c505d8b6b04ef29715bfb072d6e5315f65cba6e47ace6a10d05ddd05b",
     ),
 }
 
@@ -74,6 +74,44 @@ def check_report(name, expected, output):
         r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9.]+s",
         lines[-1],
     ), "missing successful test summary")
+
+
+def failure_details(name, stdout, stderr):
+    if name not in (FOLLOW_UP, FOLLOW_UP_RECEIVER):
+        return ()
+    stages = ("receiver", "parent", "two_pages", "detail_first",
+              "retry_second", "first_only", "cold_after_first")
+    kinds = ("journey", "other", "child-exit", "missing-request", "unexpected-request",
+             "wrong-request", "invalid-ledger", "io", "timed-out", "control")
+    pattern = re.compile(
+        r"open search failure (" + "|".join(stages) + r") (" + "|".join(kinds) + r") ([0-9]{1,4})"
+    )
+    details = []
+    for output in (stdout, stderr):
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        for line in (output or "").splitlines():
+            match = pattern.fullmatch(line)
+            if not match:
+                continue
+            stage, kind, raw_line = match.groups()
+            number = int(raw_line)
+            if (kind in ("journey", "other")) != (0 < number <= 9999):
+                continue
+            if kind not in ("journey", "other") and number != 0:
+                continue
+            detail = f"{stage}/{kind}/{number}"
+            if detail not in details:
+                details.append(detail)
+                if len(details) == 4:
+                    return tuple(details)
+    return tuple(details)
+
+
+def failed_case(name, stdout, stderr):
+    details = failure_details(name, stdout, stderr)
+    suffix = " (" + ", ".join(details) + ")" if details else ""
+    return f"controlled comparison failed in {name}{suffix}"
 
 
 def stage(destination):
@@ -129,11 +167,14 @@ def prove():
     for item in (binary.parent, binary, Path(__file__)):
         require(item.stat().st_uid == 0 and not os.access(item, os.W_OK), "expected read-only stage")
     for name, markers in CASES:
-        result = subprocess.run(
-            [binary, "--exact", name, "--nocapture", "--test-threads=1", "--color=never"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=100, text=True,
-        )
-        require(result.returncode == 0, f"controlled comparison failed in {name}")
+        try:
+            result = subprocess.run(
+                [binary, "--exact", name, "--nocapture", "--test-threads=1", "--color=never"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=100, text=True,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(failed_case(name, error.stdout, error.stderr) + " (deadline)") from None
+        require(result.returncode == 0, failed_case(name, result.stdout, result.stderr))
         check_report(name, markers, result.stdout)
         for marker in markers:
             print(marker, flush=True)

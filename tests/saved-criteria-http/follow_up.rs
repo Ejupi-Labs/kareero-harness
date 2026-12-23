@@ -11,7 +11,7 @@ mod follow_up {
     use sha2::{Digest, Sha256};
     use std::{
         fs, io::ErrorKind, net::{SocketAddr, TcpListener}, os::unix::fs::PermissionsExt,
-        path::{Path, PathBuf}, process::Command, sync::mpsc, thread, time::Duration,
+        path::{Path, PathBuf}, process::{Command, Output}, sync::{Arc, Mutex, mpsc}, thread, time::Duration,
     };
     use time::{OffsetDateTime, format_description::well_known::Rfc3339};
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream, sync::mpsc as async_mpsc};
@@ -23,6 +23,93 @@ mod follow_up {
     const STAGE: &str = "KAREERO_OPEN_SEARCH_FIXTURE_STAGE";
     const OWNER: &str = "KAREERO_OPEN_SEARCH_FIXTURE_OWNER";
     const PREFIX: &str = "open-search-visit-";
+
+    fn known_stage(value: &str) -> Option<&'static str> {
+        match value {
+            "receiver" => Some("receiver"),
+            "parent" => Some("parent"),
+            "two_pages" => Some("two_pages"),
+            "detail_first" => Some("detail_first"),
+            "retry_second" => Some("retry_second"),
+            "first_only" => Some("first_only"),
+            "cold_after_first" => Some("cold_after_first"),
+            _ => None,
+        }
+    }
+
+    fn failure_kind(error: Failure) -> &'static str {
+        match error {
+            Failure::MissingRequest => "missing-request",
+            Failure::UnexpectedRequest => "unexpected-request",
+            Failure::WrongRequest => "wrong-request",
+            Failure::InvalidLedger => "invalid-ledger",
+            Failure::Io => "io",
+            Failure::TimedOut => "timed-out",
+            Failure::Control => "control",
+        }
+    }
+
+    fn known_diagnostic(value: &str, line: u32) -> Option<&'static str> {
+        match (value, line) {
+            ("journey", 1..=9999) => Some("journey"),
+            ("other", 1..=9999) => Some("other"),
+            ("child-exit", 0) => Some("child-exit"),
+            ("missing-request", 0) => Some("missing-request"),
+            ("unexpected-request", 0) => Some("unexpected-request"),
+            ("wrong-request", 0) => Some("wrong-request"),
+            ("invalid-ledger", 0) => Some("invalid-ledger"),
+            ("io", 0) => Some("io"),
+            ("timed-out", 0) => Some("timed-out"),
+            ("control", 0) => Some("control"),
+            _ => None,
+        }
+    }
+
+    fn diagnostic(stage: &'static str, kind: &'static str, line: u32) {
+        if known_stage(stage).is_some() && known_diagnostic(kind, line).is_some() {
+            eprintln!("open search failure {stage} {kind} {line}");
+        }
+    }
+
+    // Only the static stage, allowlisted origin/enum and bounded line are ever
+    // exposed; neither the panic payload nor the source path is reproduced.
+    fn install_diagnostics(stage: &'static str) {
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(location) = info.location() {
+                let origin = if location.file().ends_with("reopen_search.rs") {
+                    "journey"
+                } else {
+                    "other"
+                };
+                diagnostic(stage, origin, location.line());
+            }
+        }));
+    }
+
+    fn forward_diagnostics(stage: &'static str, output: &Output) {
+        let mut forwarded = Vec::new();
+        for stream in [&output.stdout, &output.stderr] {
+            for line in String::from_utf8_lossy(stream).lines() {
+                let mut parts = line.split(' ');
+                let (Some("open"), Some("search"), Some("failure"), Some(found), Some(kind), Some(line), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                let Ok(number) = line.parse::<u32>() else { continue };
+                let Some(kind) = known_diagnostic(kind, number) else { continue };
+                if found != stage || forwarded.contains(&(kind, number)) {
+                    continue;
+                }
+                diagnostic(stage, kind, number);
+                forwarded.push((kind, number));
+                if forwarded.len() == 3 {
+                    return;
+                }
+            }
+        }
+        diagnostic(stage, "child-exit", 0);
+    }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Reply { First, Next, Detail, Retryable }
@@ -67,7 +154,7 @@ mod follow_up {
                 "postings":[{"id":"A","source_id":"example-board","source_url":"https://careers.example.org/opening",
                     "availability":"open","active":true}],"countries":[]
             }),
-            Reply::Retryable => return json!({}),
+            Reply::Retryable => unreachable!("rate-limit fixture has headers only"),
         };
         json!({"count":null,"page_count":rows.len(),"limit":5,"offset":offset,"has_more":true,
             "next_offset":next,"snapshot_at":date,"query":"boulanger pâtissier",
@@ -126,38 +213,74 @@ mod follow_up {
         commands: async_mpsc::UnboundedSender<Control>,
         worker: thread::JoinHandle<Result<usize, Failure>>,
         plan: &'static [Exchange],
+        stage: &'static str,
+        failure: Arc<Mutex<Option<Failure>>>,
     }
 
     impl Receiver {
-        fn bind(plan: &'static [Exchange]) -> Self {
-            Self::start(panta_source::PantaAccess::bind_saved_criteria_http_receiver().unwrap(), plan)
+        fn bind(plan: &'static [Exchange], stage: &'static str) -> Self {
+            Self::start(panta_source::PantaAccess::bind_saved_criteria_http_receiver().unwrap(), plan, stage)
         }
 
-        fn start(listener: TcpListener, plan: &'static [Exchange]) -> Self {
+        fn start(listener: TcpListener, plan: &'static [Exchange], stage: &'static str) -> Self {
             listener.set_nonblocking(true).unwrap();
             let (commands, incoming) = async_mpsc::unbounded_channel();
+            let failure = Arc::new(Mutex::new(None));
+            let observed = Arc::clone(&failure);
             let worker = thread::spawn(move || {
-                tokio::runtime::Builder::new_current_thread().enable_all().build()
-                    .map_err(|_| Failure::Io)?.block_on(run(listener, incoming, plan))
+                let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                    .map_err(|_| Failure::Io).and_then(|runtime| runtime.block_on(run(listener, incoming, plan)));
+                if let Err(error) = &result {
+                    if let Ok(mut slot) = observed.lock() {
+                        *slot = Some(*error);
+                    }
+                }
+                result
             });
-            Self { commands, worker, plan }
+            Self { commands, worker, plan, stage, failure }
         }
 
         fn check(&self, expected: usize, approval: Option<Approval>) -> Result<Vec<Debit>, Failure> {
             let (answer, received) = mpsc::channel();
             self.commands.send(Control::Check { expected, approval, answer })
-                .map_err(|_| Failure::Control)?;
-            received.recv_timeout(IO_LIMIT + IO_LIMIT).map_err(|_| Failure::Control)
+                .map_err(|_| self.worker_failure(Failure::Control))?;
+            received.recv_timeout(IO_LIMIT + IO_LIMIT)
+                .map_err(|error| self.worker_failure(if error == mpsc::RecvTimeoutError::Timeout {
+                    Failure::TimedOut
+                } else {
+                    Failure::Control
+                }))
+        }
+
+        fn worker_failure(&self, fallback: Failure) -> Failure {
+            // The async command channel can close just before the worker
+            // publishes its terminal reason. Bound the join observation.
+            for _ in 0..10 {
+                if let Some(error) = self.failure.lock().ok().and_then(|slot| *slot) {
+                    return error;
+                }
+                if self.worker.is_finished() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            fallback
         }
 
         fn checkpoint(&self, expected: usize) -> Vec<Debit> {
-            self.check(expected, None).expect("open-search receiver checkpoint failed")
+            self.check(expected, None).unwrap_or_else(|error| {
+                diagnostic(self.stage, failure_kind(error), 0);
+                panic!("open-search receiver checkpoint failed");
+            })
         }
 
         fn approve(&self, caller: &Caller, expected: usize, review: &crate::vacancies::VacancyReview) {
             self.check(expected, Some(Approval {
                 ledger: ledger_path(caller), consent: review.review_id.clone(),
-            })).expect("open-search receiver approval failed");
+            })).unwrap_or_else(|error| {
+                diagnostic(self.stage, failure_kind(error), 0);
+                panic!("open-search receiver approval failed");
+            });
         }
 
         fn finish(self, expected: usize) -> Result<usize, Failure> {
@@ -208,10 +331,10 @@ mod follow_up {
                 arrival = async_listener.accept() => {
                     let (mut socket, _) = arrival.map_err(|_| Failure::Io)?;
                     let Some(allowed) = approval.take() else {
-                        // Reject the arrival even if it is malformed. Read only a
-                        // bounded fragment so a peer can finish its opening write.
-                        let mut discarded = [0u8; 512];
-                        let _ = tokio::time::timeout(IO_LIMIT, socket.read(&mut discarded)).await;
+                        // An unapproved arrival is always rejected. Read its
+                        // bounded framing to avoid closing during a fragmented
+                        // send, and never write a response.
+                        let _ = read_headers(&mut socket).await;
                         return Err(Failure::UnexpectedRequest);
                     };
                     let exchange = plan.get(arrivals.len()).ok_or(Failure::UnexpectedRequest)?;
@@ -254,7 +377,7 @@ mod follow_up {
         }
     }
 
-    async fn read_request(socket: &mut TcpStream, address: SocketAddr, target: &str) -> Result<(), Failure> {
+    async fn read_headers(socket: &mut TcpStream) -> Result<Vec<u8>, Failure> {
         tokio::time::timeout(IO_LIMIT, async {
             let mut headers = Vec::new();
             let mut buffer = [0; 512];
@@ -268,35 +391,55 @@ mod follow_up {
                     if end + 4 != headers.len() {
                         return Err(Failure::WrongRequest);
                     }
-                    // Require the precise original method and target before using
-                    // the original single-request verifier for HTTP header policy.
-                    let line = format!("GET {target} HTTP/1.1\r\n");
-                    let remaining = headers[..end].strip_prefix(line.as_bytes())
-                        .ok_or(Failure::WrongRequest)?;
-                    let mut canonical = format!("GET {TARGET} HTTP/1.1\r\n").into_bytes();
-                    canonical.extend_from_slice(remaining);
-                    return validate_request(&canonical, address);
+                    headers.truncate(end);
+                    return Ok(headers);
                 }
             }
         }).await.map_err(|_| Failure::TimedOut)?
     }
 
+    async fn read_request(socket: &mut TcpStream, address: SocketAddr, target: &str) -> Result<(), Failure> {
+        let headers = read_headers(socket).await?;
+        // Require the precise original method and target before using the
+        // original single-request verifier for HTTP header policy.
+        let line = format!("GET {target} HTTP/1.1\r\n");
+        let remaining = headers.strip_prefix(line.as_bytes()).ok_or(Failure::WrongRequest)?;
+        let mut canonical = format!("GET {TARGET} HTTP/1.1\r\n").into_bytes();
+        canonical.extend_from_slice(remaining);
+        validate_request(&canonical, address)
+    }
+
     async fn reply(socket: &mut TcpStream, kind: Reply, index: usize) -> Result<(), Failure> {
-        let body = serde_json::to_vec(&response_body(kind)).map_err(|_| Failure::Io)?;
-        let (status, retry) = if kind == Reply::Retryable {
-            ("429 Too Many Requests", "Retry-After: 0\r\n")
-        } else { ("200 OK", "") };
+        let (body, status, retry) = if kind == Reply::Retryable {
+            // Native read_response intentionally drops unsuccessful bodies
+            // after reading the headers. No body should remain unread here.
+            (Vec::new(), "429 Too Many Requests", "Retry-After: 0\r\n")
+        } else {
+            (serde_json::to_vec(&response_body(kind)).map_err(|_| Failure::Io)?, "200 OK", "")
+        };
         let request_id = request_id(index);
-        let header = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nX-Request-ID: {request_id}\r\n{retry}Content-Length: {}\r\nConnection: close\r\n", body.len());
+        let mut response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nX-Request-ID: {request_id}\r\n{retry}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+        response.extend_from_slice(&body);
         tokio::time::timeout(IO_LIMIT, async {
-            socket.write_all(header.as_bytes()).await.map_err(|_| Failure::Io)?;
-            socket.write_all(&body).await.map_err(|_| Failure::Io)?;
-            socket.shutdown().await.map_err(|_| Failure::Io)?;
-            let mut extra = [0u8; 1];
-            if socket.read(&mut extra).await.map_err(|_| Failure::Io)? != 0 {
-                return Err(Failure::UnexpectedRequest);
+            socket.write_all(&response).await.map_err(|_| Failure::Io)?;
+            let shutdown = socket.shutdown().await;
+            if let Err(error) = shutdown {
+                if kind != Reply::Retryable || !matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::NotConnected) {
+                    return Err(Failure::Io);
+                }
             }
-            Ok(())
+            let mut extra = [0u8; 1];
+            match socket.read(&mut extra).await {
+                Ok(0) => Ok(()),
+                Ok(_) => Err(Failure::UnexpectedRequest),
+                // An empty 429 may retire the client immediately after its
+                // complete headers, without a graceful TCP half-close. Any
+                // actual extra byte still fails; the native receipt must
+                // independently confirm this exact response and debit.
+                Err(error) if kind == Reply::Retryable
+                    && matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::NotConnected) => Ok(()),
+                Err(_) => Err(Failure::Io),
+            }
         }).await.map_err(|_| Failure::TimedOut)?
     }
 
@@ -312,7 +455,7 @@ mod follow_up {
         drop(db);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let receiver = Receiver::start(listener, plan);
+        let receiver = Receiver::start(listener, plan, "receiver");
         receiver.check(0, Some(Approval { ledger: ledger.clone(), consent })).unwrap();
         assert!(raw_request(address, "GET", TARGET).starts_with(b"HTTP/1.1 200 OK\r\n"));
         assert_eq!(receiver.checkpoint(1).len(), 1);
@@ -352,6 +495,7 @@ mod follow_up {
 
     #[test]
     fn rejects_unapproved_or_unbound_follow_up_requests() {
+        install_diagnostics("receiver");
         let (_root, receiver, _, _) = raw_fixture(TWO_PAGES);
         assert_eq!(receiver.finish(2), Err(Failure::MissingRequest));
 
@@ -724,15 +868,18 @@ mod follow_up {
         (root, owner)
     }
 
-    fn visit(root: &Path, owner: &str, stage: &str, expected: usize) {
+    fn visit(root: &Path, owner: &str, stage: &'static str, expected: usize) {
         let completed = root.join("completed");
         assert!(!completed.exists());
         let module = module_path!().split_once("::").unwrap().1;
         let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", &format!("{module}::visit_open_search_in_a_separate_process")])
+            .args(["--ignored", "--exact", &format!("{module}::visit_open_search_in_a_separate_process"),
+                   "--nocapture", "--test-threads=1", "--color=never"])
             .env(STAGE, stage).env(OWNER, owner).current_dir(root).output().unwrap();
-        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout)
-            .contains("1 passed; 0 failed"), "open search HTTP child failed in stage {stage}");
+        if !output.status.success() || !String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed") {
+            forward_diagnostics(stage, &output);
+            panic!("open search HTTP child failed");
+        }
         assert_eq!(fs::read_to_string(&completed).unwrap(), format!("{stage}:{expected}"));
         fs::remove_file(completed).unwrap();
         println!("open search HTTP stage {stage}: {expected} requests");
@@ -740,6 +887,7 @@ mod follow_up {
 
     #[test]
     fn next_page_requests_stay_under_the_open_brief() {
+        install_diagnostics("parent");
         for (stage, expected) in [("two_pages", 2), ("detail_first", 2), ("retry_second", 3)] {
             let (root, owner) = owned_profile();
             visit(root.path(), &owner, stage, expected);
@@ -754,6 +902,8 @@ mod follow_up {
     #[ignore = "started by the controlled open-search comparison"]
     fn visit_open_search_in_a_separate_process() {
         let (Ok(stage), Ok(owner)) = (std::env::var(STAGE), std::env::var(OWNER)) else { return };
+        let stage = known_stage(&stage).expect("unknown controlled open-search stage");
+        install_diagnostics(stage);
         let root = std::env::current_dir().unwrap();
         assert_eq!(root.parent(), Some(std::env::temp_dir().canonicalize().unwrap().as_path()));
         assert!(root.file_name().unwrap().to_string_lossy().starts_with(PREFIX));
@@ -761,7 +911,7 @@ mod follow_up {
         Uuid::parse_str(&owner).unwrap();
         assert_eq!(fs::read_to_string(root.join("challenge")).unwrap(), owner);
         let caller = Caller { window: "main".into(), profile: root.join("profile") };
-        let plan = match stage.as_str() {
+        let plan = match stage {
             "two_pages" => TWO_PAGES,
             "detail_first" => DETAIL_FIRST,
             "retry_second" => RETRY_SECOND,
@@ -769,19 +919,23 @@ mod follow_up {
             "cold_after_first" => COLD,
             _ => panic!("unknown controlled open-search stage"),
         };
-        let receiver = Receiver::bind(plan);
+        let receiver = Receiver::bind(plan, stage);
         let witness = root.join("original-read.json");
         if stage == "cold_after_first" {
             let evidence = serde_json::from_slice(&fs::read(&witness).unwrap()).unwrap();
             cold(&caller, &receiver, &evidence);
         } else {
             assert!(!caller.profile.exists() && !witness.exists());
-            let evidence = fresh(&caller, &receiver, &stage);
+            let evidence = fresh(&caller, &receiver, stage);
             if stage == "first_only" {
                 fs::write(witness, serde_json::to_vec(&evidence).unwrap()).unwrap();
             }
         }
-        assert_eq!(receiver.finish(plan.len()), Ok(plan.len()));
+        let finished = receiver.finish(plan.len());
+        if let Err(error) = &finished {
+            diagnostic(stage, failure_kind(*error), 0);
+        }
+        assert_eq!(finished, Ok(plan.len()));
         fs::write(root.join("completed"), format!("{stage}:{}", plan.len())).unwrap();
     }
 }
