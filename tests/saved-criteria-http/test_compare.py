@@ -84,6 +84,37 @@ class CountedSearchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(follow_up, follow_up_evidence, text)
 
+    def test_follow_up_failure_only_reports_bounded_allowlisted_diagnostics(self):
+        details = driver["failure_details"]
+        stdout = "\n".join((
+            "secret-path /private/profile",
+            "open search failure two_pages journey 1024",
+            "open search failure two_pages journey 1024",
+            "open search failure wrong_stage journey 333",
+            "open search failure two_pages arbitrary-text 333",
+            "open search failure two_pages journey 10000",
+            "open search failure two_pages journey 22 /private/profile",
+            "open search failure two_pages journey 0",
+        ))
+        stderr = "\n".join((
+            "open search failure retry_second timed-out 0",
+            "open search failure receiver invalid-ledger 0",
+            "open search failure parent child-exit 0",
+            "open search failure cold_after_first other 12",
+            "open search failure receiver invalid-ledger 999",
+        ))
+        self.assertEqual(details(follow_up, stdout, stderr), (
+            "two_pages/journey/1024",
+            "retry_second/timed-out/0",
+            "receiver/invalid-ledger/0",
+            "parent/child-exit/0",
+        ))
+        self.assertEqual(details(name, stdout, stderr), ())
+        self.assertEqual(details(follow_up, "test " + stdout.splitlines()[1], ""), ())
+        self.assertEqual(details(follow_up_receiver, "", "open search failure receiver journey 1"), (
+            "receiver/journey/1",
+        ))
+
     def test_refuses_a_substituted_input(self):
         with self.assertRaises(ValueError):
             driver["require_digest"](b"other", "0" * 64)

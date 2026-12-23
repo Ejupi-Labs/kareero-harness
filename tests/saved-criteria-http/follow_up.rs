@@ -1,6 +1,6 @@
 // Added to the original counted-HTTP fixture only in the detached comparison.
 mod follow_up {
-    use super::{check_count, raw_request, validate_request, Failure, IO_LIMIT, MAX_HEADERS, ORIGINAL, TARGET};
+    use super::{check_count, raw_request, validate_request, Failure, IO_LIMIT, MAX_HEADERS, ORIGINAL, TARGET, USER_AGENT};
     use super::super::{
         Caller, Entries, FIRST, Move, SECOND, Uuid, Unavailable, VacancyService,
         confirm_ordinary, count, ledger_digest, ledger_path, open, prepare_from_copy, read, save,
@@ -300,7 +300,7 @@ mod follow_up {
         }).await.map_err(|_| Failure::TimedOut)?
     }
 
-    fn raw_fixture() -> (tempfile::TempDir, Receiver, SocketAddr, PathBuf) {
+    fn raw_fixture(plan: &'static [Exchange]) -> (tempfile::TempDir, Receiver, SocketAddr, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let ledger = root.path().join("synthetic-debits.sqlite3");
         let db = Connection::open(&ledger).unwrap();
@@ -312,7 +312,7 @@ mod follow_up {
         drop(db);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let receiver = Receiver::start(listener, TWO_PAGES);
+        let receiver = Receiver::start(listener, plan);
         receiver.check(0, Some(Approval { ledger: ledger.clone(), consent })).unwrap();
         assert!(raw_request(address, "GET", TARGET).starts_with(b"HTTP/1.1 200 OK\r\n"));
         assert_eq!(receiver.checkpoint(1).len(), 1);
@@ -326,27 +326,63 @@ mod follow_up {
         (root, receiver, address, ledger)
     }
 
+    fn segmented_request(address: SocketAddr, target: &str) -> Vec<u8> {
+        use std::{io::{Read, Write}, net::{Shutdown, TcpStream}};
+        let mut socket = TcpStream::connect_timeout(&address, IO_LIMIT).unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(250))).unwrap();
+        socket.set_write_timeout(Some(IO_LIMIT)).unwrap();
+        let request = format!(
+            "GET {target} HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n\r\n"
+        );
+        socket.write_all(&request.as_bytes()[..1]).unwrap();
+        let mut probe = [0];
+        let waited = socket.read(&mut probe).unwrap_err();
+        assert!(matches!(waited.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
+        socket.set_read_timeout(Some(IO_LIMIT)).unwrap();
+        socket.write_all(&request.as_bytes()[1..]).unwrap();
+        let _ = socket.shutdown(Shutdown::Write);
+        let mut response = Vec::new();
+        match socket.read_to_end(&mut response) {
+            Ok(_) => (),
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => (),
+            Err(_) => panic!("segmented receiver self-test read failed"),
+        }
+        response
+    }
+
     #[test]
     fn rejects_unapproved_or_unbound_follow_up_requests() {
-        let (_root, receiver, _, _) = raw_fixture();
+        let (_root, receiver, _, _) = raw_fixture(TWO_PAGES);
         assert_eq!(receiver.finish(2), Err(Failure::MissingRequest));
 
-        let (_root, receiver, address, _) = raw_fixture();
+        let (_root, receiver, address, _) = raw_fixture(TWO_PAGES);
         assert!(raw_request(address, "GET", TARGET).is_empty());
         assert_eq!(receiver.finish(2), Err(Failure::WrongRequest));
 
-        let (_root, receiver, address, _) = raw_fixture();
+        let (_root, receiver, address, _) = raw_fixture(TWO_PAGES);
         assert!(raw_request(address, "GET", NEXT_TARGET).starts_with(b"HTTP/1.1 200 OK\r\n"));
         assert_eq!(receiver.checkpoint(2).len(), 2);
-        assert!(raw_request(address, "GET", NEXT_TARGET).is_empty());
+        assert!(segmented_request(address, NEXT_TARGET).is_empty());
         assert_eq!(receiver.finish(2), Err(Failure::UnexpectedRequest));
 
-        let (_root, receiver, address, ledger) = raw_fixture();
+        let (_root, receiver, address, ledger) = raw_fixture(TWO_PAGES);
         Connection::open(ledger).unwrap().execute(
             "UPDATE attempts SET operation=? WHERE started=1", params![vec![0u8; 32]],
         ).unwrap();
         assert!(raw_request(address, "GET", NEXT_TARGET).is_empty());
         assert_eq!(receiver.finish(2), Err(Failure::InvalidLedger));
+
+        // The real native reader intentionally does not consume rate-limit
+        // response bodies. This fixture must complete using headers alone.
+        let (_root, receiver, address, _) = raw_fixture(RETRY_SECOND);
+        let response = raw_request(address, "GET", NEXT_TARGET);
+        let headers = std::str::from_utf8(&response).unwrap();
+        let (headers, body) = headers.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 429 Too Many Requests\r\n"));
+        assert!(headers.contains("\r\nRetry-After: 0\r\nContent-Length: 0\r\n"));
+        assert!(body.is_empty());
+        assert_eq!(receiver.checkpoint(2).len(), 2);
+        assert_eq!(receiver.finish(3), Err(Failure::MissingRequest));
         println!("open search HTTP receiver rejected missing, extra, wrong-target and changed-first-debit requests");
     }
 
