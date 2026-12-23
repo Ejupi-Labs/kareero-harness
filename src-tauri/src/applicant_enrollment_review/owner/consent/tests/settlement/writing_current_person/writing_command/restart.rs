@@ -65,7 +65,11 @@ impl HeldEvidence {
         if bytes.len() as u64 != identity.length || EvidenceIdentity::read(&file)? != identity {
             return Err(io::Error::other("restart evidence changed during reading"));
         }
-        Ok(Self { file, identity, bytes })
+        Ok(Self {
+            file,
+            identity,
+            bytes,
+        })
     }
 
     fn same_original(&self, path: &Path) -> bool {
@@ -125,15 +129,16 @@ impl RestartCase {
         ] {
             let metadata = fs::symlink_metadata(directory).unwrap();
             assert!(
-                metadata.is_dir()
-                    && metadata.uid() == uid
-                    && metadata.mode() & 0o7777 == 0o700
+                metadata.is_dir() && metadata.uid() == uid && metadata.mode() & 0o7777 == 0o700
             );
             assert!(fs::canonicalize(directory).unwrap().as_path() == directory);
         }
         let marker = fs::symlink_metadata(root.join("owned-test-case")).unwrap();
         assert!(
-            marker.is_file() && marker.uid() == uid && marker.nlink() == 1 && marker.mode() & 0o022 == 0
+            marker.is_file()
+                && marker.uid() == uid
+                && marker.nlink() == 1
+                && marker.mode() & 0o022 == 0
         );
         let case = Self {
             root,
@@ -159,7 +164,10 @@ impl RestartCase {
     }
 
     fn old_item(&self) {
-        assert!(fs::read(self.location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+        assert!(
+            fs::read(self.location.join("old-saved-item")).unwrap()
+                == b"synthetic existing saved item"
+        );
     }
 
     fn candidate(&self, owner: ApplicantSetupReviews) -> Candidate {
@@ -221,10 +229,16 @@ impl RestartCase {
             .iter()
             .map(|path| path.strip_prefix(&self.root).unwrap().to_str().unwrap())
             .collect::<Vec<_>>();
-        assert!(before.keys().eq(after.keys()), "a direction Save introduced an unexpected name");
+        assert!(
+            before.keys().eq(after.keys()),
+            "a direction Save introduced an unexpected name"
+        );
         for (path, record) in before {
             if !allowed.contains(&path.as_str()) {
-                assert!(after.get(path) == Some(record), "a direction Save changed unrelated storage");
+                assert!(
+                    after.get(path) == Some(record),
+                    "a direction Save changed unrelated storage"
+                );
             }
         }
     }
@@ -236,24 +250,35 @@ impl RestartCase {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        let counts: (i64, i64, i64, i64) = db.query_row(
-            "SELECT (SELECT revision FROM writing_direction_head WHERE slot=1),
+        let counts: (i64, i64, i64, i64) = db
+            .query_row(
+                "SELECT (SELECT revision FROM writing_direction_head WHERE slot=1),
                 (SELECT count(*) FROM writing_direction_revisions),
                 (SELECT count(*) FROM writing_direction_operations),
                 (SELECT count(*) FROM writing_direction_operations WHERE operation=?1)",
-            [&operation.as_bytes()[..]],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        ).unwrap();
+                [&operation.as_bytes()[..]],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
         assert_eq!(counts, (1, 1, 1, 1));
         db.close().unwrap();
     }
 
     fn assert_saved(&self, evidence: &RestartEvidence) {
         assert!(original_record(&self.config).0 == evidence.applicant);
-        assert_eq!(original_settlement_counts(&self.config, &self.location), [1, 1, 1, 1]);
-        assert!(self.enrollment_hashes() == evidence.enrollment_hashes, "original enrollment changed");
+        assert_eq!(
+            original_settlement_counts(&self.config, &self.location),
+            [1, 1, 1, 1]
+        );
+        assert!(
+            self.enrollment_hashes() == evidence.enrollment_hashes,
+            "original enrollment changed"
+        );
         self.assert_single_save(non_nil(&evidence.change["operation"]));
-        assert!(self.protected_hashes() == evidence.protected_hashes, "protected storage changed");
+        assert!(
+            self.protected_hashes() == evidence.protected_hashes,
+            "protected storage changed"
+        );
         self.old_item();
     }
 }
@@ -262,7 +287,13 @@ fn run_child(name: &str, phase: &str) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::{name}");
     let output = Command::new(env::current_exe().unwrap())
-        .args(["--exact", &test, "--ignored", "--show-output", "--test-threads=1"])
+        .args([
+            "--exact",
+            &test,
+            "--ignored",
+            "--show-output",
+            "--test-threads=1",
+        ])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -280,11 +311,23 @@ fn run_child(name: &str, phase: &str) {
     let entry = marker_positions(&entered);
     let completion = marker_positions(&completed);
     let passed_test = format!("test {test} ... ok");
-    assert!(output.status.success()
-        && stdout.lines().filter(|line| *line == passed_test.as_str()).count() == 1
-        && stdout.lines().filter(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")).count() == 1
-        && entry.len() == 1 && completion.len() == 1 && entry[0] < completion[0],
-        "the separate {phase} child did not complete exactly once");
+    assert!(
+        output.status.success()
+            && stdout
+                .lines()
+                .filter(|line| *line == passed_test.as_str())
+                .count()
+                == 1
+            && stdout
+                .lines()
+                .filter(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
+                .count()
+                == 1
+            && entry.len() == 1
+            && completion.len() == 1
+            && entry[0] < completion[0],
+        "the separate {phase} child did not complete exactly once"
+    );
 }
 
 #[test]
@@ -299,7 +342,10 @@ fn lost_writing_reply_recovers_the_original_source_after_writer_exit() {
     let evidence = original.decode();
     case.assert_saved(&evidence);
     run_child("read_direction_after_writer_exit", "reader");
-    assert!(original.same_original(&case.evidence_path()), "private restart evidence changed identity or contents");
+    assert!(
+        original.same_original(&case.evidence_path()),
+        "private restart evidence changed identity or contents"
+    );
     case.assert_saved(&evidence);
     eprintln!("KAREERO_WRITING_CHECK fresh-reader confirmed=1 sources=1");
 }
@@ -315,8 +361,14 @@ fn write_direction_before_process_exit() {
     let existing_item = case.protected_hashes().remove(old_item).unwrap();
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window_for_writing(&owner, &case.location, &case.config);
-    let (NamedEnrollmentResult::Confirmed { receipt: applicant, restart_verified: true, .. }, Some(true)) =
-        owner.confirm_named_with_writing(&case.config, &case.location, proposal.review_id)
+    let (
+        NamedEnrollmentResult::Confirmed {
+            receipt: applicant,
+            restart_verified: true,
+            ..
+        },
+        Some(true),
+    ) = owner.confirm_named_with_writing(&case.config, &case.location, proposal.review_id)
     else {
         panic!("the first reviewed writing confirmation must establish empty storage");
     };
@@ -327,7 +379,10 @@ fn write_direction_before_process_exit() {
     let document = candidate.document();
     let pane = candidate.open(document, &Attempt::new(1));
     assert!(pane.snapshot == empty_snapshot());
-    assert!(case.protected_hashes() == before, "opening the empty store changed storage");
+    assert!(
+        case.protected_hashes() == before,
+        "opening the empty store changed storage"
+    );
     let operation = Uuid::new_v4();
     let intended = change(operation, "create", None, TEXT, &LANGUAGES);
     let mut closed = false;
@@ -341,24 +396,44 @@ fn write_direction_before_process_exit() {
     assert!(closed && response["kind"] == "settled");
     let receipt = response["receipt"].clone();
     let revision = receipt["revision"].clone();
-    assert!(receipt["change"] == intended && revision["text"] == TEXT && revision["languages"] == json!(LANGUAGES));
+    assert!(
+        receipt["change"] == intended
+            && revision["text"] == TEXT
+            && revision["languages"] == json!(LANGUAGES)
+    );
     assert!(revision["state"] == "current");
     let (direction, ordinal) = revision["id"].as_str().unwrap().split_once(':').unwrap();
     assert!(!Uuid::parse_str(direction).unwrap().is_nil() && ordinal == "1");
-    assert!(response["snapshot"] == snapshot_value(revision.clone(), Vec::new(), Value::Null, intended.clone()));
+    assert!(
+        response["snapshot"]
+            == snapshot_value(revision.clone(), Vec::new(), Value::Null, intended.clone())
+    );
     // Keep an independent expected receipt privately; the application caller
     // drops the successful response and does not issue Check or another Save.
     drop(response);
     case.assert_single_save(operation);
     let protected_hashes = case.protected_hashes();
     case.assert_only_direction_files_changed(&before, &protected_hashes);
-    let evidence = RestartEvidence { applicant, change: intended, revision, receipt, writer_document: document,
-        writer_visit: pane.visit, enrollment_hashes, protected_hashes };
+    let evidence = RestartEvidence {
+        applicant,
+        change: intended,
+        revision,
+        receipt,
+        writer_document: document,
+        writer_visit: pane.visit,
+        enrollment_hashes,
+        protected_hashes,
+    };
     case.assert_saved(&evidence);
     drop(candidate);
     let bytes = serde_json::to_vec(&evidence).unwrap();
     assert!(bytes.len() as u64 <= MAX_EVIDENCE);
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(case.evidence_path()).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(case.evidence_path())
+        .unwrap();
     file.write_all(&bytes).unwrap();
     file.sync_all().unwrap();
     File::open(&case.root).unwrap().sync_all().unwrap();
@@ -394,10 +469,19 @@ fn read_direction_after_writer_exit() {
     let original = HeldEvidence::open(&case.evidence_path()).unwrap();
     let evidence = original.decode();
     assert!(document != evidence.writer_document && pane.visit != evidence.writer_visit);
-    assert!(recent == evidence.change && revision == evidence.revision && checked["receipt"] == evidence.receipt);
-    assert!(source["revision"]["text"] == TEXT && source["revision"]["languages"] == json!(LANGUAGES));
+    assert!(
+        recent == evidence.change
+            && revision == evidence.revision
+            && checked["receipt"] == evidence.receipt
+    );
+    assert!(
+        source["revision"]["text"] == TEXT && source["revision"]["languages"] == json!(LANGUAGES)
+    );
     assert!(candidate.ask(pane.target("retire_visit"))["kind"] == "retired");
-    assert!(case.protected_hashes() == before, "the fresh reader changed protected storage");
+    assert!(
+        case.protected_hashes() == before,
+        "the fresh reader changed protected storage"
+    );
     case.assert_saved(&evidence);
     assert!(original.same_original(&case.evidence_path()));
     eprintln!("KAREERO_WRITING_CHILD reader-complete");
