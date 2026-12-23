@@ -422,7 +422,7 @@ pub(crate) mod local_letter_test_owner {
         pub(super) receipt: EnrollmentReceipt,
     }
 
-    pub(crate) fn isolated_location() -> Option<(PathBuf,PathBuf)> {
+    pub(crate) fn isolated_location() -> Option<(PathBuf, PathBuf)> {
         super::super::isolated_application_paths()
     }
 

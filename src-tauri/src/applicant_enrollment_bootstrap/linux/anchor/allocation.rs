@@ -778,13 +778,13 @@ pub(crate) struct HeldWritingOwner<'a> {
 impl HeldWritingOwner<'_> {
     /// Bind one active document view to the already held profile, never to
     /// the naming path alone. This is not a reusable grant.
-    pub(crate) fn profile_identity(&self) -> Option<(u64,u64)> {
+    pub(crate) fn profile_identity(&self) -> Option<(u64, u64)> {
         use std::os::unix::fs::MetadataExt;
         if !self.current() {
             return None;
         }
-        let metadata=self.profile.metadata().ok()?;
-        self.current().then_some((metadata.dev(),metadata.ino()))
+        let metadata = self.profile.metadata().ok()?;
+        self.current().then_some((metadata.dev(), metadata.ino()))
     }
 
     pub(crate) fn current(&self) -> bool {

@@ -118,7 +118,11 @@ impl Presentations {
 
     /// Capture before queuing protected native work for this document.
     pub(crate) fn page(&self) -> Result<Uuid, Error> {
-        Ok(self.current.lock().map_err(|_| Error::StoreUnavailable)?.page)
+        Ok(self
+            .current
+            .lock()
+            .map_err(|_| Error::StoreUnavailable)?
+            .page)
     }
 
     #[cfg(target_os = "linux")]
@@ -248,7 +252,12 @@ impl Presentations {
         self.retire_for_page(window, self.page()?, review)
     }
 
-    pub(crate) fn retire_for_page(&self, window: &str, page: Uuid, review: Uuid) -> Result<(), Error> {
+    pub(crate) fn retire_for_page(
+        &self,
+        window: &str,
+        page: Uuid,
+        review: Uuid,
+    ) -> Result<(), Error> {
         let mut current = self.current.lock().map_err(|_| Error::StoreUnavailable)?;
         if current.page == page
             && current

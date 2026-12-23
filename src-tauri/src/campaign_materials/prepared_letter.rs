@@ -5,9 +5,9 @@ use super::local_letter_preparation::{
     self as preparation, Expected, Inputs, Intent, Proof, PublicDirection,
 };
 use super::*;
-use rusqlite::Connection;
 #[cfg(target_os = "linux")]
 use crate::applicant_enrollment_bootstrap::linux::anchor::PendingWritingOwner;
+use rusqlite::Connection;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,7 +111,8 @@ impl OriginalAccess<'_> {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn matches_applicant(self, witness: &PendingWritingOwner) -> bool {
-        self.0.is_some_and(|access| (access.matches_applicant)(witness))
+        self.0
+            .is_some_and(|access| (access.matches_applicant)(witness))
     }
 
     pub(crate) fn recheck(self) -> Result<(), Error> {
@@ -245,7 +246,7 @@ pub(crate) fn with_original<T>(
                 projection: &projection,
                 recheck: &|| guard.recheck(),
                 #[cfg(target_os = "linux")]
-                matches_applicant: &|witness|guard.matches_applicant(witness),
+                matches_applicant: &|witness| guard.matches_applicant(witness),
             }));
             let result = use_access(access)?;
             access.recheck()?;

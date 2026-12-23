@@ -18,8 +18,17 @@ fn replacing_the_native_page_discards_every_previous_view_and_retired_review() {
     views.set_active(Some(active(root))).unwrap();
     let old_generation = views.generation(root, "main").unwrap().unwrap();
     let review = Uuid::new_v4();
-    views.retire_for_page("main", original_page, review).unwrap();
-    assert!(views.current.lock().unwrap().retired_reviews.contains(&review));
+    views
+        .retire_for_page("main", original_page, review)
+        .unwrap();
+    assert!(
+        views
+            .current
+            .lock()
+            .unwrap()
+            .retired_reviews
+            .contains(&review)
+    );
 
     views.page_replaced();
     assert_ne!(views.page().unwrap(), original_page);
@@ -32,7 +41,10 @@ fn replacing_the_native_page_discards_every_previous_view_and_retired_review() {
     drop(current);
 
     views.set_active(Some(active(root))).unwrap();
-    assert_ne!(views.generation(root, "main").unwrap(), Some(old_generation));
+    assert_ne!(
+        views.generation(root, "main").unwrap(),
+        Some(old_generation)
+    );
 }
 
 #[test]

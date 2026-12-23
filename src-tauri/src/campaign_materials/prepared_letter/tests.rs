@@ -287,8 +287,12 @@ fn exercise_personal_opening(
     assert!(file::check(root, file_input.clone()).is_err());
     assert!(file::finish(root, file_input.clone()).is_err());
     let unobserved = with_original(Some(config), root, operation, |access| {
-        Ok(serde_json::to_value(file::check_with_access(root, file_input.clone(), access)?).unwrap())
-    }).unwrap();
+        Ok(
+            serde_json::to_value(file::check_with_access(root, file_input.clone(), access)?)
+                .unwrap(),
+        )
+    })
+    .unwrap();
     assert_eq!(unobserved["status"], "not_observed");
     assert_eq!(unobserved["file"], *reviewed);
     assert!(material_and_document_bytes(root) == held);
@@ -446,7 +450,7 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert!(reviews.save(root, operation).is_err());
     owner::withdraw(&applicant, &original, Uuid::new_v4()).unwrap();
     let reopened = Reviews::default();
-    active_document::recover_original(root, config, &request, &initial.intent,&snapshot);
+    active_document::recover_original(root, config, &request, &initial.intent, &snapshot);
     let recovered = prepare(&reopened, config, root, &request, &initial.intent).unwrap();
     assert_eq!(serde_json::to_value(&recovered).unwrap(), snapshot);
     assert!(save(&reopened, config, root, operation).is_err());
