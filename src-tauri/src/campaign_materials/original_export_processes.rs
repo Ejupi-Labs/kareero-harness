@@ -7,7 +7,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
         MaterialsOwner, create_for_materials, run_materials_creator, with_materials,
     },
 };
-use original_export::{Milestone, observe, check_origin, verify};
+use original_export::{Milestone, check_origin, verify};
 use std::{
     io::Write,
     os::{fd::AsRawFd, unix::fs::{MetadataExt, OpenOptionsExt}},
@@ -80,7 +80,9 @@ fn stop_here(_: Milestone) {
 fn lose_response(owner: &MaterialsOwner<'_>, step: Milestone) {
     let (reviews, input) = journeys::first(owner, false);
     put(owner.workspace(), INPUT, &input);
-    let _ = observe(step, stop_here, || original_export::save(owner, &reviews, input));
+    let _ = original_export::save_observed(owner, &reviews, input, &|now| {
+        if now == step { stop_here(now); }
+    });
     panic!("expected an interrupted Save");
 }
 
@@ -168,10 +170,11 @@ fn controlled_case(scope: Uuid, case: &str) -> Result<(), Unconfirmed> {
                     return Ok(());
                 }
                 "race" => {
-                    let result = observe(Milestone::ReservedStore, |_: Milestone| {
+                    let result = original_export::create_observed(owner, fresh, &|step| {
+                        if step != Milestone::ReservedStore { return; }
                         fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
                             .open(root.join(crate::campaign_materials::FILE)).unwrap().sync_all().unwrap();
-                    }, || original_export::create(owner, fresh));
+                    });
                     assert!(result.is_err());
                     assert_eq!(fs::metadata(root.join(crate::campaign_materials::FILE)).unwrap().len(), 0);
                     assert!(check_origin(owner).is_err());
@@ -186,7 +189,9 @@ fn controlled_case(scope: Uuid, case: &str) -> Result<(), Unconfirmed> {
                 name => {
                     let step = Milestone::named(name).ok_or(Unconfirmed)?;
                     if step.during_creation() {
-                        let _ = observe(step, stop_here, || original_export::create(owner, fresh));
+                        let _ = original_export::create_observed(owner, fresh, &|now| {
+                            if now == step { stop_here(now); }
+                        });
                         panic!("expected an interrupted store establishment");
                     }
                     original_export::create(owner, fresh)?;

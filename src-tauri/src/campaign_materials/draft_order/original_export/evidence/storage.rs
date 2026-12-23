@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(super) const CONTROL: &CStr = c"saved-cv-materials";
-const STORE: &CStr = c"campaign-reviewed-materials.sqlite3";
+pub(super) const STORE: &CStr = c"campaign-reviewed-materials.sqlite3";
 const SIDECARS: [&CStr; 3] = [
     c"campaign-reviewed-materials.sqlite3-journal",
     c"campaign-reviewed-materials.sqlite3-wal",
@@ -45,7 +45,7 @@ pub(super) const COMPLETED: Names = Names {
     pending: c"completed.json.pending",
 };
 
-fn open_child(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
+pub(super) fn open_child(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
     // SAFETY: parent and name remain live through the native call. No symlink is followed.
     let fd = unsafe {
         libc::openat(
@@ -62,7 +62,7 @@ fn open_child(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-pub(super) fn checked_close(file: File) -> Result<(), Unconfirmed> {
+pub(in super::super) fn checked_close(file: File) -> Result<(), Unconfirmed> {
     // A close error is unconfirmed. Never retry a possibly reused descriptor.
     if unsafe { libc::close(file.into_raw_fd()) } != 0 {
         return Err(Unconfirmed);
@@ -103,7 +103,7 @@ pub(super) fn named_witness(parent: &File, name: &CStr, directory: bool) -> Resu
     Ok(witness)
 }
 
-pub(super) fn store_current(owner: &MaterialsOwner<'_>, original: &ObjectWitness) -> Result<(), Unconfirmed> {
+pub(in super::super) fn store_current(owner: &MaterialsOwner<'_>, original: &ObjectWitness) -> Result<(), Unconfirmed> {
     let workspace = owner.directory();
     let child = open_child(workspace, STORE, libc::O_PATH)?;
     let current = (|| {

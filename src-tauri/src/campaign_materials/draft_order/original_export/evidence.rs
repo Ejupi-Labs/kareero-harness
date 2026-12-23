@@ -13,9 +13,25 @@ mod storage;
 use records::{ExportBinding, MAX_OPERATIONS, Phase, Publication, ZERO_DIGEST, operation_name, ordered_head};
 use storage::{
     CLAIMED, COMPLETED, CONTROL, ORIGIN_RESERVED, ORIGIN_SETTLED, RESERVED, Names,
-    checked_close, directory_current, exact_names, named_witness, names, new_directory,
-    open_directory, publish, read_publication, sidecars_absent, store_absent, store_current,
+    directory_current, exact_names, named_witness, names, new_directory,
+    open_directory, publish, read_publication, sidecars_absent, store_absent,
 };
+
+pub(super) use storage::{checked_close, store_current};
+
+pub(super) fn create_store(owner: &MaterialsOwner<'_>) -> Result<File, Unconfirmed> {
+    require_writer(owner)?;
+    store_absent(owner.directory())?;
+    Ok(storage::open_child(
+        owner.directory(), storage::STORE, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+    )?)
+}
+
+pub(super) fn identify_store(owner: &MaterialsOwner<'_>) -> Result<ObjectWitness, Unconfirmed> {
+    let original = named_witness(owner.directory(), storage::STORE, false)?;
+    store_current(owner, &original)?;
+    Ok(original)
+}
 
 struct Control<'a, 'scope> {
     owner: &'a MaterialsOwner<'scope>,

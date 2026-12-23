@@ -4087,6 +4087,13 @@ pub(super) fn inspect_next_commit(root: &Path, connection: &Connection, expires_
     });
 }
 
+#[cfg(target_os = "linux")]
+#[path = "original_export_journeys.rs"]
+mod original_export_journeys;
+#[cfg(target_os = "linux")]
+#[path = "original_export_processes.rs"]
+mod original_processes;
+
 #[path = "authored_storage_tests.rs"]
 mod authored_storage;
 pub(in crate::campaign_materials) use authored_storage::project_predecessor;
