@@ -84,6 +84,16 @@ class CountedSearchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(follow_up, follow_up_evidence, text)
 
+    def test_follow_up_counts_one_initial_request_and_none_after_reopening(self):
+        proof = output(follow_up_evidence, follow_up)
+        for previous, wrong in (
+            ("first_only: 1 request", "first_only: 1 requests"),
+            ("first_only: 1 request", "first_only: 2 requests"),
+            ("cold_after_first: 0 requests", "cold_after_first: 1 request"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                check(follow_up, follow_up_evidence, proof.replace(previous, wrong))
+
     def test_follow_up_failure_only_reports_bounded_allowlisted_diagnostics(self):
         details = driver["failure_details"]
         stdout = "\n".join((
