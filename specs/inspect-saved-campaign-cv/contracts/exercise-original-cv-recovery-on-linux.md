@@ -149,3 +149,17 @@ demonstrated. This exercise permits no ordinary application launch, page
 inspection, Start, Retry, render, model, provider, network, application or
 approval effect. It grants no old-profile upgrade, stock activation or
 release authority.
+
+### Verify the three optional local commands before the exercise
+
+Check the full production handler list against the compiled main-window
+permissions. The Linux feature condition contains a comma. It governs the
+next command and is never itself a command. Keep every conditional handler
+in the permission comparison even when checking a default build. Require
+exactly the existing Check, setup and Materials entry commands under that
+condition. Each must have its own single-command local main permission,
+absent from other windows and grants. Reject malformed or dangling
+conditions, missing or duplicate commands and an unexpected condition.
+Exercise adjacent conditional and unconditional handlers and the last
+handler without a trailing comma. Keep registration, feature defaults,
+capabilities, native tests and dispatch behavior unchanged.
