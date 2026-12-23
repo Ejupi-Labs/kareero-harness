@@ -8,11 +8,22 @@ use std::io::{self, BufRead, Read, Write};
 fn ordinary_publication_actor() {
     let mode = std::env::var("KAREERO_ORDINARY_CV_PUBLICATION_TEST").unwrap_or_default();
     let pause = std::env::var("KAREERO_ORDINARY_CV_PUBLICATION_PAUSE").ok();
-    let result = if pause.as_ref().is_some_and(|point| !ordinary::MILESTONES.contains(&point.as_str())) {
+    let result = if ordinary::ready_gate(&mode).is_err()
+        || pause.as_ref().is_some_and(|point| point != "all" && !ordinary::MILESTONES.contains(&point.as_str())) {
         Err(Unconfirmed)
     } else {
-        ordinary::exercise(&mode, &|point| {
-            if pause.as_deref() == Some(point) {
+        let ready = (|| {
+            let mut output = io::stdout().lock();
+            writeln!(output, "ORDINARY_CV_PUBLICATION_READY")?;
+            output.flush()?;
+            drop(output);
+            let mut reply = String::new();
+            io::stdin().lock().take(18).read_line(&mut reply)?;
+            if reply != "continue\n" { return Err(Unconfirmed); }
+            Ok(())
+        })();
+        ready.and_then(|_| ordinary::exercise(&mode, &|point| {
+            if pause.as_deref() == Some(point) || pause.as_deref() == Some("all") {
                 {
                     let mut output = io::stdout().lock();
                     writeln!(output, "ORDINARY_CV_PUBLICATION_PAUSED {point}")?;
@@ -25,7 +36,7 @@ fn ordinary_publication_actor() {
                 }
             }
             Ok(())
-        })
+        }))
     };
     println!("{}", if result.is_ok() { "ORDINARY_CV_PUBLICATION_CONFIRMED" } else { "ORDINARY_CV_PUBLICATION_HELD" });
 }
@@ -39,6 +50,11 @@ fn created() -> MoveSequence {
     observation.begin_create().unwrap();
     observation.event(4, libc::IN_CREATE | DIRECTORY, 0, SIBLING).unwrap();
     observation.bind_directory(5).unwrap();
+    observation.begin_materials().unwrap();
+    observation.event(5, libc::IN_CREATE, 0, b"campaign-reviewed-materials.sqlite3").unwrap();
+    observation.event(5, libc::IN_CREATE, 0, b"campaign-reviewed-materials.sqlite3-journal").unwrap();
+    observation.event(5, libc::IN_DELETE, 0, b"campaign-reviewed-materials.sqlite3-journal").unwrap();
+    observation.finish_materials().unwrap();
     observation
 }
 
@@ -51,6 +67,7 @@ fn ordinary_move_requires_both_matching_parent_events_and_the_original_self_even
     observation.event(4, libc::IN_MOVED_TO | DIRECTORY, 29, FINAL).unwrap();
     observation.event(5, libc::IN_MOVE_SELF, 0, b"").unwrap();
     observation.finish_move().unwrap();
+    observation.event(5, libc::IN_CREATE, 0, b"goals.sqlite3").unwrap();
     assert!(observation.event(4, libc::IN_MOVED_FROM | DIRECTORY, 30, FINAL).is_err());
 
     for (watch, mask, cookie, name) in [
@@ -86,4 +103,8 @@ fn a_prior_or_restored_competing_name_never_becomes_a_qualified_workspace() {
     let mut lost = created();
     assert!(lost.event(5, libc::IN_IGNORED, 0, b"").is_err());
     assert!(lost.begin_move().is_err());
+    let mut unexpected = created();
+    assert!(unexpected.event(5, libc::IN_CREATE, 0, b"unexpected").is_err());
+    assert!(unexpected.event(5, libc::IN_DELETE, 0, b"unexpected").is_err());
+    assert!(unexpected.begin_move().is_err());
 }
