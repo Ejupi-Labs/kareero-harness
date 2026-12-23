@@ -314,7 +314,10 @@ pub fn local_letter_counter_link_available() -> bool {
 fn packaging_names_only_the_compiled_linux_variant() {
     assert_eq!(linux_package_variant(false, false), Some("default"));
     assert_eq!(linux_package_variant(true, false), Some("counter"));
-    assert_eq!(linux_package_variant(false, true), Some("cv-inspection-workspace"));
+    assert_eq!(
+        linux_package_variant(false, true),
+        Some("cv-inspection-workspace")
+    );
     assert_eq!(linux_package_variant(true, true), None);
 }
 
@@ -323,7 +326,10 @@ fn packaging_names_only_the_compiled_linux_variant() {
 fn verifying_the_package_cannot_request_workspace_creation() {
     let identity = std::ffi::OsString::from("--check-linux-package");
     let launch = std::ffi::OsString::from("--prepare-cv-inspection-workspace");
-    assert_eq!(linux_package_diagnostic([launch.clone()].into_iter(), None), None);
+    assert_eq!(
+        linux_package_diagnostic([launch.clone()].into_iter(), None),
+        None
+    );
     assert_eq!(
         linux_package_diagnostic([identity.clone(), launch].into_iter(), None),
         Some(2)
@@ -362,7 +368,8 @@ pub fn linux_package_diagnostic(
         return Some(1);
     }
     let revision = option_env!("KAREERO_LINUX_PACKAGE_REVISION").unwrap_or("unpackaged");
-    let Some(variant) = linux_package_variant(enabled, cfg!(feature = "cv-inspection-workspace")) else {
+    let Some(variant) = linux_package_variant(enabled, cfg!(feature = "cv-inspection-workspace"))
+    else {
         return Some(1);
     };
     println!("{revision} {variant}");
