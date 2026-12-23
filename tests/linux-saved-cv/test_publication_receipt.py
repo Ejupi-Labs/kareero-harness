@@ -35,12 +35,21 @@ class PublicationReceiptTests(unittest.TestCase):
                          "nativeChoiceCases": 3, "nativeChoiceActors": 4, "nativePreparations": 3,
                          "nativeDeclines": 1, "nativeCompetitionRefusals": 1,
                          "nativePublications": 1, "nativeColdConfirmed": 1}
-        self.complete = {**self.choice, "schema": "linux-saved-cv-v4",
+        self.published = {**self.choice, "schema": "linux-saved-cv-v4",
                          "publishedSaveCases": 2, "publishedSaveActors": 8,
                          "publishedSavePreparations": 2, "publishedSavePublications": 2,
                          "publishedSavePublicationColdReads": 2, "publishedSaveIssues": 2,
                          "publishedSaveColdReads": 2, "publishedSaveQualifiedClaims": 6,
                          "publishedSaveOrdinaryClaims": 2}
+
+        self.complete = {**self.published, "schema": "linux-saved-cv-v5",
+                         "inspectionCases": 2, "inspectionActors": 4, "inspectionPreparations": 6,
+                         "inspectionCancellations": 2, "inspectionWithdrawals": 2,
+                         "inspectionStaleRefusals": 4, "inspectionGenerations": 2,
+                         "inspectionSuppressedReplies": 1, "inspectionReplayRefusals": 1,
+                         "inspectionSettledPrepareRefusals": 2, "inspectionColdActors": 2,
+                         "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6,
+                         "inspectionUnwitnessedRefusals": 4}
 
     def publish(self, observed, status=0):
         self.path.write_text(json.dumps(observed))
@@ -60,6 +69,9 @@ class PublicationReceiptTests(unittest.TestCase):
         status, result = self.publish(self.publication)
         self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
         self.assertEqual(receipt.observed(self.path, "e" * 64), self.publication)
+        status, result = self.publish(self.published)
+        self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
+        self.assertEqual(receipt.observed(self.path, "e" * 64), self.published)
         status, result = self.publish(self.choice)
         self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
         self.assertEqual(receipt.observed(self.path, "e" * 64), self.choice)
