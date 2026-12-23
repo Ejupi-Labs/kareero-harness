@@ -266,6 +266,7 @@ fn distinct_gmail_employers_share_one_search_and_take_fair_turns() {
                 goal_id: goal,
                 campaign_id: campaign,
                 assessment_id: unconfigured.get(),
+                draft_source: None,
             },
             at + 10,
         )
@@ -4066,4 +4067,102 @@ fn generated_material_is_found_after_the_writer_process_exits() {
         String::from_utf8_lossy(&reader.stderr)
     );
     assert!(String::from_utf8_lossy(&reader.stdout).contains("1 passed"));
+}
+
+#[test]
+fn current_draft_candidate_requires_the_existing_adopted_selection_and_publication() {
+    use crate::{
+        campaign_document_packet::Scope, profile_fact_store::ProfileFactStore,
+        profile_facts::ConfirmationInput, vacancy_assessment::matching::ObservationVersion,
+    };
+    tauri::async_runtime::block_on(async {
+        for route in ["campaign", "assessment-only", "panta"] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal = Uuid::new_v4();
+            GoalStore::new(root)
+                .create_goal(crate::goals::CreateGoalInput {
+                    id: goal.to_string(),
+                    title: "Synthetic warehouse goal".into(),
+                    aim: None,
+                })
+                .unwrap();
+            ProfileFactStore::new(root)
+                .confirm(ConfirmationInput {
+                    request_id: Uuid::new_v4().to_string(),
+                    fact_id: None,
+                    expected_revision: None,
+                    kind: "employment".into(),
+                    contribution: "Checked stock.".into(),
+                    source: "Synthetic note".into(),
+                })
+                .unwrap();
+            let adopted = match route {
+                "campaign" => draft_order_fixture::current_campaign(root, goal, "42").await,
+                "assessment-only" => draft_order_fixture::assessment_only(root, goal, "42").await,
+                _ => draft_order_fixture::retained_panta(root, goal).await,
+            };
+            let publication =
+                with_draft_evidence(root, adopted.scope, adopted.assessment, |evidence| {
+                    Ok(ObservationVersion::from(&evidence.observation))
+                })
+                .unwrap();
+            let mut input = json!({"version":1,"goalId":goal,"assessmentId":adopted.assessment,
+                "draftSource":{"selection":adopted.selection,"publication":publication}});
+            match adopted.scope {
+                Scope::Campaign(id) => {
+                    input["action"] = json!("get");
+                    input["campaignId"] = json!(id);
+                }
+                Scope::Panta { context, .. } => {
+                    input["action"] = json!("get_panta");
+                    input["contextId"] = json!(context);
+                }
+            }
+            let candidate = |value: Value| {
+                packet_picker::execute(root, serde_json::from_value(value).unwrap(), now())
+            };
+            let snapshot = || {
+                let mut entries: Vec<_> = fs::read_dir(root)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| path.is_file())
+                    .map(|path| (path.clone(), fs::read(path).unwrap()))
+                    .collect();
+                entries.sort();
+                entries
+            };
+            let before = snapshot();
+            let confirmed = candidate(input.clone()).expect("existing exact current candidate");
+            assert_eq!(confirmed["status"], "candidate");
+            assert_eq!(confirmed["officialIdentity"], json!(publication.identity));
+            if route == "panta" {
+                assert_eq!(confirmed["selection"], json!(adopted.selection));
+            }
+            for field in ["revision", "vacancyId"] {
+                let mut changed = input.clone();
+                changed["draftSource"]["selection"][field] = json!("f".repeat(64));
+                assert!(candidate(changed).is_err());
+            }
+            let mut changed = input.clone();
+            changed["draftSource"]["publication"]["verificationId"] = json!(Uuid::new_v4());
+            assert!(candidate(changed).is_err());
+            assert!(
+                snapshot() == before,
+                "current candidate inspection must not change any store"
+            );
+            let original = root.join("goal-vacancies.sqlite3");
+            let unavailable = root.join("retained-vacancies.sqlite3");
+            fs::rename(&original, &unavailable).unwrap();
+            let before = snapshot();
+            assert!(
+                candidate(input).is_err(),
+                "missing adopted vacancy must be refused"
+            );
+            assert!(
+                !original.exists() && snapshot() == before,
+                "strict candidate read must not initialize a replacement"
+            );
+        }
+    });
 }

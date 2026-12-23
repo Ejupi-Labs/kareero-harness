@@ -330,9 +330,30 @@ export class SavedCvReceipts {
       const previous = inspecting; inspecting = undefined;
       previous?.abort(); consent?.retire();
     };
+    const currentDraftBinding = () => entry === 'history' && !!proof && proof.revision === record.revision &&
+      current() && proof.binding.lineage.kind === 'draft' ? structuredClone(proof.binding) : undefined;
+    const draftReady = () => !!currentDraftBinding() && !inspecting && !consent &&
+      !(comparing && !comparing.aborted) && !(typeof window !== 'undefined' && inspectionSetups.has(window));
     return {
       document: record.document,
       language: record.retained.language,
+      currentDraftBinding,
+      draftReady,
+      recheckCurrentDraft: async (owned: () => boolean, signal: AbortSignal): Promise<FileRead | { state: 'superseded' }> => {
+        // Unlike read(), this never withdraws an outstanding inspection consent.
+        // An owned disconfirmation retires the earlier proof; a later decision
+        // that supersedes this read keeps its own original evidence intact.
+        const original = proof;
+        const active = () => !!original && proof === original && draftReady() && owned() && !signal.aborted;
+        if (!active()) return { state: 'superseded' };
+        const result = readResult(await this.request('read_saved_campaign_cv_binding', input, signal), record);
+        if (!active()) return { state: 'superseded' };
+        if (result.state === 'confirmed' && exact(result.binding, original!.binding)) {
+          return { state: 'confirmed', binding: structuredClone(result.binding) };
+        }
+        retire();
+        return result.state === 'unconfirmed' ? result : unavailable;
+      },
       canCompare: () => proof?.revision === record.revision && current(),
       canInspect: () => inspectionCurrent(proof, () => true),
       retire,

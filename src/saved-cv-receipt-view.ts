@@ -482,7 +482,10 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
 
 // The disclosure stays in the source view. Back uses the same keyboard
 // position and cancels presentation of an outstanding passive response.
-export function savedCvReceiptControl(doc: Document, selection: Selection, current: () => boolean) {
+type OpenCurrentDraft = (binding: SavedBinding, action: HTMLButtonElement, current: () => boolean) => Promise<boolean>;
+
+export function savedCvReceiptControl(doc: Document, selection: Selection, current: () => boolean,
+  openCurrentDraft?: OpenCurrentDraft, canOpenCurrentDraft = () => true) {
   const panel = doc.createElement('div'), action = doc.createElement('button'), compare = doc.createElement('button');
   const { group: outcome, status } = namedResult(doc, 'savedCvResult');
   const { group: textOutcome, status: textStatus } = namedResult(doc, 'savedCvComparisonResult');
@@ -500,6 +503,21 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   let open = false, generation = 0, stopReading: (() => void) | undefined;
   let comparison: AbortController | undefined, words: HTMLElement | undefined, details: HTMLElement | undefined;
   let inspectionRecordControl: ReturnType<typeof inspectionRecord> | undefined;
+  let openingDraft: AbortController | undefined;
+  const draftBlock = doc.createElement('div'), draft = doc.createElement('button');
+  const draftExplanation = doc.createElement('p'), draftFeedback = doc.createElement('p');
+  draftBlock.className = 'saved-cv-draft-entry';
+  draft.type = 'button'; draft.className = 'button button-secondary';
+  draftExplanation.id = `saved-cv-draft-context-${++receiptNumber}`;
+  draftExplanation.className = 'supporting';
+  draftExplanation.textContent = `Continue editing the latest saved draft for this opportunity. Earlier Word version: ${file}.`;
+  draftFeedback.id = draftExplanation.id + '-status'; draftFeedback.setAttribute('role', 'status');
+  draft.setAttribute('aria-describedby', `${draftExplanation.id} ${draftFeedback.id}`);
+  draftBlock.append(draftExplanation, draft, draftFeedback);
+  function closeDraft() {
+    openingDraft?.abort(); openingDraft = undefined;
+    draft.removeAttribute('aria-disabled'); draftFeedback.textContent = ''; draftBlock.remove();
+  }
   function label(control: HTMLButtonElement, value: string) {
     control.textContent = value;
     control.setAttribute('aria-label', `${value} · ${file}`);
@@ -513,7 +531,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   function close() {
     generation++; stopReading?.(); selection.retire();
     inspectionRecordControl?.close(); inspectionRecordControl = undefined;
-    closeComparison(); compare.remove(); details?.remove(); details = undefined;
+    closeDraft(); closeComparison(); compare.remove(); details?.remove(); details = undefined;
     if (!open) return;
     open = false;
     outcome.remove(); status.textContent = ''; outcome.style.minHeight = '';
@@ -526,6 +544,57 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   const pointer = trackReceiptPointer(panel, action, close);
   label(action, inspect);
   label(compare, compareText);
+  label(draft, 'Open current CV draft');
+  const draftRefusal = 'The current CV draft could not be opened. Check the saved file or choose this action again.';
+  draft.onclick = async event => {
+    if (event.defaultPrevented || !openCurrentDraft || openingDraft || !owned() || !panel.contains(draftBlock) ||
+        !selection.currentDraftBinding()) return;
+    if (!canOpenCurrentDraft() || !selection.draftReady()) {
+      draftFeedback.textContent = 'The current CV draft could not be opened while another check or setup is active. Finish that decision or wait for the read, then choose again.';
+      return;
+    }
+    if (event.detail > 0 && doc.activeElement !== draft) draft.focus({ preventScroll: true });
+    const request = new AbortController(); openingDraft = request;
+    draft.setAttribute('aria-disabled', 'true');
+    draftFeedback.textContent = 'Checking the original Word version and current CV draft…';
+    const parked = pointer();
+    revealSavedCvControl(draft, draftFeedback);
+    const reading = watchCvFileReader(draft, panel, parked(), true);
+    request.signal.addEventListener('abort', reading.dispose, { once: true });
+    const active = () => openingDraft === request && !request.signal.aborted && owned() && panel.contains(draftBlock);
+    const stillHere = () => active() && reading.waiting() === true && canOpenCurrentDraft() && selection.draftReady();
+    try {
+      const result = await selection.recheckCurrentDraft(stillHere, request.signal);
+      if (result.state === 'unconfirmed' && active()) {
+        const handoff = reading.waiting() === true;
+        status.textContent = unconfirmed(`The current CV draft could not be opened. ${reasons[result.reason]}`);
+        inspectionRecordControl?.close(); inspectionRecordControl = undefined;
+        closeComparison(); compare.remove(); details?.remove(); details = undefined;
+        closeDraft();
+        if (handoff && owned()) {
+          action.focus({ preventScroll: true }); revealSavedCvControl(action, outcome);
+        }
+        return;
+      }
+      if (result.state === 'confirmed' && stillHere() && await openCurrentDraft(result.binding, draft, stillHere)) return;
+      if (!active()) return;
+      // A person who has moved elsewhere retains focus and their own reading.
+      const held = reading.waitForRelease(draftFeedback, active);
+      if (held) await held.released;
+      if (active()) draftFeedback.textContent = draftRefusal;
+    } catch { if (active()) draftFeedback.textContent = draftRefusal; }
+    finally {
+      reading.dispose();
+      request.signal.removeEventListener('abort', reading.dispose);
+      if (openingDraft === request) {
+        openingDraft = undefined;
+        draft.removeAttribute('aria-disabled');
+        if (!draftBlock.isConnected || doc.activeElement !== draft) {
+          if (draftFeedback.textContent.startsWith('Checking')) draftFeedback.textContent = '';
+        }
+      }
+    }
+  };
   action.onclick = async event => {
     if (event.defaultPrevented || !owned()) return;
     if (open) { close(); revealSavedCvControl(action); return; }
@@ -561,6 +630,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     status.textContent = result.state === 'confirmed' ? confirmed : unconfirmed(reasons[result.reason]);
     if (result.state === 'confirmed') {
       details = fileDetails(doc, result.binding);
+      if (openCurrentDraft && selection.currentDraftBinding()) panel.append(draftBlock);
       panel.append(compare, details);
       if (selection.canInspect()) {
         inspectionRecordControl = inspectionRecord(doc, selection, file, () => active(), pointer);
@@ -613,7 +683,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     if (!selection.canCompare()) {
       status.textContent = unconfirmed('The comparison could not recheck the original save.');
       inspectionRecordControl?.close(); inspectionRecordControl = undefined;
-      details?.remove();
+      closeDraft(); details?.remove();
     }
     textStatus.textContent = comparisonMessage(result);
     if (result.state === 'matches') {
