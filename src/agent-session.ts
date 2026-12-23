@@ -1680,15 +1680,19 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         update('Checking the linked listing and reviewed documents…');
         const currentSource = async () => ownsInspection() && sameResult() &&
           (await currentCapture()) === 'current' && ownsInspection() && sameResult();
+        const ownsInvitation = () => attempt === invitation && ownsInspection() && !!inspection.preparation &&
+          !!stillHere?.() && !captured;
         let confirmed = false;
         try {
-          if (await currentSource()) {
+          if (await currentSource() && ownsInvitation()) {
             const fresh = await readCapturedAttachments(pair.packet);
-            confirmed = sameCapturedAttachments(pair, fresh) && await refresh(false) && await currentSource();
+            if (ownsInvitation() && sameCapturedAttachments(pair, fresh) && await refresh(false) && ownsInvitation()) {
+              confirmed = await currentSource();
+            }
           }
         } catch { /* Leave the original comparison available for a deliberate fresh check. */ }
         const stayed = waiting();
-        if (attempt !== invitation || !ownsInspection() || !inspection.preparation || !stillHere?.() || !stayed || captured) return;
+        if (!ownsInvitation() || !stayed) return;
         if (!confirmed || !sameResult()) {
           update('Could not confirm the linked listing or its reviewed documents. Check the original before continuing.');
           return;
