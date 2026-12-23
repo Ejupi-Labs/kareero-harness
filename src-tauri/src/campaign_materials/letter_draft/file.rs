@@ -7,7 +7,7 @@ use crate::career_documents::{DocumentStore, StoredDocument};
 use crate::store_file::{StoreFile, Witness};
 use crate::{
     application_packet::{Paragraph, ParagraphStyle},
-    campaign_materials::{FactChoice, NarrativeChoice, draft_order},
+    campaign_materials::{FactChoice, NarrativeChoice, draft_order, prepared_letter::Projection},
     packet_export,
 };
 use sha2::{Digest, Sha256};
@@ -19,13 +19,15 @@ pub(crate) struct ReviewInput {
     revision_id: Uuid,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Contents {
     title: String,
     revision: Revision,
     narrative: Option<NarrativeChoice>,
     facts: Vec<FactChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_letter: Option<Box<Projection>>,
 }
 
 impl Contents {
@@ -35,6 +37,7 @@ impl Contents {
             revision,
             narrative: original.request.narrative.clone(),
             facts: original.request.facts.clone(),
+            local_letter: None,
         }
     }
 
@@ -69,8 +72,8 @@ impl Contents {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewedFile {
     input: ReviewInput,
     contents: Contents,
@@ -499,3 +502,6 @@ pub(super) fn save_with_hooks(
         outcome,
     })
 }
+
+#[cfg(test)]
+mod local_body_tests;
