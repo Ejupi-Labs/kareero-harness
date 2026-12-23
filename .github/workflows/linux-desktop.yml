@@ -180,7 +180,7 @@ jobs:
           rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
       - name: Verify separate checkout provenance
         run: python3 -B tests/linux-desktop/historical-launch.seam.py
-      - name: Install graphical dependencies for the isolated sourced CV journey
+      - name: Install graphical dependencies for both isolated CV journeys
         if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/recover-wording-when-the-saved-cv-changes'
         env:
           CHECK_ENVIRONMENT: ${{ runner.environment }}

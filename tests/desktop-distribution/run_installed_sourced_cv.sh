@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the exact installed editor and the same closed CV from Agent.
+# Exercise the same installed editor in two independently retired accounts.
 set -euo pipefail
 umask 077
 
@@ -21,34 +21,22 @@ driver=$(realpath "$(dirname "$0")")
 [[ $(git log -1 --format='%H %T') == "$revision $tree" && -z $(git status --porcelain --untracked-files=all) ]]
 [[ $archive == "$RUNNER_TEMP"/* && $package_receipt == "$RUNNER_TEMP"/* ]]
 [[ $(basename "$archive") =~ ^[a-zA-Z0-9._-]+\.tar\.gz$ ]]
-reports=$(mktemp -d "${RUNNER_TEMP:?}/kareero-cv-reports.XXXXXXXXXX")
-trap 'rm -rf -- "$reports"' EXIT
+workspace=$(mktemp -d "${RUNNER_TEMP:?}/kareero-cv-workspace.XXXXXXXXXX")
+trap 'rm -rf -- "$workspace"' EXIT
 
 # Keep compiler output, native fixtures and every account detail private.
-target=$reports/target
+target=$workspace/target
 mkdir -m 0700 "$target"
 (
     export CARGO_TARGET_DIR="$target" CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
-    cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-deps --format-version 1 >"$reports/cargo.metadata.json"
+    cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-deps --format-version 1 >"$workspace/cargo.metadata.json"
     cargo test --manifest-path src-tauri/Cargo.toml --lib --locked --no-run --message-format=json \
-        --target-dir "$target" >"$reports/cargo.jsonl"
-) 2>"$reports/build.stderr" || { echo 'sourced-cv-producer-build'; exit 1; }
-image=$(python3 -B "$driver/installed_sourced_cv_producer.py" "$PWD" "$reports/cargo.metadata.json" \
-    "$reports/cargo.jsonl" "$target" "$revision" "$tree")
+        --target-dir "$target" >"$workspace/cargo.jsonl"
+) 2>"$workspace/build.stderr" || { echo 'sourced-cv-producer-build'; exit 1; }
+image=$(python3 -B "$driver/installed_sourced_cv_producer.py" "$PWD" "$workspace/cargo.metadata.json" \
+    "$workspace/cargo.jsonl" "$target" "$revision" "$tree")
 read -r producer producer_sha extra <<<"$image"
 [[ -z $extra && $producer == "$target/debug/deps/"* && $producer_sha =~ ^[0-9a-f]{64}$ ]]
-bindings=$(cd "$driver" && python3 -BS - "$GITHUB_WORKSPACE" <<'PY'
-from pathlib import Path
-import sys
-from installed_sourced_cv_check import FIXTURES, SOURCES, input_digest
-
-print(input_digest(Path.cwd(), SOURCES), input_digest(Path(sys.argv[1]), FIXTURES), *SOURCES)
-PY
-)
-read -r driver_sha fixture_sha names <<<"$bindings"
-read -r -a sources <<<"$names"
-[[ $driver_sha =~ ^[0-9a-f]{64}$ && $fixture_sha =~ ^[0-9a-f]{64}$ && ${#sources[@]} == 11 ]]
-
 package_pins=$(python3 -B - "$package_receipt" "$revision" "$tree" <<'PY'
 import json, re, sys
 from pathlib import Path
@@ -66,8 +54,6 @@ PY
 read -r archive_sha desktop_sha receiver_sha <<<"$package_pins"
 test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha" --receiverSha256 "$receiver_sha")
-
-pins+=(--producerSha256 "$producer_sha" --driverSha256 "$driver_sha" --fixtureSha256 "$fixture_sha")
 
 run_route() (
     set -euo pipefail
@@ -92,7 +78,7 @@ run_route() (
             if [[ "$closed" == yes ]]; then
                 if [[ "$service" == yes ]]; then
                     sudo -n -u "$account" /usr/bin/env -i HOME="$stage/home" PATH=/usr/bin:/bin LANG=C.UTF-8 \
-                        /usr/bin/python3 -EsB "$stage/installed_sourced_cv_check.py" "${pins[@]}" recover \
+                        /usr/bin/python3 -EsB "$stage/$check" "${pins[@]}" recover \
                         >"$reports/result.json" 2>"$reports/result.recovery.stderr"
                     if [[ $? != 0 && "$status" == 0 ]]; then status=96; fi
                     sudo -n pgrep -u "$uid" >/dev/null 2>&1
@@ -143,14 +129,47 @@ run_route() (
         XDG_CACHE_HOME="$stage/home/cache" XDG_STATE_HOME="$stage/home/state" XDG_RUNTIME_DIR="$stage/home/runtime" \
         GDK_BACKEND=x11 GTK_MODULES=atk-bridge \
         /usr/bin/dbus-run-session -- /usr/bin/xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-        /usr/bin/python3 -EsB "$stage/installed_sourced_cv_check.py" "${pins[@]}" \
+        /usr/bin/python3 -EsB "$stage/$check" "${pins[@]}" \
         run "$stage/$(basename "$archive")" "$stage/package.json" \
         >"$reports/result.stdout" 2>"$reports/result.stderr"
 )
 
-# Accept the bounded report only after the account and service are gone.
-set +e
-run_route >"$reports/carrier.log" 2>&1
-status=$?
-set -e
-python3 -B "$driver/installed_sourced_cv_check.py" "${pins[@]}" summarize "$reports/result.json" "$status"
+# Reuse only the verified build and package. Create the second account after
+# the first has been removed. Never recover one result for the other route.
+check_application() (
+    set -euo pipefail
+    local check=$1 count=$2
+    local reports="$workspace/$check"
+    mkdir -m 0700 "$reports"
+    bindings=$(cd "$driver" && python3 -BS - "$GITHUB_WORKSPACE" "$check" <<'PY'
+from pathlib import Path
+import sys
+if sys.argv[2] == "installed_sourced_cv_check.py":
+    from installed_sourced_cv_check import FIXTURES, SOURCES, input_digest
+elif sys.argv[2] == "installed_panta_cv_check.py":
+    from installed_panta_cv_check import FIXTURES, SOURCES, input_digest
+else:
+    raise SystemExit(1)
+
+if len(set(SOURCES)) != len(SOURCES) or sys.argv[2] not in SOURCES:
+    raise SystemExit(1)
+
+print(input_digest(Path.cwd(), SOURCES), input_digest(Path(sys.argv[1]), FIXTURES), *SOURCES)
+PY
+    )
+    read -r driver_sha fixture_sha names <<<"$bindings"
+    read -r -a sources <<<"$names"
+    [[ $driver_sha =~ ^[0-9a-f]{64}$ && $fixture_sha =~ ^[0-9a-f]{64}$ && ${#sources[@]} == "$count" ]]
+    pins+=(--producerSha256 "$producer_sha" --driverSha256 "$driver_sha" --fixtureSha256 "$fixture_sha")
+
+    # Accept the bounded report only after the account and service are gone.
+    set +e
+    run_route >"$reports/carrier.log" 2>&1
+    status=$?
+    set -e
+    python3 -B "$driver/$check" "${pins[@]}" summarize "$reports/result.json" "$status"
+    exit "$status"
+)
+
+check_application installed_sourced_cv_check.py 11
+check_application installed_panta_cv_check.py 18
