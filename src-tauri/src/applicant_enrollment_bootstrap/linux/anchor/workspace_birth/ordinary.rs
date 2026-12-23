@@ -12,6 +12,9 @@ use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 #[path = "ordinary_preparation.rs"]
 pub(super) mod preparation;
 pub(crate) use preparation::PreparedWorkspace;
+#[cfg(feature = "cv-inspection-workspace")]
+#[path = "ordinary_inspection.rs"]
+pub(crate) mod inspection;
 
 const RESERVED: &CStr = c"origin-reserved.json";
 const SETTLED: &CStr = c"origin-settled.json";
@@ -620,6 +623,16 @@ fn open_objects(
     names: &Names,
     guard: &dyn Fn() -> Result<(), Unconfirmed>,
 ) -> Result<(Objects, Names), Unconfirmed> {
+    open_objects_mode(account, creating, creating, names, guard)
+}
+
+fn open_objects_mode(
+    account: &Account,
+    creating: bool,
+    exclusive: bool,
+    names: &Names,
+    guard: &dyn Fn() -> Result<(), Unconfirmed>,
+) -> Result<(Objects, Names), Unconfirmed> {
     let parents = &account.parents;
     let config = parents.config.path.last();
     guard()?;
@@ -630,7 +643,7 @@ fn open_objects(
     } else {
         open_child(config, CONTROL, DIRECTORY)?
     };
-    let control = lock(control, true, creating)?;
+    let control = lock(control, true, exclusive)?;
     let control_witness = ObjectWitness::original(&control, true)?;
     parents.continuity.observe(&control, false)?;
     let entries = Names::new(&control, None)?;
@@ -653,9 +666,9 @@ fn open_objects(
         } else {
             libc::O_RDONLY
         };
-        let file = lock(open_child(&control, leaf, flags)?, false, creating)?;
+        let file = lock(open_child(&control, leaf, flags)?, false, exclusive)?;
         let witness = ObjectWitness::original(&file, false)?;
-        parents.continuity.observe(&file, !creating)?;
+        parents.continuity.observe(&file, !exclusive)?;
         current_leaf(&control, leaf, &file, &witness, false)?;
         entries.settled()?;
         if creating {
@@ -1419,7 +1432,7 @@ fn operate_existing<T>(
         &origin_witness,
         &materials.evidence(),
     )?;
-    require(verified.lifecycle == ordinary_records::Lifecycle::Published)?;
+    require(matches!(verified.lifecycle, ordinary_records::Lifecycle::Published | ordinary_records::Lifecycle::SetupSettled(..)))?;
     let held = HeldRecords {
         objects,
         origin,

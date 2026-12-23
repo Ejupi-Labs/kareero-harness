@@ -522,6 +522,13 @@ impl Publication {
         origin_file: &ObjectWitness,
         evidence: &MaterialsEvidence<'_>,
     ) -> Result<VerifiedPublication, Unconfirmed> {
+        Self::reconstruct(originals, origin, chain, terminal, workspace, origin_file, evidence)?.verified()
+    }
+
+    pub(super) fn reconstruct(
+        originals: &Originals<'_>, origin: &[u8], chain: &[u8], terminal: &[u8],
+        workspace: &ObjectWitness, origin_file: &ObjectWitness, evidence: &MaterialsEvidence<'_>,
+    ) -> Result<Self, Unconfirmed> {
         if chain.len() > MAX_LOG || terminal.len() > MAX_LOG {
             return Err(Unconfirmed);
         }
@@ -551,14 +558,16 @@ impl Publication {
         if expected.chain != chain || expected.terminal != terminal {
             return Err(Unconfirmed);
         }
+        Ok(expected)
+    }
+
+    pub(super) fn verified(&self) -> Result<VerifiedPublication, Unconfirmed> {
         Ok(VerifiedPublication {
-            binding: expected.binding.ok_or(Unconfirmed)?,
-            lifecycle: expected.lifecycle.ok_or(Unconfirmed)?,
+            binding: self.binding.clone().ok_or(Unconfirmed)?,
+            lifecycle: self.lifecycle.clone().ok_or(Unconfirmed)?,
             endpoint: Endpoint {
-                chain_length: chain.len(),
-                chain_digest: digest(chain),
-                terminal_length: terminal.len(),
-                terminal_digest: digest(terminal),
+                chain_length: self.chain.len(), chain_digest: digest(&self.chain),
+                terminal_length: self.terminal.len(), terminal_digest: digest(&self.terminal),
             },
         })
     }
