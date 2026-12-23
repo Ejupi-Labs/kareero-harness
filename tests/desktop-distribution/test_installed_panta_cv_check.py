@@ -35,6 +35,15 @@ class PantaCheckControls(unittest.TestCase):
             report['reason'] = 'sourced-cv-producer-retirement'
         return report
 
+    def test_history_returns_through_the_goal_in_direct_mode(self):
+        self.assertEqual(check.WINDOWS, ('agent-prepare-window', 'direct-history-window'))
+        report = self.progress(len(check.STEPS))
+        stages = report['observations']
+        for name in ('direct-history-window', 'direct-history-window-closed'):
+            wrong = copy.deepcopy(report)
+            wrong['observations'][stages.index(name)] = name.replace('direct-', 'agent-')
+            self.assertIsNone(check.checked_result(wrong, self.pins, 0))
+
     def test_every_prefix_must_stop_at_its_bound_and_all_stages_must_pass(self):
         for count in range(len(check.STEPS) + 1):
             report = self.progress(count)
