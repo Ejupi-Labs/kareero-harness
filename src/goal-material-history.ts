@@ -456,9 +456,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     const count = rows.size + unavailable.size;
     const localHeld = [...unavailable.values()].filter(row => 'kind' in row).length;
     const cvHeld = unavailable.size - localHeld;
-    const localRestored = recovered.length === 1 && sectionIdentities.get(recovered[0]) && 'kind' in sectionIdentities.get(recovered[0])!;
+    const localRestored = recovered.some(id => { const identity = sectionIdentities.get(id); return identity && 'kind' in identity; });
     const notice = recovered.length === 1 ? `${localRestored ? 'Local cover letter' : 'CV section review'} ${recovered[0]} is available. `
-      : recovered.length ? `${recovered.length} document reviews are available again. ` : '';
+      : recovered.length ? `${recovered.length} ${localRestored ? 'document' : 'CV section'} reviews are available again. ` : '';
     catalogMessage.textContent = count ? `${notice}${count} document reviews shown.${cvHeld ? ` Unavailable CV section reviews: ${cvHeld}.` : ''}${localHeld ? ` Unavailable local cover letters: ${localHeld}.` : ''}`
       : 'No document reviews have been recorded for this goal.';
   }
