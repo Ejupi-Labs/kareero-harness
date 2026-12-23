@@ -123,3 +123,64 @@ from the table to the entry, a sibling instead of a descendant, an active
 inner window, an extra chooser, conflicting captions, noneditable fields,
 focus outside the inner widget and a changed owner. Report only fixed
 failure categories. A GTK control by itself cannot establish Firefox delivery.
+
+### Observe the native chooser while the debugging page is behind it
+
+The Firefox debugging page can remain in the accessibility tree while the
+native file chooser has focus. A complete observation of the chooser does
+not depend on reading the contents of that background web document.
+
+Before each chooser observation, verify the original Firefox process and
+start, the single native transient window, its parent and ownership, and
+active window and keyboard focus through the window system. Repeat those
+checks after the observation and before any input. Enumerate the desktop
+accessibility registrations and require exactly one for the original Firefox
+PID. Require a complete inventory of its native roots and the complete
+ancestry to the sole eligible chooser. An unknown registration owner, second
+registration for that PID, inaccessible root, competing dialog or uncertain
+ancestry cannot establish ownership of the chooser.
+
+During this chooser observation only, the descendants of a web document
+may be omitted after its role, state and exact ancestry show that it belongs
+to the independently identified original browser window and is outside the
+native chooser. Retain the document root in the observation. Do not omit an
+unknown branch, a native root or any part of the chooser's ancestry. Refuse
+a web document within the chooser, including a hidden one. Require a complete
+observation of all other chooser descendants and their relevant states,
+including hidden and focused nodes. A failed or truncated walk of those
+descendants cannot establish uniqueness. Keep the existing full document
+traversal for the debugging page, Firefox toolbar, extension popup and all
+other actions outside the chooser.
+
+Pin the identified native chooser chain and require it again before
+**Ctrl+L**, typing the path and **Enter**. Keep the required caption,
+unique focused location, exact path readback, dismissal and actual add-on
+identity checks. If ownership, ancestry, shape or focus becomes uncertain,
+stop before sending further input. Wait only within the existing observation
+limits for an incomplete presentation and never accept partial evidence.
+
+Use the existing bounded refusal phases for dialog, owner, accessible
+chooser, shape, focus, location, readback and dismissal. Distinguish an
+unresolved accessibility registration (`firefox-file-picker-registry`), an
+incomplete native root inventory or ancestry (`firefox-file-picker-roots`),
+an incomplete chooser descendant observation (`firefox-file-picker-incomplete`)
+and malformed, unexpected or conflicting captions, or their absence from both
+the window and accessible chooser
+(`firefox-file-picker-caption`). Reserve the accessible chooser phase for
+a completed observation that has not established an eligible chooser.
+Report these categories without raw accessibility data or window names.
+
+Before attempting the installed journey, exercise complete native root
+enumeration with an unrelated web document whose descendants cannot be read.
+Verify that an eligible chooser with complete descendants can still be
+recognized and that unrelated documents are read during ordinary Firefox
+actions. Refuse missing or duplicate exact-PID registrations, unknown owners,
+unreadable roots, uncertain ancestry, a competing native dialog, an embedded
+web document, and unreadable chooser descendants even after a valid focused
+field was seen. Exercise caption failures, changed ownership and focus before
+input, and retained chain identity through location readback. Verify the
+fixed failure category for each refused observation and that no corresponding
+input follows it. The installed acceptance still requires the regular native
+Firefox debugging page to load the paired XPI and the complete popup-to-goal
+journey above. A simulated accessibility tree or standalone GTK example
+cannot qualify that journey.
