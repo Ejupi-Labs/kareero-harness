@@ -190,6 +190,22 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 }
 .saved-cv-supporting-details dt { font-weight: 600; }
 .saved-cv-supporting-details dd { margin: 0; min-inline-size: 0; }
+[data-saved-cv-inspection] {
+  display: grid;
+  justify-items: start;
+  gap: .9rem;
+  margin-block-start: 1.15rem;
+  padding-block-start: .9rem;
+  border-block-start: 1px solid var(--border);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+[data-saved-cv-inspection] > [role=group] { inline-size: 100%; border-radius: .2rem; scroll-margin-block: .9rem; }
+[data-saved-cv-inspection] > [role=group] > p { margin: 0; }
+[data-saved-cv-inspection] > [role=group]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+[data-saved-cv-inspection] .button { max-inline-size: 100%; scroll-margin-block: .9rem; }
+.saved-cv-inspection-actions { display: flex; flex-wrap: wrap; gap: .9rem; }
+.saved-cv-inspection-actions:empty { display: none; }
 .material-preparation > * + * { margin-block-start: 1rem; }
 .material-preparation [data-material-draft-entry]:empty { display: none; }
 .material-preparation [data-material-draft-entry] > * + * { margin-block-start: .9rem; }

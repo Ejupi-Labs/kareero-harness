@@ -3899,6 +3899,59 @@ it('retains the later reader and prevents a held Return from becoming setup cons
   confirm.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
 });
 
+it('holds a lost confirmation reply and requires a separate Check without replay or inferred cancellation', async () => {
+  const pending = delayed();
+  let binding: SavedBinding, checked = 0;
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name, args) => {
+    if (name === checkInspection) return { state: ++checked === 1 ? 'setup_available' : 'uninspected', binding };
+    const action = (args?.input as { action: string }).action;
+    if (action === 'prepare') return { state: 'prepared', confirmationId, workspace: workspaceLocation, binding };
+    expect(action).toBe('confirm');
+    return pending.response;
+  });
+  binding = entry.file.binding;
+  await click(entry.receipt.action); await click(button(entry.host, checkRecord)); await click(button(entry.host, setUpRecords));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await click(button(entry.host, 'Confirm setup'));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(entry.host.textContent).toContain('Setup could not be confirmed');
+  expect(button(entry.host, 'Confirm setup')).toBeUndefined();
+  expect(entry.call).toHaveBeenCalledTimes(4);
+  await click(button(entry.host, checkRecord));
+  pending.deliver({ state: 'setup_complete', binding, confirmationId }); await flush();
+  expect(entry.host.textContent).toContain('Uninspected');
+  expect(entry.host.textContent).not.toContain('Inspection records were set up');
+  expect(entry.call).toHaveBeenCalledTimes(5);
+});
+
+it('retires the preceding setup consent when another exact file prepares', async () => {
+  let firstBinding: SavedBinding, secondBinding: SavedBinding;
+  const secondId = fixtureId(972);
+  const first = inspectionReceipt('Campaign', 'history', async (name, args) => {
+    if (name === checkInspection) return { state: 'setup_available', binding: firstBinding };
+    const action = (args?.input as { action: string }).action;
+    if (action === 'prepare') return { state: 'prepared', confirmationId, workspace: workspaceLocation, binding: firstBinding };
+    expect(action).toBe('cancel');
+    return { state: 'cancelled', confirmationId };
+  });
+  const second = inspectionReceipt('Panta', 'material_receipt', async (name, args) => {
+    if (name === checkInspection) return { state: 'setup_available', binding: secondBinding };
+    const action = (args?.input as { action: string }).action;
+    if (action === 'prepare') return { state: 'prepared', confirmationId: secondId, workspace: workspaceLocation, binding: secondBinding };
+    expect(action).toBe('confirm');
+    return { state: 'setup_complete', confirmationId: secondId, binding: secondBinding };
+  });
+  firstBinding = first.file.binding; secondBinding = second.file.binding;
+  await click(first.receipt.action); await click(button(first.host, checkRecord)); await click(button(first.host, setUpRecords));
+  await click(second.receipt.action); await click(button(second.host, checkRecord)); await click(button(second.host, setUpRecords));
+  expect(first.call.mock.calls.at(-1)).toEqual([setupInspection, { input: { action: 'cancel', reference: first.reference, confirmationId } }]);
+  await click(button(first.host, 'Confirm setup'));
+  expect(first.host.textContent).toContain('Setup could not be confirmed');
+  expect(first.call).toHaveBeenCalledTimes(4);
+  await click(button(second.host, 'Confirm setup'));
+  expect(second.call.mock.calls.at(-1)).toEqual([setupInspection, { input: { action: 'confirm', reference: second.reference, confirmationId: secondId } }]);
+});
+
 it.each(comparisonPaths)('compares only the confirmed $source $kind receipt and reads every occurrence', async path => {
   const reply = delayed(), compare = vi.fn(() => reply.response);
   const own = fixture(path.source);
