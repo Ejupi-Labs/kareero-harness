@@ -204,6 +204,7 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
     await compose(view);
     const save = view.button('Save direction'); expect(document.activeElement).toBe(save);
     expectScope(save, text, ['Italian', 'Swiss French']);
+    expect(description(save)).toContain('Example applicant');
     expect(view.panel.textContent).toContain(text);
     expect(api.commit).not.toHaveBeenCalled();
     view.click('Back to edit');
