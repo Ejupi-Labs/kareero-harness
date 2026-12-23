@@ -237,7 +237,8 @@ def prove_route(args, pins, receipt):
             first.close()
         observed.append("first-window-closed")
         saved = snapshot(workspace)
-        require(first.saved_assessment_time == saved.assessment_time
+        require(first.listing_ref == saved.listing_id
+                and first.saved_assessment_time == saved.assessment_time
                 and first.saved_packet_time == saved.packet_time, "native-state")
         receipt["recordsSha256"] = saved.digest
         observed.append("review-verified")
@@ -248,7 +249,8 @@ def prove_route(args, pins, receipt):
                 require(second.reopen_and_export() == REOPEN, "export-unavailable")
             finally:
                 observed.extend(second.observations)
-            require(second.saved_assessment_time == saved.assessment_time
+            require(second.listing_ref == saved.listing_id
+                    and second.saved_assessment_time == saved.assessment_time
                     and second.saved_packet_time == saved.packet_time, "record-drift")
             second.close()
         require(len(desktop.past_processes) == 2, "window-identity")
