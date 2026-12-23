@@ -1,5 +1,6 @@
 """Controls for the private verifier; these stores are synthetic unit fixtures only."""
 
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -182,13 +183,13 @@ class ColdStoreControls(unittest.TestCase):
             'INSERT INTO sessions VALUES(?,?,?)', [(GOAL_ID, 2, json.dumps(state))])
 
     def write(self, name, schema, query, rows):
-        with sqlite3.connect(self.root / name) as db:
+        with closing(sqlite3.connect(self.root / name)) as db, db:
             db.executescript(schema)
             db.executemany(query, rows)
         (self.root / name).chmod(0o600)
 
     def change(self, name, query, rows):
-        with sqlite3.connect(self.root / name) as db:
+        with closing(sqlite3.connect(self.root / name)) as db, db:
             db.executemany(query, rows)
 
     def inspect(self):
@@ -222,7 +223,7 @@ class ColdStoreControls(unittest.TestCase):
         with self.assertRaises(VerificationError):
             self.inspect()
         self.change('goal-vacancies.sqlite3', 'UPDATE browser_assessments SET record=?', [(json.dumps(assessment()),)])
-        with sqlite3.connect(self.root / 'goal-agent.sqlite3') as db:
+        with closing(sqlite3.connect(self.root / 'goal-agent.sqlite3')) as db, db:
             state = json.loads(db.execute('SELECT state FROM sessions').fetchone()[0])
         state['context']['selectedVacancyId'] = FIRST.vacancy_id
         self.change('goal-agent.sqlite3', 'UPDATE sessions SET state=?', [(json.dumps(state),)])
