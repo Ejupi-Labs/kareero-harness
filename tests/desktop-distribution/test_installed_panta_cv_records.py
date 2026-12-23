@@ -1,0 +1,257 @@
+"""Refusal controls for the separate retained Panta and earlier Word CV path."""
+
+import copy
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import installed_sourced_cv_records as shared
+import installed_panta_cv_records as records
+import installed_panta_cv_publications as publications
+from test_installed_sourced_cv_records import fact, operation, revision, uid
+
+
+NOW = 1776673800
+NAMESAKE = '3e4be417-5d1b-4797-a7fe-48ef6c20f5aa'
+CHOSEN = '280cdf28-5512-45da-94fa-bada56fdd88f'
+
+
+def framed(*fields):
+    return shared.sha(b''.join(len(value.encode()).to_bytes(8, 'big') + value.encode() for value in fields))
+
+
+def publication(posting, offset):
+    goal, occurrence = uid(30), uid(offset)
+    source_url = f'https://jobs.lever.co/fixture/{posting}?ref={occurrence}'
+    source_key = framed('posting', 'p1', 's1', source_url)
+    pending_id = framed(goal, occurrence, 'synthetic', occurrence)
+    anchor = {'version': 1, 'sourceKind': 'panta',
+              'reference': {'goalId': goal, 'pendingId': pending_id, 'sourceKey': source_key},
+              'sourceReadId': occurrence, 'listingId': 'synthetic', 'retainedOperationId': occurrence,
+              'sourceId': 's1', 'postingId': 'p1', 'sourceUrl': source_url, 'title': shared.TITLE,
+              'observedAt': '2026-04-20T08:30:00Z', 'lastCheckedAt': None, 'savedState': None,
+              'reasons': ['workplace'], 'snapshotDigest': '9' * 64}
+    observation = {'identity': {'authority': 'lever', 'tenant': 'fixture', 'postingId': posting},
+                   'verificationId': uid(offset + 1), 'sourceUrl': source_url,
+                   'apiUrl': f'https://api.lever.co/v0/postings/fixture/{posting}', 'observedAt': NOW,
+                   'responseSha256': 'a' * 64,
+                   'contentSha256': shared.sha(b'<h2>Requirements</h2><p>No requirements.</p>'),
+                   'textSha256': shared.sha(b'Requirements\nNo requirements.'),
+                   'title': shared.TITLE, 'organization': None, 'location': None}
+    listing = shared.digest_json(['lever', 'fixture', posting])
+    selection = {'goalId': goal, 'vacancyId': framed(goal, 'official_campaign', listing),
+                 'postingIndex': 0, 'revision': f'{offset:064x}'}
+    return {'pantaContextId': uid(offset + 2), 'contextReviewId': uid(offset + 3),
+            'contextAuthorizationId': uid(offset + 4), 'contextExpiresAt': NOW + 590,
+            'intakeId': uid(offset + 5), 'intakeReviewId': uid(offset + 6), 'intakeExpiresAt': NOW + 590,
+            'verificationId': observation['verificationId'], 'assessmentId': uid(offset + 7),
+            'assessmentReviewId': uid(offset + 8), 'adoptionReviewId': uid(offset + 9),
+            'adoptionId': uid(offset + 10), 'assessmentExpiresAt': NOW + 590, 'adoptionExpiresAt': NOW + 590,
+            'selection': selection, 'observation': observation, 'anchor': anchor}
+
+
+def seed():
+    chosen, namesake = publication(CHOSEN, 100), publication(NAMESAKE, 200)
+    return {'schema': 'installed-panta-sourced-cv-seed-v1', 'goalId': uid(30), 'goalTitle': shared.GOAL,
+            'chosen': chosen, 'namesake': namesake, 'validUntil': NOW + 590,
+            'binding': {'scope': {'context': {'pantaContextId': chosen['pantaContextId'],
+                                              'assessmentId': chosen['assessmentId'], 'selection': chosen['selection']},
+                                  'publication': chosen['observation']}, 'draftId': uid(40)},
+            'root': operation(41), 'rootContentDigest': 'f' * 64,
+            'facts': [fact(1, shared.SOURCES[0]), fact(2, shared.SOURCES[1])],
+            'letter': {'operation': operation(42), 'file': {'fileVersionId': uid(43), 'filename': 'Cover letter.docx',
+                       'format': 'docx', 'interpretation': 'document', 'contentDigest': 'e' * 64,
+                       'byteLength': 42, 'duplicateOf': None, 'parentVersionId': None}}}
+
+
+def pending_record(item, goal):
+    anchor = item['anchor']
+    occurrence, url = anchor['sourceReadId'], anchor['sourceUrl']
+    source = {'postingId': 'p1', 'sourceId': 's1', 'sourceName': 'Synthetic source', 'sourceKind': None,
+              'sourceUrl': url, 'openKey': anchor['reference']['sourceKey'], 'linkStatus': 'https',
+              'availability': 'unknown', 'freshness': None, 'observedOpenAt': None, 'verifiedOpenAt': None,
+              'lastSeenAt': None, 'publishedAt': None, 'active': None, 'sourceEnabled': True}
+    lead = {'listingId': 'synthetic', 'title': shared.TITLE, 'employer': None, 'locationClass': 'unknown',
+            'locationText': None, 'employmentType': None, 'jobUrl': None, 'jobOpenKey': None,
+            'activeInIndex': None, 'sources': [source], 'matchedLocation': None, 'countries': []}
+    value = {'id': anchor['reference']['pendingId'], 'goalId': goal, 'readId': occurrence, 'operationId': occurrence,
+             'lead': lead, 'reasons': ['workplace'], 'observedAt': anchor['observedAt']}
+    anchor['snapshotDigest'] = shared.digest_json(value)
+    return value
+
+
+def pending_row(value, state=0):
+    return (value['id'], value['goalId'], value['operationId'],
+            framed(value['goalId'], value['readId'], value['lead']['listingId']),
+            state, shared.compact(value), shared.digest_json(value))
+
+
+def chain(s):
+    order = shared.fact_order(s['facts'])
+    overlay = shared.expected_overlay(s)
+    first = revision(s, 41, None, 1, order)
+    second = revision(s, 55, first['operation'], 2, order[::-1])
+    third = revision(s, 56, second['operation'], 3, order[::-1], overlay)
+    fourth = revision(s, 57, third['operation'], 4, order, overlay)
+    return first, second, third, fourth
+
+
+def renewal_request(s, request_id, parent, child):
+    return {'binding': s['binding'], 'requestId': request_id, 'parent': parent['operation'],
+            'order': child['order'], 'intent': {'kind': 'reorder'}}
+
+
+class PantaCvRecordsControls(unittest.TestCase):
+    def failure(self):
+        return self.assertRaises(shared.RecordsFailure)
+
+    def test_seed_binds_named_distinct_anchors_to_the_exact_target_with_live_grants(self):
+        original = seed()
+        records.checked_seed_receipt(original, NOW)
+        for mutation in ('swap', 'duplicate', 'scope', 'grant', 'new field', 'same assessment', 'source', 'letter', 'schema'):
+            with self.subTest(mutation=mutation), self.failure():
+                value = copy.deepcopy(original)
+                if mutation == 'swap':
+                    value['chosen'], value['namesake'] = value['namesake'], value['chosen']
+                elif mutation == 'duplicate':
+                    value['namesake'] = value['chosen']
+                elif mutation == 'scope':
+                    value['binding']['scope']['context']['pantaContextId'] = value['namesake']['pantaContextId']
+                elif mutation == 'grant':
+                    value['namesake']['assessmentExpiresAt'] = NOW - 1
+                elif mutation == 'new field':
+                    value['chosen']['extra'] = None
+                elif mutation == 'same assessment':
+                    value['namesake']['assessmentId'] = value['chosen']['assessmentId']
+                elif mutation == 'source':
+                    value['chosen']['observation']['sourceUrl'] = value['namesake']['observation']['sourceUrl']
+                elif mutation == 'letter':
+                    value['letter']['file']['fileVersionId'] = None
+                else:
+                    value['schema'] = 'installed-sourced-cv-seed-v1'
+                records.checked_seed_receipt(value, NOW)
+        with self.failure():
+            records.checked_seed_receipt(original, NOW + 591)
+
+    def test_retained_pending_record_rejoins_all_anchor_fields_and_native_hashes(self):
+        s = seed()
+        item = s['chosen']
+        value = pending_record(item, s['goalId'])
+        row = pending_row(value)
+        self.assertEqual(publications.check_pending_record(row, item, s['goalId'], NOW), item['anchor'])
+        for mutation in ('tombstone', 'hash', 'same-title substitute', 'changed source key', 'extra lead field', 'receipt order'):
+            with self.subTest(mutation=mutation), self.failure():
+                wrong = copy.deepcopy(value)
+                if mutation == 'tombstone':
+                    altered = pending_row(wrong, 1)
+                elif mutation == 'hash':
+                    altered = row[:-1] + ('0' * 64,)
+                elif mutation == 'same-title substitute':
+                    altered = pending_row(pending_record(s['namesake'], s['goalId']))
+                elif mutation == 'changed source key':
+                    wrong['lead']['sources'][0]['openKey'] = '0' * 64
+                    altered = pending_row(wrong)
+                elif mutation == 'extra lead field':
+                    wrong['lead']['extra'] = 1
+                    altered = pending_row(wrong)
+                else:
+                    wrong = dict(reversed(list(wrong.items())))
+                    altered = pending_row(wrong)
+                publications.check_pending_record(altered, item, s['goalId'], NOW)
+
+    def test_four_revisions_preserve_the_single_a2_edit_before_and_after_final_order_save(self):
+        s = seed()
+        revisions = chain(s)
+        binding = s['binding']
+        scope = binding['scope']
+        with sqlite3.connect(':memory:') as db:
+            db.execute('CREATE TABLE cv_drafts(id,context_key,scope_key,scope,root,head)')
+            db.execute('CREATE TABLE cv_draft_revisions(operation,draft,ordinal,record)')
+            db.execute('INSERT INTO cv_drafts VALUES(?,?,?,?,?,?)', (binding['draftId'], shared.digest_json(scope['context']),
+                       shared.digest_json(scope), shared.compact(scope), s['root']['operationId'], revisions[-1]['operation']['operationId']))
+            for version in revisions:
+                db.execute('INSERT INTO cv_draft_revisions VALUES(?,?,?,?)', (version['operation']['operationId'],
+                           binding['draftId'], version['ordinal'], shared.compact(version)))
+            self.assertEqual(records.check_draft(db, s, 4, revisions[-1]['operation']['operationId']), list(revisions))
+            for ordinal, mutation in ((2, {'order': revisions[0]['order']}), (2, {'authoredWordingDigest': '0' * 64}),
+                                      (3, {'parent': revisions[0]['operation']}), (4, {'order': revisions[2]['order']}),
+                                      (4, {'authoredWordingDigest': '9' * 64})):
+                with self.subTest(ordinal=ordinal, mutation=mutation):
+                    good = revisions[ordinal - 1]
+                    db.execute('UPDATE cv_draft_revisions SET record=? WHERE ordinal=?',
+                               (shared.compact(good | mutation), ordinal))
+                    with self.failure():
+                        records.check_draft(db, s, 4, revisions[-1]['operation']['operationId'])
+                    db.execute('UPDATE cv_draft_revisions SET record=? WHERE ordinal=?', (shared.compact(good), ordinal))
+            with self.failure():
+                records.check_draft(db, s, 4, revisions[2]['operation']['operationId'])
+
+    def test_two_reorder_receipts_each_bind_the_immediate_parent_and_exact_child(self):
+        s = seed()
+        first, second, third, fourth = chain(s)
+        for parent, child, request_id in ((first, second, uid(80)), (third, fourth, uid(81))):
+            request = renewal_request(s, request_id, parent, child)
+            outcome = {'state': 'committed', 'revision': child}
+            records.check_order_receipt(shared.compact(request), shared.digest_json(request), shared.compact(outcome),
+                                        s, parent, child, request_id)
+            for change in ({'parent': fourth['operation']}, {'order': parent['order']}, {'requestId': child['operation']['operationId']}):
+                altered = request | change
+                with self.failure():
+                    records.check_order_receipt(shared.compact(altered), shared.digest_json(altered), shared.compact(outcome),
+                                                s, parent, child, request_id)
+            with self.failure():
+                records.check_order_receipt(shared.compact(request), shared.digest_json(request), shared.compact({'state': 'pending'}),
+                                            s, parent, child, request_id)
+
+    def test_earlier_file_claim_is_bound_to_ui_version_not_equal_bytes_under_another_identity(self):
+        s = seed()
+        _, _, third, fourth = chain(s)
+        op, digest = third['operation'].values()
+        material = (op, s['goalId'], digest, 'draft-digest', uid(90), '{}', b'docx bytes', 'b' * 64, 1)
+        cv = (op, uid(90), uid(91), 'CV variant.docx', 'docx', 'document', 'b' * 64, len(b'docx bytes'), b'docx bytes', None, None)
+        origin = (uid(91), 'generated', op, digest)
+        claim = (op, s['binding']['draftId'], digest)
+        records.check_claimed_document(claim, cv, origin, material, s, third, uid(91), len(b'docx bytes'))
+        for wrong_claim, wrong_cv, wrong_origin, observed, length in (
+                (claim, cv[:2] + (uid(92),) + cv[3:], origin, uid(91), len(b'docx bytes')),
+                (claim, cv, origin, uid(92), len(b'docx bytes')),
+                (claim, cv, origin, uid(91), len(b'docx bytes') + 1),
+                ((fourth['operation']['operationId'], claim[1], claim[2]), cv, origin, uid(91), len(b'docx bytes')),
+                (claim, cv, (uid(91), 'provided', None, None), uid(91), len(b'docx bytes')),
+                (claim, cv[:8] + (b'evil bytes',) + cv[9:], origin, uid(91), len(b'docx bytes'))):
+            with self.failure():
+                records.check_claimed_document(wrong_claim, wrong_cv, wrong_origin, material, s, third, observed, length)
+
+    def test_later_cold_snapshot_rejects_any_protected_native_store_or_file_identity_change(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            for index, leaf in enumerate(records.STORES):
+                path = root / leaf
+                path.write_bytes(bytes([index + 1]))
+                path.chmod(0o600)
+            files = records.collect_snapshot(root, seed=True)
+            snapshot = records.ConfirmedSnapshot(files, uid(1), uid(2), uid(3), uid(4), 12, 'a' * 64,
+                                                 shared.snapshot_digest(files), shared.root_identity(root))
+            self.assertEqual(records.read_history(root, snapshot), snapshot.digest)
+            for leaf in ('pending-panta-sources-v2.sqlite3', 'career-documents.sqlite3'):
+                path = root / leaf
+                raw = path.read_bytes()
+                path.write_bytes(b'changed')
+                with self.failure():
+                    records.read_history(root, snapshot)
+                path.write_bytes(raw)
+            extra = root / 'unexpected.sqlite3'
+            extra.touch()
+            with self.failure():
+                records.collect_snapshot(root)
+            extra.unlink()
+            sidecar = root / 'pending-panta-sources-v2.sqlite3-wal'
+            sidecar.touch()
+            with self.failure():
+                records.collect_snapshot(root)
+
+
+if __name__ == '__main__':
+    unittest.main()
