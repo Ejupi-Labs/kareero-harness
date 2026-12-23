@@ -335,6 +335,16 @@ fn verifying_the_package_cannot_request_workspace_creation() {
     );
 }
 
+#[cfg(target_os = "linux")]
+fn linux_package_variant(counter: bool, cv_workspace: bool) -> Option<&'static str> {
+    match (counter, cv_workspace) {
+        (false, false) => Some("default"),
+        (true, false) => Some("counter"),
+        (false, true) => Some("cv-inspection-workspace"),
+        (true, true) => None,
+    }
+}
+
 /// Report the native build identity used by the Linux distribution builder.
 #[cfg(target_os = "linux")]
 pub fn linux_package_diagnostic(
@@ -352,7 +362,9 @@ pub fn linux_package_diagnostic(
         return Some(1);
     }
     let revision = option_env!("KAREERO_LINUX_PACKAGE_REVISION").unwrap_or("unpackaged");
-    let variant = if enabled { "counter" } else { "default" };
+    let Some(variant) = linux_package_variant(enabled, cfg!(feature = "cv-inspection-workspace")) else {
+        return Some(1);
+    };
     println!("{revision} {variant}");
     Some(0)
 }
