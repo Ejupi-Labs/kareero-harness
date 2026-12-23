@@ -723,9 +723,11 @@ class Actor:
             self.identity = current
             require(all(not os.readlink(fd).startswith(str(args.home)) for fd in (proc / "fd").iterdir()),
                     "ORDINARY_ACTOR")
-            counter = ("inspectionActors" if isinstance(self, InspectionActor) else
-                       "publishedSaveActors" if isinstance(self.case, PublishedCase) else
-                       "nativeChoiceActors" if isinstance(self.case, ChoiceCase) else "ordinaryActors")
+            counter = getattr(self, "actor_counter", None)
+            if counter is None:
+                counter = ("inspectionActors" if isinstance(self, InspectionActor) else
+                           "publishedSaveActors" if isinstance(self.case, PublishedCase) else
+                           "nativeChoiceActors" if isinstance(self.case, ChoiceCase) else "ordinaryActors")
             self.run.report[counter] += 1
         else:
             require(self.identity == current, "ORDINARY_ACTOR")
@@ -831,7 +833,7 @@ class InspectionActor(Actor):
         require(self.completed_process(), "INSPECTION_ACTOR")
 
 
-def inspection_digests(case, baseline, journey, route):
+def inspection_bindings(case, baseline, journey, route):
     import published_save_records
     documents, _ = observe.documents_on_disk(case.root, baseline)
     with observe.reader(case.root / observe.MATERIALS, 0x4b434d54) as db:
@@ -839,7 +841,12 @@ def inspection_digests(case, baseline, journey, route):
         scope = observe.closed_json(scope_raw)
         revisions = [observe.closed_json(raw) for raw, in observe.rows(db, 'SELECT record FROM cv_draft_revisions ORDER BY ordinal', 4)]
     require(tuple(doc.version for doc in documents) == journey.versions, "INSPECTION_RECORDS")
-    result = [observe.digest(records.canonical(published_save_records.saved_lineage(scope, journey.draft, revisions, index, documents[index], route))) for index in range(3)]
+    return [published_save_records.saved_lineage(scope, journey.draft, revisions, index, documents[index], route)
+            for index in range(3)]
+
+
+def inspection_digests(case, baseline, journey, route):
+    result = [observe.digest(records.canonical(binding)) for binding in inspection_bindings(case, baseline, journey, route)]
     require(len(set(result)) == 3, "INSPECTION_RECORDS")
     return result
 
@@ -1315,6 +1322,11 @@ class Run:
         self.report["case"] = "INSPECTION"
         for route, case, journey in journeys:
             self.inspection(case, route, journey)
+        import first_reservation
+        require(all(self.report[key] == 0 for key in first_reservation.COUNTS), "RESERVATION_COUNTS")
+        self.report["case"] = "FIRST_RESERVATION"
+        for route, case, journey in journeys:
+            first_reservation.run(self, case, route, journey)
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
@@ -1328,6 +1340,8 @@ class Run:
         require(all(self.report[key] == count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
         require(all(self.report[key] == count for key, count in INSPECTION_COUNTS.items()), "INSPECTION_COUNTS")
         total_actors = EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"] + PUBLISHED_SAVE_COUNTS["publishedSaveActors"] + INSPECTION_COUNTS["inspectionActors"]
+        require(all(self.report[key] == count for key, count in first_reservation.COUNTS.items()), "RESERVATION_COUNTS")
+        total_actors += first_reservation.COUNTS["reservationActors"] + first_reservation.COUNTS["reservationWriterActors"]
         require(len(self.identities) == total_actors and len(self.specimen_identities) == total_cases, "ORDINARY_COUNTS")
         return names
 

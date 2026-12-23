@@ -12,7 +12,8 @@ ORIGINAL_SCHEMA = "linux-saved-cv-v1"
 PUBLICATION_SCHEMA = "linux-saved-cv-v2"
 NATIVE_CHOICE_SCHEMA = "linux-saved-cv-v3"
 PUBLISHED_SAVE_SCHEMA = "linux-saved-cv-v4"
-SCHEMA = "linux-saved-cv-v5"
+INSPECTION_SCHEMA = "linux-saved-cv-v5"
+SCHEMA = "linux-saved-cv-v6"
 PUBLICATION_EXPECTED = {
     "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
     "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
@@ -36,6 +37,15 @@ INSPECTION_EXPECTED = {
     "inspectionSettledPrepareRefusals": 2, "inspectionColdActors": 2,
     "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6, "inspectionUnwitnessedRefusals": 4,
 }
+RESERVATION_EXPECTED = {
+    "reservationCases": 2, "reservationActors": 10, "reservationWriterActors": 6,
+    "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
+    "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
+    "reservationPeerRefusals": 2, "reservationConfirmed": 2, "reservationColdReads": 4,
+    "reservationOriginalLockChecks": 4, "reservationUnpublishedRows": 2,
+}
+RESERVATION_REFUSALS = {"RESERVATION_ACTOR", "RESERVATION_SEQUENCE", "RESERVATION_RECORDS",
+                        "RESERVATION_COUNTS", "RESERVATION_LOCK"}
 INSPECTION_REFUSALS = {"INSPECTION_ACTOR", "INSPECTION_SEQUENCE", "INSPECTION_RECORDS", "INSPECTION_COUNTS"}
 PUBLISHED_SAVE_REFUSALS = {"PUBLISHED_SAVE_ACTOR", "PUBLISHED_SAVE_SEQUENCE", "PUBLISHED_SAVE_RECORDS",
                            "PUBLISHED_SAVE_COUNTS"}
@@ -65,7 +75,8 @@ IDENTITY = {"schema", "outcome", "case", "refusal", "executableSha256"}
 PUBLICATION_COUNTS = (*COUNTS, *PUBLICATION_EXPECTED)
 NATIVE_CHOICE_COUNTS = (*PUBLICATION_COUNTS, *NATIVE_CHOICE_EXPECTED)
 PUBLISHED_SAVE_COUNTS = (*NATIVE_CHOICE_COUNTS, *PUBLISHED_SAVE_EXPECTED)
-CURRENT_COUNTS = (*PUBLISHED_SAVE_COUNTS, *INSPECTION_EXPECTED)
+INSPECTION_COUNTS = (*PUBLISHED_SAVE_COUNTS, *INSPECTION_EXPECTED)
+CURRENT_COUNTS = (*INSPECTION_COUNTS, *RESERVATION_EXPECTED)
 
 
 def unique_fields(pairs):
@@ -97,21 +108,25 @@ def observed(path: Path, executable):
     if len(data) > 4096:
         raise ValueError("excessive observation report")
     result = json.loads(data, object_pairs_hook=unique_fields)
-    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, PUBLISHED_SAVE_SCHEMA, NATIVE_CHOICE_SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
+    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, INSPECTION_SCHEMA, PUBLISHED_SAVE_SCHEMA, NATIVE_CHOICE_SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
         raise ValueError("unrecognized observation schema")
     current = result["schema"] == SCHEMA
-    published_save = result["schema"] in (SCHEMA, PUBLISHED_SAVE_SCHEMA)
+    inspection = result["schema"] in (SCHEMA, INSPECTION_SCHEMA)
+    published_save = inspection or result["schema"] == PUBLISHED_SAVE_SCHEMA
     native_choice = published_save or result["schema"] == NATIVE_CHOICE_SCHEMA
     publication = native_choice or result["schema"] == PUBLICATION_SCHEMA
-    counts = CURRENT_COUNTS if current else PUBLISHED_SAVE_COUNTS if published_save else NATIVE_CHOICE_COUNTS if native_choice else PUBLICATION_COUNTS if publication else COUNTS
+    counts = CURRENT_COUNTS if current else INSPECTION_COUNTS if inspection else PUBLISHED_SAVE_COUNTS if published_save else NATIVE_CHOICE_COUNTS if native_choice else PUBLICATION_COUNTS if publication else COUNTS
     cases = CASE_NAMES | {"ORDINARY_PUBLICATION"} if publication else CASE_NAMES
     refusals = REFUSALS | PUBLICATION_REFUSALS if publication else REFUSALS
     if published_save:
         cases = cases | {"PUBLISHED_SAVE"}
         refusals = refusals | PUBLISHED_SAVE_REFUSALS
-    if current:
+    if inspection:
         cases = cases | {"INSPECTION"}
         refusals = refusals | INSPECTION_REFUSALS
+    if current:
+        cases = cases | {"FIRST_RESERVATION"}
+        refusals = refusals | RESERVATION_REFUSALS
     if (
         set(result) != IDENTITY | set(counts)
         or result["executableSha256"] != executable or executable is None
@@ -131,8 +146,10 @@ def observed(path: Path, executable):
             expected.update(NATIVE_CHOICE_EXPECTED)
         if published_save:
             expected.update(PUBLISHED_SAVE_EXPECTED)
-        if current:
+        if inspection:
             expected.update(INSPECTION_EXPECTED)
+        if current:
+            expected.update(RESERVATION_EXPECTED)
         if (
             result["case"] != "COMPLETE" or result["refusal"] != "NONE"
             or any(result[k] != expected[k] for k in expected)
