@@ -108,6 +108,7 @@ fn exercise_personal_opening(
     applicant: &owner::Fixture,
     request: &Request,
     original: &Review,
+    intent: &Intent,
     original_document: &StoredDocument,
     frozen: &(String, Vec<u8>),
 ) -> EditedProof {
@@ -296,7 +297,11 @@ fn exercise_personal_opening(
     assert_eq!(unobserved["status"], "not_observed");
     assert_eq!(unobserved["file"], *reviewed);
     assert!(material_and_document_bytes(root) == held);
-    let stored = active_document::claim_once(applicant, &selected, reviewed, file_request);
+    let retained = json!({
+        "input":{"action":"recover_local_letter","request":request,"intent":intent},
+        "expected":{"status":"found","review":original},
+    });
+    let stored = active_document::claim_once(applicant, &selected, reviewed, file_request, &retained);
     assert_eq!(stored["status"], "saved");
     assert_eq!(stored["requestId"], json!(file_request));
     assert_eq!(stored["file"], *reviewed);
@@ -532,7 +537,7 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert_eq!(claimed(root, operation), frozen);
     let after_save = present(&reopened, config, root, operation).unwrap();
     assert_eq!(after_save.document.as_ref(), Some(&stored));
-    let edited = exercise_personal_opening(&applicant, &request, &review, &stored, &frozen);
+    let edited = exercise_personal_opening(&applicant, &request, &after_save, &initial.intent, &stored, &frozen);
     active_document::look_for_preparation(
         root,
         config,
@@ -555,10 +560,13 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     let earlier_document = save(&reopened, config, root, legacy_operation).unwrap();
     assert_eq!(earlier_document.content_digest, legacy.content_digest);
     assert!(word_bytes(root, &earlier_document, legacy_operation) == earlier_bytes.1);
+    let saved_legacy = present(&reopened, config, root, legacy_operation).unwrap();
+    assert_eq!(saved_legacy.document.as_ref(), Some(&earlier_document));
     exercise_personal_opening(
         &applicant,
         &earlier,
-        &legacy,
+        &saved_legacy,
+        &first_intent,
         &earlier_document,
         &earlier_bytes,
     );

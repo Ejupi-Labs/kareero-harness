@@ -132,6 +132,7 @@ pub(super) fn claim_once(
     selected: &file::ReviewInput,
     reviewed: &Value,
     request: Uuid,
+    retained: &Value,
 ) -> Value {
     let root = &applicant.root;
     let input =
@@ -180,11 +181,11 @@ pub(super) fn claim_once(
         assert_eq!(invoke(FINISH, json!({"input":input})), saved);
         saved
     });
-    cold_check(&input, &saved);
+    cold_check(&input, &saved, retained);
     saved
 }
 
-fn cold_check(input: &Value, saved: &Value) {
+fn cold_check(input: &Value, saved: &Value, retained: &Value) {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -204,7 +205,7 @@ fn cold_check(input: &Value, saved: &Value) {
         .spawn()
         .unwrap();
     let mut pipe = child.stdin.take().unwrap();
-    let payload = serde_json::to_vec(&json!({"input":input,"saved":saved})).unwrap();
+    let payload = serde_json::to_vec(&json!({"input":input,"saved":saved,"retained":retained})).unwrap();
     pipe.write_all(&payload).unwrap();
     drop(pipe);
     let result = child.wait_with_output().unwrap();
@@ -231,6 +232,12 @@ fn a_fresh_document_checks_only_the_existing_personal_file() {
         serde_json::from_reader(std::io::stdin().lock().take(2 * 1024 * 1024)).unwrap();
     let before = material_and_document_bytes(&root);
     main_document(&root, &config, |_, invoke| {
+        let retained = &payload["retained"];
+        let original = invoke(
+            "review_campaign_material",
+            json!({"input": retained["input"]}),
+        );
+        assert_eq!(original, retained["expected"]);
         let result = invoke(CHECK, json!({"input":payload["input"]}));
         assert_eq!(result, payload["saved"]);
         assert_eq!(result["status"], "saved");
