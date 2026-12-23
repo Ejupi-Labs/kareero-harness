@@ -3,6 +3,8 @@ import type { LetterFileService } from './campaign-letter-file';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import type { LetterRecovery } from './campaign-letter-recovery';
 import type { MaterialReview } from './campaign-reviewed-material';
+import { earlierLetterReview } from './earlier-letter-review';
+import type { EarlierLetterReader } from './earlier-letter-wording';
 import { changedLetterSlots, emptyLetterWording, letterSlots as slots, letterSlotLimit, validLetterText,
   type LetterDraftInput, type LetterDraftOutcome, type LetterRevision, type LetterSlot as Slot, type LetterWording, type SaveLetterWording } from './campaign-letter-draft';
 type Selection = {
@@ -10,7 +12,8 @@ type Selection = {
   end: number;
   direction: HTMLTextAreaElement['selectionDirection'];
 };
-type Edit = Selection & { slot: Slot; previous: string; sequence: number };
+type FieldEdit = Selection & { slot: Slot; previous: string };
+type Edit = { changes: FieldEdit[]; sequence: number };
 type SubmittedDraft = { input: LetterDraftInput; before: LetterWording; ordinal: number; editSequence: number };
 
 type Options = {
@@ -23,6 +26,8 @@ type Options = {
   recovery?: LetterRecovery;
   file?: LetterFileService;
   appStatus?: HTMLElement;
+  earlierLetters?: EarlierLetterReader;
+  checkEmptyLetter?: () => Promise<boolean>;
   onBack: () => void;
   onHistory?: () => void;
 };
@@ -109,6 +114,8 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     const deferredDisplays = new Map<HTMLElement, () => void>();
     const edits: Edit[] = [];
     const fields = new Map<Slot, HTMLTextAreaElement>();
+    const resetTracking = new Map<Slot, () => void>();
+    const composingFields = new Set<Slot>();
     const diffHeading = text('h3', 'Your changes');
     const diff = doc.createElement('dl');
     const comparison = doc.createElement('section');
@@ -132,6 +139,10 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     const names = Object.keys(slots) as Slot[];
     const limits = text('p', `Enter up to ${letterSlotLimit.toLocaleString('en')} characters in each field. Your wording stays separate from the retained sources.`);
     wording.append(wordingTitle, text('p', 'Author · You'), limits, status);
+    const earlier = !options.revision && options.earlierLetters && options.checkEmptyLetter
+      ? earlierLetterReview(doc, original, options.earlierLetters, { available: canUseEarlierWording,
+        check: options.checkEmptyLetter, insert: insertEarlierWording }, selectionEvents.signal) : undefined;
+    if (earlier) wording.append(earlier.root);
     for (const slot of names) {
       const label = doc.createElement('label');
       label.className = 'field';
@@ -190,6 +201,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     }
 
     function report(refusedSlot?: Slot, announceWording = true) {
+      earlier?.update();
       const changed = changedLetterSlots(baseline, values);
       const message = (changed.length ? 'Unsaved wording.' : 'No unsaved wording.') +
         (refusedSlot ? ` ${slots[refusedSlot]} needs plain text within the field limit. Your earlier wording is retained.` : '');
@@ -417,6 +429,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       if (!save || !makeRequestId || busy || held || saveResultDeferred() || !conflictIsDisclosed() ||
           saveButton.getAttribute('aria-disabled') === 'true' ||
           (retry && !retryIsDisclosed())) return;
+      earlier?.interrupt();
       const submitted = retry ?? {
         input: { requestId: makeRequestId(), expectedParent: revision?.id ?? null, wording: { ...values } },
         before: baseline, ordinal: revision?.ordinal ?? 0, editSequence,
@@ -468,12 +481,38 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
 
     function undo() {
       if (!isMounted()) return;
+      earlier?.interrupt();
       const edit = edits.pop();
       if (!edit) return;
-      const field = fields.get(edit.slot)!;
-      field.value = values[edit.slot] = edit.previous;
-      field.focus();
-      field.setSelectionRange(edit.start, edit.end, edit.direction);
+      for (const change of edit.changes) {
+        const field = fields.get(change.slot)!;
+        field.value = values[change.slot] = change.previous;
+        if (change === edit.changes[0]) field.focus();
+        field.setSelectionRange(change.start, change.end, change.direction);
+        resetTracking.get(change.slot)?.();
+      }
+      report();
+    }
+
+    function canUseEarlierWording() {
+      return !revision && !busy && !held && !conflict && !retry && !unresolved && !composingFields.size && !edits.length &&
+        !saveResultDeferred() && names.every(slot => !values[slot] && fields.get(slot)?.value === '');
+    }
+
+    function insertEarlierWording(selected: Partial<LetterWording>) {
+      if (!isMounted() || !canUseEarlierWording()) return;
+      const chosen = names.filter(slot => selected[slot] !== undefined);
+      if (!chosen.length || chosen.some(slot => !validLetterText(selected[slot]) || !selected[slot]!.trim())) return;
+      const changes: FieldEdit[] = [];
+      for (const slot of chosen) {
+        const field = fields.get(slot)!;
+        changes.push({ slot, previous: values[slot], start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection });
+        field.value = values[slot] = selected[slot]!;
+        field.setSelectionRange(field.value.length, field.value.length);
+        resetTracking.get(slot)?.();
+      }
+      edits.push({ changes, sequence: ++editSequence });
+      fields.get(chosen[0])!.focus();
       report();
     }
 
@@ -484,6 +523,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       let before: Selection | undefined;
       let prior = capture();
       let composing = false;
+      resetTracking.set(slot, () => { before = undefined; prior = capture(); });
       field.addEventListener('keydown', event => {
         if (event.key.toLowerCase() === 'z' && (event.ctrlKey || event.metaKey) && !event.altKey &&
             !event.shiftKey && !composing && !event.isComposing) {
@@ -493,6 +533,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
         }
       });
       field.addEventListener('beforeinput', event => {
+        earlier?.interrupt();
         if (event.inputType === 'historyUndo' && !composing && !event.isComposing) {
           event.preventDefault();
           before = undefined;
@@ -501,9 +542,13 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
           before = capture();
         }
       });
-      field.addEventListener('compositionstart', () => { before = capture(); composing = true; });
-      field.addEventListener('compositionend', () => { composing = false; record(); });
-      field.addEventListener('input', event => { if (!composing && !event.isComposing) record(); });
+      field.addEventListener('compositionstart', () => {
+        before = capture(); composing = true; composingFields.add(slot); earlier?.interrupt(); earlier?.update();
+      });
+      field.addEventListener('compositionend', () => {
+        composing = false; composingFields.delete(slot); record(); earlier?.update();
+      });
+      field.addEventListener('input', event => { earlier?.interrupt(); if (!composing && !event.isComposing) record(); });
       field.addEventListener('select', () => { if (!composing && field.value === values[slot]) prior = capture(); });
 
       function record() {
@@ -518,7 +563,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
           report(slot);
           return;
         }
-        edits.push({ slot, previous, ...selection, sequence: ++editSequence });
+        edits.push({ changes: [{ slot, previous, ...selection }], sequence: ++editSequence });
         values[slot] = field.value;
         prior = capture();
         report();
