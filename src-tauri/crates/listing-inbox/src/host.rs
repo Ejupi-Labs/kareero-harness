@@ -1,4 +1,7 @@
-use crate::{Inbox, Request};
+use crate::{
+    Inbox, Request,
+    protocol::{Envelope, SupportResponse},
+};
 use std::io::{self, Read, Write};
 
 pub const HOST_NAME: &str = "com.ejupilabs.kareero.listing";
@@ -35,8 +38,16 @@ pub fn serve_one(
     }
     let mut bytes = vec![0; len];
     input.read_exact(&mut bytes)?;
-    let request = Request::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-    let response = serde_json::to_vec(&inbox.exchange(origin, &request))?;
+    let envelope = Envelope::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    let response = match envelope {
+        Envelope::ListingSupport { exchange_id, .. } => {
+            serde_json::to_vec(&SupportResponse::new(exchange_id))?
+        }
+        envelope => {
+            let request = Request::from_envelope(envelope).map_err(|_| io::ErrorKind::InvalidData)?;
+            serde_json::to_vec(&inbox.exchange(origin, &request))?
+        }
+    };
     output.write_all(&(response.len() as u32).to_ne_bytes())?;
     output.write_all(&response)?;
     output.flush()

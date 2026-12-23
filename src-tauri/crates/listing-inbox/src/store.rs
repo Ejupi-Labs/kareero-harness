@@ -87,7 +87,7 @@ fn catalog(db: &Connection) -> Result<Catalog, InboxError> {
         .collect::<Result<_, _>>()?)
 }
 
-fn validate_snapshot(db: &Connection) -> Result<(), InboxError> {
+fn validate_snapshot(db: &Connection) -> Result<i64, InboxError> {
     static EXPECTED: std::sync::OnceLock<Result<Catalog, InboxError>> = std::sync::OnceLock::new();
     let expected = EXPECTED
         .get_or_init(|| {
@@ -100,7 +100,10 @@ fn validate_snapshot(db: &Connection) -> Result<(), InboxError> {
     let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let journal: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    if (app, version) != (1263095384, 1) || journal != "delete" || &catalog(db)? != expected {
+    if !matches!((app, version), (1263095384, 1 | 2))
+        || journal != "delete"
+        || &catalog(db)? != expected
+    {
         return Err(InboxError::Unavailable);
     }
     let integrity: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
@@ -119,7 +122,25 @@ fn validate_snapshot(db: &Connection) -> Result<(), InboxError> {
     if integrity != "ok" || broken {
         return Err(InboxError::Unavailable);
     }
-    Ok(())
+    // Validate linked observations as well as the waiting item under the actual inbox
+    // version. Otherwise an older header could conceal newer content after assignment.
+    let mut query = db.prepare(
+        "SELECT o.operation,o.digest,l.receipt,l.payload,o.origin,o.committed_exchange
+         FROM listings l LEFT JOIN operations o USING(receipt)",
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let saved = decode_saved(row)?;
+        let origin: String = row.get(4)?;
+        let exchange: String = row.get(5)?;
+        if (version == 1 && saved.payload.schema_version != 1)
+            || !crate::host::valid_principal(&origin)
+            || !valid_id(&exchange)
+        {
+            return Err(InboxError::Unavailable);
+        }
+    }
+    Ok(version)
 }
 
 fn waiting(db: &Connection) -> Result<Option<(Occupied, SavedListing)>, InboxError> {
@@ -224,7 +245,7 @@ impl Inbox {
                 }
                 tx.execute_batch(SCHEMA)?;
             }
-            (1263095384, 1) => (),
+            (1263095384, 1 | 2) => (),
             _ => return Err(InboxError::Unavailable),
         }
         tx.commit()?;
@@ -296,7 +317,7 @@ impl Inbox {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(admission_error)?;
         let now = OffsetDateTime::now_utc();
-        validate_snapshot(&tx)?;
+        let version = validate_snapshot(&tx)?;
         let op = tx
             .query_row(
                 "SELECT digest,first_seen,retry_exchange,committed_exchange,receipt
@@ -404,6 +425,9 @@ impl Inbox {
                     "INSERT INTO listings(receipt,payload) VALUES(?1,?2)",
                     params![receipt, bytes],
                 )?;
+                if version == 1 && payload.schema_version == 2 {
+                    tx.pragma_update(None, "user_version", 2)?;
+                }
                 let mut reply = request.reply(Outcome::Committed);
                 reply.commit_receipt_id = Some(receipt);
                 reply.committed_exchange_id = Some(request.exchange.clone());
