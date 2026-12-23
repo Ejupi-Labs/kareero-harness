@@ -17,6 +17,7 @@ type ShortlistEntry = {
   sourceHost: string | null;
   organization?: string | null;
   sourceUrl?: string;
+  currentPosting?: { organization: string | null; sourceUrl: string };
   priorApplicationReports?: ApplicantReport[];
   disposition: Disposition;
   rank: number;
@@ -41,6 +42,8 @@ export type ReadCampaignShortlist = (goalId: string, includeRetainedPanta?: bool
 
 const readLocalShortlist: ReadCampaignShortlist = (goalId, includeRetainedPanta) =>
   invoke<CampaignShortlist>('list_goal_campaign_shortlist', includeRetainedPanta ? { goalId, includeRetainedPanta } : { goalId });
+
+let nextCaption = 0;
 
 const dispositionLabel: Record<Disposition, string> = {
   eligible: 'Eligible',
@@ -93,7 +96,11 @@ export function mountCampaignShortlist(
     const row = element('li', undefined, 'vacancy-item');
     row.dataset.focusContext = '';
     row.dataset.assessmentId = entry.assessmentId;
-    const location = [entry.location, entry.sourceHost].filter(Boolean).join(' · ');
+    const source = entry.sourceUrl ? entry : entry.disposition === 'eligible' ? entry.currentPosting : undefined;
+    const context = source
+      ? [history?.goalTitle, source.organization ?? 'Employer unknown', source.sourceUrl].filter(Boolean).join(' · ')
+      : undefined;
+    const location = [entry.location, source ? null : entry.sourceHost].filter(Boolean).join(' · ');
     const summary = element('p', dispositionLabel[entry.disposition], 'supporting');
     if (entry.disposition === 'eligible' && entry.rank > 0) {
       summary.append(' · ', entry.rank + (entry.rank === 1 ? ' preferred match' : ' preferred matches'));
@@ -113,24 +120,38 @@ export function mountCampaignShortlist(
         ...entry.unresolvedCitations.map(evidence),
       );
     }
-    row.append(details);
-    if (history && entry.title && entry.sourceUrl && isGoalId(entry.campaignId) && isGoalId(entry.assessmentId)) {
-      const reference = { goalTitle: history.goalTitle, title: entry.title, organization: entry.organization ?? null, sourceUrl: entry.sourceUrl };
-      const publicContext = [reference.goalTitle, reference.organization ?? 'Employer unknown', reference.sourceUrl].join(' · ');
-      row.append(element('p', publicContext, 'supporting'));
-      appendPriorApplicationSummaries(row, entry.priorApplicationReports, detailHeading);
-      const action = element('button', 'Application history', 'button button-secondary');
-      action.type = 'button';
-      action.setAttribute('aria-label', ['Application history', reference.title, publicContext].join(' · '));
-      const posting = { campaignId: entry.campaignId, assessmentId: entry.assessmentId, reference };
-      action.addEventListener('click', () => { if (live && region.contains(action)) history.open(posting); });
-      row.append(action);
+    const actions = element('div', undefined, 'actions shortlist-actions');
+    const caption = context ? element('p', context, 'supporting shortlist-source') : undefined;
+    if (caption) {
+      caption.dataset.focusIdentity = '';
+      row.append(caption);
     }
     if (entry.campaignId && (entry.disposition === 'eligible' || entry.disposition === 'adoption_review')) {
+      const ready = entry.disposition === 'eligible';
       const open = navigation.button({ goalId, campaignId: entry.campaignId, assessmentId: entry.assessmentId },
-        entry.disposition === 'eligible' ? 'Prepare application' : 'Review adoption');
-      if (open) row.append(open);
+        ready ? 'Prepare application' : 'Review adoption');
+      if (open) {
+        if (ready) open.classList.replace('button-secondary', 'button-primary');
+        if (caption) {
+          caption.id = 'shortlist-source-' + ++nextCaption;
+          open.setAttribute('aria-describedby', caption.id);
+        }
+        actions.append(open);
+      }
     }
+    // A verified current posting can explain a selection without identifying a prior application.
+    if (history && entry.title && entry.sourceUrl && isGoalId(entry.campaignId) && isGoalId(entry.assessmentId)) {
+      const reference = { goalTitle: history.goalTitle, title: entry.title, organization: entry.organization ?? null, sourceUrl: entry.sourceUrl };
+      const action = element('button', 'Application history', 'button button-secondary');
+      action.type = 'button';
+      action.setAttribute('aria-label', ['Application history', reference.title, context].join(' · '));
+      const posting = { campaignId: entry.campaignId, assessmentId: entry.assessmentId, reference };
+      action.addEventListener('click', () => { if (live && region.contains(action)) history.open(posting); });
+      actions.append(action);
+      row.append(actions);
+      appendPriorApplicationSummaries(row, entry.priorApplicationReports, detailHeading);
+    } else if (actions.childElementCount) row.append(actions);
+    row.append(details);
     return row;
   }
 
