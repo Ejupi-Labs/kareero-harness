@@ -28,6 +28,8 @@ pub(crate) mod historical_inspection;
 pub(crate) mod letter_draft;
 #[cfg(test)]
 pub(crate) mod local_letter;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod local_letter_preparation;
 // The dedicated Cover letter entry will expose this after native verification.
 #[allow(dead_code)]
 pub(crate) mod local_letter_disclosure;

@@ -667,6 +667,8 @@ fn another_config_route_does_not_inherit_the_original() {
     assert_eq!(snapshot(&config, &location), before);
 }
 
+mod local_letter_preparation;
+
 mod protected_operation;
 
 mod store_initialization;
