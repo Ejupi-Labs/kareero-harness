@@ -1,6 +1,7 @@
 use crate::{
     goal_store::GoalStore,
     goals::{ErrorCode, validate_id},
+    manual_listings::{ImportError, ListingStore},
     vacancies::{GetInput, SavedVacancy, VacancyError, stamp},
     vacancy_assessment::*,
     vacancy_store::{ASSESSMENTS, BROWSER_ASSESSMENTS, VacancyStore},
@@ -77,6 +78,7 @@ fn browser_choice(
         advertised_type: None,
         browser_observation: Some(item),
         official_source: None,
+        manual_observation: None,
     };
     let selection = Selection {
         goal_id: goal.into(),
@@ -85,6 +87,39 @@ fn browser_choice(
         revision: evidence_revision(&source)?,
     };
     Ok(Some(PostingChoice { source, selection }))
+}
+
+fn manual_choice(dir: &Path, goal: &str, title: &str, id: &str) -> Result<Option<PostingChoice>, VacancyError> {
+    let Some(listing_id) = id.strip_prefix("manual:") else {
+        if id.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("manual:")) {
+            return Err(VacancyError::new("invalid_selection"));
+        }
+        return Ok(None);
+    };
+    validate_id(listing_id).map_err(|_| VacancyError::new("invalid_selection"))?;
+    let listing = ListingStore::new(dir).get_for_goal(goal, listing_id)
+        .map_err(|error| match error {
+            ImportError::InvalidInput => VacancyError::new("invalid_selection"),
+            ImportError::NotFound => VacancyError::new("vacancy_not_found"),
+            _ => VacancyError::store(),
+        })?.ok_or(VacancyError::new("vacancy_not_found"))?;
+    let source = EvidenceSource {
+        goal_id: goal.into(), goal_title: title.into(), vacancy_id: id.into(),
+        listing_id: listing.listing_id.clone(), listing_title: listing.title.clone(),
+        provider: "Manual".into(), posting_index: None, source: None,
+        observed_at: listing.entered_at.clone(), last_checked_at: None,
+        reference_state: "entered".into(), advertised_type: None,
+        browser_observation: None, official_source: None, manual_observation: Some(listing),
+    };
+    validate_manual_source(&source)?;
+    let selection = Selection { goal_id: goal.into(), vacancy_id: id.into(), posting_index: None,
+        revision: evidence_revision(&source)? };
+    Ok(Some(PostingChoice { source, selection }))
+}
+
+fn linked_choice(dir: &Path, goal: &str, title: &str, id: &str) -> Result<Option<PostingChoice>, VacancyError> {
+    if let Some(choice) = browser_choice(dir, goal, title, id)? { return Ok(Some(choice)); }
+    manual_choice(dir, goal, title, id)
 }
 pub(crate) fn choice(
     goal_title: &str,
@@ -117,6 +152,7 @@ pub(crate) fn choice(
         last_checked_at: Some(saved.last_checked_at.clone()),
         browser_observation: None,
         official_source: saved.official_source.clone(),
+        manual_observation: None,
         reference_state: serde_json::to_value(saved.state)
             .map_err(|_| VacancyError::store())?
             .as_str()
@@ -140,7 +176,7 @@ pub(crate) fn evidence_revision(source: &EvidenceSource) -> Result<String, Vacan
 }
 pub fn choices(dir: &Path, input: GetInput) -> Result<Vec<PostingChoice>, VacancyError> {
     let goal = goal_title(dir, &input.goal_id)?;
-    if let Some(choice) = browser_choice(dir, &input.goal_id, &goal, &input.vacancy_id)? {
+    if let Some(choice) = linked_choice(dir, &input.goal_id, &goal, &input.vacancy_id)? {
         return Ok(vec![choice]);
     }
     let conn = db(dir)?;
@@ -184,8 +220,8 @@ fn review(
 pub fn preview(dir: &Path, draft: AssessmentDraft) -> Result<Preview, VacancyError> {
     let s = &draft.selection;
     let title = goal_title(dir, &s.goal_id)?;
-    let picked = match browser_choice(dir, &s.goal_id, &title, &s.vacancy_id)? {
-        Some(browser) => browser,
+    let picked = match linked_choice(dir, &s.goal_id, &title, &s.vacancy_id)? {
+        Some(linked) => linked,
         None => choice(
             &title,
             &record(&db(dir)?, &s.goal_id, &s.vacancy_id)?,
@@ -202,6 +238,7 @@ fn decode(
     goal: &str,
     vacancy: &str,
     operation: &str,
+    linked_table: bool,
 ) -> Result<Assessment, VacancyError> {
     let a: Assessment = serde_json::from_str(&json).map_err(|_| VacancyError::store())?;
     let s = &a.request.draft.selection;
@@ -216,31 +253,71 @@ fn decode(
     {
         return Err(VacancyError::store());
     }
+    let source = &a.preview.source;
+    validate_manual_source(source)?;
+    let browser = vacancy.starts_with("browser:");
+    let manual = is_manual_source(source);
+    if linked_table != (manual || browser)
+        || browser != source.browser_observation.is_some()
+        || browser != (source.provider == "Browser")
+    {
+        return Err(VacancyError::store());
+    }
+    let raw: serde_json::Value = serde_json::from_str(&json).map_err(|_| VacancyError::store())?;
+    let raw_source = &raw["preview"]["source"];
+    if (manual && raw_source != &serde_json::to_value(source).map_err(|_| VacancyError::store())?)
+        || (!manual && raw_source.get("manualObservation").is_some()) {
+        return Err(VacancyError::store());
+    }
+    if manual {
+        if compare(source, &a.request.draft.criteria).map_err(|_| VacancyError::store())? != a.preview.findings
+            || OffsetDateTime::parse(&a.saved_at, &Rfc3339).is_err()
+            || check_input(&a.request).is_err()
+        {
+            return Err(VacancyError::store());
+        }
+    }
     Ok(a)
 }
-fn replay(db: &Connection, input: &SaveAssessment) -> Result<Option<Assessment>, VacancyError> {
+
+fn verify_retained_manual(assessment: &Assessment, current: Option<&PostingChoice>) -> Result<(), VacancyError> {
+    if is_manual_source(&assessment.preview.source) && current.is_none_or(|choice| {
+        choice.source != assessment.preview.source || choice.selection != assessment.request.draft.selection
+    }) {
+        return Err(VacancyError::store());
+    }
+    Ok(())
+}
+
+type RecordedOperation = (bool, String, String, String);
+fn operation_record(db: &Connection, operation: &str) -> Result<Option<RecordedOperation>, VacancyError> {
     let version = version(db)?;
     if version == 1 {
         return Ok(None);
     }
     let query = if version == 3 {
-        "SELECT goal_id,vacancy_id,record FROM vacancy_assessments WHERE operation_id=?1
-         UNION ALL SELECT goal_id,vacancy_id,record FROM browser_assessments WHERE operation_id=?1"
+        "SELECT 0,goal_id,vacancy_id,record FROM vacancy_assessments WHERE operation_id=?1
+         UNION ALL SELECT 1,goal_id,vacancy_id,record FROM browser_assessments WHERE operation_id=?1"
     } else {
-        "SELECT goal_id,vacancy_id,record FROM vacancy_assessments WHERE operation_id=?1"
+        "SELECT 0,goal_id,vacancy_id,record FROM vacancy_assessments WHERE operation_id=?1"
     };
-    let prior: Option<(String, String, String)> = db
-        .query_row(query, [&input.operation_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .optional()?;
-    let Some((goal, vacancy, json)) = prior else {
+    let mut statement = db.prepare(query)?;
+    let mut rows = statement.query([operation])?;
+    let Some(row) = rows.next()? else { return Ok(None); };
+    let prior = (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+    if rows.next()?.is_some() { return Err(VacancyError::store()); }
+    Ok(Some(prior))
+}
+
+fn replay(db: &Connection, input: &SaveAssessment, current: Option<&PostingChoice>) -> Result<Option<Assessment>, VacancyError> {
+    let Some((linked_table, goal, vacancy, json)) = operation_record(db, &input.operation_id)? else {
         return Ok(None);
     };
-    let saved = decode(json, &goal, &vacancy, &input.operation_id)?;
+    let saved = decode(json, &goal, &vacancy, &input.operation_id, linked_table)?;
     if saved.request != *input {
         return Err(VacancyError::new("assessment_conflict"));
     }
+    verify_retained_manual(&saved, current)?;
     Ok(Some(saved))
 }
 fn check_input(input: &SaveAssessment) -> Result<(), VacancyError> {
@@ -253,8 +330,11 @@ pub fn check(dir: &Path, input: SaveAssessment) -> Result<Option<Assessment>, Va
     check_input(&input)?;
     let selection = &input.draft.selection;
     let title = goal_title(dir, &selection.goal_id)?;
-    let attached =
-        browser_choice(dir, &selection.goal_id, &title, &selection.vacancy_id)?.is_some();
+    let linked = linked_choice(dir, &selection.goal_id, &title, &selection.vacancy_id)?;
+    let attached = linked.is_some();
+    if selection.vacancy_id.starts_with("manual:") && selection.posting_index.is_some() {
+        return Err(VacancyError::new("invalid_selection"));
+    }
     let Some(mut conn) = VacancyStore::new(dir).connection(false)? else {
         return if attached {
             Ok(None)
@@ -266,14 +346,17 @@ pub fn check(dir: &Path, input: SaveAssessment) -> Result<Option<Assessment>, Va
     if !attached {
         record(&tx, &selection.goal_id, &selection.vacancy_id)?;
     }
-    replay(&tx, &input)
+    replay(&tx, &input, linked.as_ref())
 }
 pub fn save(dir: &Path, input: SaveAssessment) -> Result<Assessment, VacancyError> {
     check_input(&input)?;
     let selection = &input.draft.selection;
     let title = goal_title(dir, &selection.goal_id)?;
-    let browser = browser_choice(dir, &selection.goal_id, &title, &selection.vacancy_id)?;
-    let attached = browser.is_some();
+    let linked = linked_choice(dir, &selection.goal_id, &title, &selection.vacancy_id)?;
+    let attached = linked.is_some();
+    if selection.vacancy_id.starts_with("manual:") && selection.posting_index.is_some() {
+        return Err(VacancyError::new("invalid_selection"));
+    }
     let mut conn = VacancyStore::new(dir)
         .connection(attached)?
         .ok_or(VacancyError::new("vacancy_not_found"))?;
@@ -283,10 +366,10 @@ pub fn save(dir: &Path, input: SaveAssessment) -> Result<Assessment, VacancyErro
     } else {
         Some(record(&tx, &selection.goal_id, &selection.vacancy_id)?)
     };
-    if let Some(prior) = replay(&tx, &input)? {
+    if let Some(prior) = replay(&tx, &input, linked.as_ref())? {
         return Ok(prior);
     }
-    let picked = match (browser, kept) {
+    let picked = match (linked, kept) {
         (Some(c), None) => c,
         (None, Some(kept)) => choice(&title, &kept, selection.posting_index)?,
         _ => return Err(VacancyError::store()),
@@ -322,7 +405,8 @@ pub fn save(dir: &Path, input: SaveAssessment) -> Result<Assessment, VacancyErro
 }
 pub fn history(dir: &Path, input: GetInput) -> Result<Vec<Assessment>, VacancyError> {
     let title = goal_title(dir, &input.goal_id)?;
-    let attached = browser_choice(dir, &input.goal_id, &title, &input.vacancy_id)?.is_some();
+    let linked = linked_choice(dir, &input.goal_id, &title, &input.vacancy_id)?;
+    let attached = linked.is_some();
     let Some(mut conn) = VacancyStore::new(dir).connection(false)? else {
         return if attached {
             Ok(Vec::new())
@@ -334,8 +418,17 @@ pub fn history(dir: &Path, input: GetInput) -> Result<Vec<Assessment>, VacancyEr
     if !attached {
         record(&tx, &input.goal_id, &input.vacancy_id)?;
     }
+    let version = version(&tx)?;
+    let misplaced = if attached && version >= 2 {
+        "SELECT EXISTS(SELECT 1 FROM vacancy_assessments WHERE goal_id=? AND vacancy_id=?)"
+    } else if !attached && version == 3 {
+        "SELECT EXISTS(SELECT 1 FROM browser_assessments WHERE goal_id=? AND vacancy_id=?)"
+    } else { "" };
+    if !misplaced.is_empty() && tx.query_row(misplaced, params![input.goal_id, input.vacancy_id], |r| r.get::<_, bool>(0))? {
+        return Err(VacancyError::store());
+    }
     let first_schema = if attached { 3 } else { 2 };
-    if version(&tx)? < first_schema {
+    if version < first_schema {
         return Ok(Vec::new());
     }
     let query = if attached {
@@ -349,7 +442,11 @@ pub fn history(dir: &Path, input: GetInput) -> Result<Vec<Assessment>, VacancyEr
     })?;
     rows.map(|row| {
         let (op, json) = row?;
-        decode(json, &input.goal_id, &input.vacancy_id, &op)
+        let expected = (attached, input.goal_id.clone(), input.vacancy_id.clone(), json.clone());
+        if operation_record(&tx, &op)?.as_ref() != Some(&expected) { return Err(VacancyError::store()); }
+        let saved = decode(json, &input.goal_id, &input.vacancy_id, &op, attached)?;
+        verify_retained_manual(&saved, linked.as_ref())?;
+        Ok(saved)
     })
     .collect()
 }

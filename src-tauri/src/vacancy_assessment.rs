@@ -1,4 +1,4 @@
-use crate::vacancies::{OfficialVacancySource, Source, VacancyError};
+use crate::{manual_listings::ManualListing, vacancies::{OfficialVacancySource, Source, VacancyError}};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod matching;
@@ -45,6 +45,31 @@ pub struct EvidenceSource {
     pub browser_observation: Option<listing_inbox::SavedListing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub official_source: Option<OfficialVacancySource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_observation: Option<ManualListing>,
+}
+
+pub(crate) fn is_manual_source(source: &EvidenceSource) -> bool {
+    source.vacancy_id.starts_with("manual:") || source.provider == "Manual"
+        || source.reference_state == "entered" || source.manual_observation.is_some()
+}
+
+pub(crate) fn validate_manual_source(source: &EvidenceSource) -> Result<(), VacancyError> {
+    if !is_manual_source(source) { return Ok(()); }
+    let listing = source.manual_observation.as_ref().ok_or_else(VacancyError::store)?;
+    listing.valid().map_err(|_| VacancyError::store())?;
+    if listing.goal_id.as_deref() != Some(source.goal_id.as_str())
+        || source.vacancy_id != format!("manual:{}", listing.listing_id)
+        || source.listing_id != listing.listing_id || source.listing_title != listing.title
+        || source.goal_title.trim().is_empty() || source.provider != "Manual"
+        || source.reference_state != "entered" || source.observed_at != listing.entered_at
+        || source.posting_index.is_some() || source.source.is_some()
+        || source.last_checked_at.is_some() || source.advertised_type.is_some()
+        || source.browser_observation.is_some() || source.official_source.is_some()
+    {
+        return Err(VacancyError::store());
+    }
+    Ok(())
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -134,12 +159,17 @@ fn invalid() -> VacancyError {
     VacancyError::new("invalid_criteria")
 }
 fn plain_quote(value: &str, source: &EvidenceSource) -> Result<(), VacancyError> {
-    if (source.source.is_none() && source.browser_observation.is_none())
+    if (source.source.is_none() && source.browser_observation.is_none() && source.manual_observation.is_none())
         || value.trim().is_empty()
         || value.chars().count() > 400
         || value
             .chars()
             .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+    {
+        return Err(invalid());
+    }
+    if let Some(listing) = &source.manual_observation
+        && !listing.excerpt.as_deref().is_some_and(|excerpt| excerpt.contains(value))
     {
         return Err(invalid());
     }
@@ -221,10 +251,13 @@ impl Finding {
             } else {
                 "Your confirmed transcription of the original advert. The captured excerpt does not contain this quotation."
             }.into();
+        } else if source.manual_observation.is_some() {
+            self.origin = "Your confirmed interpretation. The quoted text appears in the manually entered excerpt.".into();
         }
     }
 }
 pub fn compare(source: &EvidenceSource, criteria: &Criteria) -> Result<Vec<Finding>, VacancyError> {
+    validate_manual_source(source)?;
     let mut findings = Vec::new();
     if let Some(p) = &criteria.placement {
         let wanted = placement(&p.wanted).ok_or_else(invalid)?;
@@ -236,7 +269,7 @@ pub fn compare(source: &EvidenceSource, criteria: &Criteria) -> Result<Vec<Findi
         let actual = match &p.evidence {
             PlacementEvidence::Unknown => None,
             PlacementEvidence::Advertised => {
-                if source.browser_observation.is_some() {
+                if source.browser_observation.is_some() || source.manual_observation.is_some() {
                     return Err(invalid());
                 }
                 f.origin = "Panta advertised employment field for the listing".into();
@@ -258,7 +291,11 @@ pub fn compare(source: &EvidenceSource, criteria: &Criteria) -> Result<Vec<Findi
             f.decide(
                 actual == wanted,
                 if actual == wanted {
-                    "The advertised placement is the requested type."
+                    if source.manual_observation.is_some() {
+                        "Your interpretation matches the requested placement type."
+                    } else {
+                        "The advertised placement is the requested type."
+                    }
                 } else {
                     "The stated placement type differs from the requested type."
                 },
