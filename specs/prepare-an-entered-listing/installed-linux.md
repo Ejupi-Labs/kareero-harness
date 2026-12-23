@@ -121,3 +121,36 @@ pane, a competing field, multiple roots, a broken chain and stale evidence.
 Require complete installed results for the entered and captured application
 and preserve other goals and reviewed versions. This correction affects
 only the installed observer. It grants no mail or application authority.
+
+## Recognize the single embedded WebKit view
+
+A Linux WebKit view can expose two accessibility handles for its one
+inert filler between the GTK host and the web scroll pane. Keep the
+actual forward traversal as the only identity graph. Normally every
+child reports the same parent that returned it. At this specific
+embedding boundary the pane may point back to a second handle for that
+one filler. This is the only permitted difference.
+
+Require one host filler in the original application process and its
+single child filler in a distinct verified descendant process. Both
+handles for the child filler must have that exact host parent and be
+at position zero. Both must expose the same sole scroll pane at index
+zero in their own process and agree on the application. Neither handle
+may be interactive, editable, focused or defunct. The second handle
+must be absent from the traversal. Require a single such boundary in
+the snapshot. Refresh and verify all these identities, positions,
+relationships and states again at the end. Never add, collapse or infer
+rows using text or geometry. Do not follow a second path into the page.
+
+Refuse a second occurrence, a missing or changed edge, sibling,
+different parent, process or application, identical roles with different
+children, reused handle, cycle or late state change. Keep existing
+window, process, focus, visibility, label, deadline and retirement rules.
+Exercise these cases against the real traversal using synthetic handles.
+Stage and pin the observer with the other installed checks. Never expose
+native handles, page content or personal information in public results.
+
+Keep both application paths held until the same installed build
+verifies the focused Include choice, the text and the resulting documents.
+No additional key, retry of a write, new product permission or change
+to the form is part of this observation.
