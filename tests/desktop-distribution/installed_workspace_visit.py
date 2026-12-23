@@ -31,7 +31,7 @@ SESSION_SECONDS = 180
 SOURCES = tuple('tests/desktop-distribution/' + name for name in (
     'installed_cv_workspace.py', 'cv_workspace_archive.py', 'linux_package_smoke.py', 'linux_installed.py',
     'installed_workspace_visit.py', 'installed_desktop_resources.py', 'installed_workspace_records.py',
-    'installed_workspace_window.py',
+    'installed_workspace_window.py', 'installed_webkit_bridge.py',
 )) + tuple('tests/linux-saved-cv/' + name for name in (
     'ordinary_publication.py', 'ordinary_publication_records.py', 'case_results.py', 'native_scope.py', 'observe.py',
 ))

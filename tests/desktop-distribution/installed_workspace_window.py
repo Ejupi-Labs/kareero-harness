@@ -12,6 +12,8 @@ import stat
 import subprocess
 import time
 
+from installed_webkit_bridge import WebKitBridge
+
 
 SELECTOR = '--prepare-cv-inspection-workspace'
 DIALOG_TITLE = 'Kareero · CV inspection records'
@@ -27,8 +29,8 @@ DESCRIPTIONS = (
 REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-identity', 'dialog-window',
     'dialog-question', 'dialog-label', 'dialog-path', 'dialog-choices', 'dialog-focus', 'dialog-clipped',
     'dialog-changed', 'choice-focus', 'choice-input', 'pre-activation', 'supervisor', 'today-window',
-    'today-content', 'window-close', 'scope-retirement', 'application-retirement',
-    'window-manager-retirement', 'accessibility-unavailable'})
+    'today-content', 'today-tree', 'today-control', 'today-clipped', 'window-close', 'scope-retirement',
+    'application-retirement', 'window-manager-retirement', 'accessibility-unavailable'})
 STATES = ('FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'EDITABLE')
 BUTTON_ROLES = ('push button', 'button')
 LABEL_ROLES = ('label', 'static', 'heading')
@@ -214,13 +216,13 @@ def check_today(rows, viewport, owner):
     windows = [row for row in rows if row['role'] in WINDOW_ROLES]
     require(len(windows) == 1 and windows[0]['role'] in ('frame', 'window')
             and windows[0]['name'] == 'Kareero' and windows[0]['pid'] == owner, 'today-window')
-    scope = scoped_rows(rows, windows[0], 'today-content')
+    scope = scoped_rows(rows, windows[0], 'today-tree')
     for label, roles in (('Today', ('heading',)), ('Today', BUTTON_ROLES), ('Create a goal', BUTTON_ROLES),
                          ('No saved goals yet.', ('paragraph', 'label', 'static', 'text', 'section-text'))):
-        node = one_exact(scope, label, roles, 'today-content')
-        require(in_view(node, viewport), 'today-content')
+        node = one_exact(scope, label, roles, 'today-control')
+        require(in_view(node, viewport), 'today-clipped')
         if roles == BUTTON_ROLES:
-            require({'ENABLED', 'SENSITIVE', 'FOCUSABLE'} <= node['states'], 'today-content')
+            require({'ENABLED', 'SENSITIVE', 'FOCUSABLE'} <= node['states'], 'today-control')
 
 
 def command(*args, reason):
@@ -319,12 +321,12 @@ def reading_role(role, child_count):
     return 'section-text' if role == 'section' and child_count == 0 else role
 
 
-def accessible_rows(owner):
+def accessible_rows(owner, *, today=False):
     import pyatspi as at
     from gi.repository import GLib
-    errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError)
+    errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError, IndexError)
+    reason = 'today-tree' if today else 'accessibility-unavailable'
     records, seen = [], set()
-    desktop = at.Registry.getDesktop(0)
 
     def read_text(node):
         try:
@@ -332,7 +334,7 @@ def accessible_rows(owner):
             count = text.characterCount
         except errors:
             return ''
-        require(0 <= count <= MAX_TEXT, 'accessibility-unavailable')
+        require(0 <= count <= MAX_TEXT, reason)
         return text.getText(0, count)
 
     def states(node):
@@ -341,54 +343,61 @@ def accessible_rows(owner):
 
     def roots():
         desktop.clear_cache()
-        require(0 <= desktop.childCount <= MAX_NODES, 'accessibility-unavailable')
-        return [root for root in (desktop.getChildAtIndex(i) for i in range(desktop.childCount))
-                if belongs(root.get_process_id(), owner)]
+        require(0 <= desktop.childCount <= MAX_NODES, reason)
+        return [(index, root) for index in range(desktop.childCount)
+                for root in (desktop.getChildAtIndex(index),) if belongs(root.get_process_id(), owner)]
 
-    def walk(node, parent, depth):
-        require(node is not None and node not in seen and len(records) < MAX_NODES and depth <= 55,
-                'accessibility-unavailable')
+    def walk(node, parent, position, depth):
+        require(node is not None and node not in seen and len(records) < MAX_NODES and depth <= 55, reason)
         pid = node.get_process_id()
         require(belongs(pid, owner), 'window-identity')
         seen.add(node)
         node.clear_cache()
         actual_parent = node.get_parent()
-        require(actual_parent == parent or parent is None and actual_parent == desktop, 'accessibility-unavailable')
+        if parent is None:
+            require(actual_parent == desktop, reason)
+        elif actual_parent != parent:
+            require(bridge is not None, reason)
+            bridge.observe(node, parent, actual_parent, position)
         child_count = node.childCount
-        require(0 <= child_count <= MAX_NODES, 'accessibility-unavailable')
+        require(0 <= child_count <= MAX_NODES, reason)
         role = node.getRoleName()
         name, text, description = node.name or '', read_text(node), node.description or ''
-        require(all(isinstance(value, str) and len(value) <= MAX_TEXT for value in (name, text, description)),
-                'accessibility-unavailable')
+        require(all(isinstance(value, str) and len(value) <= MAX_TEXT for value in (name, text, description)), reason)
         try:
             rect = node.queryComponent().getExtents(at.DESKTOP_COORDS)
             bounds = (rect.x, rect.y, rect.width, rect.height)
         except errors:
             bounds = None
-        row = dict(id=node, parent=parent, pid=pid, role=reading_role(role, child_count),
-                   native_role=role, child_count=child_count, name=name, text=text, description=description,
-                   states=states(node), rect=bounds)
+        row = dict(id=node, parent=parent, actual_parent=actual_parent, position=position, pid=pid,
+                   role=reading_role(role, child_count), native_role=role, child_count=child_count,
+                   name=name, text=text, description=description, states=states(node), rect=bounds)
         records.append(row)
         for index in range(child_count):
-            walk(node.getChildAtIndex(index), node, depth + 1)
-        require(node.childCount == child_count, 'accessibility-unavailable')
+            walk(node.getChildAtIndex(index), node, index, depth + 1)
+        require(node.childCount == child_count, reason)
 
     try:
+        desktop = at.Registry.getDesktop(0)
+        bridge = WebKitBridge(owner, at) if today else None
         initial_roots = roots()
-        for root in initial_roots:
-            walk(root, None, 0)
+        for position, root in initial_roots:
+            walk(root, None, position, 0)
         for row in records:
             node = row['id']
             node.clear_cache()
             actual_parent = node.get_parent()
+            forward_parent = desktop if row['parent'] is None else row['parent']
             require(node.get_process_id() == row['pid'] and node.getRoleName() == row['native_role']
-                    and node.childCount == row['child_count']
-                    and (actual_parent == row['parent'] or row['parent'] is None and actual_parent == desktop)
-                    and states(node) & FOCUS == row['states'] & FOCUS, 'accessibility-unavailable')
-        require(roots() == initial_roots, 'accessibility-unavailable')
+                    and node.childCount == row['child_count'] and actual_parent == row['actual_parent']
+                    and forward_parent.getChildAtIndex(row['position']) == node
+                    and states(node) & FOCUS == row['states'] & FOCUS, reason)
+        require(roots() == initial_roots, reason)
+        if bridge is not None:
+            bridge.verify(seen)
         return records
     except errors:
-        raise WindowFailure('accessibility-unavailable') from None
+        raise WindowFailure(reason) from None
 
 
 def file_witness(path):
@@ -468,9 +477,9 @@ class Window:
         require(result[2] > 0 and result[3] > 0, 'window-identity')
         return result
 
-    def snapshot(self):
+    def snapshot(self, *, today=False):
         self.active()
-        rows, viewport = accessible_rows(self.process.pid), self.viewport()
+        rows, viewport = accessible_rows(self.process.pid, today=today), self.viewport()
         self.active()
         return rows, viewport
 
@@ -508,6 +517,7 @@ class Window:
     def today(self):
         original = self.window
         today_id = None
+        reason = 'today-window'
         deadline = time.monotonic() + 35
         while time.monotonic() < deadline:
             owned = self.owned_windows()
@@ -523,7 +533,7 @@ class Window:
                 if self.foreground(waiting=True):
                     rows = []
                     try:
-                        rows, viewport = self.snapshot()
+                        rows, viewport = self.snapshot(today=True)
                         check_today(rows, viewport, self.process.pid)
                         return
                     except WindowFailure as error:
@@ -531,8 +541,9 @@ class Window:
                             raise
                         if any(row['role'] == 'dialog' for row in rows):
                             raise WindowFailure('today-window') from None
+                        reason = error.reason
             time.sleep(0.15)
-        raise WindowFailure('today-content')
+        raise WindowFailure(reason)
 
     def close(self):
         self.key('Alt+F4')
