@@ -147,12 +147,17 @@ class DesktopBuildTests(unittest.TestCase):
         with patch.object(package, "build") as build, patch.object(package.sys, "argv", args):
             package.main()
             build.assert_called_once_with(ROOT.resolve(), ROOT.resolve(), None)
-        with (patch.object(package, "build") as build,
-              patch.object(package.sys, "argv", args + ["--cv-inspection-workspace", "--local-letter-counter-source", str(ROOT)]),
-              patch.object(package.sys, "stderr")):
-            with self.assertRaises(SystemExit):
-                package.main()
-            build.assert_not_called()
+        counter_args = ["--local-letter-counter-source", str(ROOT)]
+        with patch.object(package, "build") as build, patch.object(package.sys, "argv", args + counter_args):
+            package.main()
+            build.assert_called_once_with(ROOT.resolve(), ROOT.resolve(), ROOT.resolve())
+        for invalid in (["--cv-inspection-workspace", *counter_args], ["--cv-inspection-workspac"],
+                        ["--cv"], ["--cv-inspection-workspace", "--cv-inspection-workspace"]):
+            with (self.subTest(invalid=invalid), patch.object(package, "build") as build,
+                  patch.object(package.sys, "argv", args + invalid), patch.object(package.sys, "stderr")):
+                with self.assertRaises(SystemExit):
+                    package.main()
+                build.assert_not_called()
 
     def test_other_platforms_refuse_the_optional_counter_before_building(self):
         for system, machine in [("linux", "x86_64"), ("darwin", "arm64")]:
