@@ -12,6 +12,7 @@ use tauri::{Manager, Runtime, WebviewWindow};
 // The command's worker and parser are shared with the isolated native
 // caller. Ordinary command registration and window permission are separate.
 #[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "The isolated command is checked before window registration")]
 #[tauri::command]
 pub(crate) async fn manage_writing_preference<R: Runtime>(
     window: WebviewWindow<R>,

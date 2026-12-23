@@ -457,7 +457,7 @@ impl WritingCommandInput {
             request_id: self.request_id,
             action,
             correlation,
-            outcome,
+            outcome: Box::new(outcome),
         }
     }
 }
@@ -569,7 +569,7 @@ pub(crate) struct WritingCommandReply {
     #[serde(flatten)]
     correlation: ReplyCorrelation,
     #[serde(flatten)]
-    outcome: ReplyOutcome,
+    outcome: Box<ReplyOutcome>,
 }
 
 // The native ledger is verified, contiguous and newest-first in its
@@ -933,18 +933,17 @@ pub(crate) fn admit(
             .retire_writing_pane(document.0, visit.0)
             .then_some(ReplyOutcome::Retired),
         _ => {
-            if let Some((document, pane)) = input.target.visit() {
-                if let Some((visit, authority)) = owner.begin_writing_pane_operation(document, pane)
-                {
-                    if authority.continuity_lost() {
-                        owner.leave_writing_visit(visit);
-                    } else {
-                        return Some(WritingAdmission::Work(WritingWork {
-                            input,
-                            visit,
-                            authority: Some(authority),
-                        }));
-                    }
+            if let Some((document, pane)) = input.target.visit()
+                && let Some((visit, authority)) = owner.begin_writing_pane_operation(document, pane)
+            {
+                if authority.continuity_lost() {
+                    owner.leave_writing_visit(visit);
+                } else {
+                    return Some(WritingAdmission::Work(WritingWork {
+                        input,
+                        visit,
+                        authority: Some(authority),
+                    }));
                 }
             }
             None
