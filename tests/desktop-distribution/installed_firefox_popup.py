@@ -865,8 +865,12 @@ def permission_offer(rows, viewport, pid, prior=None):
     notifications = [row for row in chrome if row["role"] == "notification"]
     relevant = [row for row in chrome if any(role == "notification" for role, _ in row["ancestors"])
                 and (row["name"] in PERMISSION_LABELS or row["name"] in ("Deny", "Allow"))]
-    candidates = [root for root in notifications if "SHOWING" in root["states"] or
-                  any(picker_descendant(row, root) for row in relevant)]
+    active_states = {"SHOWING", "ACTIVE", "FOCUSED"}
+    active_rows = [row for row in chrome if active_states & row["states"]]
+    candidates = [root for root in notifications
+                  if (prior is not None and root.get("native_path") == prior.notification[1])
+                  or active_states & root["states"]
+                  or any(picker_descendant(row, root) for row in (*relevant, *active_rows))]
     if any(not any(picker_descendant(row, root) for root in candidates) for row in relevant):
         return PERMISSION_OFFER_AMBIGUOUS, None
     if not candidates:
@@ -893,8 +897,7 @@ def permission_offer(rows, viewport, pid, prior=None):
         return PERMISSION_OFFER_AMBIGUOUS, None
     if prior is not None and native_identity(root) != prior.notification:
         return PERMISSION_OFFER_CHANGED, None
-    if not ({"SHOWING", "ACTIVE", "FOCUSED"} & root["states"]) and not any(
-            {"SHOWING", "ACTIVE", "FOCUSED"} & row["states"] for row in scope):
+    if not (active_states & root["states"]) and not any(active_states & row["states"] for row in scope):
         if prior is not None and all(native_identity(row) in {item[0] for item in prior.evidence}
                                      for row in relevant):
             return PERMISSION_PROMPT_STALE, None
