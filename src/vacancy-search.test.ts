@@ -769,3 +769,61 @@ describe('follow-up review in the open search', () => {
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(2);
   });
 });
+
+describe('open-search review keyboard custody and empty continuation', () => {
+  const followUp = { ...review, reviewId: 'page:2', operation: 'next_page', fields: [...fields, { name: 'offset', value: '7' }] };
+  function edge(target: HTMLElement, type: 'keydown' | 'keyup', key: string, repeat = false) {
+    return target.dispatchEvent(new KeyboardEvent(type, { key, code: key === ' ' ? 'Space' : 'Enter',
+      repeat, bubbles: true, cancelable: true }));
+  }
+  it('describes an empty second page without claiming the earlier search contains no matches', async () => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = followUp;
+    view.button('Review next page').click(); await flush();
+    view.replies.confirm_vacancy_read = { ...page, readId: followUp.reviewId, status: 'empty', leads: [], loaded: 0,
+      hasMore: false, canReadNext: false, canReadDetail: false };
+    view.button('Read next page with Panta').click(); await flush();
+    expect(view.root.textContent).toContain('No listings returned on the latest page');
+    expect(view.root.textContent).not.toContain('No listings returned for this search');
+    expect(view.root.textContent).toContain(lead.title);
+    expect(view.root.textContent).toContain('2 pages read');
+    expect(view.root.textContent).toContain('1 matching lead kept in view');
+  });
+
+  it.each(['Enter', ' '])('holds %s through Back restoration and requires a newly pressed key for another review', async key => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = followUp;
+    view.button('Review next page').click(); await flush();
+    const back = view.button('Back to search results');
+    back.focus();
+    expect(edge(back, 'keydown', key)).toBe(true);
+    // jsdom does not implement native button activation; represent that
+    // activation once, then probe the remainder of the same held press.
+    back.click(); await flush();
+    const restored = view.button('Review next page');
+    expect(document.activeElement).toBe(restored);
+    expect(edge(restored, 'keydown', key, true)).toBe(false);
+    const released = edge(restored, 'keyup', key);
+    if (key === ' ') expect(released).toBe(false);
+    expect(calls(view, 'prepare_vacancy_read')).toHaveLength(2);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    view.replies.prepare_vacancy_read = { ...followUp, reviewId: 'page:3' };
+    expect(edge(restored, 'keydown', key)).toBe(true);
+    expect(edge(restored, 'keyup', key)).toBe(true);
+    restored.click(); await flush();
+    expect(view.button('Read next page with Panta')).toBeTruthy();
+    expect(calls(view, 'prepare_vacancy_read')).toHaveLength(3);
+  });
+
+  it('does not focus the new review if the waiting reader moved to a different workspace control', async () => {
+    const view = setup(); await search(view);
+    const slow = deferred(); view.replies.prepare_vacancy_read = slow.promise;
+    view.button('Review next page').click();
+    const outside = document.body.appendChild(document.createElement('button'));
+    outside.textContent = 'Other workspace action'; outside.focus();
+    slow.resolve(followUp); await flush();
+    expect(document.activeElement).toBe(outside);
+    expect(view.button('Read next page with Panta')).toBeTruthy();
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+});
