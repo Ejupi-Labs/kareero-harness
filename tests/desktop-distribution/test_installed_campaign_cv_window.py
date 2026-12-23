@@ -32,47 +32,78 @@ class KeyboardEvidence(unittest.TestCase):
         rows[-1]['label_ids'] = ('label',)
         return [dict(item, pid=42 if item['role'] in ('application', 'frame') else 84) for item in rows]
 
+    @staticmethod
+    def publication_rows(focused=False):
+        context = 'Inspector · greenhouse / synthetic / 42'
+        states = {'FOCUSABLE', 'ENABLED', 'SENSITIVE'}
+        if focused:
+            states.add('FOCUSED')
+        return [row('application', None, 'application', 'Kareero'),
+                row('frame', 'application', 'frame', 'Kareero'),
+                row('document', 'frame', 'document web'),
+                row('section', 'document', 'section'),
+                row('heading', 'section', 'heading', 'Campaign document packet'),
+                row('status', 'section', 'paragraph', text='Current eligible assessment.', position=1),
+                row('list', 'section', 'list', position=2),
+                row('item', 'list', 'list item'),
+                row('caption', 'item', 'paragraph', text=context),
+                dict(row('review', 'item', 'push button', 'Review documents for this vacancy', position=1, states=states),
+                     description=context, description_ids=('caption',))]
+
     def test_selected_publication_requires_its_separate_exact_related_caption(self):
         context = 'Inspector · greenhouse / synthetic / 42'
         action = 'Review documents for this vacancy'
-        tree = [row('item', None, 'list item'),
-                row('caption', 'item', 'paragraph', text=context),
-                dict(row('review', 'item', 'push button', action, position=1),
-                     description=context, description_ids=('caption',))]
-        self.assertEqual(cv.publication_control(tree, action, context), [tree[2]])
-        for change in (lambda rows: rows.pop(1),
-                       lambda rows: rows[1].update(text='A different vacancy'),
-                       lambda rows: rows[2].update(description_ids=()),
-                       lambda rows: rows[1]['states'].add('EDITABLE'),
-                       lambda rows: rows[2].update(description='A different vacancy')):
+        tree = self.publication_rows()
+        self.assertEqual(cv.publication_control(tree, action, context), [tree[-1]])
+        for change in (lambda rows: rows.pop(-2),
+                       lambda rows: rows[-2].update(text='A different vacancy'),
+                       lambda rows: rows[-1].update(description_ids=()),
+                       lambda rows: rows[-2]['states'].add('EDITABLE'),
+                       lambda rows: rows[-1].update(description='A different vacancy')):
             with self.subTest(change=change):
-                rows = [dict(node, states=set(node['states'])) for node in tree]
-                rows[0]['name'] = context
+                rows = self.publication_rows()
+                rows[-3]['name'] = context
                 change(rows)
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-identity$'):
+                    cv.publication_control(rows, action, context)
+
+    def test_selected_publication_requires_one_visible_heading_status_and_action_context(self):
+        context = 'Inspector · greenhouse / synthetic / 42'
+        action = 'Review documents for this vacancy'
+        for changed in ('hidden action path', 'hidden caption path', 'separate heading', 'separate status', 'absent status'):
+            with self.subTest(changed=changed):
+                rows = self.publication_rows()
+                if changed.startswith('hidden'):
+                    target = rows[-1] if changed == 'hidden action path' else rows[-2]
+                    intermediate = row('hidden', 'item', 'section', position=target['position'])
+                    intermediate['states'].clear()
+                    target.update(parent='hidden', actual_parent='hidden', position=0)
+                    rows.insert(-1 if changed == 'hidden action path' else -2, intermediate)
+                elif changed == 'absent status':
+                    rows.pop(5)
+                else:
+                    target = rows[4] if changed == 'separate heading' else rows[5]
+                    target.update(parent='document', actual_parent='document')
                 with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-identity$'):
                     cv.publication_control(rows, action, context)
 
     def test_verified_publication_cannot_move_through_a_retired_action_caption_or_row(self):
         context = 'Inspector · greenhouse / synthetic / 42'
         action = 'Review documents for this vacancy'
-        initial = [row('item', None, 'list item'),
-                   row('caption', 'item', 'paragraph', text=context),
-                   dict(row('review', 'item', 'push button', action, position=1,
-                            states={'FOCUSABLE', 'ENABLED', 'SENSITIVE'}),
-                        description=context, description_ids=('caption',))]
         for changed in ('missing action', 'different action', 'different caption', 'different row'):
             with self.subTest(changed=changed):
-                replacement = [dict(node, states=set(node['states'])) for node in initial]
+                initial = self.publication_rows()
+                replacement = self.publication_rows()
                 if changed == 'missing action':
                     replacement.pop()
                 elif changed == 'different action':
-                    replacement[2]['id'] = 'another-review'
+                    replacement[-1]['id'] = 'another-review'
                 elif changed == 'different caption':
-                    replacement[1]['id'] = 'another-caption'
-                    replacement[2]['description_ids'] = ('another-caption',)
+                    replacement[-2]['id'] = 'another-caption'
+                    replacement[-1]['description_ids'] = ('another-caption',)
                 else:
-                    replacement[0]['id'] = 'another-item'
-                    for node in replacement[1:]:
+                    replacement[-3]['id'] = 'another-item'
+                    for node in replacement[-2:]:
                         node['parent'] = node['actual_parent'] = 'another-item'
                 journey = cv.Journey(Mock(), Mock())
                 view = (0, 0, 100, 100)
@@ -85,14 +116,10 @@ class KeyboardEvidence(unittest.TestCase):
     def test_verified_publication_rechecks_the_exact_binding_before_return(self):
         context = 'Inspector · greenhouse / synthetic / 42'
         action = 'Review documents for this vacancy'
-        initial = [row('item', None, 'list item'),
-                   row('caption', 'item', 'paragraph', text=context),
-                   dict(row('review', 'item', 'push button', action, position=1,
-                            states={'FOCUSABLE', 'ENABLED', 'SENSITIVE', 'FOCUSED'}),
-                        description=context, description_ids=('caption',))]
-        replacement = [dict(node) for node in initial]
-        replacement[1]['id'] = 'changed-caption'
-        replacement[2]['description_ids'] = ('changed-caption',)
+        initial = self.publication_rows(focused=True)
+        replacement = self.publication_rows(focused=True)
+        replacement[-2]['id'] = 'changed-caption'
+        replacement[-1]['description_ids'] = ('changed-caption',)
         journey = cv.Journey(Mock(), Mock())
         view = (0, 0, 100, 100)
         journey.snapshot = Mock(side_effect=[(initial, view), (initial, view), (replacement, view)])
