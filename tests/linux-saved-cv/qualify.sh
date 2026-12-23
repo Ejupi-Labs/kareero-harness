@@ -135,7 +135,7 @@ stage_helper() {
 }
 stage_helper scope.sh "$scope/scope.sh" 0500
 stage_helper scope_helpers.sh "$scope/scope_helpers.sh" 0400
-for helper in native_scope.py observe.py case_results.py; do
+for helper in account_bootstrap.py native_scope.py observe.py case_results.py; do
   stage_helper "$helper" "$scope/jail/kareero-cv-scope/helpers/$helper" 0444
 done
 sudo -n install -o root -g root -m 0555 -- "$artifact" "$scope/jail/kareero-cv-scope/test-image"
@@ -162,6 +162,13 @@ case "$status" in
   97) phase=NATIVE_NETWORK ;;
   98) phase=NATIVE_PATHS ;;
   99) phase=NSS_CONFIGURATION ;;
+  100) phase=ACCOUNT_BOOTSTRAP ;;
+  101) phase=NATIVE_IMPORT ;;
+  102) phase=OBSERVER_IMPORT ;;
+  103) phase=NATIVE_EXEC ;;
+  104) phase=OBSERVER_EXEC ;;
+  126) phase=RUNTIME_ACCESS ;;
+  127) phase=RUNTIME_MISSING ;;
   124|137) phase=LIMIT ;;
   *)
     if [[ -s "$logs/observer.json" ]]; then
@@ -172,8 +179,15 @@ case "$status" in
       # Only the fixed root-owned stage atoms may appear in public outcomes.
       root_phase=$(sudo -n /usr/bin/cat "$scope/root-phase")
       case "$root_phase" in
-        NAMESPACE_ENTRY|STAGED_SCOPE|RUNTIME_LAYOUT|MOUNT_RUNTIME|MOUNT_PROC|MOUNT_PRIVATE|DEVICE_SETUP|ACCOUNT_SETUP|PRIVILEGE_DROP)
+        NAMESPACE_ENTRY|STAGED_SCOPE|RUNTIME_LAYOUT|MOUNT_RUNTIME|MOUNT_PROC|MOUNT_PRIVATE|DEVICE_SETUP|ACCOUNT_SETUP|LIMIT_SETUP|FIXED_EXECUTABLE)
           phase=$root_phase ;;
+        PRIVILEGE_DROP)
+          # Never publish child output, account paths or arguments. A launcher
+          # rejection and an interpreter failure are different incomplete cases.
+          phase=PRIVILEGE_DROP
+          if LC_ALL=C grep -aqE '^(Fatal Python error:|/usr/bin/python3:|Traceback \(most recent call last\):)' "$logs/scope.log"; then
+            phase=PYTHON_START
+          fi ;;
         *) phase=REPORT ;;
       esac
     fi ;;

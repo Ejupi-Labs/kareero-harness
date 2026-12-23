@@ -214,9 +214,8 @@ def main():
         except (OSError, ValueError, KeyError, TypeError):
             return refusal
     # The unprivileged observer inherits the exact admitted process and private views.
-    arguments = [sys.executable, "-B", "-E", "-s", str(SCOPE / "helpers/observe.py"),
-                 "--executable", str(IMAGE), "--home", str(HOME), "--gate", str(GATE),
-                 "--uid", str(uid), "--gid", str(gid), "--digest", digest]
+    arguments = [sys.executable, "-ISB", str(SCOPE / "helpers/account_bootstrap.py"),
+                 "observe", *sys.argv[1:]]
     os.execv(sys.executable, arguments)
 
 

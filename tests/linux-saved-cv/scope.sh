@@ -88,14 +88,24 @@ EOF
 chmod 0644 "$jail/etc/passwd" "$jail/etc/group" "$jail/etc/nsswitch.conf"
 
 # Bound native subprocesses and suppress cores and inherited input.
-scope_phase PRIVILEGE_DROP
+scope_phase LIMIT_SETUP
 ulimit -c 0
 ulimit -f 65536
 ulimit -n 512
 ulimit -u 128
 exec </dev/null
+scope_phase FIXED_EXECUTABLE
+# Accept only fixed, stock runtime tools reached through verified /usr aliases.
+for executable in /usr/sbin/chroot /usr/bin/setpriv /usr/bin/env /usr/bin/python3; do
+  target=$(realpath -e -- "$executable")
+  [[ $target == /usr/* && -f $target && -x $target && $(stat -c %u -- "$target") == 0 ]]
+  mode=$(stat -c %a -- "$target")
+  [[ $mode =~ ^[0-7]{3,4}$ ]]
+  (( (8#$mode & 0022) == 0 ))
+done
+scope_phase PRIVILEGE_DROP
 exec /usr/sbin/chroot "$jail" /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
   --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
   /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 HOME=/kareero-cv-scope/home TMPDIR=/tmp \
-  /usr/bin/python3 -B -E -s /kareero-cv-scope/helpers/native_scope.py "$uid" "$gid" "$digest" \
+  /usr/bin/python3 -ISB /kareero-cv-scope/helpers/account_bootstrap.py native "$uid" "$gid" "$digest" \
   "$host_mnt" "$host_net" "$host_pid" "$host_ipc"
