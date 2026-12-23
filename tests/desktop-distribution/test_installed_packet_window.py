@@ -55,6 +55,23 @@ def record(name, role="paragraph", rect=(10, 10, 500, 35), states=ENABLED, text=
 
 
 class Observations(unittest.TestCase):
+    def test_assignment_feedback_accepts_only_the_expected_outcome_and_one_action(self):
+        status = "Linked to Laboratory work on this device."
+        action = "Return to this goal"
+        pattern = window.assignment_action(action, status)
+        bare = record(action, "push button")
+        named = record(action + " " + status, "push button")
+        for expected in [bare, named]:
+            self.assertEqual(window.unique_control([expected], pattern, window.BUTTONS), expected)
+        for invalid in (
+            [bare, named],
+            [record(action + " Linked to Field visits on this device.", "push button")],
+            [record(action + " " + status[:-1] + "!", "push button")],
+            [record(action + " " + status, "paragraph")],
+        ):
+            with self.assertRaises(CheckFailure):
+                window.unique_control(invalid, pattern, window.BUTTONS)
+
     def test_scoped_dynamic_control_requires_full_match_and_unique_visible_target(self):
         pattern = re.compile(r"Assess for this goal for Research assistant, entered manually, listing [0-9a-f-]{36}")
         label = "Assess for this goal for Research assistant, entered manually, listing " + "a" * 36
