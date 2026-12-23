@@ -1,41 +1,82 @@
 //! Native first publication at the ordinary Linux name. Until the installed
 //! journey is qualified this entry is reachable only from the isolated actor.
-use super::{ordinary_records::{self, MaterialsEvidence, VerifiedPublication}, *};
+use super::{
+    ordinary_records::{self, MaterialsEvidence, VerifiedPublication},
+    *,
+};
 use crate::campaign_materials::draft_order::original_export;
 use std::{collections::VecDeque, fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 
 const RESERVED: &CStr = c"origin-reserved.json";
 const SETTLED: &CStr = c"origin-settled.json";
 const MATERIALS_LIMIT: usize = 16 * 1024;
-const NAME_EVENTS: u32 = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO;
+const NAME_EVENTS: u32 =
+    libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO;
 
 pub(super) const MILESTONES: &[&str] = &[
-    "before-reserved-chain", "before-reserved-chain-sync", "after-reserved-chain-sync", "after-reserved-chain",
-    "before-reserved-terminal", "before-reserved-terminal-sync", "after-reserved-terminal-sync", "after-reserved-terminal",
-    "before-origin", "before-origin-sync", "after-origin-sync", "after-origin-close", "after-origin",
-    "before-preparation", "after-preparation",
-    "before-prepared-chain", "before-prepared-chain-sync", "after-prepared-chain-sync", "after-prepared-chain",
-    "before-prepared-terminal", "before-prepared-terminal-sync", "after-prepared-terminal-sync", "after-prepared-terminal",
-    "before-materials-reservation", "materials-reserved", "materials-created", "materials-initialized", "materials-settled",
-    "before-move", "after-move", "before-parent-sync", "after-parent-sync",
-    "before-published-chain", "before-published-chain-sync", "after-published-chain-sync", "after-published-chain",
-    "before-published-terminal", "before-published-terminal-sync", "after-published-terminal-sync", "after-published-terminal",
-    "before-release", "after-release",
+    "before-reserved-chain",
+    "before-reserved-chain-sync",
+    "after-reserved-chain-sync",
+    "after-reserved-chain",
+    "before-reserved-terminal",
+    "before-reserved-terminal-sync",
+    "after-reserved-terminal-sync",
+    "after-reserved-terminal",
+    "before-origin",
+    "before-origin-sync",
+    "after-origin-sync",
+    "after-origin-close",
+    "after-origin",
+    "before-preparation",
+    "after-preparation",
+    "before-prepared-chain",
+    "before-prepared-chain-sync",
+    "after-prepared-chain-sync",
+    "after-prepared-chain",
+    "before-prepared-terminal",
+    "before-prepared-terminal-sync",
+    "after-prepared-terminal-sync",
+    "after-prepared-terminal",
+    "before-materials-reservation",
+    "materials-reserved",
+    "materials-created",
+    "materials-initialized",
+    "materials-settled",
+    "before-move",
+    "after-move",
+    "before-parent-sync",
+    "after-parent-sync",
+    "before-published-chain",
+    "before-published-chain-sync",
+    "after-published-chain-sync",
+    "after-published-chain",
+    "before-published-terminal",
+    "before-published-terminal-sync",
+    "after-published-terminal-sync",
+    "after-published-terminal",
+    "before-release",
+    "after-release",
 ];
 
-fn require(value: bool) -> Result<(), Unconfirmed> { value.then_some(()).ok_or(Unconfirmed) }
+fn require(value: bool) -> Result<(), Unconfirmed> {
+    value.then_some(()).ok_or(Unconfirmed)
+}
 
 // Test admission is independent of every workspace witness. An arbitrary
 // developer invoking an ignored test cannot acquire this gate or choose paths.
 fn disposable_account() -> Result<u32, Unconfirmed> {
     let uid = unsafe { libc::geteuid() };
     require(uid != 0 && uid == unsafe { libc::getuid() })?;
-    let directory = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open("/kareero-cv-scope")?;
     root_owned_directory(&directory)?;
     let file = open_child(&directory, c"ordinary-publication-account", libc::O_RDONLY)?;
     let meta = file.metadata()?;
-    require(meta.is_file() && meta.uid() == 0 && meta.nlink() == 1 && meta.mode() & 0o7777 == 0o444)?;
+    require(
+        meta.is_file() && meta.uid() == 0 && meta.nlink() == 1 && meta.mode() & 0o7777 == 0o444,
+    )?;
     let mut bytes = Vec::new();
     (&file).take(32).read_to_end(&mut bytes)?;
     require(bytes == format!("{uid}\n").as_bytes())?;
@@ -47,14 +88,24 @@ fn disposable_account() -> Result<u32, Unconfirmed> {
 fn locations() -> Result<(PathBuf, PathBuf, PathBuf), Unconfirmed> {
     let home = system_home()?;
     require(std::env::var_os("HOME").as_deref() == Some(home.as_os_str()))?;
-    let config = dirs::config_dir().ok_or(Unconfirmed)?.join("com.ejupilabs.kareero");
+    let config = dirs::config_dir()
+        .ok_or(Unconfirmed)?
+        .join("com.ejupilabs.kareero");
     let data = dirs::data_local_dir().ok_or(Unconfirmed)?;
     for path in [&home, &config, &data] {
         absolute_components(path)?;
-        require(path.to_str().is_some() && std::fs::canonicalize(path)?.as_os_str() == path.as_os_str())?;
+        require(
+            path.to_str().is_some() && std::fs::canonicalize(path)?.as_os_str() == path.as_os_str(),
+        )?;
     }
-    require(config != home && data != home && config.starts_with(&home) && data.starts_with(&home)
-        && !config.starts_with(&data) && !data.starts_with(&config))?;
+    require(
+        config != home
+            && data != home
+            && config.starts_with(&home)
+            && data.starts_with(&home)
+            && !config.starts_with(&data)
+            && !data.starts_with(&config),
+    )?;
     Ok((home, config, data))
 }
 
@@ -75,28 +126,55 @@ impl Account {
         let continuity = OriginalContinuity::new()?;
         let hold = |target: &Path| -> Result<Parent, Unconfirmed> {
             let mut path = HeldPath::account_home(&home)?;
-            for component in target.strip_prefix(&home).map_err(|_| Unconfirmed)?.components() {
-                let Component::Normal(name) = component else { return Err(Unconfirmed); };
+            for component in target
+                .strip_prefix(&home)
+                .map_err(|_| Unconfirmed)?
+                .components()
+            {
+                let Component::Normal(name) = component else {
+                    return Err(Unconfirmed);
+                };
                 let name = CString::new(name.as_bytes()).map_err(|_| Unconfirmed)?;
                 let child = open_child(path.last(), &name, DIRECTORY)?;
                 require_owner_only(&child, true)?;
                 path.push(name, child);
             }
-            for file in &path.directories { continuity.observe(file, false)?; }
+            for file in &path.directories {
+                continuity.observe(file, false)?;
+            }
             let original = ObjectWitness::original(path.last(), true)?;
             Ok(Parent { path, original })
         };
         let config = hold(&config_path)?;
         let data = hold(&data_path)?;
-        require(config.original != data.original && !contains(config.path.last(), data.path.last())?
-            && !contains(data.path.last(), config.path.last())?)?;
-        let workspace_path = data_path.join("com.ejupilabs.kareero").to_str().ok_or(Unconfirmed)?.to_owned();
+        require(
+            config.original != data.original
+                && !contains(config.path.last(), data.path.last())?
+                && !contains(data.path.last(), config.path.last())?,
+        )?;
+        let workspace_path = data_path
+            .join("com.ejupilabs.kareero")
+            .to_str()
+            .ok_or(Unconfirmed)?
+            .to_owned();
         require(workspace_path.len() <= 4096)?;
         let held_home = HeldPath::account_home(&home)?;
         let home_witness = ObjectWitness::original(held_home.last(), true)?;
         let account = Self {
-            parents: Parents { scope, home, config, data, continuity, workspace_path },
-            home: held_home, home_witness, config_path, data_path, uid, image: ImageIdentity::current()?,
+            parents: Parents {
+                scope,
+                home,
+                config,
+                data,
+                continuity,
+                workspace_path,
+            },
+            home: held_home,
+            home_witness,
+            config_path,
+            data_path,
+            uid,
+            image: ImageIdentity::current()?,
         };
         account.current()?;
         Ok(account)
@@ -104,7 +182,14 @@ impl Account {
 
     fn current(&self) -> Result<(), Unconfirmed> {
         require(disposable_account()? == self.uid && ImageIdentity::current()? == self.image)?;
-        require(locations()? == (self.parents.home.clone(), self.config_path.clone(), self.data_path.clone()))?;
+        require(
+            locations()?
+                == (
+                    self.parents.home.clone(),
+                    self.config_path.clone(),
+                    self.data_path.clone(),
+                ),
+        )?;
         self.home.recheck()?;
         require(ObjectWitness::original(self.home.last(), true)? == self.home_witness)?;
         self.parents.current()
@@ -122,7 +207,10 @@ impl Account {
 fn no_pending(directory: &File) -> Result<(), Unconfirmed> {
     for entry in std::fs::read_dir(descriptor_path(directory))? {
         let name = entry?.file_name();
-        require(!(name.as_bytes().starts_with(b".kareero-cv-") && name.as_bytes().ends_with(b".pending")))?;
+        require(
+            !(name.as_bytes().starts_with(b".kareero-cv-")
+                && name.as_bytes().ends_with(b".pending")),
+        )?;
     }
     Ok(())
 }
@@ -138,13 +226,23 @@ struct Consent<'a> {
 
 impl Consent<'_> {
     fn current(&self) -> Result<(), Unconfirmed> {
-        require(!self.withdrawn.get() && self.pid == std::process::id()
-            && self.operation == self.account.parents.scope && self.issued.elapsed() < Duration::from_secs(300))?;
+        require(
+            !self.withdrawn.get()
+                && self.pid == std::process::id()
+                && self.operation == self.account.parents.scope
+                && self.issued.elapsed() < Duration::from_secs(300),
+        )?;
         self.account.current()
     }
-    fn point(&self, observe: &dyn Fn(&str) -> Result<(), Unconfirmed>, phase: &str) -> Result<(), Unconfirmed> {
+    fn point(
+        &self,
+        observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+        phase: &str,
+    ) -> Result<(), Unconfirmed> {
         self.current()?;
-        if observe(phase).is_err() { self.withdrawn.set(true); }
+        if observe(phase).is_err() {
+            self.withdrawn.set(true);
+        }
         self.current()
     }
 }
@@ -157,7 +255,9 @@ pub(crate) struct OrdinaryFreshWorkspace<'a> {
 impl OrdinaryFreshWorkspace<'_> {
     pub(crate) fn verify(self, owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed> {
         self.consent.current()?;
-        require(owner.writable() && owner.binding() == self.binding && !self.consent.used.replace(true))?;
+        require(
+            owner.writable() && owner.binding() == self.binding && !self.consent.used.replace(true),
+        )?;
         owner.recheck()?;
         exact_names(owner.directory(), &[])?;
         absent(owner.configuration(), MATERIALS_CONTROL)?;
@@ -166,7 +266,14 @@ impl OrdinaryFreshWorkspace<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MovePhase { Absent, Creating, Prepared, Moving, Published, Lost }
+enum MovePhase {
+    Absent,
+    Creating,
+    Prepared,
+    Moving,
+    Published,
+    Lost,
+}
 
 pub(super) struct MoveSequence {
     parent: i32,
@@ -184,9 +291,20 @@ pub(super) struct MoveSequence {
 }
 impl MoveSequence {
     pub(super) fn new(parent: i32, sibling: &[u8]) -> Self {
-        Self { parent, sibling: sibling.into(), directory: None, phase: MovePhase::Absent,
-            created: false, from: None, to: None, self_move: false, materials_started: false,
-            database_created: false, journal_present: false, materials_closed: false }
+        Self {
+            parent,
+            sibling: sibling.into(),
+            directory: None,
+            phase: MovePhase::Absent,
+            created: false,
+            from: None,
+            to: None,
+            self_move: false,
+            materials_started: false,
+            database_created: false,
+            journal_present: false,
+            materials_closed: false,
+        }
     }
     pub(super) fn begin_create(&mut self) -> Result<(), Unconfirmed> {
         require(self.phase == MovePhase::Absent)?;
@@ -210,54 +328,116 @@ impl MoveSequence {
         Ok(())
     }
     pub(super) fn finish_materials(&mut self) -> Result<(), Unconfirmed> {
-        require(self.phase == MovePhase::Prepared && self.materials_started && self.database_created && !self.journal_present)?;
+        require(
+            self.phase == MovePhase::Prepared
+                && self.materials_started
+                && self.database_created
+                && !self.journal_present,
+        )?;
         self.materials_closed = true;
         Ok(())
     }
     fn contents(&mut self, mask: u32, cookie: u32, name: &[u8]) -> bool {
-        if self.phase == MovePhase::Published || (self.phase == MovePhase::Moving && self.to.is_some()) {
+        if self.phase == MovePhase::Published
+            || (self.phase == MovePhase::Moving && self.to.is_some())
+        {
             // After the ordinary name has won, previous writers may add stores.
             return true;
         }
-        if self.phase != MovePhase::Prepared || !self.materials_started || self.materials_closed || cookie != 0 {
+        if self.phase != MovePhase::Prepared
+            || !self.materials_started
+            || self.materials_closed
+            || cookie != 0
+        {
             return false;
         }
-        if name == MATERIALS_DATABASE.to_bytes() && mask == libc::IN_CREATE && !self.database_created {
+        if name == MATERIALS_DATABASE.to_bytes()
+            && mask == libc::IN_CREATE
+            && !self.database_created
+        {
             self.database_created = true;
             true
         } else if name == b"campaign-reviewed-materials.sqlite3-journal" && self.database_created {
-            if mask == libc::IN_CREATE && !self.journal_present { self.journal_present = true; true }
-            else if mask == libc::IN_DELETE && self.journal_present { self.journal_present = false; true }
-            else { mask == libc::IN_ATTRIB && self.journal_present }
+            if mask == libc::IN_CREATE && !self.journal_present {
+                self.journal_present = true;
+                true
+            } else if mask == libc::IN_DELETE && self.journal_present {
+                self.journal_present = false;
+                true
+            } else {
+                mask == libc::IN_ATTRIB && self.journal_present
+            }
         } else {
-            name == MATERIALS_DATABASE.to_bytes() && self.database_created && mask == libc::IN_ATTRIB
+            name == MATERIALS_DATABASE.to_bytes()
+                && self.database_created
+                && mask == libc::IN_ATTRIB
         }
     }
-    pub(super) fn event(&mut self, wd: i32, mask: u32, cookie: u32, name: &[u8]) -> Result<(), Unconfirmed> {
-        if self.phase == MovePhase::Lost { return Err(Unconfirmed); }
+    pub(super) fn event(
+        &mut self,
+        wd: i32,
+        mask: u32,
+        cookie: u32,
+        name: &[u8],
+    ) -> Result<(), Unconfirmed> {
+        if self.phase == MovePhase::Lost {
+            return Err(Unconfirmed);
+        }
         let accepted = if wd == self.parent && !name.is_empty() {
-            if name != self.sibling.as_slice() && name != WORKSPACE.to_bytes() { true }
-            else if self.phase == MovePhase::Creating && name == self.sibling.as_slice() && !self.created
-                    && mask == (libc::IN_CREATE | libc::IN_ISDIR) && cookie == 0 {
-                self.created = true; true
-            } else if self.phase == MovePhase::Moving && cookie != 0 && name == self.sibling.as_slice()
-                    && mask == (libc::IN_MOVED_FROM | libc::IN_ISDIR) && self.from.is_none() {
-                self.from = Some(cookie); self.to.is_none_or(|to| to == cookie)
-            } else if self.phase == MovePhase::Moving && cookie != 0 && name == WORKSPACE.to_bytes()
-                    && mask == (libc::IN_MOVED_TO | libc::IN_ISDIR) && self.to.is_none() {
-                self.to = Some(cookie); self.from.is_none_or(|from| from == cookie)
-            } else { false }
+            if name != self.sibling.as_slice() && name != WORKSPACE.to_bytes() {
+                true
+            } else if self.phase == MovePhase::Creating
+                && name == self.sibling.as_slice()
+                && !self.created
+                && mask == (libc::IN_CREATE | libc::IN_ISDIR)
+                && cookie == 0
+            {
+                self.created = true;
+                true
+            } else if self.phase == MovePhase::Moving
+                && cookie != 0
+                && name == self.sibling.as_slice()
+                && mask == (libc::IN_MOVED_FROM | libc::IN_ISDIR)
+                && self.from.is_none()
+            {
+                self.from = Some(cookie);
+                self.to.is_none_or(|to| to == cookie)
+            } else if self.phase == MovePhase::Moving
+                && cookie != 0
+                && name == WORKSPACE.to_bytes()
+                && mask == (libc::IN_MOVED_TO | libc::IN_ISDIR)
+                && self.to.is_none()
+            {
+                self.to = Some(cookie);
+                self.from.is_none_or(|from| from == cookie)
+            } else {
+                false
+            }
         } else if self.directory == Some(wd) && !name.is_empty() {
             self.contents(mask, cookie, name)
-        } else if self.directory == Some(wd) && self.phase == MovePhase::Moving && name.is_empty()
-                    && !self.self_move && cookie == 0 && (mask & !libc::IN_ISDIR) == libc::IN_MOVE_SELF {
-            self.self_move = true; true
-        } else { false };
-        if !accepted { self.phase = MovePhase::Lost; }
+        } else if self.directory == Some(wd)
+            && self.phase == MovePhase::Moving
+            && name.is_empty()
+            && !self.self_move
+            && cookie == 0
+            && (mask & !libc::IN_ISDIR) == libc::IN_MOVE_SELF
+        {
+            self.self_move = true;
+            true
+        } else {
+            false
+        };
+        if !accepted {
+            self.phase = MovePhase::Lost;
+        }
         require(accepted)
     }
     pub(super) fn finish_move(&mut self) -> Result<(), Unconfirmed> {
-        if self.phase != MovePhase::Moving || !self.self_move || self.from.is_none() || self.from != self.to {
+        if self.phase != MovePhase::Moving
+            || !self.self_move
+            || self.from.is_none()
+            || self.from != self.to
+        {
             self.phase = MovePhase::Lost;
             return Err(Unconfirmed);
         }
@@ -266,24 +446,43 @@ impl MoveSequence {
     }
 }
 
-struct MoveObserver { queue: RefCell<continuity::EventQueue>, sequence: RefCell<MoveSequence> }
+struct MoveObserver {
+    queue: RefCell<continuity::EventQueue>,
+    sequence: RefCell<MoveSequence>,
+}
 impl MoveObserver {
     fn new(parent: &File, sibling: &CStr) -> Result<Self, Unconfirmed> {
         let queue = continuity::EventQueue::open()?;
-        let watch = queue.watch(parent, NAME_EVENTS | libc::IN_ATTRIB | libc::IN_MOVE_SELF | libc::IN_DELETE_SELF)?;
-        Ok(Self { queue: RefCell::new(queue), sequence: RefCell::new(MoveSequence::new(watch, sibling.to_bytes())) })
+        let watch = queue.watch(
+            parent,
+            NAME_EVENTS | libc::IN_ATTRIB | libc::IN_MOVE_SELF | libc::IN_DELETE_SELF,
+        )?;
+        Ok(Self {
+            queue: RefCell::new(queue),
+            sequence: RefCell::new(MoveSequence::new(watch, sibling.to_bytes())),
+        })
     }
     fn current(&self) -> Result<(), Unconfirmed> {
         let mut sequence = self.sequence.borrow_mut();
-        if sequence.phase == MovePhase::Lost { return Err(Unconfirmed); }
-        if self.queue.borrow_mut().drain_native(|wd, mask, cookie, name| sequence.event(wd, mask, cookie, name)).is_err() {
+        if sequence.phase == MovePhase::Lost {
+            return Err(Unconfirmed);
+        }
+        if self
+            .queue
+            .borrow_mut()
+            .drain_native(|wd, mask, cookie, name| sequence.event(wd, mask, cookie, name))
+            .is_err()
+        {
             sequence.phase = MovePhase::Lost;
             return Err(Unconfirmed);
         }
         Ok(())
     }
     fn bind(&self, workspace: &File) -> Result<(), Unconfirmed> {
-        let watch = self.queue.borrow().watch(workspace, NAME_EVENTS | libc::IN_MOVE_SELF | libc::IN_DELETE_SELF | libc::IN_ATTRIB)?;
+        let watch = self.queue.borrow().watch(
+            workspace,
+            NAME_EVENTS | libc::IN_MOVE_SELF | libc::IN_DELETE_SELF | libc::IN_ATTRIB,
+        )?;
         self.current()?;
         self.sequence.borrow_mut().bind_directory(watch)?;
         self.current()
@@ -302,12 +501,19 @@ impl Names {
     fn new(parent: &File, relevant: Option<Vec<Vec<u8>>>) -> Result<Self, Unconfirmed> {
         let queue = continuity::EventQueue::open()?;
         let watch = queue.watch(parent, NAME_EVENTS)?;
-        Ok(Self { queue: RefCell::new(queue), watch, relevant: RefCell::new(relevant),
-            expected: RefCell::new(VecDeque::new()), lost: Cell::new(false) })
+        Ok(Self {
+            queue: RefCell::new(queue),
+            watch,
+            relevant: RefCell::new(relevant),
+            expected: RefCell::new(VecDeque::new()),
+            lost: Cell::new(false),
+        })
     }
     fn allow(&self, mask: u32, name: &CStr) -> Result<(), Unconfirmed> {
         self.current()?;
-        self.expected.borrow_mut().push_back((mask, name.to_bytes().into()));
+        self.expected
+            .borrow_mut()
+            .push_back((mask, name.to_bytes().into()));
         Ok(())
     }
     fn current(&self) -> Result<(), Unconfirmed> {
@@ -316,20 +522,42 @@ impl Names {
         let mut expected = self.expected.borrow_mut();
         let result = self.queue.borrow_mut().drain_native(|wd, mask, _, name| {
             require(wd == self.watch)?;
-            if relevant.as_ref().is_some_and(|names| !names.iter().any(|entry| entry.as_slice() == name)) { return Ok(()); }
-            require(expected.pop_front().is_some_and(|(m, n)| m == mask && n.as_slice() == name))
+            if relevant
+                .as_ref()
+                .is_some_and(|names| !names.iter().any(|entry| entry.as_slice() == name))
+            {
+                return Ok(());
+            }
+            require(
+                expected
+                    .pop_front()
+                    .is_some_and(|(m, n)| m == mask && n.as_slice() == name),
+            )
         });
-        if result.is_err() { self.lost.set(true); }
+        if result.is_err() {
+            self.lost.set(true);
+        }
         result
     }
-    fn settled(&self) -> Result<(), Unconfirmed> { self.current()?; require(self.expected.borrow().is_empty()) }
+    fn settled(&self) -> Result<(), Unconfirmed> {
+        self.current()?;
+        require(self.expected.borrow().is_empty())
+    }
 }
 
-fn control_names() -> Vec<Vec<u8>> { vec![CONTROL.to_bytes().into(), MATERIALS_CONTROL.to_bytes().into()] }
+fn control_names() -> Vec<Vec<u8>> {
+    vec![
+        CONTROL.to_bytes().into(),
+        MATERIALS_CONTROL.to_bytes().into(),
+    ]
+}
 
-fn open_objects(account: &Account, creating: bool, names: &Names, guard: &dyn Fn() -> Result<(), Unconfirmed>)
-    -> Result<(Objects, Names), Unconfirmed>
-{
+fn open_objects(
+    account: &Account,
+    creating: bool,
+    names: &Names,
+    guard: &dyn Fn() -> Result<(), Unconfirmed>,
+) -> Result<(Objects, Names), Unconfirmed> {
     let parents = &account.parents;
     let config = parents.config.path.last();
     guard()?;
@@ -337,7 +565,9 @@ fn open_objects(account: &Account, creating: bool, names: &Names, guard: &dyn Fn
         absent(config, CONTROL)?;
         names.allow(libc::IN_CREATE | libc::IN_ISDIR, CONTROL)?;
         mkdir(config, CONTROL)?
-    } else { open_child(config, CONTROL, DIRECTORY)? };
+    } else {
+        open_child(config, CONTROL, DIRECTORY)?
+    };
     let control = lock(control, true, creating)?;
     let control_witness = ObjectWitness::original(&control, true)?;
     parents.continuity.observe(&control, false)?;
@@ -353,8 +583,14 @@ fn open_objects(account: &Account, creating: bool, names: &Names, guard: &dyn Fn
     let open = |leaf: &CStr| -> Result<(File, ObjectWitness), Unconfirmed> {
         guard()?;
         current_leaf(config, CONTROL, &control, &control_witness, true)?;
-        if creating { entries.allow(libc::IN_CREATE, leaf)?; }
-        let flags = if creating { libc::O_CREAT | libc::O_EXCL | libc::O_RDONLY } else { libc::O_RDONLY };
+        if creating {
+            entries.allow(libc::IN_CREATE, leaf)?;
+        }
+        let flags = if creating {
+            libc::O_CREAT | libc::O_EXCL | libc::O_RDONLY
+        } else {
+            libc::O_RDONLY
+        };
         let file = lock(open_child(&control, leaf, flags)?, false, creating)?;
         let witness = ObjectWitness::original(&file, false)?;
         parents.continuity.observe(&file, !creating)?;
@@ -369,19 +605,43 @@ fn open_objects(account: &Account, creating: bool, names: &Names, guard: &dyn Fn
     };
     let (chain, chain_witness) = open(CHAIN)?;
     let (terminal, terminal_witness) = open(TERMINAL)?;
-    let result = Objects { terminal, terminal_witness, chain, chain_witness, control, control_witness };
+    let result = Objects {
+        terminal,
+        terminal_witness,
+        chain,
+        chain_witness,
+        control,
+        control_witness,
+    };
     result.current(parents)?;
     Ok((result, entries))
 }
 
 fn logs(objects: &Objects) -> Result<(Vec<u8>, Vec<u8>), Unconfirmed> {
-    Ok((read_bytes(&objects.control, CHAIN, &objects.chain_witness, ordinary_records::MAX_LOG)?,
-        read_bytes(&objects.control, TERMINAL, &objects.terminal_witness, ordinary_records::MAX_LOG)?))
+    Ok((
+        read_bytes(
+            &objects.control,
+            CHAIN,
+            &objects.chain_witness,
+            ordinary_records::MAX_LOG,
+        )?,
+        read_bytes(
+            &objects.control,
+            TERMINAL,
+            &objects.terminal_witness,
+            ordinary_records::MAX_LOG,
+        )?,
+    ))
 }
 
 fn append(
-    objects: &Objects, leaf: &CStr, witness: &ObjectWitness, prior: &[u8], complete: &[u8],
-    name: &str, phase: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+    objects: &Objects,
+    leaf: &CStr,
+    witness: &ObjectWitness,
+    prior: &[u8],
+    complete: &[u8],
+    name: &str,
+    phase: &dyn Fn(&str) -> Result<(), Unconfirmed>,
 ) -> Result<(), Unconfirmed> {
     let suffix = complete.strip_prefix(prior).ok_or(Unconfirmed)?;
     require(!suffix.is_empty() && complete.len() <= ordinary_records::MAX_LOG)?;
@@ -402,18 +662,42 @@ fn append(
     phase(&format!("after-{name}"))
 }
 
-fn append_pair(objects: &Objects, prior: (&[u8], &[u8]), publication: &ordinary_records::Publication,
-    name: &str, phase: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed>
-{
-    append(objects, CHAIN, &objects.chain_witness, prior.0, &publication.chain, &format!("{name}-chain"), phase)?;
+fn append_pair(
+    objects: &Objects,
+    prior: (&[u8], &[u8]),
+    publication: &ordinary_records::Publication,
+    name: &str,
+    phase: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
+    append(
+        objects,
+        CHAIN,
+        &objects.chain_witness,
+        prior.0,
+        &publication.chain,
+        &format!("{name}-chain"),
+        phase,
+    )?;
     require(logs(objects)? == (publication.chain.clone(), prior.1.to_vec()))?;
-    append(objects, TERMINAL, &objects.terminal_witness, prior.1, &publication.terminal, &format!("{name}-terminal"), phase)?;
+    append(
+        objects,
+        TERMINAL,
+        &objects.terminal_witness,
+        prior.1,
+        &publication.terminal,
+        &format!("{name}-terminal"),
+        phase,
+    )?;
     require(logs(objects)? == (publication.chain.clone(), publication.terminal.clone()))
 }
 
-fn publish_origin(account: &Account, objects: &Objects, entries: &Names, bytes: &[u8],
-    phase: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(File, ObjectWitness), Unconfirmed>
-{
+fn publish_origin(
+    account: &Account,
+    objects: &Objects,
+    entries: &Names,
+    bytes: &[u8],
+    phase: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(File, ObjectWitness), Unconfirmed> {
     phase("before-origin")?;
     exact_names(&objects.control, &[CHAIN, TERMINAL])?;
     entries.allow(libc::IN_CREATE, PENDING)?;
@@ -446,7 +730,17 @@ fn publish_origin(account: &Account, objects: &Objects, entries: &Names, bytes: 
 }
 
 fn rename(directory: &File, from: &CStr, to: &CStr) -> Result<(), Unconfirmed> {
-    require(unsafe { libc::renameat2(directory.as_raw_fd(), from.as_ptr(), directory.as_raw_fd(), to.as_ptr(), libc::RENAME_NOREPLACE) } == 0)
+    require(
+        unsafe {
+            libc::renameat2(
+                directory.as_raw_fd(),
+                from.as_ptr(),
+                directory.as_raw_fd(),
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        } == 0,
+    )
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -460,8 +754,14 @@ struct MaterialOriginals {
 }
 impl MaterialOriginals {
     fn evidence(&self) -> MaterialsEvidence<'_> {
-        MaterialsEvidence { control: &self.control, reserved_file: &self.reserved_file, settled_file: &self.settled_file,
-            store: &self.store, reserved: &self.reserved, settled: &self.settled }
+        MaterialsEvidence {
+            control: &self.control,
+            reserved_file: &self.reserved_file,
+            settled_file: &self.settled_file,
+            store: &self.store,
+            reserved: &self.reserved,
+            settled: &self.settled,
+        }
     }
     fn read(account: &Account, workspace: &File, pristine: bool) -> Result<Self, Unconfirmed> {
         account.current()?;
@@ -469,7 +769,9 @@ impl MaterialOriginals {
         let control = open_child(parent, MATERIALS_CONTROL, DIRECTORY)?;
         let witness = ObjectWitness::original(&control, true)?;
         account.parents.continuity.observe(&control, false)?;
-        if pristine { exact_names(&control, &[RESERVED, SETTLED])?; }
+        if pristine {
+            exact_names(&control, &[RESERVED, SETTLED])?;
+        }
         let original = |name: &CStr| -> Result<(ObjectWitness, Vec<u8>), Unconfirmed> {
             let file = open_child(&control, name, libc::O_RDONLY)?;
             let witness = ObjectWitness::original(&file, false)?;
@@ -491,9 +793,18 @@ impl MaterialOriginals {
         checked_close(named)?;
         current_leaf(parent, MATERIALS_CONTROL, &control, &witness, true)?;
         checked_close(control)?;
-        if pristine { exact_names(workspace, &[MATERIALS_DATABASE])?; }
+        if pristine {
+            exact_names(workspace, &[MATERIALS_DATABASE])?;
+        }
         account.current()?;
-        Ok(Self { control: witness, reserved_file, settled_file, store, reserved, settled })
+        Ok(Self {
+            control: witness,
+            reserved_file,
+            settled_file,
+            store,
+            reserved,
+            settled,
+        })
     }
 }
 
@@ -512,41 +823,106 @@ impl HeldRecords {
         entries.settled()?;
         self.objects.current(&account.parents)?;
         exact_names(&self.objects.control, &[CHAIN, TERMINAL, ORIGIN])?;
-        current_leaf(&self.objects.control, ORIGIN, &self.origin, &self.binding.origin, false)?;
-        current_leaf(account.parents.data.path.last(), name, &self.workspace, &self.binding.workspace, true)?;
+        current_leaf(
+            &self.objects.control,
+            ORIGIN,
+            &self.origin,
+            &self.binding.origin,
+            false,
+        )?;
+        current_leaf(
+            account.parents.data.path.last(),
+            name,
+            &self.workspace,
+            &self.binding.workspace,
+            true,
+        )?;
         require(logs(&self.objects)? == (self.chain.clone(), self.terminal.clone()))?;
-        require(read_bytes(&self.objects.control, ORIGIN, &self.binding.origin, MAX_ORIGIN)? == self.origin_bytes)?;
+        require(
+            read_bytes(
+                &self.objects.control,
+                ORIGIN,
+                &self.binding.origin,
+                MAX_ORIGIN,
+            )? == self.origin_bytes,
+        )?;
         entries.settled()?;
         account.current()
     }
-    fn read_full(&self, account: &Account, materials: &MaterialOriginals) -> Result<VerifiedPublication, Unconfirmed> {
+    fn read_full(
+        &self,
+        account: &Account,
+        materials: &MaterialOriginals,
+    ) -> Result<VerifiedPublication, Unconfirmed> {
         let (chain, terminal) = logs(&self.objects)?;
-        let origin = read_bytes(&self.objects.control, ORIGIN, &self.binding.origin, MAX_ORIGIN)?;
-        let verified = ordinary_records::Publication::verify(&self.objects.identities(&account.parents), &origin,
-            &chain, &terminal, &self.binding.workspace, &self.binding.origin, &materials.evidence())?;
+        let origin = read_bytes(
+            &self.objects.control,
+            ORIGIN,
+            &self.binding.origin,
+            MAX_ORIGIN,
+        )?;
+        let verified = ordinary_records::Publication::verify(
+            &self.objects.identities(&account.parents),
+            &origin,
+            &chain,
+            &terminal,
+            &self.binding.workspace,
+            &self.binding.origin,
+            &materials.evidence(),
+        )?;
         require(verified.binding == self.binding)?;
         Ok(verified)
     }
-    fn owner<'a>(&'a self, account: &'a Account, path: &'a Path, writable: bool,
-        verify: &'a dyn Fn() -> Result<(), Unconfirmed>) -> MaterialsOwner<'a>
-    {
-        MaterialsOwner { workspace: path, configuration: account.parents.config.path.last(), directory: &self.workspace,
-            binding: &self.binding, continuity: &account.parents.continuity, verify, writable, refused: Cell::new(false) }
+    fn owner<'a>(
+        &'a self,
+        account: &'a Account,
+        path: &'a Path,
+        writable: bool,
+        verify: &'a dyn Fn() -> Result<(), Unconfirmed>,
+    ) -> MaterialsOwner<'a> {
+        MaterialsOwner {
+            workspace: path,
+            configuration: account.parents.config.path.last(),
+            directory: &self.workspace,
+            binding: &self.binding,
+            continuity: &account.parents.continuity,
+            verify,
+            writable,
+            refused: Cell::new(false),
+        }
     }
 }
 
-fn after_release(account: &Account, binding: &MaterialsWorkspace, original: &[u8], chain: &[u8], terminal: &[u8],
-    former: &CStr, materials: &MaterialOriginals, expected: &VerifiedPublication) -> Result<(), Unconfirmed>
-{
+fn after_release(
+    account: &Account,
+    binding: &MaterialsWorkspace,
+    original: &[u8],
+    chain: &[u8],
+    terminal: &[u8],
+    former: &CStr,
+    materials: &MaterialOriginals,
+    expected: &VerifiedPublication,
+) -> Result<(), Unconfirmed> {
     account.current()?;
     let control = open_child(account.parents.config.path.last(), CONTROL, DIRECTORY)?;
     require(ObjectWitness::original(&control, true)? == binding.control)?;
     exact_names(&control, &[CHAIN, TERMINAL, ORIGIN])?;
     let bytes = read_bytes(&control, ORIGIN, &binding.origin, MAX_ORIGIN)?;
     let chain_bytes = read_bytes(&control, CHAIN, &binding.chain, ordinary_records::MAX_LOG)?;
-    let terminal_bytes = read_bytes(&control, TERMINAL, &binding.terminal, ordinary_records::MAX_LOG)?;
+    let terminal_bytes = read_bytes(
+        &control,
+        TERMINAL,
+        &binding.terminal,
+        ordinary_records::MAX_LOG,
+    )?;
     require(bytes == original && chain_bytes == chain && terminal_bytes == terminal)?;
-    current_leaf(account.parents.config.path.last(), CONTROL, &control, &binding.control, true)?;
+    current_leaf(
+        account.parents.config.path.last(),
+        CONTROL,
+        &control,
+        &binding.control,
+        true,
+    )?;
     checked_close(control)?;
     let data = account.parents.data.path.last();
     absent(data, former)?;
@@ -555,41 +931,85 @@ fn after_release(account: &Account, binding: &MaterialsWorkspace, original: &[u8
     let reread = MaterialOriginals::read(account, &workspace, false)?;
     require(&reread == materials)?;
     checked_close(workspace)?;
-    let originals = Originals { account_uid: account.uid, config: &account.parents.config.original,
-        data: &account.parents.data.original, control: &binding.control, chain: &binding.chain,
-        terminal: &binding.terminal, path: &account.parents.workspace_path };
-    let verified = ordinary_records::Publication::verify(&originals, &bytes, &chain_bytes, &terminal_bytes,
-        &binding.workspace, &binding.origin, &reread.evidence())?;
-    require(verified.binding == expected.binding && verified.endpoint == expected.endpoint && verified.lifecycle == expected.lifecycle)?;
+    let originals = Originals {
+        account_uid: account.uid,
+        config: &account.parents.config.original,
+        data: &account.parents.data.original,
+        control: &binding.control,
+        chain: &binding.chain,
+        terminal: &binding.terminal,
+        path: &account.parents.workspace_path,
+    };
+    let verified = ordinary_records::Publication::verify(
+        &originals,
+        &bytes,
+        &chain_bytes,
+        &terminal_bytes,
+        &binding.workspace,
+        &binding.origin,
+        &reread.evidence(),
+    )?;
+    require(
+        verified.binding == expected.binding
+            && verified.endpoint == expected.endpoint
+            && verified.lifecycle == expected.lifecycle,
+    )?;
     account.current()
 }
 
 fn parents_held(account: &Account, config: &File, data: &File) -> Result<(), Unconfirmed> {
     account.current()?;
-    require(ObjectWitness::original(config, true)? == account.parents.config.original
-        && ObjectWitness::original(data, true)? == account.parents.data.original)
+    require(
+        ObjectWitness::original(config, true)? == account.parents.config.original
+            && ObjectWitness::original(data, true)? == account.parents.data.original,
+    )
 }
 
-fn release(held: HeldRecords, data: File, config: File, home: Option<File>) -> Result<MaterialsWorkspace, Unconfirmed> {
-    let HeldRecords { objects, origin, workspace, binding, .. } = held;
-    let mut result = checked_close(workspace).and(checked_close(origin)).and(objects.close())
-        .and(checked_close(data)).and(checked_close(config));
-    if let Some(home) = home { result = result.and(checked_close(home)); }
+fn release(
+    held: HeldRecords,
+    data: File,
+    config: File,
+    home: Option<File>,
+) -> Result<MaterialsWorkspace, Unconfirmed> {
+    let HeldRecords {
+        objects,
+        origin,
+        workspace,
+        binding,
+        ..
+    } = held;
+    let mut result = checked_close(workspace)
+        .and(checked_close(origin))
+        .and(objects.close())
+        .and(checked_close(data))
+        .and(checked_close(config));
+    if let Some(home) = home {
+        result = result.and(checked_close(home));
+    }
     result?;
     Ok(binding)
 }
 
-fn publish(account: &Account, consent: &Consent<'_>, observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed> {
+fn publish(
+    account: &Account,
+    consent: &Consent<'_>,
+    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
     let parents = &account.parents;
     let config = parents.config.path.last();
     let data = parents.data.path.last();
-    let home_lock = lock(open_child(account.home.last(), c".", DIRECTORY)?, true, true)?;
+    let home_lock = lock(
+        open_child(account.home.last(), c".", DIRECTORY)?,
+        true,
+        true,
+    )?;
     require(ObjectWitness::original(&home_lock, true)? == account.home_witness)?;
     consent.current()?;
     let config_lock = lock_parent(&parents.config, true)?;
     consent.current()?;
     let data_lock = lock_parent(&parents.data, true)?;
-    let sibling = CString::new(format!(".kareero-cv-{}.pending", consent.operation)).map_err(|_| Unconfirmed)?;
+    let sibling = CString::new(format!(".kareero-cv-{}.pending", consent.operation))
+        .map_err(|_| Unconfirmed)?;
     // Both watches precede the authoritative absence observations.
     let movement = MoveObserver::new(data, &sibling)?;
     let configuration = Names::new(config, Some(control_names()))?;
@@ -604,12 +1024,21 @@ fn publish(account: &Account, consent: &Consent<'_>, observe: &dyn Fn(&str) -> R
     };
     before()?;
     let (objects, entries) = open_objects(account, true, &configuration, &before)?;
-    let basic = || { before()?; objects.current(parents)?; entries.current() };
-    let phase = |name: &str| { consent.point(observe, name)?; basic() };
-    let mut publication = ordinary_records::Publication::reserve(&objects.identities(parents), consent.operation)?;
+    let basic = || {
+        before()?;
+        objects.current(parents)?;
+        entries.current()
+    };
+    let phase = |name: &str| {
+        consent.point(observe, name)?;
+        basic()
+    };
+    let mut publication =
+        ordinary_records::Publication::reserve(&objects.identities(parents), consent.operation)?;
     require(publication.preparation_name().as_bytes() == sibling.to_bytes())?;
     append_pair(&objects, (&[], &[]), &publication, "reserved", &phase)?;
-    let (origin, origin_witness) = publish_origin(account, &objects, &entries, &publication.origin, &phase)?;
+    let (origin, origin_witness) =
+        publish_origin(account, &objects, &entries, &publication.origin, &phase)?;
     basic()?;
     phase("before-preparation")?;
     absent(data, WORKSPACE)?;
@@ -625,29 +1054,64 @@ fn publish(account: &Account, consent: &Consent<'_>, observe: &dyn Fn(&str) -> R
     data.sync_all()?;
     phase("after-preparation")?;
     let old = (publication.chain.clone(), publication.terminal.clone());
-    publication.prepare(&objects.identities(parents), &workspace_witness, &origin_witness)?;
+    publication.prepare(
+        &objects.identities(parents),
+        &workspace_witness,
+        &origin_witness,
+    )?;
     let prepare_phase = |name: &str| {
         phase(name)?;
         current_leaf(data, &sibling, &workspace, &workspace_witness, true)?;
         exact_names(&workspace, &[])
     };
-    append_pair(&objects, (&old.0, &old.1), &publication, "prepared", &prepare_phase)?;
+    append_pair(
+        &objects,
+        (&old.0, &old.1),
+        &publication,
+        "prepared",
+        &prepare_phase,
+    )?;
     let (chain, terminal) = logs(&objects)?;
     let origin_bytes = read_bytes(&objects.control, ORIGIN, &origin_witness, MAX_ORIGIN)?;
-    let binding = ordinary_records::Publication::verify_prepared(&objects.identities(parents), &origin_bytes,
-        &chain, &terminal, &workspace_witness, &origin_witness)?;
-    let mut held = HeldRecords { objects, origin, workspace, binding, origin_bytes, chain, terminal };
+    let binding = ordinary_records::Publication::verify_prepared(
+        &objects.identities(parents),
+        &origin_bytes,
+        &chain,
+        &terminal,
+        &workspace_witness,
+        &origin_witness,
+    )?;
+    let mut held = HeldRecords {
+        objects,
+        origin,
+        workspace,
+        binding,
+        origin_bytes,
+        chain,
+        terminal,
+    };
     // All subsequent operations borrow the original held parents, not a second
     // acquisition of any controlled creator scope.
-    let prepared = || { before()?; held.current(account, &sibling, &entries) };
+    let prepared = || {
+        before()?;
+        held.current(account, &sibling, &entries)
+    };
     prepared()?;
     configuration.allow(libc::IN_CREATE | libc::IN_ISDIR, MATERIALS_CONTROL)?;
     movement.sequence.borrow_mut().begin_materials()?;
-    let working = account.data_path.join(OsStr::from_bytes(sibling.to_bytes()));
+    let working = account
+        .data_path
+        .join(OsStr::from_bytes(sibling.to_bytes()));
     {
         let owner = held.owner(account, &working, true, &prepared);
-        let fresh = OrdinaryFreshWorkspace { binding: &held.binding, consent };
-        original_export::create_ordinary(&owner, fresh, &|name| { consent.point(observe, name)?; owner.recheck() })?;
+        let fresh = OrdinaryFreshWorkspace {
+            binding: &held.binding,
+            consent,
+        };
+        original_export::create_ordinary(&owner, fresh, &|name| {
+            consent.point(observe, name)?;
+            owner.recheck()
+        })?;
         original_export::check_ordinary_origin(&owner, true)?;
     }
     configuration.settled()?;
@@ -666,7 +1130,13 @@ fn publish(account: &Account, consent: &Consent<'_>, observe: &dyn Fn(&str) -> R
     rename(data, &sibling, WORKSPACE)?;
     movement.current()?;
     movement.sequence.borrow_mut().finish_move()?;
-    current_leaf(data, WORKSPACE, &held.workspace, &held.binding.workspace, true)?;
+    current_leaf(
+        data,
+        WORKSPACE,
+        &held.workspace,
+        &held.binding.workspace,
+        true,
+    )?;
     absent(data, &sibling)?;
     consent.point(observe, "after-move")?;
     let final_path = Path::new(&parents.workspace_path);
@@ -695,12 +1165,31 @@ fn publish(account: &Account, consent: &Consent<'_>, observe: &dyn Fn(&str) -> R
         before()?;
         held.objects.current(parents)?;
         entries.settled()?;
-        current_leaf(data, WORKSPACE, &held.workspace, &held.binding.workspace, true)?;
+        current_leaf(
+            data,
+            WORKSPACE,
+            &held.workspace,
+            &held.binding.workspace,
+            true,
+        )?;
         absent(data, &sibling)?;
-        require(read_bytes(&held.objects.control, ORIGIN, &held.binding.origin, MAX_ORIGIN)? == held.origin_bytes)?;
+        require(
+            read_bytes(
+                &held.objects.control,
+                ORIGIN,
+                &held.binding.origin,
+                MAX_ORIGIN,
+            )? == held.origin_bytes,
+        )?;
         require(MaterialOriginals::read(account, &held.workspace, false)? == originals)
     };
-    append_pair(&held.objects, (&held.chain, &held.terminal), &publication, "published", &final_phase)?;
+    append_pair(
+        &held.objects,
+        (&held.chain, &held.terminal),
+        &publication,
+        "published",
+        &final_phase,
+    )?;
     held.chain = publication.chain;
     held.terminal = publication.terminal;
     let verified = held.read_full(account, &originals)?;
@@ -711,17 +1200,33 @@ fn publish(account: &Account, consent: &Consent<'_>, observe: &dyn Fn(&str) -> R
     before()?;
     held.current(account, WORKSPACE, &entries)?;
     require(MaterialOriginals::read(account, &held.workspace, false)? == originals)?;
-    let (origin_bytes, chain, terminal) = (held.origin_bytes.clone(), held.chain.clone(), held.terminal.clone());
+    let (origin_bytes, chain, terminal) = (
+        held.origin_bytes.clone(),
+        held.chain.clone(),
+        held.terminal.clone(),
+    );
     let binding = release(held, data_lock, config_lock, Some(home_lock))?;
     consent.point(observe, "after-release")?;
-    after_release(account, &binding, &origin_bytes, &chain, &terminal, &sibling, &originals, &verified)?;
+    after_release(
+        account,
+        &binding,
+        &origin_bytes,
+        &chain,
+        &terminal,
+        &sibling,
+        &originals,
+        &verified,
+    )?;
     configuration.settled()?;
     entries.settled()?;
     movement.current()?;
     consent.current()
 }
 
-fn verify_existing(account: &Account, observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed> {
+fn verify_existing(
+    account: &Account,
+    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
     let parents = &account.parents;
     let config = parents.config.path.last();
     let data = parents.data.path.last();
@@ -729,15 +1234,26 @@ fn verify_existing(account: &Account, observe: &dyn Fn(&str) -> Result<(), Uncon
     let configuration = Names::new(config, Some(control_names()))?;
     let config_lock = lock_parent(&parents.config, false)?;
     let data_lock = lock_parent(&parents.data, false)?;
-    let before = || { parents_held(account, &config_lock, &data_lock)?; configuration.settled() };
+    let before = || {
+        parents_held(account, &config_lock, &data_lock)?;
+        configuration.settled()
+    };
     let (objects, entries) = open_objects(account, false, &configuration, &before)?;
     exact_names(&objects.control, &[CHAIN, TERMINAL, ORIGIN])?;
     let origin = open_child(&objects.control, ORIGIN, libc::O_RDONLY)?;
     let origin_witness = ObjectWitness::original(&origin, false)?;
     parents.continuity.observe(&origin, true)?;
     let origin_bytes = read_bytes(&objects.control, ORIGIN, &origin_witness, MAX_ORIGIN)?;
-    let former = CString::new(ordinary_records::Publication::recorded_preparation_name(&origin_bytes)?).map_err(|_| Unconfirmed)?;
-    data_names.relevant.borrow_mut().as_mut().ok_or(Unconfirmed)?.push(former.to_bytes().into());
+    let former = CString::new(ordinary_records::Publication::recorded_preparation_name(
+        &origin_bytes,
+    )?)
+    .map_err(|_| Unconfirmed)?;
+    data_names
+        .relevant
+        .borrow_mut()
+        .as_mut()
+        .ok_or(Unconfirmed)?
+        .push(former.to_bytes().into());
     data_names.settled()?;
     absent(data, &former)?;
     let workspace = open_child(data, WORKSPACE, DIRECTORY)?;
@@ -747,9 +1263,24 @@ fn verify_existing(account: &Account, observe: &dyn Fn(&str) -> Result<(), Uncon
     // Materials witnesses and canonical record bytes come from the actual
     // independent held files before a published workspace owner is formed.
     let materials = MaterialOriginals::read(account, &workspace, false)?;
-    let verified = ordinary_records::Publication::verify(&objects.identities(parents), &origin_bytes,
-        &chain, &terminal, &workspace_witness, &origin_witness, &materials.evidence())?;
-    let held = HeldRecords { objects, origin, workspace, binding: verified.binding.clone(), origin_bytes, chain, terminal };
+    let verified = ordinary_records::Publication::verify(
+        &objects.identities(parents),
+        &origin_bytes,
+        &chain,
+        &terminal,
+        &workspace_witness,
+        &origin_witness,
+        &materials.evidence(),
+    )?;
+    let held = HeldRecords {
+        objects,
+        origin,
+        workspace,
+        binding: verified.binding.clone(),
+        origin_bytes,
+        chain,
+        terminal,
+    };
     let current = || {
         before()?;
         data_names.settled()?;
@@ -764,10 +1295,23 @@ fn verify_existing(account: &Account, observe: &dyn Fn(&str) -> Result<(), Uncon
     original_export::check_ordinary_origin(&owner, false)?;
     observe("before-release")?;
     current()?;
-    let (origin_bytes, chain, terminal) = (held.origin_bytes.clone(), held.chain.clone(), held.terminal.clone());
+    let (origin_bytes, chain, terminal) = (
+        held.origin_bytes.clone(),
+        held.chain.clone(),
+        held.terminal.clone(),
+    );
     let binding = release(held, data_lock, config_lock, None)?;
     observe("after-release")?;
-    after_release(account, &binding, &origin_bytes, &chain, &terminal, &former, &materials, &verified)?;
+    after_release(
+        account,
+        &binding,
+        &origin_bytes,
+        &chain,
+        &terminal,
+        &former,
+        &materials,
+        &verified,
+    )?;
     configuration.settled()?;
     data_names.settled()?;
     entries.settled()?;
@@ -779,17 +1323,35 @@ pub(super) fn ready_gate(mode: &str) -> Result<(), Unconfirmed> {
     disposable_account().map(|_| ())
 }
 
-pub(super) fn exercise(mode: &str, observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed> {
+pub(super) fn exercise(
+    mode: &str,
+    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
     ready_gate(mode)?;
     let operation = Uuid::new_v4();
     let account = Account::open(operation)?;
-    if mode == "verify" { return verify_existing(&account, observe); }
+    if mode == "verify" {
+        return verify_existing(&account, observe);
+    }
     account.preflight()?;
-    if mode == "decline" { return Err(Unconfirmed); }
-    let issued = if mode == "expired" { Instant::now().checked_sub(Duration::from_secs(301)).ok_or(Unconfirmed)? }
-        else { Instant::now() };
-    let consent = Consent { account: &account, issued, pid: std::process::id(), operation,
-        withdrawn: Cell::new(false), used: Cell::new(false) };
+    if mode == "decline" {
+        return Err(Unconfirmed);
+    }
+    let issued = if mode == "expired" {
+        Instant::now()
+            .checked_sub(Duration::from_secs(301))
+            .ok_or(Unconfirmed)?
+    } else {
+        Instant::now()
+    };
+    let consent = Consent {
+        account: &account,
+        issued,
+        pid: std::process::id(),
+        operation,
+        withdrawn: Cell::new(false),
+        used: Cell::new(false),
+    };
     consent.current()?;
     publish(&account, &consent, observe)
 }

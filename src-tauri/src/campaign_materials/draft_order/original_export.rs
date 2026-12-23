@@ -86,7 +86,10 @@ pub(super) fn create_observed(
     observe: &dyn Fn(Milestone),
 ) -> Result<(), Unconfirmed> {
     fresh.verify(owner)?;
-    create_admitted(owner, &|step| { observe(step); Ok(()) })
+    create_admitted(owner, &|step| {
+        observe(step);
+        Ok(())
+    })
 }
 
 /// A separate ordinary, borrowed preparation owner supplies its one-use grant.
@@ -96,14 +99,16 @@ pub(crate) fn create_ordinary(
     observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
 ) -> Result<(), Unconfirmed> {
     fresh.verify(owner)?;
-    create_admitted(owner, &|step| observe(match step {
-        Milestone::BeforeStoreReservation => "before-materials-reservation",
-        Milestone::ReservedStore => "materials-reserved",
-        Milestone::CreatedStore => "materials-created",
-        Milestone::InitializedStore => "materials-initialized",
-        Milestone::StoreSettled => "materials-settled",
-        _ => return Err(Unconfirmed),
-    }))
+    create_admitted(owner, &|step| {
+        observe(match step {
+            Milestone::BeforeStoreReservation => "before-materials-reservation",
+            Milestone::ReservedStore => "materials-reserved",
+            Milestone::CreatedStore => "materials-created",
+            Milestone::InitializedStore => "materials-initialized",
+            Milestone::StoreSettled => "materials-settled",
+            _ => return Err(Unconfirmed),
+        })
+    })
 }
 
 fn create_admitted(
@@ -218,14 +223,23 @@ pub(super) fn check_origin(owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed
     original.settled(owner)
 }
 
-pub(crate) fn check_ordinary_origin(owner: &MaterialsOwner<'_>, pristine: bool) -> Result<(), Unconfirmed> {
+pub(crate) fn check_ordinary_origin(
+    owner: &MaterialsOwner<'_>,
+    pristine: bool,
+) -> Result<(), Unconfirmed> {
     check_origin(owner)?;
     if pristine {
         let original = Original::open(owner)?;
-        let mut bound = store(owner.workspace(), false).map_err(|_| Unconfirmed)?.ok_or(Unconfirmed)?;
+        let mut bound = store(owner.workspace(), false)
+            .map_err(|_| Unconfirmed)?
+            .ok_or(Unconfirmed)?;
         let tx = bound.db.transaction().map_err(|_| Unconfirmed)?;
         let (_, version, _) = schema_version(&tx).map_err(|_| Unconfirmed)?;
-        let rows: i64 = tx.query_row("SELECT count(*) FROM material_reviews", [], |row| row.get(0)).map_err(|_| Unconfirmed)?;
+        let rows: i64 = tx
+            .query_row("SELECT count(*) FROM material_reviews", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| Unconfirmed)?;
         require(version == 1 && rows == 0 && original_handle(&tx))?;
         storage_schema::recognize(&tx).map_err(|_| Unconfirmed)?;
         original.binding(owner, &bound.witness)?;

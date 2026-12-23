@@ -182,7 +182,9 @@ impl Publication {
 
     pub fn recorded_preparation_name(bytes: &[u8]) -> Result<String, Unconfirmed> {
         let origin: Origin = decode(bytes)?;
-        if !valid_id(origin.operation_id) || origin.version != 2 || origin.purpose != PURPOSE
+        if !valid_id(origin.operation_id)
+            || origin.version != 2
+            || origin.purpose != PURPOSE
             || origin.preparation_name != format!(".kareero-cv-{}.pending", origin.operation_id)
         {
             return Err(Unconfirmed);

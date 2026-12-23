@@ -1122,8 +1122,7 @@ impl MaterialsOwner<'_> {
         immutable: bool,
     ) -> Result<(), Unconfirmed> {
         self.recheck()?;
-        if self.continuity.observe(original, immutable).is_err()
-        {
+        if self.continuity.observe(original, immutable).is_err() {
             self.refused.set(true);
             return Err(Unconfirmed);
         }
