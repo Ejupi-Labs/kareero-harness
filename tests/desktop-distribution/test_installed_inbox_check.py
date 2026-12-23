@@ -78,6 +78,20 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         route['reason'] = 'attachment-file-digest with private metadata'
         self.assertIsNone(check.checked_result(route, self.pins, 0, attachments=True))
 
+    def test_an_unexpected_answer_role_or_label_stops_before_writing_either_application(self):
+        for attachments in (False, True):
+            mode = dict(documents=True, attachments=attachments)
+            _, steps, _ = check.contract(**mode)
+            for detail in ("role", "relation"):
+                halted = check.new_receipt(self.pins, **mode)
+                halted.update(reason="capture-packet-motivation-" + detail,
+                              observations=list(steps[:steps.index("packet-saved")]),
+                              viewports=[{"width": 960, "height": 700}])
+                self.assertEqual(check.checked_result(halted, self.pins, 0, **mode), halted)
+                self.assertFalse(check.accepted(halted))
+                self.assertIsNone(check.checked_result(dict(halted, reason=halted["reason"] + " detail"),
+                                                       self.pins, 0, **mode))
+
     def test_capture_halt_must_report_a_known_boundary_without_local_data(self):
         halted = check.new_receipt(self.pins, documents=True)
         steps = check.DOCUMENT_STEPS
