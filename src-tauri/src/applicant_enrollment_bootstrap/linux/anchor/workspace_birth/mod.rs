@@ -14,6 +14,8 @@ pub(crate) mod observation;
 mod ordinary_records;
 #[cfg(test)]
 mod ordinary_records_tests;
+#[cfg(test)]
+mod ordinary_tests;
 mod records;
 mod tests;
 use records::{MAX_LOG, MAX_ORIGIN, Originals, Publication};
