@@ -1,0 +1,186 @@
+"""Synthetic refusal controls for the installed Firefox input identities."""
+
+import copy
+import hashlib
+import io
+import json
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+import warnings
+import zipfile
+
+import installed_firefox_assets as assets
+from installed_inbox_check import CheckFailure
+
+
+def expected_pins():
+    return {**assets.REVIEWED, 'firefoxVersion': '162.0', 'firefoxBuildId': '20261215000000',
+            **{name: 'b' * 64 for name in assets.RUNTIME_DIGESTS}}
+
+
+def native_metadata(version='162.0', build='20261215000000', app_id='{ec8030f7-c20a-464f-9b0e-13a3a9e97384}'):
+    return (f'[App]\nName=Firefox\nVendor=Mozilla\nVersion={version}\nBuildID={build}\nID={app_id}\n').encode()
+
+
+def synthetic_archive(entries):
+    stream = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, value in entries:
+                archive.writestr(name, value)
+    return stream.getvalue()
+
+
+class FirefoxAssetControls(unittest.TestCase):
+    def failure(self):
+        return self.assertRaisesRegex(CheckFailure, '^firefox-assets$')
+
+    def test_identity_schema_refuses_other_companions_extra_metadata_and_duplicate_keys(self):
+        pins = expected_pins()
+        self.assertEqual(assets.parse_assets(json.dumps(pins)), pins)
+        for key in assets.REVIEWED:
+            with self.subTest(key=key), self.failure():
+                assets.parse_assets(json.dumps(pins | {key: 'e' * len(pins[key])}))
+        for changes in ({'firefoxVersion': '152.9.9'}, {'firefoxVersion': '162.0a1'}, {'firefoxVersion': '163'},
+                        {'firefoxBuildId': '20260230000000'}, {'nodeSha256': 'x' * 64}, {'xpiSha256': True},
+                        {'profilePath': '/synthetic/demo'}, {'firefoxApplicationSha256': 'B' * 64}):
+            with self.subTest(changes=changes), self.failure():
+                assets.parse_assets(json.dumps(pins | changes))
+        clone = copy.copy(pins)
+        del clone['firefoxBuildId']
+        with self.failure():
+            assets.parse_assets(json.dumps(clone))
+        with self.failure():
+            assets.parse_assets(json.dumps(pins)[:-1] + ', "firefoxVersion": "162.0"}')
+        with self.failure():
+            assets.parse_assets(' ' * 4097)
+
+    def test_checkout_is_bound_to_commit_tree_and_an_unobscured_clean_index(self):
+        with tempfile.TemporaryDirectory() as name:
+            checkout = Path(name).resolve()
+            replies = [str(checkout).encode(), assets.REVIEWED['extensionRevision'].encode(),
+                       assets.REVIEWED['extensionTree'].encode(), b'', b'H LICENSE\nH src/listing.mjs\n']
+            with patch.object(assets, 'checked_fixture') as fixture:
+                with patch.object(assets, 'git', side_effect=replies):
+                    assets.checked_source(checkout)
+                fixture.assert_called_once_with(checkout)
+                for index, replacement in ((0, b'/other'), (1, b'0' * 40), (2, b'0' * 40),
+                                           (3, b' M src/listing.mjs'), (4, b'S src/listing.mjs')):
+                    altered = list(replies)
+                    altered[index] = replacement
+                    with self.subTest(index=index), patch.object(assets, 'git', side_effect=altered), self.failure():
+                        assets.checked_source(checkout)
+
+    def test_archive_rejects_duplicate_wrong_empty_oversized_and_symlink_members(self):
+        entries = [(name, name.encode()) for name in sorted(assets.PACKAGE_MEMBERS)]
+        self.assertEqual(assets.archive_members(synthetic_archive(entries)), dict(entries))
+        symbolic = zipfile.ZipInfo(entries[0][0])
+        symbolic.create_system = 3
+        symbolic.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for altered in ([*entries, entries[0]], [('wrong.js', b'x'), *entries[1:]],
+                        [(entries[0][0], b''), *entries[1:]], [(symbolic, b'elsewhere'), *entries[1:]]):
+            with self.subTest(first=altered[0][0]), self.failure():
+                assets.archive_members(synthetic_archive(altered))
+        with patch.object(assets, 'MAX_XPI_MEMBER', 1), self.failure():
+            assets.archive_members(synthetic_archive(entries))
+        with patch.object(assets, 'MAX_XPI_EXPANDED', 1), self.failure():
+            assets.archive_members(synthetic_archive(entries))
+
+    def test_uncompressed_digest_binds_names_and_bytes_independently_of_order(self):
+        first = hashlib.sha256(b'first').digest()
+        second = hashlib.sha256(b'second').digest()
+        expected = hashlib.sha256(b'a\0' + first + b'b\0' + second).hexdigest()
+        self.assertEqual(assets.content_digest({'b': b'second', 'a': b'first'}), expected)
+        for mutated in ({'a': b'second', 'b': b'first'}, {'c': b'first', 'b': b'second'}, {'a': b'first'}):
+            self.assertNotEqual(assets.content_digest(mutated), expected)
+
+    def test_archive_requires_the_independently_pinned_content_and_source_manifest(self):
+        entries = [(name, name.encode()) for name in sorted(assets.PACKAGE_MEMBERS)]
+        with tempfile.TemporaryDirectory() as name:
+            xpi = Path(name) / assets.XPI
+            xpi.write_bytes(synthetic_archive(entries))
+            with self.failure():
+                assets.checked_xpi(xpi)
+            with patch.dict(assets.REVIEWED, {'xpiContentsSha256': assets.content_digest(dict(entries))}), self.failure():
+                assets.checked_xpi(xpi)
+
+    def test_fixture_requires_both_original_files(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            fixture = root / assets.FIXTURE
+            module = root / assets.LISTING
+            for path, data in ((fixture, b'synthetic fixture'), (module, b'synthetic module')):
+                path.parent.mkdir()
+                path.write_bytes(data)
+            pinned = {'fixtureSha256': assets.sha(fixture.read_bytes()),
+                      'fixtureListingSha256': assets.sha(module.read_bytes())}
+            with patch.dict(assets.REVIEWED, pinned):
+                assets.checked_fixture(root)
+                for path in (fixture, module):
+                    original = path.read_bytes()
+                    path.write_bytes(b'changed source')
+                    with self.failure():
+                        assets.checked_fixture(root)
+                    path.write_bytes(original)
+
+    def test_build_metadata_refuses_old_prerelease_wrong_product_and_invalid_build(self):
+        raw = native_metadata()
+        self.assertEqual(assets.build_metadata(raw), {'firefoxVersion': '162.0', 'firefoxBuildId': '20261215000000',
+                                                       'firefoxApplicationSha256': assets.sha(raw)})
+        self.assertEqual(assets.build_metadata(native_metadata('153.0.1'))['firefoxVersion'], '153.0.1')
+        for bad in (native_metadata('152.9.1'), native_metadata('153.0b1'), native_metadata(build='20261232000000'),
+                    native_metadata(app_id='other'), raw.replace(b'Name=Firefox', b'Name=Other')):
+            with self.subTest(metadata=bad), self.failure():
+                assets.build_metadata(bad)
+
+    def test_executable_identity_rejects_wrappers_other_architecture_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as name:
+            executable = Path(name) / 'node'
+            header = b'\x7fELF\x02\x01\x01' + b'\0' * 9 + b'\x03\x00\x3e\x00'
+            for bad in (b'#!/bin/sh\nexit 0', header[:-2] + b'\xb7\x00', header[:16] + b'\x01\0\x3e\0'):
+                executable.write_bytes(bad)
+                executable.chmod(0o700)
+                with self.failure():
+                    assets.checked_elf(executable)
+            executable.write_bytes(header)
+            self.assertEqual(assets.checked_elf(executable), assets.sha(header))
+            link = executable.parent / 'link'
+            link.symlink_to(executable)
+            with self.assertRaises(OSError):
+                assets.checked_elf(link)
+
+    def test_staged_inputs_and_browser_recheck_the_measured_identities(self):
+        pins = expected_pins()
+        browser_keys = ('firefoxVersion', 'firefoxBuildId', 'firefoxApplicationSha256', 'firefoxSha256')
+        measured = {key: pins[key] for key in browser_keys}
+        stage, browser = Path('/synthetic/stage'), Path('/synthetic/firefox')
+        with patch.object(assets, 'rooted_directory'), patch.object(assets, 'rooted_file', side_effect=lambda path, _: path), \
+             patch.object(assets, 'checked_fixture') as fixture, patch.object(assets, 'checked_xpi', return_value=pins['xpiSha256']) as xpi, \
+             patch.object(assets, 'checked_node', return_value=pins['nodeSha256']) as node, \
+             patch.object(assets, 'checked_firefox', return_value=measured) as firefox:
+            assets.verify_staged(stage, browser, pins)
+            fixture.assert_called_once_with(stage)
+            xpi.assert_called_once_with(stage / assets.XPI)
+            node.assert_called_once_with(stage / 'node')
+            firefox.assert_called_once_with(browser)
+            for key, changed in (('firefoxVersion', '162.0.1'), ('firefoxBuildId', '20261215000001'),
+                                 ('firefoxApplicationSha256', 'd' * 64), ('firefoxSha256', 'd' * 64)):
+                firefox.return_value = measured | {key: changed}
+                with self.subTest(key=key), self.failure():
+                    assets.verify_staged(stage, browser, pins)
+            firefox.return_value = measured
+            node.return_value = 'd' * 64
+            with self.failure():
+                assets.verify_staged(stage, browser, pins)
+            node.return_value = pins['nodeSha256']
+            xpi.return_value = 'd' * 64
+            with self.failure():
+                assets.verify_staged(stage, browser, pins)
+
+
+if __name__ == '__main__':
+    unittest.main()
