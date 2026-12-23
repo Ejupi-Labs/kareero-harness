@@ -168,9 +168,6 @@ pub(crate) fn build_review(
 ) -> Result<ReviewedAction> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     application_packet::require_delivery_vacancy(&packet.vacancy_id).map_err(|error| error.code)?;
-    if packet.source == "Manual" {
-        return Err("manual_listing_read_only");
-    }
     if form.name.chars().count() > 160
         || form.reply_address.chars().count() > 320
         || form.message.chars().count() > 4000
@@ -228,9 +225,6 @@ pub(crate) fn build_review(
 }
 
 fn review_packet_record(dir: &Path, review: &ApplicationPreview) -> Result<Option<PacketVersion>> {
-    if review.source == "Manual" {
-        return Err("manual_listing_read_only");
-    }
     let id = VersionId {
         goal_id: review.goal_id.clone(),
         vacancy_id: review.vacancy_id.clone(),
@@ -257,9 +251,6 @@ pub(crate) fn require_reviewed_packet(
 
 fn summary_packet_record(dir: &Path, item: &ApplicationSummary) -> Result<Option<PacketVersion>> {
     application_packet::require_delivery_vacancy(&item.vacancy_id).map_err(|error| error.code)?;
-    if item.source == "Manual" {
-        return Err("manual_listing_read_only");
-    }
     let review = store::stored_review(dir, &item.attempt_id, &item.preview_id)?;
     if review.goal_id != item.goal_id
         || review.vacancy_id != item.vacancy_id
@@ -384,17 +375,49 @@ fn exact_stopped(current: &ApplicationSummary, approved: &ApplicationSummary) ->
         && current.generation == approved.generation
 }
 
+// Reject ineligible evidence before polling the portal. A ready reply cannot
+// authorize an observation that changed while the person was at the checkpoint.
+pub(crate) async fn await_delivery_checkpoint(
+    dir: &Path,
+    packet: &PacketVersion,
+    ready: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    application_packet::validate_delivery_source(dir, packet).map_err(|error| error.code)?;
+    ready.await?;
+    application_packet::validate_delivery_source(dir, packet).map_err(|error| error.code)
+}
+
 pub(crate) async fn dispatch(
     dir: &Path,
     action: &ApprovedPortalAction,
     portal: &ControlledPortal,
 ) -> Result<ApplicationSummary> {
     let packet = require_approved_packet(dir, action)?;
-    application_packet::validate_delivery_source(dir, &packet).map_err(|error| error.code)?;
     if portal.destination_id() != action.destination_id()
         || portal.destination() != action.summary.destination
     {
         return Err("portal_changed");
+    }
+    if portal.requires_checkpoint() {
+        await_delivery_checkpoint(dir, &packet, async {
+            let v = portal
+                .checkpoint_request(reqwest::Method::GET, action.attempt_id(), "status", None)
+                .await?;
+            if v.get("state").and_then(|v| v.as_str()) != Some("ready")
+                || v.get("attemptId").and_then(|v| v.as_str()) != Some(action.attempt_id())
+                || v.get("previewId").and_then(|v| v.as_str()) != Some(action.preview_id())
+                || v.get("payloadSha256").and_then(|v| v.as_str()) != Some(action.payload_sha256())
+            {
+                return Err("checkpoint_required");
+            }
+            Ok(())
+        })
+        .await?;
+        if require_approved_packet(dir, action)? != packet {
+            return Err("review_changed");
+        }
+    } else {
+        application_packet::validate_delivery_source(dir, &packet).map_err(|error| error.code)?;
     }
     let version = VersionId {
         goal_id: action.summary.goal_id.clone(),
@@ -417,19 +440,6 @@ pub(crate) async fn dispatch(
             .is_some_and(|version| current.version_number != Some(version))
     {
         return Err("review_changed");
-    }
-    // Check an approved human/credential checkpoint before making a durable dispatch claim.
-    if portal.requires_checkpoint() {
-        let v = portal
-            .checkpoint_request(reqwest::Method::GET, action.attempt_id(), "status", None)
-            .await?;
-        if v.get("state").and_then(|v| v.as_str()) != Some("ready")
-            || v.get("attemptId").and_then(|v| v.as_str()) != Some(action.attempt_id())
-            || v.get("previewId").and_then(|v| v.as_str()) != Some(action.preview_id())
-            || v.get("payloadSha256").and_then(|v| v.as_str()) != Some(action.payload_sha256())
-        {
-            return Err("checkpoint_required");
-        }
     }
     crate::goal_agent::history::claim_portal(dir, &packet.reviewed.source, action.attempt_id())
         .map_err(|error| error.code)?;
