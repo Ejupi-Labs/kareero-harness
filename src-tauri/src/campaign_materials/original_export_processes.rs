@@ -395,6 +395,17 @@ fn interrupted_materials_do_not_publish_or_repair_their_own_evidence() {
 #[ignore = "requires an independently admitted disposable ordinary publication account"]
 fn published_save_actor() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account;
+    use std::io::{self, BufRead};
+
+    require_disposable_publication_account().unwrap();
+    {
+        let mut output = io::stdout().lock();
+        writeln!(output, "PUBLISHED_MATERIALS_CASE_READY").unwrap();
+        output.flush().unwrap();
+    }
+    let mut reply = String::new();
+    io::stdin().lock().take(18).read_line(&mut reply).unwrap();
+    assert!(reply == "continue\n");
     require_disposable_publication_account().unwrap();
     let root = dirs::data_local_dir()
         .unwrap()
@@ -411,5 +422,7 @@ fn published_save_actor() {
         }
         _ => panic!("unknown published Materials operation"),
     }
-    println!("PUBLISHED_MATERIALS_CASE_COMPLETE");
+    let mut output = io::stdout().lock();
+    writeln!(output, "PUBLISHED_MATERIALS_CASE_COMPLETE").unwrap();
+    output.flush().unwrap();
 }
