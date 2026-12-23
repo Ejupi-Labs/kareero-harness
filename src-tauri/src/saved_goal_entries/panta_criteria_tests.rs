@@ -323,3 +323,22 @@ fn stored_criteria_requires_objects_with_unique_fields_at_every_level() {
     fs::write(&path, &committed).unwrap();
     assert_eq!(json!(f.read(&entries, entry, f.first).unwrap().snapshot), snapshot);
 }
+
+#[test]
+fn saved_criteria_invoke_requires_the_single_input_envelope() {
+    use tauri::ipc::InvokeBody;
+    let input = json!({"entry": Uuid::new_v4().to_string(), "goalId": Uuid::new_v4().to_string()});
+    let ordinary = InvokeBody::Json(json!({"input": input}));
+    assert_eq!(criteria_input(&ordinary), Some(&input));
+    for invalid in [
+        InvokeBody::Raw(vec![1]),
+        InvokeBody::Json(Value::Null),
+        InvokeBody::Json(json!({})),
+        InvokeBody::Json(input.clone()),
+        InvokeBody::Json(json!({"input": input, "goalId": "other"})),
+        InvokeBody::Json(json!({"input": null})),
+        InvokeBody::Json(json!({"input": [input]})),
+    ] {
+        assert!(criteria_input(&invalid).is_none());
+    }
+}
