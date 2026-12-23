@@ -66,3 +66,11 @@ versions promise recovery after the application exits.
    focus, reading order, announcements and the return target in light and
    dark compact and regular layouts. Keep real installed evidence and
    independent functional and visual review separate from component tests.
+
+The installed acceptance is the [first-fact qualification](../installed-linux.md#confirm-the-first-career-fact-from-the-installed-application).
+Use Direct for the entered job and Agent for the captured job before their
+respective cold opens from the other entry. Exercise the unsaved return
+and re-entry in the original application visit, prove the newly returned
+fact unchecked, and compare the actual two Word files and exact saved
+records after the ordinary closes. The inverse active entry combinations
+and controlled failure cases remain separately verified.

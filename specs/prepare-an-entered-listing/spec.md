@@ -22,3 +22,5 @@
 ## Success criteria
 
 From an isolated fresh profile the person can complete both stories without an external service. Verify two saved goals, same-title jobs, missing fields, stale facts, explicit Save and cold recovery from the other entry. Compare stored versions and exported contents. Require zero unauthorized actions or new disclosures, and no loss of existing Browser, verified or provider evidence. Validate the [walkthrough](quickstart.md) on the exact candidate before qualification.
+
+For FR-07, the [first-fact installed qualification](installed-linux.md#confirm-the-first-career-fact-from-the-installed-application) must demonstrate the unsaved profile return, resumed Project, one confirmation, unchanged approved answers and explicit Include within the original application visit. Start with the entered job in Direct and the reviewed Browser job from Agent, then reopen each saved packet from the other entry and compare the actual Word files. Keep the existing independent Browser assessment and deliberate attachment checks, and retain separate evidence for the other active entry combinations.
