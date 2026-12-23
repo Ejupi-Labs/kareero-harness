@@ -7,6 +7,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
 import type { OpenCareerProfile } from './campaign-cv-wording-editor';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
+import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 import { approveAdoption, object, reviewAdoption, sameIdentity, samePublication, sameRow, sameSelection,
   type PacketEntryTarget, type PacketRow, type PantaPacketRow, type PublicationIdentity } from './campaign-packet-row';
@@ -16,7 +17,7 @@ type Candidate = {
   officialIdentity: PublicationIdentity;
 };
 type MountDelivery = (host: HTMLElement, receipt: PacketReceipt, back: () => void) => { dispose(): void };
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; mountDelivery?: MountDelivery; goalId: string; goalTitle?: string; target?: PacketEntryTarget; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onReviewEmail?: (packet: PacketReceipt) => void; announce: (message: string) => void; appStatus?: HTMLElement; call?: Invoke };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; mountDelivery?: MountDelivery; goalId: string; goalTitle?: string; target?: PacketEntryTarget; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onReviewEmail?: (packet: PacketReceipt) => void; announce: (message: string) => void; appStatus?: HTMLElement; call?: Invoke };
 
 function digest(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
@@ -293,6 +294,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     const currentPanta = activePanta;
     packet = createNativeCampaignPacket({
       context: selected, goalTitle: options.goalTitle, onLetterHistory: options.onLetterHistory,
+      writingPreferences: options.writingPreferences, onWritingCareerProfile: options.onWritingCareerProfile,
       announce: options.announce, appStatus: options.appStatus, onReviewEmail: options.onReviewEmail, cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource, call,
       publication: currentPanta?.observation,
       checkPrepareMaterial: currentPanta ? async () => (await lookupPanta(currentPanta)).candidateDigest === item.candidateDigest : undefined,

@@ -4,6 +4,7 @@ import { button, createStatusPublisher, escapeHtml } from './workspace-controls'
 import { watchPendingGoalFields } from './goal-field-position';
 import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { captureDocumentScroll } from './document-recovery-feedback';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
 import { mountVacancySourceTrial } from './vacancy-source-trial';
@@ -37,6 +38,9 @@ import { mountEntrance } from './entrance';
 import { mountGoalDraftReview } from './goal-draft-review';
 import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
+import { mountWritingPreferences } from './writing-preferences';
+import { createWritingPreferenceAdapter } from './native-writing-preference-command';
+import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { createDirectionComparison } from './compare-directions';
 import type { DirectionAdapter } from './local-directions';
 import { savedTime } from './saved-opportunities';
@@ -75,16 +79,18 @@ type FollowedCompaniesRoute = {
   status: string;
 };
 type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
-type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' })
+type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' } | { kind: 'writing-preferences' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
 const isSettingsRoute = (route: Route): route is SettingsRoute =>
-  route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords' || route.kind === 'career-documents' || route.kind === 'browser-companion' || route.kind === 'vacancy-sources';
+  route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords' || route.kind === 'career-documents' || route.kind === 'browser-companion' || route.kind === 'vacancy-sources' || route.kind === 'writing-preferences';
 type Mounted = { dispose(): void; listRetainedCollections?: () => ReturnType<RetainedSearchEntry['list']> };
 type Options = {
   adapter?: GoalAdapter;
   retainedInvoke?: Invoke;
   profileAdapter?: ProfileAdapter;
+  writingPreferences?: WritingPreferenceAdapter;
+  writingPreferenceInvoke?: Invoke;
   directionAdapter?: DirectionAdapter;
   draftAdapter?: DraftAdapter;
   searchAdapter?: SearchAdapter;
@@ -111,11 +117,14 @@ type Options = {
 export function mountApp(root: HTMLElement, options: Options = {}): { dispose(): void; listRetainedCollections(): ReturnType<RetainedSearchEntry['list']> } {
   const adapter = options.adapter ?? createGoalAdapter();
   const makeId = options.makeId ?? newGoalId;
+  const writingPreferences = options.writingPreferences ?? (options.writingPreferenceInvoke
+    ? createWritingPreferenceAdapter(options.writingPreferenceInvoke, makeId) : undefined);
   const agentAdapter = options.agentAdapter ?? createAgentAdapter();
   const onlineDiscovery = options.onlineDiscovery ?? createOnlineDiscovery();
   const readAgentChoices = options.readAgentChoices ?? createAgentChoices();
   const doc = root.ownerDocument;
   let materialHistory: Mounted | null = null;
+  let writingPreferencesView: Mounted | null = null;
   let verifiedOpenings: Mounted | null = null;
   // A local request identifies what to Check. Each returning shelf must read the same native reference again.
   const unconfirmedAssessments = new Map<string, Map<string, OriginalAssessment>>();
@@ -324,7 +333,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     </section>`;
   }
 
-  function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string } = {}) {
+  function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string; preserveFocus?: boolean } = {}) {
     if (disposed) return;
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
@@ -396,6 +405,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (connectionsMounted && route.kind !== 'connections') { connectionScreen.unmount(); connectionsMounted = false; }
     if (portalMounted && route.kind !== 'portal-passwords') { portalScreen.unmount(); portalMounted = false; }
     if (careerDocumentsMounted && route.kind !== 'career-documents') { careerDocumentsScreen.unmount(); careerDocumentsMounted = false; }
+    if (writingPreferencesView && route.kind !== 'writing-preferences') { writingPreferencesView.dispose(); writingPreferencesView = null; }
     if (directionsMounted && route.kind !== 'directions') { directions.unmount(); directionsMounted = false; }
     if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
     if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
@@ -549,14 +559,34 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       });
       return;
     }
+    if (route.kind === 'writing-preferences') {
+      if (!writingPreferences) return;
+      const page = route;
+      const returnToSettings = (restore: boolean) => {
+        if (route !== page || disposed) return false;
+        const ownsFocus = restore && !doc.hidden && doc.activeElement === doc.body;
+        const position = ownsFocus ? undefined : captureDocumentScroll(doc);
+        route = { ...page, kind: 'settings' };
+        render(ownsFocus ? 'open-writing-preferences' : null, { preserveFocus: !ownsFocus });
+        position?.restore();
+        return true;
+      };
+      writingPreferencesView ??= mountWritingPreferences(content, {
+        origin: 'settings', adapter: writingPreferences, makeOperationId: makeId,
+        onReturn: returnToSettings,
+        onCareerProfile(restoreFocus) { if (returnToSettings(restoreFocus)) openCareerProfile(); },
+      });
+      return;
+    }
     if (route.kind === 'settings') {
       content.innerHTML = '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Settings</h1><div class="actions form-actions">'
         + button('Connections', 'open-connections') + button('Portal passwords', 'open-portal-passwords')
         + button('Career documents', 'open-career-documents')
+        + (writingPreferences ? button('Writing preferences', 'open-writing-preferences') : '')
         + button('Kareero Companion', 'open-browser-companion')
         + button('Vacancy sources', 'open-vacancy-sources')
         + button('Back', 'back-settings', { secondary: true }) + '</div></section>';
-      restoreFocus(focus ?? 'settings-heading');
+      if (!position.preserveFocus) restoreFocus(focus ?? 'settings-heading');
       return;
     }
     if (route.kind === 'today') {
@@ -795,6 +825,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     return mountCampaignPacketPicker(host, {
       goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, call: options.careerDocumentsInvoke, cvDraftWorkspace,
+      writingPreferences,
+      onWritingCareerProfile(current) {
+        if (route === origin && host.isConnected && current()) openCareerProfile(() => route === origin && host.isConnected && current());
+      },
       onLetterHistory(anchor) {
         if (route !== origin || from.from.id !== from.goal.id) return;
         const initialFocus = doc.activeElement;
@@ -950,6 +984,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.direct) { leaveSettings(); return; }
     route = { ...route, kind: 'settings' };
     render('open-connections');
+  }
+
+  function openCareerProfile(current: () => boolean = () => true) {
+    leaveCurrentGoal(() => {
+      if (!current()) return;
+      epoch++; refreshAfterToday = false;
+      route = { kind: 'profile' };
+      render();
+    });
   }
 
   function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav') {
@@ -1196,6 +1239,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'open-career-documents':
         if (route.kind === 'settings') { route = { ...route, kind: 'career-documents' }; render(); }
         break;
+      case 'open-writing-preferences':
+        if (route.kind === 'settings' && writingPreferences) { route = { ...route, kind: 'writing-preferences' }; render(); }
+        break;
       case 'open-browser-companion':
         if (route.kind === 'settings') { route = { ...route, kind: 'browser-companion' }; render(); }
         break;
@@ -1252,6 +1298,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return press?.start.target === active ? press : undefined;
   }
   function onOpeningKeyDown(event: KeyboardEvent) {
+    if (event.key === 'Enter' && event.repeat && event.target instanceof HTMLButtonElement &&
+      event.target.matches('[data-action="open-writing-preferences"]')) { event.preventDefault(); return; }
     onEditorKeyDown(event);
     if (!event.defaultPrevented && !event.repeat && event.target instanceof HTMLButtonElement &&
       event.target.matches('[data-action="verified-openings"], [data-agent-focus="verified-openings"]')) {
@@ -1357,6 +1405,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     connectionScreen.dispose();
     portalScreen.dispose();
     careerDocumentsScreen.dispose();
+    writingPreferencesView?.dispose(); writingPreferencesView = null;
     directions.unmount();
     search.dispose();
     profile.dispose();

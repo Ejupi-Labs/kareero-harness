@@ -325,6 +325,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .profile-discard { margin-top: 1rem; }
 .profile select { width: 100%; max-width: 100%; border: 1px solid #85756b; border-radius: .4rem; padding: .7rem .8rem; background: var(--surface); color: var(--ink); font: inherit; }
 .profile select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.profile.material-preparation .material-choices select[data-material-focus="kind"] { color-scheme: light dark; }
 .browser-inbox select, .manual-listings select { width: 100%; max-width: 100%; padding: .7rem .8rem; border: 1px solid var(--border); border-radius: .4rem; color: var(--ink); background: var(--surface); font: inherit; }
 .browser-inbox select:focus-visible, .manual-listings select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .browser-shelf .button { margin: .25rem .4rem .5rem 0; }
