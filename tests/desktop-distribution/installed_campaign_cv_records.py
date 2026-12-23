@@ -1,6 +1,7 @@
 """Independent read-only source and saved-file evidence for an installed Campaign."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import os
 from pathlib import Path
@@ -35,6 +36,19 @@ FACT_SCHEMA = {
     'profile_facts': 'CREATE TABLE profile_facts (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, contribution TEXT NOT NULL, source TEXT NOT NULL, revision TEXT NOT NULL, confirmed_at TEXT NOT NULL)',
     'profile_receipts': 'CREATE TABLE profile_receipts (request_id TEXT PRIMARY KEY NOT NULL, fact_id TEXT NOT NULL, base_revision TEXT, result_revision TEXT NOT NULL, confirmed_at TEXT NOT NULL, payload_digest BLOB NOT NULL)',
 }
+CAMPAIGN_SCHEMA = {
+    'campaigns': 'CREATE TABLE campaigns(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, plan TEXT NOT NULL, next_due INTEGER NOT NULL, used INTEGER NOT NULL CHECK(used >= 0)) STRICT',
+    'reviews': 'CREATE TABLE reviews(digest TEXT PRIMARY KEY, campaign TEXT NOT NULL, revision INTEGER NOT NULL, plan TEXT NOT NULL) STRICT',
+    'requests': 'CREATE TABLE requests(id TEXT PRIMARY KEY, digest TEXT NOT NULL, receipt TEXT NOT NULL) STRICT',
+    'attempts': "CREATE TABLE attempts(id TEXT PRIMARY KEY, campaign TEXT NOT NULL REFERENCES campaigns(id), revision INTEGER NOT NULL, due INTEGER NOT NULL, started INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('claimed', 'completed', 'unavailable', 'invalid_response', 'uncertain')), evidence TEXT NOT NULL, UNIQUE(campaign, revision, due)) STRICT",
+    'open_attempts': "CREATE INDEX open_attempts ON attempts(campaign) WHERE status IN ('claimed', 'uncertain')",
+}
+VACANCY_SCHEMA = {
+    'vacancies': ('CREATE TABLE vacancies(\n    goal_id TEXT NOT NULL,\n    provider TEXT NOT NULL,\n'
+                  '    listing_id TEXT NOT NULL,\n    vacancy_id TEXT NOT NULL UNIQUE,\n    checked_ns INTEGER NOT NULL,\n'
+                  '    record TEXT NOT NULL,\n    PRIMARY KEY(goal_id,provider,listing_id)\n) STRICT'),
+    'goal_vacancies_by_check': 'CREATE INDEX goal_vacancies_by_check ON vacancies(goal_id, checked_ns DESC, vacancy_id)',
+}
 
 
 def require(condition, reason='CAMPAIGN_RECORDS'):
@@ -43,6 +57,16 @@ def require(condition, reason='CAMPAIGN_RECORDS'):
 
 def fields(value, expected):
     return type(value) is dict and set(value) == set(expected)
+
+
+def exact(value, expected):
+    if type(value) is not type(expected):
+        return False
+    if type(expected) is dict:
+        return set(value) == set(expected) and all(exact(value[key], item) for key, item in expected.items())
+    if type(expected) is list:
+        return len(value) == len(expected) and all(exact(actual, item) for actual, item in zip(value, expected))
+    return value == expected
 
 
 def digest_text(value):
@@ -130,6 +154,123 @@ def length_digest(*parts):
     return observe.digest(data)
 
 
+def verify_campaign_schema(db):
+    require(db.execute('PRAGMA application_id').fetchone() == (1263752014,), 'CAMPAIGN_SOURCE')
+    saved.exact_schema(db, 1, CAMPAIGN_SCHEMA)
+
+
+def matching_plan():
+    return {'criteria': [{'key': 'title', 'label': 'Position', 'mode': 'required',
+                          'rule': {'kind': 'metadata', 'field': 'title', 'accepted': ROLE,
+                                   'values': {'kind': 'choice', 'terms': [ROLE], 'alternativeSeparator': None}}}],
+            'selectedFacts': [], 'unknownEvidence': 'ask', 'coverage': {'headings': ['Requirements'],
+            'obligationMarkers': ['required'], 'contextSentences': [], 'noRequirementsSentences': ['No requirements.']}}
+
+
+def expected_plan(receipt, actual):
+    reason = 'CAMPAIGN_SOURCE'
+    require(type(actual) is dict and all(observe.canonical_uuid(actual.get(key))
+                                        for key in ('connectionId', 'connectionGeneration')), reason)
+    return {'goalId': receipt['goalId'], 'connectionId': actual['connectionId'],
+            'connectionGeneration': actual['connectionGeneration'], 'query': 'warehouse',
+            'allowedDomains': ['boards.greenhouse.io'], 'maxCandidates': 2, 'intervalMinutes': 15,
+            'maxRuns': 1, 'expiresAt': receipt['validUntil'], 'matching': matching_plan()}
+
+
+def hash_json(value):
+    return observe.digest(records.canonical(value))
+
+
+def verify_requests(rows, receipt, plan, operation, due):
+    reason = 'CAMPAIGN_SOURCE'
+    source = receipt['observation']
+    campaign, assessment, goal, verification = (receipt['campaignId'], receipt['assessmentId'], receipt['goalId'], source['verificationId'])
+    prescribed_plan = expected_plan(receipt, plan)
+    require(exact(plan, prescribed_plan) and type(due) is int and due + 1 == source['observedAt'], reason)
+    require(len(rows) == 4 and len({row[0] for row in rows}) == 4, reason)
+    requests = {key: (digest, observe.closed_json(raw)) for key, digest, raw in rows}
+    require(all(digest_text(digest) and type(item) is dict for digest, item in requests.values()), reason)
+    review_keys = [key for key, (_, item) in requests.items() if item.get('status') == 'review']
+    authorization_keys = [key for key, (_, item) in requests.items() if item.get('status') == 'authorized']
+    require(len(review_keys) == len(authorization_keys) == 1, reason)
+    review, authorization = review_keys[0], authorization_keys[0]
+    producer = f'campaign-publication-producer:{operation}:0'
+    require(set(requests) == {review, authorization, assessment, producer}, reason)
+    ids = (review, authorization, assessment, campaign, goal, verification, operation,
+           prescribed_plan['connectionId'], prescribed_plan['connectionGeneration'])
+    require(all(observe.canonical_uuid(item) for item in ids) and len(set(ids)) == len(ids), reason)
+
+    review_digest = hash_json(['review', campaign, 0, prescribed_plan])
+    approval = hash_json([SOURCE_URL, ['boards.greenhouse.io', 'boards-api.greenhouse.io']])
+    admission = hash_json(['campaign-publication-producer-v1', campaign, operation, verification, SOURCE_URL, approval, 'greenhouse'])
+    assess_input = {'version': 1, 'requestId': assessment, 'campaignId': campaign, 'expectedRevision': 1,
+                    'operationId': operation, 'verificationId': verification, 'proposedQuotes': []}
+    finding = {'criterion': 'Position', 'expected': ROLE, 'observed': ROLE, 'origin': 'Verified official observation',
+               'quote': ROLE, 'outcome': 'match', 'reason': 'The confirmed evidence satisfies the criterion.', 'followUp': None}
+    citation = {'kind': 'source_field', 'verificationId': verification, 'textSha256': source['textSha256'],
+                'field': 'title', 'quote': ROLE}
+    decision = {'assessmentId': assessment, 'binding': {'campaignId': campaign, 'revision': 1, 'goalId': goal,
+                 'operationId': operation, 'verificationId': verification}, 'observation': source,
+                'plan': prescribed_plan['matching'], 'status': 'eligible', 'rank': 0, 'findings': [
+                    {'key': 'title', 'mode': 'required', 'reason': 'match', 'finding': finding, 'citations': [citation]}],
+                'holds': [], 'unresolvedCitations': []}
+    expected = {
+        review: (review_digest, {'version': 1, 'status': 'review', 'campaignId': campaign, 'revision': 0,
+                                'reviewDigest': review_digest, 'plan': prescribed_plan,
+                                'effectiveSearchBudget': {'maxWebCalls': 1, 'maxOutputTokens': 2048}}),
+        authorization: (hash_json(['authorize', campaign, 0, review_digest]),
+                        {'version': 1, 'status': 'authorized', 'campaignId': campaign, 'revision': 1, 'nextDue': due}),
+        assessment: (hash_json(['assess_vacancy', assess_input]), {'version': 1, 'kind': 'vacancy_assessment', 'assessment': decision}),
+        producer: (admission, {'verificationId': verification, 'sourceUrl': SOURCE_URL, 'approval': approval,
+                               'route': 'greenhouse', 'admissionDigest': admission}),
+    }
+    for key, (digest, item) in expected.items():
+        actual_digest, actual = requests[key]
+        require(actual_digest == digest and exact(actual, item), reason)
+    return approval
+
+
+def expected_diagnostic():
+    counts = dict.fromkeys(('items', 'reasoning', 'otherItems', 'webCalls', 'webCompleted', 'webCompletedSearch',
+                            'webIncomplete', 'webInProgress', 'webSearching', 'webFailed', 'webMissingStatus', 'webOtherStatus',
+                            'webActionSearch', 'webActionOpenPage', 'webActionFindInPage', 'webActionMissing', 'webActionOther',
+                            'assistantMessages', 'otherMessages', 'messageCompleted', 'messageOtherStatus', 'outputText',
+                            'refusals', 'otherContent', 'citation', 'otherAnnotations', 'missingAnnotations', 'malformedCitations',
+                            'malformedUrls', 'outsideScope', 'offsetScalarValid', 'offsetUtf16Valid', 'offsetBytesValid', 'offsetInvalid'), 0)
+    counts.update(webCalls=1, webCompleted=1)
+    return {'reason': None, 'providerStatus': 'completed', 'incompleteReason': 'missing', 'modelRelation': 'exact',
+            'tier': 'missing', 'usageState': 'missing', 'usage': None, 'webSearchBillingState': 'missing',
+            'webSearchBillableRequests': None, 'partialReason': None, 'partialValidation': None, 'counts': counts,
+            'providerErrorPresent': False, 'envelopeState': 'consistent'}
+
+
+def verify_attempt(evidence, source, approval):
+    reason = 'CAMPAIGN_SOURCE'
+    require(type(evidence) is dict and type(evidence.get('postings')) is list and len(evidence['postings']) == 1, reason)
+    posting = evidence['postings'][0]
+    require(type(posting) is dict and type(posting.get('observation')) is dict, reason)
+    observed = posting['observation']
+    email = observed.get('applicationEmail')
+    require(fields(email, ('mailbox', 'excerpt', 'element', 'kind', 'cvLayout')) and
+            type(email['element']) is int and 0 < email['element'] <= 16, reason)
+    expected_email = {'mailbox': 'hiring@example.invalid', 'excerpt': 'To apply, send your CV to hiring@example.invalid.',
+                      'element': email['element'], 'kind': 'instruction',
+                      'cvLayout': {'kind': 'active_plain', 'line': SOURCE_TEXT.splitlines()[-1]}}
+    headings = [{'start': SOURCE_TEXT.index(heading), 'end': SOURCE_TEXT.index(heading) + len(heading)}
+                for heading in ('Requirements', 'How to apply')]
+    expected_posting = {'apiUrl': API_URL, 'tenant': 'synthetic', 'postingId': '42', 'title': ROLE,
+                        'companyName': None, 'location': None, 'responseSha256': source['responseSha256'],
+                        'contentSha256': source['contentSha256'], 'observedAt': source['observedAt']}
+    expected_observation = {'version': 1, **source, 'textComplete': True, 'text': SOURCE_TEXT,
+                            'headingSpans': headings, 'applicationEmail': expected_email}
+    expected = {'leads': [{'sourceUrl': SOURCE_URL, 'title': ROLE}], 'model': 'synthetic-model',
+                'usage': {'inputTokens': 7, 'outputTokens': 3, 'totalTokens': 10}, 'rejection': None,
+                'discoveryDiagnostic': expected_diagnostic(), 'postings': [
+                    {'id': source['verificationId'], 'approval': approval, 'sourceUrl': SOURCE_URL,
+                     'state': 'verified', 'posting': expected_posting, 'observation': expected_observation}]}
+    require(exact(evidence, expected), reason)
+
+
 def verify_source(root, receipt, inputs):
     reason = 'CAMPAIGN_SOURCE'
     scope = source_scope(receipt, inputs.goal, int(time.time()))
@@ -137,11 +278,18 @@ def verify_source(root, receipt, inputs):
     require(source['contentSha256'] == observe.digest(SOURCE_HTML.encode()) and source['textSha256'] == observe.digest(SOURCE_TEXT.encode()), reason)
     saved.check_source(root, scope, 'campaign')
     with observe.reader(root / SOURCE_DBS[0], 1263752014) as db:
-        [(campaign, revision, raw, used)] = observe.rows(db, 'SELECT id,revision,plan,used FROM campaigns', 1)
+        verify_campaign_schema(db)
+        [(campaign, revision, raw, used, next_due)] = observe.rows(db, 'SELECT id,revision,plan,used,next_due FROM campaigns', 1)
         plan = observe.closed_json(raw)
+        [(operation, owner, attempt_revision, due, started, status, evidence)] = observe.rows(db, 'SELECT id,campaign,revision,due,started,status,evidence FROM attempts', 1)
         require(campaign == receipt['campaignId'] and revision == used == 1 and plan['maxRuns'] == 1
-                and plan['expiresAt'] == receipt['validUntil'] and not observe.rows(db, 'SELECT * FROM reviews', 0), reason)
+                and plan['expiresAt'] == receipt['validUntil'] and not observe.rows(db, 'SELECT * FROM reviews', 0)
+                and owner == campaign and attempt_revision == revision and due == started == source['observedAt'] - 1
+                and next_due == due + 900 and status == 'completed', reason)
+        approval = verify_requests(observe.rows(db, 'SELECT id,digest,receipt FROM requests', 4), receipt, plan, operation, due)
+        verify_attempt(observe.closed_json(evidence), source, approval)
     with observe.reader(root / SOURCE_DBS[1], 0x4b565343) as db:
+        saved.exact_schema(db, 1, VACANCY_SCHEMA)
         [(goal, provider, listing_id, vacancy, checked, raw)] = observe.rows(db, 'SELECT goal_id,provider,listing_id,vacancy_id,checked_ns,record FROM vacancies', 1)
         vacancy_record = observe.closed_json(raw)
     listing = observe.digest(records.canonical(['greenhouse', 'synthetic', '42']))
@@ -152,6 +300,18 @@ def verify_source(root, receipt, inputs):
             and vacancy_record['lastCheckErrorCode'] is None and vacancy_record['previousObservation'] is None, reason)
     lead = vacancy_record['lead']
     [posting] = lead['sources']
+    timestamp = datetime.fromtimestamp(source['observedAt'], timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    official = {**source['identity'], **{field: source[field] for field in ('verificationId', 'responseSha256', 'contentSha256', 'textSha256')}}
+    expected_posting = {'postingId': '42', 'sourceId': 'synthetic', 'sourceName': 'greenhouse', 'sourceKind': 'official',
+                        'sourceUrl': SOURCE_URL, 'openKey': None, 'linkStatus': 'verified', 'availability': 'open',
+                        'freshness': None, 'observedOpenAt': timestamp, 'verifiedOpenAt': timestamp, 'lastSeenAt': timestamp,
+                        'publishedAt': None, 'active': None, 'sourceEnabled': None}
+    expected_lead = {'listingId': listing, 'title': ROLE, 'employer': None, 'locationClass': 'unknown', 'locationText': None,
+                     'employmentType': None, 'jobUrl': SOURCE_URL, 'jobOpenKey': None, 'activeInIndex': None,
+                     'sources': [expected_posting], 'matchedLocation': None, 'countries': []}
+    require(exact(vacancy_record, {'goalId': goal, 'vacancyId': vacancy, 'provider': provider, 'lead': expected_lead,
+                                  'observedAt': timestamp, 'lastCheckedAt': timestamp, 'state': 'observed',
+                                  'lastCheckErrorCode': None, 'previousObservation': None, 'officialSource': official}), reason)
     # Rust serializes EvidenceSource in declaration order. Preserve the native
     # typed Source object order read from the verified stored vacancy.
     evidence = {'goalId': goal, 'goalTitle': GOAL, 'vacancyId': vacancy,
