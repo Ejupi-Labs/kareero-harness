@@ -229,6 +229,42 @@ for (const stage of ['read', 'compare'] as const) {
   );
 }
 
+for (const stage of ['read', 'compare'] as const) {
+  it.each(['mouse', 'touch'] as const)(
+    'preserves a completed ' + stage + ' when the second %s press finishes after the reply',
+    async pointerType => {
+      const wait = deferred(), command = stage === 'read' ? read : compare;
+      const data = mount(name => name === command ? wait.response : undefined);
+      await flush(); press(action(data.host, 'View saved packet')); await flush();
+      const opener = readers(data.host)[1];
+      press(opener); await flush();
+      const control = stage === 'read' ? opener : action(data.host, 'Compare saved text')!;
+      if (stage === 'compare') press(control);
+      const pointer = { pointerType, pointerId: 7, isPrimary: true, button: 0, bubbles: true, cancelable: true };
+      const count = () => data.call.mock.calls.filter(([name]) => name === command).length;
+      control.dispatchEvent(new PointerEvent('pointerdown', pointer));
+      if (pointerType === 'touch') control.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      wait.deliver(stage === 'read' ? data.confirmed : data.matched); await flush();
+      const outcome = data.host.querySelector<HTMLElement>('[data-saved-packet-cv-reader] .feedback')!;
+      expect(outcome.textContent).toContain(stage === 'read' ? 'Original saved CV confirmed' : 'Text matches');
+      control.dispatchEvent(new PointerEvent('pointerup', pointer));
+      control.dispatchEvent(new PointerEvent('click', { ...pointer, detail: 1 }));
+      await flush();
+      expect(count()).toBe(1);
+      expect(document.activeElement).toBe(outcome);
+      if (stage === 'compare') expect(data.host.querySelector('[data-saved-cv-paragraph]')).toBeTruthy();
+      control.focus();
+      const next = { ...pointer, pointerId: 8 };
+      control.dispatchEvent(new PointerEvent('pointerdown', next));
+      control.dispatchEvent(new PointerEvent('pointerup', next));
+      control.dispatchEvent(new PointerEvent('click', { ...next, detail: 1 }));
+      await flush();
+      expect(count()).toBe(2);
+      expect(data.channel).not.toHaveBeenCalled();
+    },
+  );
+}
+
 it('keeps the affected saved member visible on an unavailable read and allows a deliberate retry', async () => {
   const first = deferred(); let attempts = 0;
   const data = mount(command => command === read && ++attempts === 1 ? first.response : undefined); await flush();
