@@ -50,6 +50,126 @@ class KeyboardEvidence(unittest.TestCase):
                 dict(row('review', 'item', 'push button', 'Review documents for this vacancy', position=1, states=states),
                      description=context, description_ids=('caption',))]
 
+    @staticmethod
+    def shortlist_rows():
+        context = 'Goal · Employer unknown · https://example.test/one'
+        states = {'FOCUSABLE', 'ENABLED', 'SENSITIVE'}
+        return [row('application', None, 'application'), row('frame', 'application', 'frame'),
+                row('document', 'frame', 'document web'), row('section', 'document', 'section'),
+                row('heading', 'section', 'heading', 'Campaign shortlist'),
+                row('list', 'section', 'list', position=1), row('item', 'list', 'list item'),
+                row('title', 'item', 'heading', cv.ROLE),
+                row('caption', 'item', 'paragraph', text=context, position=1),
+                dict(row('prepare', 'item', 'push button', 'Prepare application', position=2, states=states),
+                     description=context, description_ids=('caption',))]
+
+    def test_shortlist_identifies_exact_related_row_even_when_another_action_exists(self):
+        rows = self.shortlist_rows()
+        rows += [row('other', 'list', 'list item', position=1),
+                 row('other-title', 'other', 'heading', cv.ROLE),
+                 row('other-caption', 'other', 'paragraph', text='Goal · Other · https://example.test/two', position=1),
+                 dict(row('other-prepare', 'other', 'push button', 'Prepare application', position=2,
+                          states={'FOCUSABLE', 'ENABLED', 'SENSITIVE'}),
+                      description='Goal · Other · https://example.test/two', description_ids=('other-caption',))]
+        context = 'Goal · Employer unknown · https://example.test/one'
+        self.assertEqual([x['id'] for x in cv.publication_control(rows, 'Prepare application', context, shortlist=True)], ['prepare'])
+
+    def test_shortlist_requires_the_caption_related_to_the_same_action(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        for change in (lambda rows: rows[-1].update(description_ids=()),
+                       lambda rows: rows[-1].update(description='different'),
+                       lambda rows: rows[-2].update(parent='section', actual_parent='section')):
+            with self.subTest(change=change):
+                rows = self.shortlist_rows()
+                change(rows)
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+                    cv.publication_control(rows, 'Prepare application', context, shortlist=True)
+
+    def test_shortlist_can_identify_a_visible_but_offscreen_row_before_reading(self):
+        rows = self.shortlist_rows()
+        for item in rows[6:]:
+            item['states'].discard('SHOWING')
+            item['rect'] = (5, 250, 50, 20)
+        context = 'Goal · Employer unknown · https://example.test/one'
+        self.assertEqual([x['id'] for x in cv.publication_control(rows, 'Prepare application', context, shortlist=True)], ['prepare'])
+
+    def test_shortlist_rechecks_identity_before_any_reading_input(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        initial = self.shortlist_rows()
+        for item in initial[6:]:
+            item['rect'] = (5, 250, 50, 20)
+        changed = [dict(item) for item in initial]
+        changed[-1]['parent'] = changed[-1]['actual_parent'] = 'section'
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(initial, (0, 0, 100, 100)), (changed, (0, 0, 100, 100))])
+        journey.owned_keyboard = Mock()
+        journey.key = Mock()
+        with patch.object(cv, 'command') as command, patch.object(cv.time, 'sleep'), \
+             self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-activation$'):
+            cv.activate_publication(journey, 'Prepare application', context, shortlist=True)
+        command.assert_not_called()
+        journey.key.assert_not_called()
+
+    def test_shortlist_refuses_ambiguous_exact_rows(self):
+        rows = self.shortlist_rows()
+        duplicate = [dict(item) for item in rows[6:]]
+        for item in duplicate:
+            item['id'] = 'duplicate-' + item['id']
+            if item['parent'] == 'item':
+                item['parent'] = item['actual_parent'] = 'duplicate-item'
+        duplicate[-1]['description_ids'] = ('duplicate-caption',)
+        rows += duplicate
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+            cv.publication_control(rows, 'Prepare application', 'Goal · Employer unknown · https://example.test/one', shortlist=True)
+
+    def test_shortlist_refuses_title_or_caption_in_nested_list_item(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        for key in ('title', 'caption'):
+            with self.subTest(key=key):
+                rows = self.shortlist_rows()
+                nested = row('nested', 'item', 'list item', position=3)
+                target = next(item for item in rows if item['id'] == key)
+                target['parent'] = target['actual_parent'] = 'nested'
+                rows.insert(-1, nested)
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+                    cv.publication_control(rows, 'Prepare application', context, shortlist=True)
+
+    def test_shortlist_refuses_return_when_owner_stops_showing(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        initial = self.shortlist_rows()
+        focused = self.shortlist_rows()
+        focused[-1]['states'].add('FOCUSED')
+        hidden_owner = self.shortlist_rows()
+        hidden_owner[-1]['states'].add('FOCUSED')
+        hidden_owner[6]['states'].discard('SHOWING')
+        view = (0, 0, 100, 100)
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(initial, view), (initial, view), (focused, view), (hidden_owner, view)])
+        journey.key = Mock()
+        with patch.object(cv.time, 'sleep'), self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-activation$'):
+            cv.activate_publication(journey, 'Prepare application', context, shortlist=True)
+        journey.key.assert_not_called()
+
+    def test_shortlist_scrolls_then_focuses_and_returns_once(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        offscreen = self.shortlist_rows()
+        for item in offscreen[6:]:
+            item['rect'] = (5, 250, 50, 20)
+            item['states'].discard('SHOWING')
+        visible = self.shortlist_rows()
+        focused = self.shortlist_rows()
+        focused[-1]['states'].add('FOCUSED')
+        view = (0, 0, 100, 100)
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(offscreen, view), (offscreen, view), (visible, view),
+                                             (visible, view), (focused, view), (focused, view)])
+        journey.owned_keyboard = Mock()
+        journey.key = Mock()
+        with patch.object(cv, 'command') as command, patch.object(cv.time, 'sleep'):
+            cv.activate_publication(journey, 'Prepare application', context, shortlist=True)
+        command.assert_called_once()
+        self.assertEqual([call.args for call in journey.key.call_args_list], [('Tab',), ('Return',)])
+
     def test_selected_publication_requires_its_separate_exact_related_caption(self):
         context = 'Inspector · greenhouse / synthetic / 42'
         action = 'Review documents for this vacancy'

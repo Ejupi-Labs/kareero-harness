@@ -435,25 +435,28 @@ def publication_caption(tree, choice, context, *, shortlist=False):
     owner = nearest_item(tree, choice, reason)
     rows = children(tree, owner)
     index = index_nodes(tree)
-    require({'VISIBLE', 'SHOWING'} <= owner['states'] and 'EDITABLE' not in owner['states'], reason)
+    require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states'] and
+            (shortlist or 'SHOWING' in owner['states']), reason)
     if shortlist:
-        leaf_projection(tree, ROLE, reason, {'heading'}, within=rows)
-        caption = leaf_projection(tree, context, reason, {'paragraph', 'section-text', 'static', 'text'}, within=rows)
-    else:
-        siblings = [row for row in tree if row['parent'] == owner['parent'] and row['role'] == 'list item']
+        title = leaf_projection(tree, ROLE, reason, {'heading'}, within=rows)
+        require(nearest_item(tree, title, reason)['id'] == owner['id'], reason)
+    siblings = [row for row in tree if row['parent'] == owner['parent'] and row['role'] == 'list item']
+    if not shortlist:
         require(siblings == [owner], reason)
-        # The description must identify the separate read-only paragraph in the
-        # selected row. A label assembled from the whole list item is insufficient.
-        related = choice.get('description_ids', ())
-        require(choice.get('description') == context and len(related) == 1 and related[0] in index, reason)
-        caption = index[related[0]]
-        require(caption in rows and caption['role'] in {'paragraph', 'section-text'} and
-                values(caption) == {context}, reason)
-        require(not any(row['role'] in BUTTON_ROLES or 'EDITABLE' in row['states'] for row in children(tree, caption)), reason)
-        leaf = leaf_projection(tree, context, reason, {'paragraph', 'section-text', 'static', 'text'}, within=rows)
-        require(leaf['id'] == caption['id'] or caption['id'] in ancestors(index, leaf), reason)
+    # The description must identify the separate read-only paragraph in the
+    # selected row. A label assembled from the whole list item is insufficient.
+    related = choice.get('description_ids', ())
+    require(choice.get('description') == context and len(related) == 1 and related[0] in index, reason)
+    caption = index[related[0]]
+    require(caption in rows and caption['role'] in {'paragraph', 'section-text'} and
+            values(caption) == {context}, reason)
+    if shortlist:
+        require(nearest_item(tree, caption, reason)['id'] == owner['id'], reason)
+    require(not any(row['role'] in BUTTON_ROLES or 'EDITABLE' in row['states'] for row in children(tree, caption)), reason)
+    leaf = leaf_projection(tree, context, reason, {'paragraph', 'section-text', 'static', 'text'}, within=rows)
+    require(leaf['id'] == caption['id'] or caption['id'] in ancestors(index, leaf), reason)
     require(caption['id'] not in ancestors(index, choice) and tree.index(caption) < tree.index(choice), reason)
-    require({'VISIBLE', 'SHOWING'} <= caption['states'] and 'EDITABLE' not in caption['states'] and
+    require('VISIBLE' in caption['states'] and (shortlist or 'SHOWING' in caption['states']) and 'EDITABLE' not in caption['states'] and
             all('VISIBLE' in index[key]['states'] and 'EDITABLE' not in index[key]['states']
                 for key in ancestors(index, caption) if index[key]['role'] not in STRUCTURAL), reason)
     publication_context(tree, owner, choice, caption, shortlist=shortlist)
@@ -463,6 +466,9 @@ def publication_caption(tree, choice, context, *, shortlist=False):
 def publication_control(tree, action, context, *, shortlist=False):
     reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
     choices = [row for row in tree if row['role'] in BUTTON_ROLES and row['name'] == action and 'VISIBLE' in row['states']]
+    if shortlist and len(choices) > 1:
+        choices = [choice for choice in choices if choice.get('description') == context]
+        require(bool(choices), reason)
     require(len(choices) <= 1, reason)
     if choices:
         publication_caption(tree, choices[0], context, shortlist=shortlist)
@@ -477,6 +483,8 @@ def activate_publication(journey, action, context, *, shortlist=False):
         owner = nearest_item(tree, choice, identity)
         caption = publication_caption(tree, choice, context, shortlist=shortlist)
         evidence, common = publication_context(tree, owner, choice, caption, shortlist=shortlist)
+        if shortlist:
+            evidence.append(leaf_projection(tree, ROLE, identity, {'heading'}, within=children(tree, owner)))
         index = index_nodes(tree)
         return common, tuple(tuple((index[key]['id'], index[key]['parent'], index[key]['actual_parent'],
                                     index[key]['position'], index[key]['role'])
@@ -499,8 +507,32 @@ def activate_publication(journey, action, context, *, shortlist=False):
             raise
         return choices
 
-    journey.activate(action, activation, selector=pinned, verified=True,
-                     witness=lambda tree, choice, view: in_view(publication_caption(tree, choice, context, shortlist=shortlist), view))
+    if shortlist:
+        deadline = time.monotonic() + 35
+        for index in range(90):
+            require(time.monotonic() < deadline, activation)
+            tree, view = journey.snapshot()
+            choice = unique(pinned(tree), activation)
+            caption = publication_caption(tree, choice, context, shortlist=True)
+            if in_view(choice, view) and in_view(caption, view):
+                break
+            left, top, _, height = view
+            journey.owned_keyboard()
+            rect = caption['rect']
+            require(rect and rect[3] > 0, activation)
+            direction = '4' if rect[1] < top else '5'
+            command('xdotool', 'mousemove', str(left + 8), str(top + height // 2),
+                    'click', direction, reason=activation)
+            time.sleep(.15)
+        else:
+            raise WindowFailure(activation)
+
+    def witness(tree, choice, view):
+        caption = publication_caption(tree, choice, context, shortlist=shortlist)
+        owner = nearest_item(tree, choice, activation)
+        return in_view(caption, view) and (not shortlist or 'SHOWING' in owner['states'])
+
+    journey.activate(action, activation, selector=pinned, verified=True, witness=witness)
 
 
 def choose_publication(journey, scope):
