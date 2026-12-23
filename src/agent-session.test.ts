@@ -169,7 +169,7 @@ function savedOpeningDecision(goal: Goal, n: number) {
   return { goal, row, receipt, fact, result: { ...vacancy, id: `saved-${n}`, title: `Saved result ${n}` } };
 }
 
-type HistoryFault = 'saved' | 'denied' | 'empty' | 'unreadable' | 'revoked' | 'lost' | 'crossed' | 'late';
+type HistoryFault = 'saved' | 'denied' | 'empty' | 'unreadable' | 'revoked' | 'lost' | 'crossed' | 'late' | 'pending';
 function nativeSessionHistory(fault: HistoryFault = 'saved') {
   const goals = [savedOpeningDecision({ ...earlier, title: 'Calibration technician' }, 100),
     savedOpeningDecision({ ...latest, title: 'Calibration technician' }, 200)];
@@ -186,7 +186,7 @@ function nativeSessionHistory(fault: HistoryFault = 'saved') {
   const delayed = deferred();
   const retained: Call = async (command, args) => {
     timeline.push([command, args?.input]);
-    const input = args?.input as { id?: string; entry?: string; action?: string; request?: { action: string; original?: unknown; continuation?: unknown } };
+    const input = args?.input as { id?: string; entry?: string; action?: string; request?: { action: string; original?: unknown; continuation?: unknown; criteria?: unknown; reference?: string; completeness?: unknown } };
     if (command === 'open_saved_goal_entry') {
       const data = saved.get(input.id!)!; expect(data).toBeDefined();
       return { goal: data.goal, entry: issue(data.goal.id, 'direct') };
@@ -209,17 +209,34 @@ function nativeSessionHistory(fault: HistoryFault = 'saved') {
       return issue(current!.goalId, current!.parentRole!);
     }
     if (command !== 'goal_campaign_search') throw new Error('Unexpected retained history operation ' + command);
-    expect(input.action).toBe('personal_opening_assessment'); expect(current?.role).toBe('history');
+    expect(current?.role).toBe('history');
     const data = saved.get(current!.goalId)!;
+    if (fault === 'pending' && input.action === 'current_verified_opening') {
+      const opening = { ...data.row.source, reference: data.row.request.review.reference, employer: 'Sample employer', originGoalLabel: null };
+      if (input.request?.action === 'search') {
+        expect(input.request).toEqual({ action: 'search', terms: '', continuation: null });
+        return { openings: [opening], next: null, unavailableSources: [] };
+      }
+      expect(input.request).toEqual({ action: 'preview', reference: opening.reference });
+      return { status: 'available', opening, observation: data.row.source };
+    }
+    expect(input.action).toBe('personal_opening_assessment');
+    if (fault === 'pending' && input.request?.action === 'review') {
+      expect(input.request.reference).toBe(data.row.request.review.reference); expect(input.request.completeness).toEqual([]);
+      return { receipt: { ...data.row.request, observation: data.row.source, criteria: input.request.criteria }, facts: [] };
+    }
+    if (fault === 'pending' && input.request?.action === 'assess') {
+      expect(input.request.original).toEqual(data.row.request); throw 'write_outcome_unknown';
+    }
     if (input.request?.action === 'history') {
       expect(input.request).toEqual({ action: 'history', continuation: null });
       if (fault === 'late') return delayed.promise;
-      return { rows: fault === 'empty' ? [] : [fault === 'unreadable' ? { ...data.row, title: 'Unconfirmed title' } : data.row], next: null };
+      return { rows: fault === 'empty' || fault === 'pending' ? [] : [fault === 'unreadable' ? { ...data.row, title: 'Unconfirmed title' } : data.row], next: null };
     }
     if (input.request?.action === 'check') {
       expect(input.request).toEqual({ action: 'check', original: data.row.request });
       if (fault === 'revoked') throw 'stale_parent';
-      if (fault === 'lost') return null;
+      if (fault === 'lost' || fault === 'pending') return null;
       if (fault === 'crossed') return goals.find(other => other !== data)!.receipt;
       return data.receipt;
     }
@@ -371,6 +388,40 @@ it('does not restore the History opener after a later focus round trip during th
   expect(document.activeElement).toBe(heading);
   expect(view.root.querySelector('#agent-search-sources')?.hasAttribute('hidden')).toBe(false);
   expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('instrument history');
+  expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+});
+
+it('leaves the exact earlier uncertain personal assessment Check untouched by the new History route', async () => {
+  const fixture = nativeSessionHistory('pending'); const data = fixture.goals[0];
+  const view = fixture.view(); await view.open(); view.button('Choose a source').click();
+  view.button('Previously verified openings').click(); await flush();
+  view.button('Review opening').click(); await flush(); view.button('Review for this goal').click();
+  const type = view.root.querySelector<HTMLSelectElement>('#matching-type-0')!;
+  type.value = 'title'; type.dispatchEvent(new Event('change', { bubbles: true }));
+  const accepted = [...view.root.querySelectorAll('label')].find(label => label.textContent?.includes('Accepted values'))!.querySelector('input')!;
+  accepted.value = data.row.title; accepted.dispatchEvent(new Event('input', { bubbles: true }));
+  view.button('Review assessment').click(); await flush();
+  view.button('Assess for ' + data.goal.title).click(); await flush();
+  const originalCheck = view.button('Check this assessment').getAttribute('aria-label');
+  expect(originalCheck).toContain(data.row.request.review.operationId);
+  view.button('Back to agent session').click(); await flush();
+  const before = fixture.timeline.length;
+  view.button(historyAction).click(); await flush();
+  expect(view.root.textContent).toContain('No saved assessments for previously verified openings.');
+  view.button('Back to agent session').click(); await flush();
+  expect(fixture.timeline.slice(before).filter(([name]) => name === 'goal_campaign_search')).toEqual([
+    ['goal_campaign_search', { action: 'personal_opening_assessment', entry: expect.any(String), request: { action: 'history', continuation: null } }],
+  ]);
+  view.button('Previously verified openings').click(); await flush(); view.button('Review opening').click(); await flush();
+  const check = view.button('Check this assessment'); expect(check.getAttribute('aria-label')).toBe(originalCheck);
+  const requests = () => fixture.timeline.filter(([name]) => name === 'goal_campaign_search').map(([, input]) =>
+    (input as { request: { action: string; original?: unknown } }).request);
+  expect(requests().filter(req => req.action === 'review')).toHaveLength(1);
+  expect(requests().filter(req => req.action === 'assess')).toEqual([{ action: 'assess', original: data.row.request }]);
+  expect(requests().filter(req => req.action === 'check')).toEqual([]);
+  check.click(); await flush();
+  expect(requests().filter(req => req.action === 'check')).toEqual([{ action: 'check', original: data.row.request }]);
+  expect(view.root.textContent).toContain('original assessment is unconfirmed');
   expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
 });
 
