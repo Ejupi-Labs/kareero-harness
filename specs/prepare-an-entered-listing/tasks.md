@@ -6,3 +6,4 @@
 - [ ] T004 Verify the ordinary packet review, incomplete input, changed facts, cold Check, local export and historical recovery against two goals, including old-source compatibility. FR-04, FR-05.
 - [ ] T005 Reproduce the missing actions and provenance in both entry points. Add accessible local controls, shared editors, pending, recovery and return behavior. Preserve manual inspection and the Agent session. FR-01 through FR-06.
 - [ ] T006 Run [the walkthrough](quickstart.md), checks and independent reviews on the exact integrated candidate. Record remaining installed and release scope.
+- [ ] T007 Verify the [cold offline route on installed Linux](installed-linux.md) with the actual packaged desktop, guarded input, storage comparisons and both exported Word documents.
