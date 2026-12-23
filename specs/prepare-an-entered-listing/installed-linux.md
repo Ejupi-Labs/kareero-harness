@@ -19,3 +19,18 @@ Extend only the current Linux package check for an explicitly trusted same-repos
 Run the installed application, input and observation as an unprivileged ephemeral account. Use a private home, network isolation, a bounded lifetime and a fresh graphical and accessibility session, with all descendants supervised. Keep test inputs synthetic. Use actual keyboard or pointer events on the active product window and read-only accessibility observation. Reuse tested window and package controls. Restrict elevated setup and cleanup to the disposable runner resources. Require teardown evidence and fail closed on ambiguity. A failed stage may report a bounded reason and step, never a successful task.
 
 Bind a compact result to the expected source, archive and executable, observed steps, both clean exits, cold record comparisons and document checks. Include negative controls for changed identities, incomplete results, wrong evidence and output mismatches. Treat running-UI layout checks, assistive speech, controlled interruptions, other platforms, unrelated provider channels and release acceptance separately. This exercise cannot prove an absence of attempted network access by itself. Retain the independent native refusal tests.
+
+## Independent attachment check on the same package
+
+Read the visible motivation question before filling it. Require a unique
+named editable control and visible keyboard focus. Static text with the
+same name is evidence of the question only. Never type on an ambiguous,
+unavailable or clipped control.
+
+Keep the entered application and the Browser attachment exercise in separate
+ordinary accounts. The extra attachment check may proceed after an entered
+application failure only when the first service, account and staging area
+have been retired and its bounded failure report validates against the
+same package. An uncertain cleanup, missing receipt or invalid result stops
+the job. Keep both results and fail the job if either journey fails. Never
+retry either save, share a profile or carry forward a previous result.
