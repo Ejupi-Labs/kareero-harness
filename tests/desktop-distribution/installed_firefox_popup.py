@@ -31,6 +31,28 @@ DESTINATION = "To Browser inbox on this device."
 NO_APPLICATION = "No application will be sent."
 UPGRADE_WARNING = "Saving upgrades the inbox. Older Kareero can’t open it."
 LOCAL_ALLOWED = "Local delivery is allowed."
+LOCAL_OFF = "Local delivery is off. Choose Allow local delivery to enable Send."
+LOCAL_OFF_AFTER_REQUEST = "Local delivery is off. You can still read listings. Choose Allow local delivery to try again."
+LOCAL_CHECKING = "Checking Firefox delivery permission. You can still read this listing."
+LOCAL_UNAVAILABLE = "Firefox delivery permission is unavailable. Reopen this popup to check again."
+PERMISSION_PROMPT_PRESENT = "firefox-permission-prompt-present"
+PERMISSION_POPUP_ABSENT = "firefox-permission-popup-absent"
+PERMISSION_UNREAD_INCOMPLETE = "firefox-permission-unread-incomplete"
+PERMISSION_EVIDENCE = "firefox-permission-evidence"
+PERMISSION_CONFLICT = "firefox-permission-conflict"
+PERMISSION_OFFSCREEN = "firefox-permission-allowed-offscreen"
+PERMISSION_ANSWERS = {
+    LOCAL_ALLOWED: "allowed",
+    LOCAL_OFF: "firefox-permission-off",
+    LOCAL_OFF_AFTER_REQUEST: "firefox-permission-off",
+    LOCAL_CHECKING: "firefox-permission-checking",
+    LOCAL_UNAVAILABLE: "firefox-permission-unavailable",
+}
+PERMISSION_ANSWER_ROLES = {"paragraph", "section", "status bar"}
+PERMISSION_PROMPT_ROLES = ("label", "heading", "list item")
+REVIEW_HEADINGS = {TITLE, "Listing details", "Listing excerpt"}
+CHANGED_PREVIEW = {"The page changed. Open the listing you want and read it again.",
+                   "This preview is no longer available for sending. Read the listing again before trying."}
 STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \(UTC\)")
 STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", "SELECTED", "ACTIVE", "EDITABLE",
           "DEFUNCT")
@@ -627,13 +649,63 @@ def previous_delivery(rows):
                for row in rows)
 
 
+def permission_answer(rows, viewport):
+    """Classify one current answer and authorize only an exact visible allowed value."""
+    candidates = [row for row in rows if row["role"] in PERMISSION_ANSWER_ROLES and "VISIBLE" in row["states"]]
+    answers = {PERMISSION_ANSWERS[observed] for row in candidates for observed in (row["name"], row["text"])
+               if observed in PERMISSION_ANSWERS}
+    if len(answers) > 1:
+        return PERMISSION_CONFLICT
+    if not answers:
+        return PERMISSION_EVIDENCE
+    answer = next(iter(answers))
+    matching = [row for row in candidates if PERMISSION_ANSWERS.get(value(row)) == answer]
+    if any(in_view(row, viewport) for row in matching):
+        return answer
+    if answer == "allowed":
+        left, top, width, height = viewport
+        for row in matching:
+            if row["rect"]:
+                x, y, w, h = row["rect"]
+                if w > 0 and h > 0 and (x < left or y < top or x + w > left + width or y + h > top + height):
+                    return PERMISSION_OFFSCREEN
+    return PERMISSION_EVIDENCE
+
+
+def reviewed_listing(rows):
+    """Detect reviewed content even when the expected title has not been painted."""
+    headings = {observed for row in rows if row["role"] == "heading"
+                for observed in (row["name"], value(row)) if observed}
+    fields = {observed for row in rows for observed in (row["name"], row["text"], row["description"]) if observed}
+    require(not headings - REVIEW_HEADINGS - {"Listing preview"} and not fields & CHANGED_PREVIEW,
+            "firefox-listing-mismatch")
+    reviewed_fields = {TITLE, EMPLOYER, SOURCE, URL, EXCERPT, "Listing ready to review.",
+                       f"{DESTINATION} {NO_APPLICATION}", "To \ufffc on this device. \ufffc"}
+    return bool(headings & REVIEW_HEADINGS or fields & reviewed_fields
+                or any(STAMP.fullmatch(field) or re.fullmatch(r"Read \d{2}:\d{2}:\d{2} UTC", field) for field in fields)
+                or named(rows, "Read this listing again", BUTTONS) or named(rows, "Send to Kareero", BUTTONS)
+                or any(row["role"] == "description value" for row in rows)
+                or any(row["role"] in ("section", "panel", "group") and
+                       row["name"] in REVIEW_HEADINGS | {"Kareero delivery"} for row in rows))
+
+
+def unread_return_reason(rows, viewport):
+    matches = named(rows, "Read this listing", BUTTONS)
+    if len(matches) > 1:
+        return PERMISSION_CONFLICT
+    if (not matches or not ENABLED <= matches[0]["states"] or not in_view(matches[0], viewport)
+            or any("Reading this listing…" in (row["name"], row["text"]) for row in rows)):
+        return PERMISSION_UNREAD_INCOMPLETE
+    return None
+
+
 def visible_destination(rows, viewport, target, *, outlined=False):
     if not target or f"{DESTINATION} {NO_APPLICATION}" not in target["description"]:
         return False
     if any(UPGRADE_WARNING in field for row in rows for field in
            (row["name"], row["text"], row["description"])):
         return False
-    if LOCAL_ALLOWED not in visible_values(rows, viewport, {"paragraph", "section", "status bar"}):
+    if permission_answer(rows, viewport) != "allowed":
         return False
     if outlined:
         # The reviewed popup gives keyboard focus a 2px outline with a 3px offset.
@@ -703,7 +775,7 @@ def listing_fields(rows, viewport):
 
 def grant_prompt(rows, viewport):
     notifications = within(native(rows), "notification", "")
-    labels = {row["name"] for row in notifications if row["role"] in ("label", "heading", "list item")
+    labels = {row["name"] for row in notifications if row["role"] in PERMISSION_PROMPT_ROLES
               and in_view(row, viewport)}
     if f"{ADDON} requests additional settings" not in labels:
         return None
@@ -718,7 +790,7 @@ def grant_prompt(rows, viewport):
 
 def prompt_present(rows):
     return bool(named(within(native(rows), "notification", ""),
-                      f"{ADDON} requests additional settings", ("label",)))
+                      f"{ADDON} requests additional settings", PERMISSION_PROMPT_ROLES))
 
 
 def confirmed(rows, viewport):
@@ -1228,16 +1300,37 @@ class FirefoxSession:
                 and VISIBLE <= row["states"]]
         return len(tabs) == 1 and tabs[0]["name"] == TITLE
 
-    def open_popup(self):
+    def open_popup(self, *, permission_deadline=None):
+        interrupted = object()
+
+        def wait_action(predicate):
+            if permission_deadline is None:
+                return self.wait(predicate, "firefox-toolbar")
+            remaining = permission_deadline - time.monotonic()
+            require(remaining > 0, PERMISSION_POPUP_ABSENT)
+            result = self.wait(predicate, "firefox-toolbar", seconds=remaining)
+            require(time.monotonic() < permission_deadline, PERMISSION_POPUP_ABSENT)
+            return result
+
         def toolbar(rows):
-            require(self.fixture_selected(rows) and popup(rows)[0] is None, "firefox-toolbar")
+            require(self.fixture_selected(rows), "firefox-toolbar")
+            if permission_deadline is not None and (prompt_present(rows) or popup(rows)[0] is not None):
+                return interrupted
+            require(popup(rows)[0] is None, "firefox-toolbar")
             bar = within(native(rows), "tool bar", "Navigation")
             return control(bar, "Extensions", BUTTON_ROLES, self.viewport(), "firefox-toolbar")
 
-        self.click(self.wait(toolbar, "firefox-toolbar"), "firefox-toolbar")
+        target = wait_action(toolbar)
+        if target is interrupted:
+            # No input has been issued. Observe the reappearance in the grant loop.
+            return False
+        self.click(target, "firefox-toolbar")
 
         def entry(rows):
             require(self.fixture_selected(rows), "firefox-toolbar")
+            if permission_deadline is not None:
+                require(not prompt_present(rows), PERMISSION_PROMPT_PRESENT)
+                require(popup(rows)[0] is None, PERMISSION_CONFLICT)
             menu = native(rows)
             viewport = self.viewport()
             if "Extensions" not in visible_values(menu, viewport, {"heading", "label", "section"}):
@@ -1246,8 +1339,11 @@ class FirefoxSession:
                                     r" Can (?:always )?read and change data(?: on this site)?)?")
             return control(menu, addon_name, BUTTON_ROLES, viewport, "firefox-toolbar")
 
-        self.click(self.wait(entry, "firefox-toolbar"), "firefox-toolbar")
-        self.wait(lambda rows: self.popup_rows(rows)[0], "firefox-toolbar")
+        self.click(wait_action(entry), "firefox-toolbar")
+        if permission_deadline is None:
+            self.wait(lambda rows: self.popup_rows(rows)[0], "firefox-toolbar")
+        # The grant loop owns the remaining deadline and the new popup's admission.
+        return True
 
     def popup_rows(self, rows):
         require(self.fixture_selected(rows), "firefox-fixture")
@@ -1256,11 +1352,25 @@ class FirefoxSession:
             require(in_view(root, self.viewport()), "firefox-accessibility")
         return root, content
 
-    def focus(self, name):
+    def fresh_read_rows(self, raw):
+        require(raw, PERMISSION_EVIDENCE)
+        require(not prompt_present(raw), PERMISSION_PROMPT_PRESENT)
+        root, content = self.popup_rows(raw)
+        require(root is not None, PERMISSION_POPUP_ABSENT)
+        require(not previous_delivery(content), "firefox-duplicate-send")
+        require(not reviewed_listing(content), PERMISSION_CONFLICT)
+        answer = permission_answer(content, root["rect"])
+        require(answer == "allowed", answer)
+        reason = unread_return_reason(content, root["rect"])
+        require(reason is None, reason or PERMISSION_EVIDENCE)
+        return root, content
+
+    def focus(self, name, *, granted=False):
         deadline = time.monotonic() + 15
         for _ in range(24):
             require(time.monotonic() < deadline, "firefox-focus")
-            root, rows = self.popup_rows(self.snapshot())
+            raw = self.snapshot()
+            root, rows = self.fresh_read_rows(raw) if granted else self.popup_rows(raw)
             require(root is not None, "firefox-focus")
             if control(rows, name, BUTTONS, root["rect"], "firefox-focus", focused=True):
                 return
@@ -1296,7 +1406,7 @@ class FirefoxSession:
             self.wheel(5, 1)
         raise CheckFailure("firefox-listing-mismatch")
 
-    def unread(self, rows, granted=False):
+    def unread(self, rows):
         root, content = self.popup_rows(rows)
         if not root:
             return False
@@ -1305,12 +1415,17 @@ class FirefoxSession:
             return False
         require(not named(content, "Listing details", ("heading",)) and not previous_delivery(content)
                 and not named(content, "Send to Kareero", BUTTONS), "firefox-unread")
-        feedback = visible_values(content, viewport, {"paragraph", "section", "status bar"})
-        expected = "Local delivery is allowed." if granted else "Local delivery is off. Choose Allow local delivery to enable Send."
-        return expected in feedback
+        feedback = visible_values(content, viewport, PERMISSION_ANSWER_ROLES)
+        return LOCAL_OFF in feedback
 
-    def read(self):
-        self.focus("Read this listing")
+    def read(self, *, granted=False):
+        if granted:
+            self.focus("Read this listing", granted=True)
+            root, content = self.fresh_read_rows(self.snapshot())
+            require(control(content, "Read this listing", BUTTONS, root["rect"], "firefox-focus", focused=True),
+                    "firefox-focus")
+        else:
+            self.focus("Read this listing")
         self.key("Return", "firefox-focus")
 
         def title_visible(rows):
@@ -1333,41 +1448,60 @@ class FirefoxSession:
         # A native prompt can close or recreate the extension popup. Never grant twice.
         deadline = time.monotonic() + 16
         absence = None
-        retained = False
+        reopened = False
+        reviewed_seen = False
+        reason = PERMISSION_EVIDENCE
         while time.monotonic() < deadline:
             raw = self.snapshot()
-            if prompt_present(raw):
-                time.sleep(0.2)
-                continue
-            root, content = self.popup_rows(raw)
-            if not root:
-                absence = absence or time.monotonic()
-                if time.monotonic() - absence >= 1.0:
-                    self.open_popup()
-                    self.wait(lambda rows: self.unread(rows, True), "firefox-permission-denied")
-                    stamp = self.read()
-                    self.permission_return = "fresh-read"
-                    return stamp
-            else:
+            if not raw:
+                # Missing accessibility data proves neither absence nor a refusal.
                 absence = None
-                require(not previous_delivery(content), "firefox-duplicate-send")
-                feedback = visible_values(content, root["rect"], {"paragraph", "section", "status bar"})
-                if LOCAL_ALLOWED in feedback:
-                    if not named(content, TITLE, ("heading",)):
-                        require(self.unread(raw, True), "firefox-permission-denied")
-                        stamp = self.read()
-                        self.permission_return = "fresh-read"
-                        return stamp
-                    retained = True
-                    target = control(content, "Send to Kareero", BUTTONS, root["rect"], "firefox-destination")
-                    # The automatic permission return must expose this choice before
-                    # our own scrolling or focus can change the popup's position.
-                    if visible_destination(content, root["rect"], target):
-                        require(self.review() == stamp, "firefox-listing-mismatch")
-                        self.permission_return = "retained"
-                        return stamp
+                reason = PERMISSION_EVIDENCE
+            elif prompt_present(raw):
+                require(self.fixture_selected(raw), "firefox-fixture")
+                absence = None
+                reason = PERMISSION_PROMPT_PRESENT
+            else:
+                root, content = self.popup_rows(raw)
+                if root is None:
+                    reason = PERMISSION_POPUP_ABSENT
+                    now = time.monotonic()
+                    if absence is None:
+                        absence = now
+                    elif not reopened and now - absence >= 1.0:
+                        reopened = bool(self.open_popup(permission_deadline=deadline))
+                        absence = None
+                        if reopened:
+                            reviewed_seen = False
+                else:
+                    absence = None
+                    require(not previous_delivery(content), "firefox-duplicate-send")
+                    reviewed = reviewed_listing(content)
+                    reviewed_seen = reviewed_seen or reviewed
+                    viewport = root["rect"]
+                    reason = permission_answer(content, viewport)
+                    if reason == "allowed":
+                        if reviewed or reviewed_seen:
+                            if reopened or not reviewed:
+                                reason = PERMISSION_CONFLICT
+                            elif not named(content, TITLE, ("heading",)):
+                                reason = PERMISSION_EVIDENCE
+                            else:
+                                reason = "firefox-destination"
+                                target = control(content, "Send to Kareero", BUTTONS, viewport, reason)
+                                # Retain the automatically exposed choice before movement.
+                                if visible_destination(content, viewport, target):
+                                    require(self.review() == stamp, "firefox-listing-mismatch")
+                                    self.permission_return = "retained"
+                                    return stamp
+                        else:
+                            reason = unread_return_reason(content, viewport)
+                            if reason is None:
+                                stamp = self.read(granted=True)
+                                self.permission_return = "fresh-read"
+                                return stamp
             time.sleep(0.2)
-        raise CheckFailure("firefox-destination" if retained else "firefox-permission-denied")
+        raise CheckFailure(reason)
 
     def send_once(self):
         require(not self.send_started and self.observations == list(FIREFOX_STEPS[:2]), "firefox-duplicate-send")
@@ -1378,7 +1512,7 @@ class FirefoxSession:
         stamp = self.read()
         self.mark("firefox-listing-reviewed")
         stamp = self.grant(stamp)
-        require(self.permission_return in ("retained", "fresh-read"), "firefox-permission-denied")
+        require(self.permission_return in ("retained", "fresh-read"), PERMISSION_EVIDENCE)
         self.mark("firefox-local-delivery-allowed")
 
         def ready(rows):
