@@ -123,7 +123,7 @@ impl<'a, 'scope> Control<'a, 'scope> {
         )
     }
 
-        fn operation_current(
+    fn operation_current(
         &self,
         name: &CStr,
         directory: &File,
@@ -133,7 +133,7 @@ impl<'a, 'scope> Control<'a, 'scope> {
         directory_current(&self.directory, name, directory, witness)
     }
 
-        fn with_operation<T>(
+    fn with_operation<T>(
         &self,
         id: Uuid,
         create: bool,

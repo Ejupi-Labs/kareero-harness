@@ -1342,21 +1342,38 @@ fn publish_with_home_lock(
 }
 
 #[cfg(test)]
-fn verify_existing(account: &Account, observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed> {
+fn verify_existing(
+    account: &Account,
+    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
     operate_existing(account, false, |_| (), observe)
 }
 
 /// The exact final account publication is independently reopened before an
 /// ordinary operation. No proposed path, retained creator, or setup authority
 /// can substitute for the original account records.
-pub(crate) fn with_published_materials<T>(root: &Path, writable: bool, action: impl FnOnce(&MaterialsOwner<'_>) -> T) -> Result<T, Unconfirmed> {
+pub(crate) fn with_published_materials<T>(
+    root: &Path,
+    writable: bool,
+    action: impl FnOnce(&MaterialsOwner<'_>) -> T,
+) -> Result<T, Unconfirmed> {
     let account = Account::open_paths(Uuid::nil())?;
     require(root.as_os_str() == Path::new(&account.parents.workspace_path).as_os_str())?;
-    operate_existing(&account, writable, action, #[cfg(test)] &|_| Ok(()))
+    operate_existing(
+        &account,
+        writable,
+        action,
+        #[cfg(test)]
+        &|_| Ok(()),
+    )
 }
 
-fn operate_existing<T>(account: &Account, writable: bool, action: impl FnOnce(&MaterialsOwner<'_>) -> T,
-    #[cfg(test)] observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<T, Unconfirmed> {
+fn operate_existing<T>(
+    account: &Account,
+    writable: bool,
+    action: impl FnOnce(&MaterialsOwner<'_>) -> T,
+    #[cfg(test)] observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<T, Unconfirmed> {
     let parents = &account.parents;
     let config = parents.config.path.last();
     let data = parents.data.path.last();
@@ -1422,7 +1439,12 @@ fn operate_existing<T>(account: &Account, writable: bool, action: impl FnOnce(&M
         require(read.endpoint == verified.endpoint && read.lifecycle == verified.lifecycle)
     };
     current()?;
-    let owner = held.owner(account, Path::new(&parents.workspace_path), writable, &current);
+    let owner = held.owner(
+        account,
+        Path::new(&parents.workspace_path),
+        writable,
+        &current,
+    );
     original_export::check_ordinary_origin(&owner, false)?;
     let outcome = action(&owner);
     owner.recheck()?;

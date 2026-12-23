@@ -535,10 +535,15 @@ pub(crate) async fn save_campaign_cv_draft_export(
     let reviews = state.inner().clone();
     local(move || {
         #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
-        { draft_order::save_file_with_published_owner(&reviews, &path, input) }
+        {
+            draft_order::save_file_with_published_owner(&reviews, &path, input)
+        }
         #[cfg(not(all(target_os = "linux", feature = "cv-inspection-workspace")))]
-        { draft_order::save_file(&reviews, &path, input) }
-    }).await
+        {
+            draft_order::save_file(&reviews, &path, input)
+        }
+    })
+    .await
 }
 
 #[tauri::command]

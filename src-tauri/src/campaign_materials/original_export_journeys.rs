@@ -697,7 +697,10 @@ pub(super) fn issue_published(root: &Path, panta: bool) -> Vec<ExportReceipt> {
     let (reviews, initial) = with_published_materials(root, true, |owner| initial(owner, panta))
         .expect("open the independently published original");
     let before = snapshot(root);
-    assert!(matches!(save_file_with_published_owner(&Reviews::default(), root, export(&initial)), Err(Error::ReviewUnavailable)));
+    assert!(matches!(
+        save_file_with_published_owner(&Reviews::default(), root, export(&initial)),
+        Err(Error::ReviewUnavailable)
+    ));
     assert!(snapshot(root) == before);
     let save = |view: &DraftView| {
         let input = present(root, &reviews, view);
@@ -712,28 +715,49 @@ pub(super) fn issue_published(root: &Path, panta: bool) -> Vec<ExportReceipt> {
         assert!(snapshot(root) == before);
         with_published_materials(root, false, |owner| {
             assert!(original_export::verify(owner, SavedCvEntry::Receipt(&receipt)).is_ok());
-        }).expect("verify qualified receipt from the original publication");
+        })
+        .expect("verify qualified receipt from the original publication");
         receipt
     };
     let original = save(&initial);
-    let reversed = next_revision(root, &initial, initial.head.order.iter().rev().cloned().collect(), None);
+    let reversed = next_revision(
+        root,
+        &initial,
+        initial.head.order.iter().rev().cloned().collect(),
+        None,
+    );
     let changed = save(&reversed);
-    let restored = next_revision(root, &reversed, initial.head.order.clone(), Some(&initial.head.operation));
+    let restored = next_revision(
+        root,
+        &reversed,
+        initial.head.order.clone(),
+        Some(&initial.head.operation),
+    );
     let equal = save(&restored);
-    assert!(original.document.content_digest == equal.document.content_digest
-        && original.document.file_version_id != equal.document.file_version_id);
+    assert!(
+        original.document.content_digest == equal.document.content_digest
+            && original.document.file_version_id != equal.document.file_version_id
+    );
     assert!(changed.document.content_digest != original.document.content_digest);
-    let older = next_revision(root, &restored, reversed.head.order.clone(), Some(&reversed.head.operation));
+    let older = next_revision(
+        root,
+        &restored,
+        reversed.head.order.clone(),
+        Some(&reversed.head.operation),
+    );
     let ordinary_input = present(root, &reviews, &older);
-    let ordinary = save_file(&reviews, root, ordinary_input.clone()).expect("earlier ordinary writer Save");
+    let ordinary =
+        save_file(&reviews, root, ordinary_input.clone()).expect("earlier ordinary writer Save");
     assert_receipt(&ordinary_input, &older, &ordinary);
     let before = snapshot(root);
-    let replay = save_file_with_published_owner(&Reviews::default(), root, ordinary_input).expect("ordinary replay stays available");
+    let replay = save_file_with_published_owner(&Reviews::default(), root, ordinary_input)
+        .expect("ordinary replay stays available");
     assert!(encode(&replay).unwrap() == encode(&ordinary).unwrap());
     assert!(snapshot(root) == before);
     with_published_materials(root, false, |owner| {
         assert!(original_export::verify(owner, SavedCvEntry::Receipt(&ordinary)).is_err());
-    }).expect("ordinary claim leaves the original owner readable");
+    })
+    .expect("ordinary claim leaves the original owner readable");
     vec![original, changed, equal, ordinary]
 }
 
@@ -746,14 +770,32 @@ pub(super) fn recover_published(root: &Path, receipts: &[ExportReceipt]) {
         for (index, receipt) in receipts.iter().enumerate() {
             checked(root, receipt);
             let anchor = anchor_for(receipt);
-            let history = Reviews::default().list_goal(root, anchor.goal_id, None, Some(anchor.review.operation_id)).unwrap();
-            let [review] = history.reviews.as_slice() else { panic!("one exact historical review") };
+            let history = Reviews::default()
+                .list_goal(root, anchor.goal_id, None, Some(anchor.review.operation_id))
+                .unwrap();
+            let [review] = history.reviews.as_slice() else {
+                panic!("one exact historical review")
+            };
             let document = review.document.as_ref().unwrap();
             assert!(document == &receipt.document);
             let qualified = index < 3;
-            assert_eq!(original_export::verify(owner, SavedCvEntry::Receipt(receipt)).is_ok(), qualified);
-            assert_eq!(original_export::verify(owner, SavedCvEntry::History { anchor: &anchor, document }).is_ok(), qualified);
+            assert_eq!(
+                original_export::verify(owner, SavedCvEntry::Receipt(receipt)).is_ok(),
+                qualified
+            );
+            assert_eq!(
+                original_export::verify(
+                    owner,
+                    SavedCvEntry::History {
+                        anchor: &anchor,
+                        document
+                    }
+                )
+                .is_ok(),
+                qualified
+            );
         }
-    }).expect("cold original account read");
+    })
+    .expect("cold original account read");
     assert!(snapshot(root) == before);
 }

@@ -396,7 +396,9 @@ fn interrupted_materials_do_not_publish_or_repair_their_own_evidence() {
 fn published_save_actor() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account;
     require_disposable_publication_account().unwrap();
-    let root = dirs::data_local_dir().unwrap().join("com.ejupilabs.kareero");
+    let root = dirs::data_local_dir()
+        .unwrap()
+        .join("com.ejupilabs.kareero");
     let action = std::env::var("KAREERO_PUBLISHED_MATERIALS_CASE").unwrap();
     match action.as_str() {
         "issue-campaign" | "issue-panta" => {

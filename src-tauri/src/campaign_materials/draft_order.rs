@@ -1900,11 +1900,19 @@ pub(crate) fn save_file(
 /// owner, the ordinary Save remains available. Once the callback is entered,
 /// preserve its exact ordinary result even if evidence or release is held.
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
-pub(crate) fn save_file_with_published_owner(reviews: &super::Reviews, root: &Path, input: ExportInput) -> Result<ExportReceipt, Error> {
+pub(crate) fn save_file_with_published_owner(
+    reviews: &super::Reviews,
+    root: &Path,
+    input: ExportInput,
+) -> Result<ExportReceipt, Error> {
     use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
     let mut attempted = None;
     let _ = with_published_materials(root, true, |owner| {
-        attempted = Some(original_export::save_published(owner, reviews, input.clone()));
+        attempted = Some(original_export::save_published(
+            owner,
+            reviews,
+            input.clone(),
+        ));
     });
     match attempted {
         Some(result) => result,
@@ -1933,9 +1941,8 @@ fn save_with_claim(
     root: &Path,
     input: ExportInput,
     clock: impl FnOnce() -> i64,
-    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))] mut trace: Option<
-        &mut original_export::WinningSave<'_, '_>,
-    >,
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    mut trace: Option<&mut original_export::WinningSave<'_, '_>>,
 ) -> Result<ExportReceipt, Error> {
     validate_export(&input)?;
     match file_claim(root, &input)? {

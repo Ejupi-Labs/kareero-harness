@@ -30,13 +30,13 @@ pub(super) enum Phase {
         operation: Uuid,
         store: ObjectWitness,
     },
-        ExportReserved {
+    ExportReserved {
         binding: ExportBinding,
     },
-        ExportClaimed {
+    ExportClaimed {
         binding: ExportBinding,
     },
-        ExportCompleted {
+    ExportCompleted {
         binding: ExportBinding,
         file: Box<FileBinding>,
     },
@@ -89,10 +89,10 @@ impl Record {
             Phase::OriginReserved { operation } | Phase::OriginSettled { operation, .. } => {
                 valid_operation(*operation)
             }
-                        Phase::ExportReserved { binding } | Phase::ExportClaimed { binding } => {
+            Phase::ExportReserved { binding } | Phase::ExportClaimed { binding } => {
                 valid_operation(binding.claim.operation()) && binding.claim.valid()
             }
-                        Phase::ExportCompleted { binding, file } => {
+            Phase::ExportCompleted { binding, file } => {
                 valid_operation(binding.claim.operation())
                     && binding.claim.valid()
                     && file.valid_for(&binding.claim)

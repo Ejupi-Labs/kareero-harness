@@ -3,9 +3,9 @@
 use super::super::{BoundDatabase, Reviews, StoreKind, StoredDocument, filename};
 use super::super::{FILE, initialize_materials, schema_version};
 use super::*;
-use crate::career_document_db::{original_handle, reserved_byte_held};
 #[cfg(test)]
 use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::FreshWorkspace;
+use crate::career_document_db::{original_handle, reserved_byte_held};
 use crate::saved_cv_inspection::contract::{SavedLineage, sha256};
 use crate::{
     applicant_enrollment_bootstrap::linux::{
@@ -580,12 +580,27 @@ pub(super) fn save_observed(
     save_inner(owner, reviews, input, observe)
 }
 
-pub(super) fn save_published(owner: &MaterialsOwner<'_>, reviews: &Reviews, input: ExportInput) -> Result<ExportReceipt, Error> {
-    save_inner(owner, reviews, input, #[cfg(test)] &|_| {}).0
+pub(super) fn save_published(
+    owner: &MaterialsOwner<'_>,
+    reviews: &Reviews,
+    input: ExportInput,
+) -> Result<ExportReceipt, Error> {
+    save_inner(
+        owner,
+        reviews,
+        input,
+        #[cfg(test)]
+        &|_| {},
+    )
+    .0
 }
 
-fn save_inner(owner: &MaterialsOwner<'_>, reviews: &Reviews, input: ExportInput,
-    #[cfg(test)] observe: &dyn Fn(Milestone)) -> SaveResult {
+fn save_inner(
+    owner: &MaterialsOwner<'_>,
+    reviews: &Reviews,
+    input: ExportInput,
+    #[cfg(test)] observe: &dyn Fn(Milestone),
+) -> SaveResult {
     if owner.recheck().is_err() {
         return (Err(Error::StoreUnavailable), Err(Unconfirmed));
     }
