@@ -83,3 +83,11 @@ Advertise availability with a versioned, constant value supplied by the Linux ma
 Verify the packaged route independently before integrating it. Keep the existing default distribution and supported platforms unchanged while evaluating this candidate.
 
 Qualify the [installed applicant walkthrough](installed-applicant-walkthrough.md) with the exact packaged source in a disposable ordinary Linux account. Review the verifier and carrier before selecting the run. Observe the blank first launch before the independent existing-fact journey and bind actual GUI controls, process restart and original protected-store readback to the same artifact. Keep the native command and letter qualifications independently attributable.
+
+## Show a checked direction alongside an editable letter
+
+Use the existing Campaign editor and its original request language. Supply the existing personal writing adapter only for an active, editable Campaign letter with the same parent eligibility as the preparation entry. No extra storage, grant or native method. Keep the guidance separate from the editable values, source inputs, document and draft history.
+
+On request start a fresh visit. Check the current revision, its original source and the latest snapshot on this same visit before presenting the words. Require an exact revision, words, language list, confirmation time and matching applicant visit without a pending change. The supported document languages are exactly `it` and `fr-CH`. Do not guess equivalence. If a direction changes in flight, clear the reference and invite a fresh check. Hide the previous result immediately on refresh. Bound the text to a reading, with no background polling. Dismissal, parent replacement and exit retire the read. Abort outstanding work and ignore late answers. A subsequent visit must not inherit the previous text or let late retirement cancel it.
+
+Keep the reference adjacent in the normal scroll flow. Keep its controls reachable on narrow screens with visible focus. Use one status for a result, keep private prose out of that announcement and never move attention on a late answer. Preserve the existing writing fields, selection, Undo sequence, footer, original source, pending save and interrupted save recovery.

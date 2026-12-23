@@ -88,3 +88,9 @@
 - [ ] T004K.1 Exercise main startup without test options. Verify the availability signal, passive startup, both deliberate entries, absence on unsupported hosts, and a usable confirmed profile without a store. Connect the real adapter and preserve existing navigation.
 - [ ] T004L.4 Perform [the installed application check](quickstart.md#start-from-the-application-icon) with the actual permission and independent functional, layout and speech observations. Record gaps before any promotion.
 - [ ] T004L.5 Review the [installed applicant walkthrough](installed-applicant-walkthrough.md) and its ordinary Linux carrier. Observe the first launch and the existing-fact journey with the verified distribution, one enrollment and one direction per eligible case, original receipt and source readback in a fresh process, and independent state and interaction evidence. Record any held route and verified process retirement.
+
+## Consult my direction during a personal edit
+
+- [ ] T004M.1 Reproduce the missing reference in an actual mounted Campaign letter. Test passive and ineligible paths, both languages, source and current mismatches, delayed reads and the exact Save input.
+- [ ] T004M.2 Connect a bounded, read-only view to the existing letter editor. Preserve all existing authoring and departure paths. Verify the direction never becomes a document field or an instruction to a model.
+- [ ] T004M.3 Run the [personal editing walkthrough](quickstart.md#consult-a-direction-during-a-personal-edit). Review controls, speech and reopening independently. Separate controlled replies, running renderer and installed results.

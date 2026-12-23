@@ -110,3 +110,11 @@ Only the Linux main document can receive the new command. A browser page, a diff
 ## Enroll from the installed application
 
 An ordinary Linux user can start personal writing through the first named applicant review, with or without a previously saved fact, and recover the same direction through Settings after normal restart. Verify the first launch before any application data exists and independently repeat through a fact created in the ordinary interface. One confirmed enrollment and one deliberate direction Save produce their original receipts, and passive reopening, source and Check preserve them. A held first launch remains an explicit product gap. Use the [installed applicant walkthrough](installed-applicant-walkthrough.md) to qualify this scope under FR-001, FR-004, FR-006 and SC-003–SC-004.
+
+## Keep my direction in view while I write
+
+When I choose **Edit letter** in a Campaign, I can ask to see the direction I saved for this language. I can check the words and their source while I write, refresh the reading or put it away. My letter changes only where I type. Opening a letter, reviewing its facts, saving a draft and making a file do not consult writing preferences.
+
+In a supported editable letter, place **Show my writing direction** near the editable sections. Identify the applicant and exact document language. Only show words confirmed for that language at the last successful check. Identify them as entered by the person with their original confirmation time and make clear they are a reference. Distinguish a missing direction, a different language, a pending change, withdrawal and failed verification without showing other or old wording. Never prompt for another enrollment here. Keep writing, Save, Undo and Back available on all outcomes.
+
+[Use the Italian and Swiss French examples](quickstart.md#consult-a-direction-during-a-personal-edit) to check both entrances. This is a read-only reference. It grants no right to use a preference for a proposal, a factual statement, learning or model input.
