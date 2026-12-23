@@ -129,6 +129,21 @@ class FirefoxPopupControls(unittest.TestCase):
     def failure(self, reason):
         return self.assertRaisesRegex(CheckFailure, "^" + reason + "$")
 
+    def test_current_firefox_install_caption_requires_exact_agreement(self):
+        title = "Select manifest.json file or .xpi/.zip archive"
+        properties = PICKER_PROPERTIES.replace(FILE_TITLE, title)
+        captions = firefox.picker_properties(properties, str(PID), PID, MAIN)
+        self.assertEqual(captions, (title, title))
+        for accessible, x_titles in (("", captions), (title, ()), (title, captions)):
+            rows = picker_rows(accessible)
+            chosen = firefox.accessible_picker(rows, x_titles, VIEW)
+            self.assertIs(firefox.picker_location(chosen, VIEW), rows[1])
+        for bad in (title + " ", title.replace(".xpi/.zip", ".zip"), title + " (copy)", FILE_TITLE):
+            with self.subTest(bad=bad), self.failure("firefox-file-picker-accessible"):
+                firefox.accessible_picker(picker_rows(bad), captions, VIEW)
+        with self.failure("firefox-file-picker-accessible"):
+            firefox.accessible_picker(picker_rows(""), (title + " (copy)",), VIEW)
+
     def test_require_the_exact_synthetic_fields_and_full_visible_time(self):
         expected = {"title", "employer", "source", "url", "excerpt"}
         self.assertEqual(firefox.listing_fields(preview(), VIEW), (expected, {STAMP}))
