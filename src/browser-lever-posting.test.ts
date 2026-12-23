@@ -253,7 +253,7 @@ describe('reviewing the public posting in the existing desktop inbox', () => {
       const row = rows[index];
       expect(row.querySelector('h3')?.textContent).toBe(observation.title);
       expectPublicEvidence(row, item.payload);
-      for (const action of ['Assess for this goal', 'Prepare application packet']) {
+      for (const action of ['Assess for this goal', 'Prepare or reopen CV and letter']) {
         expect(button(row, action).getAttribute('aria-label')).toContain(item.payload.source.listingId);
       }
     }
