@@ -7,6 +7,7 @@ import { createProfileAdapter } from './local-profile-facts';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { Goal, Invoke } from './local-goals';
 import type { MaterialRequest, MaterialReview } from './campaign-reviewed-material';
+import type { LocalLetterExpected, LocalLetterProjection } from './campaign-local-letter';
 import { draftFixture, fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { activateWritingControl, visibleButton } from './writing-preference-parent.test-fixture';
 import { deferred, literal, writingWire, type WireReply } from './writing-command-wire.test-fixture';
@@ -32,6 +33,15 @@ const shortlist: CampaignShortlist = {
 const firstWords = 'Keep the wording direct.\nRetain the evidence.';
 const nextWords = 'Use a concise, careful tone.';
 const foreign = 'Foreign preference that must not be shown';
+const supportedDirection = 'Use short sentences.';
+const supportedReference = '30000000-0000-4000-8000-000000000001:1';
+const localExpectation: LocalLetterExpected = { intent: { version: 'v1', expected: 'a'.repeat(64) },
+  direction: { state: 'applied', sourceReference: supportedReference, languages: ['it', 'fr-CH'] } };
+const composedWords = {
+  it: ['Presento la mia candidatura per Warehouse role.', 'Offro questo contributo.', 'Aggiungo questa testimonianza.'],
+  'fr-CH': ['Je présente ma candidature au poste Warehouse role.', 'Je présente cette contribution.', 'Je joins ce témoignage.'],
+};
+
 const flush = async () => { for (let turn = 0; turn < 30; turn++) await Promise.resolve(); };
 const mounted: Array<() => void> = [];
 const peers = new Set<ReturnType<typeof writingWire>>();
@@ -51,7 +61,7 @@ type Origin = 'settings' | 'letter';
 type Host = { desktop: boolean; availability?: unknown };
 
 function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?: Invoke,
-  pendingFacts?: Promise<{ facts: typeof fact[] }>, host?: Host) {
+  pendingFacts?: Promise<{ facts: typeof fact[] }>, host?: Host, localLetter?: 'allow' | 'deny') {
   if (peer) peers.add(peer);
   const unrelated = document.body.appendChild(document.createElement('button'));
   unrelated.textContent = 'Read elsewhere';
@@ -79,10 +89,22 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
         input.contentDigest === narrative.contentDigest && input.offset === 0)
       return { fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest, offset: 0, text: narrative.excerpt, nextOffset: null };
     if (command === 'review_campaign_material') {
-      const request = input as MaterialRequest;
+      const action = input?.action;
+      const local = action === 'check_local_letter' || action === 'prepare_local_letter';
+      const request = (local ? input?.request : input) as MaterialRequest;
+      if (local) {
+        expect(localLetter).toBeDefined();
+        expect(input).toEqual({ action, request, ...(action === 'prepare_local_letter' ? { intent: localExpectation.intent } : {}) });
+        expect(request.kind).toBe('letter');
+        expect(['it', 'fr-CH']).toContain(request.language);
+        expect(request.narrative).toEqual(narrative);
+        expect(request.campaignId).toBe(campaignId);
+      }
       expect(['letter', 'cv']).toContain(request.kind);
       expect(request.selection).toEqual(selection);
       expect(request.facts).toEqual([{ id: fact.id, revision: fact.revision, wording: fact.contribution }]);
+      if (local && localLetter === 'deny') throw new Error('Review unavailable');
+      if (action === 'check_local_letter') return localExpectation;
       const paragraphs: MaterialReview['draft']['paragraphs'] = [
         { text: material.draft.source.listingTitle, provenance: { kind: 'opportunity' } },
         ...(request.narrative?.excerpt.split('\n').map(text => ({ text, provenance: {
@@ -92,9 +114,23 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
           text, provenance: { kind: 'fact' as const, id: fact.id, revision: fact.revision },
         })),
       ];
+      let projection: LocalLetterProjection | undefined;
+      if (action === 'prepare_local_letter') {
+        const language = request.language as keyof typeof composedWords;
+        const [application, intro, excerpt] = composedWords[language];
+        projection = { direction: localExpectation.direction, letter: {
+          version: 'v1', language, style: 'short_sentences', applicability: 'applied', role: material.draft.source.listingTitle,
+          passages: [{ slot: 'application', segments: [{ kind: 'generated', text: application }] },
+            { slot: 'evidence', segments: [{ kind: 'generated', text: intro },
+              { kind: 'fact', id: fact.id, revision: fact.revision, factKind: fact.kind, source: fact.source, text: fact.contribution },
+              { kind: 'generated', text: excerpt }, { kind: 'narrative', text: narrative.excerpt,
+                fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest }] }],
+        } };
+      }
       return { operation: { operationId: request.operationId!, reviewDigest: 'e'.repeat(64) },
         contentDigest: 'd'.repeat(64), state: 'reviewed', document: null,
-        draft: { request, facts: [fact], paragraphs, eligibility: material.draft.eligibility, source: material.draft.source } };
+        draft: { request, facts: [fact], paragraphs, eligibility: material.draft.eligibility, source: material.draft.source },
+        ...(projection ? { localLetter: projection } : {}) };
     }
     throw new Error('Unexpected non-writing action ' + command);
   });
@@ -121,6 +157,9 @@ function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?:
       return { goal, entry: null };
     }
     if (command === 'list_goal_campaign_shortlist') return shortlist;
+    if (command === 'get_goal_agent_session') return { goalId: goal.id, revision: 0, context: { note: '', selectedVacancyId: null, selectedVacancy: null },
+      plan: [], events: [], vacancies: [], assessment: null, packet: null, applications: [], turns: [] };
+    if (command === 'get_goal_agent_choices') return { models: [], accounts: [] };
     if (command === 'return_to_goal_search') return { goalId: goal.id, checkpoint: null, attempts: [] };
     if (command === 'manage_writing_preference' && peer) return peer.invoke(command, args);
     if (applicantCall && ['check_local_applicant', 'review_local_applicant', 'confirm_local_applicant'].includes(command)) {
@@ -285,6 +324,9 @@ describe('ordinary startup writing availability', () => {
     await app.click('Back');
     await app.parent('letter');
     expect(visibleButton(app.root, 'Writing preferences')).toBeUndefined();
+    app.setField('language', 'it'); await app.clickField(`fact-${fact.id}`);
+    expect(visibleButton(app.root, 'Check local letter direction')).toBeUndefined();
+    expect(visibleButton(app.root, 'Review draft text')?.getAttribute('aria-disabled')).not.toBe('true');
     expect(wire.requests).toEqual([]);
     expect(app.hostInvoke.mock.calls.filter(([name]) => name === 'manage_writing_preference')).toEqual([]);
     wire.clean();
@@ -335,6 +377,88 @@ describe('ordinary startup writing availability', () => {
   });
 });
 
+describe('default local letter preparation through the registered desktop', () => {
+  function queueOriginalDirection(wire: ReturnType<typeof writingWire>, compareCurrent: boolean) {
+    const revision = { id: supportedReference, state: 'current', languages: ['it', 'fr-CH'],
+      confirmedAt: '2026-01-02T03:04:05Z', text: supportedDirection };
+    const snapshot = { current: revision, previous: [], pending: null, recentChange: null };
+    wire.queue('document', { name: 'open_confirmed', reply: reply => ({ ...reply, snapshot }) },
+      { name: 'source_confirmed', reply: reply => ({ ...reply, revision }) });
+    if (compareCurrent) wire.queue({ name: 'current', reply: reply => ({ ...reply, snapshot }) });
+  }
+  it.each([{ entry: 'shortlist', language: 'it' }, { entry: 'agent', language: 'fr-CH' }] as const)(
+    'offers default local preparation on $entry in $language and retains the original source', async ({ entry, language }) => {
+      const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost, 'allow');
+      await app.parent('letter', false, entry);
+      const calls = () => app.native.mock.calls.filter(([name]) => name === 'review_campaign_material');
+      app.setField('language', language);
+      const check = () => app.field<HTMLButtonElement>('check-local-letter');
+      expect(check().getAttribute('aria-disabled')).toBe('true');
+      expect(visibleButton(app.root, 'Prepare local letter')).toBeUndefined();
+      await app.clickField(`fact-${fact.id}`); await app.clickField(`narrative-${narrative.fileVersionId}`);
+      await vi.waitFor(() => expect(app.field<HTMLTextAreaElement>('excerpt').value).toBe(narrative.excerpt));
+      expect(check().getAttribute('aria-disabled')).not.toBe('true');
+      expect(visibleButton(app.root, 'Review draft text')).toBeDefined();
+      expect(calls()).toEqual([]); expect(wire.requests).toEqual([]);
+      await app.clickField('check-local-letter');
+      await vi.waitFor(() => expect(visibleButton(app.root, 'Prepare local letter')).toBeDefined());
+      const input = calls()[0][1]!.input as { action: string; request: MaterialRequest };
+      expect(calls()).toEqual([['review_campaign_material', { input: { action: 'check_local_letter', request: {
+        ...context, operationId: input.request.operationId, kind: 'letter', language,
+        facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative,
+      } } }]]);
+      expect(input.request.operationId).toMatch(/^[a-f0-9-]{36}$/u);
+      expect(app.root.textContent).toContain('Your confirmed short-sentences direction applies to this language.');
+      queueOriginalDirection(wire, true);
+      await app.click('View original direction');
+      await vi.waitFor(() => expect(app.root.textContent).toContain(supportedDirection));
+      expect(actionList(wire)).toEqual(['document', 'open', 'source', 'current']);
+      expect(calls()).toHaveLength(1);
+      await app.clickField('prepare-local-letter');
+      await vi.waitFor(() => expect(app.field('review-heading').textContent).toBe('Review draft text'));
+      expect(calls()).toEqual([
+        ['review_campaign_material', { input }],
+        ['review_campaign_material', { input: { action: 'prepare_local_letter', request: input.request, intent: localExpectation.intent } }],
+      ]);
+      const review = app.field('review-heading').parentElement!;
+      expect([...review.querySelectorAll('.local-letter-passage')].map(node => node.textContent)).toEqual([
+        composedWords[language][0], composedWords[language][1], fact.contribution, composedWords[language][2], narrative.excerpt,
+      ]);
+      expect(review.textContent).toContain('Local composition');
+      expect(review.textContent).toContain(fact.source);
+      expect(visibleButton(app.root, 'Save this document')).toBeDefined();
+      expect(app.native.mock.calls.some(([name]) => /^(save_|send_|run_goal_agent_turn)/.test(name))).toBe(false);
+      queueOriginalDirection(wire, false);
+      await app.click('View original direction');
+      await vi.waitFor(() => expect(review.textContent).toContain(supportedDirection));
+      expect(actionList(wire)).toEqual(['document', 'open', 'source', 'current', 'retire_visit', 'document', 'open', 'source']);
+      app.dispose(); await flush(); wire.clean();
+    });
+
+  it('keeps the original source-only review available when the protected local check refuses', async () => {
+    const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost, 'deny');
+    await app.parent('letter');
+    app.setField('language', 'it'); await app.clickField(`fact-${fact.id}`); await app.clickField(`narrative-${narrative.fileVersionId}`);
+    await vi.waitFor(() => expect(app.field<HTMLTextAreaElement>('excerpt').value).toBe(narrative.excerpt));
+    await app.clickField('check-local-letter');
+    await vi.waitFor(() => expect(app.root.textContent).toContain('Local writing could not be verified.'));
+    expect(visibleButton(app.root, 'Prepare local letter')).toBeUndefined();
+    expect(app.field<HTMLInputElement>(`fact-${fact.id}`).checked).toBe(true);
+    expect(app.field<HTMLTextAreaElement>('excerpt').value).toBe(narrative.excerpt);
+    expect(app.field<HTMLInputElement>('language').value).toBe('it');
+    expect(wire.requests).toEqual([]);
+    const calls = () => app.native.mock.calls.filter(([name]) => name === 'review_campaign_material');
+    expect(calls()).toHaveLength(1);
+    await app.clickField('review');
+    await vi.waitFor(() => expect(app.field('review-heading').textContent).toBe('Review draft text'));
+    expect(calls()).toHaveLength(2);
+    expect(calls()[1][1]?.input).toEqual({ ...context, operationId: expect.any(String), kind: 'letter', language: 'it',
+      facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative });
+    expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+    wire.clean();
+  });
+});
+
 describe.each(['settings','letter'] as const)('ordinary application access from %s', origin => {
   it('keeps the ordinary parent available without a writing preferences command', async () => {
     const ordinary = start(undefined); await ordinary.parent(origin, origin==='letter');
@@ -347,11 +471,12 @@ describe.each(['settings','letter'] as const)('ordinary application access from 
 });
 
 it('allows a CV review even when the writing preferences command is available', async () => {
-  const wire = writingWire(), app = start(wire);
+  const wire = writingWire(), app = start(wire, undefined, undefined, desktopHost);
   await app.parent('letter');
   expect(wire.requests).toEqual([]);
   await app.setKind('cv');
   expect(visibleButton(app.root,'Writing preferences')).toBeUndefined();
+  expect(visibleButton(app.root,'Check local letter direction')).toBeUndefined();
   await app.prepareMaterial('cv');
   const reviews = app.native.mock.calls.filter(([name]) => name === 'review_campaign_material');
   expect(reviews).toHaveLength(1);
