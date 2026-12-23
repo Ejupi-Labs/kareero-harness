@@ -157,7 +157,7 @@ fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
 
 /// Only first legacy inspection briefly needs both stores in order.
 /// Bound the in-process wait as well as SQLite's separate busy timeout.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 pub(crate) fn open_for_reservation(
     root: &Path,
     leaf: &'static str,
@@ -168,8 +168,11 @@ pub(crate) fn open_for_reservation(
         time::{Duration, Instant},
     };
 
-    if !matches!(kind, StoreKind::Materials | StoreKind::InspectionCustody) {
-        return Err(VacancyError::store());
+    match kind {
+        StoreKind::Materials => (),
+        #[cfg(test)]
+        StoreKind::InspectionCustody => (),
+        _ => return Err(VacancyError::store()),
     }
     let lock = store_lock(kind);
     let deadline = Instant::now() + Duration::from_millis(500);

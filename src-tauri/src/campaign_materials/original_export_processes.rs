@@ -388,3 +388,26 @@ fn interrupted_materials_do_not_publish_or_repair_their_own_evidence() {
         cold(scope, &format!("after-loss/{name}"));
     }
 }
+
+/// Separate admission from the existing controlled birth actors. The ordinary
+/// published root must already exist and belong to this disposable account.
+#[test]
+#[ignore = "requires an independently admitted disposable ordinary publication account"]
+fn published_save_actor() {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account;
+    require_disposable_publication_account().unwrap();
+    let root = dirs::data_local_dir().unwrap().join("com.ejupilabs.kareero");
+    let action = std::env::var("KAREERO_PUBLISHED_MATERIALS_CASE").unwrap();
+    match action.as_str() {
+        "issue-campaign" | "issue-panta" => {
+            let receipts = journeys::issue_published(&root, action == "issue-panta");
+            put(&root, RECEIPTS, &receipts);
+        }
+        "recover" => {
+            let receipts: Vec<ExportReceipt> = get(&root, RECEIPTS);
+            journeys::recover_published(&root, &receipts);
+        }
+        _ => panic!("unknown published Materials operation"),
+    }
+    println!("PUBLISHED_MATERIALS_CASE_COMPLETE");
+}

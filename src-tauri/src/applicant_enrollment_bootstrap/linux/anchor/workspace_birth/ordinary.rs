@@ -166,7 +166,15 @@ struct Account {
 impl Account {
     #[cfg(test)]
     fn open(scope: Uuid) -> Result<Self, Unconfirmed> {
-        let uid = disposable_account()?;
+        disposable_account()?;
+        let mut account = Self::open_paths(scope)?;
+        account.disposable = true;
+        account.current()?;
+        Ok(account)
+    }
+
+    fn open_paths(scope: Uuid) -> Result<Self, Unconfirmed> {
+        let uid = account_uid()?;
         let (home, config_path, data_path) = locations()?;
         let continuity = OriginalContinuity::new()?;
         let hold = |target: &Path| -> Result<Parent, Unconfirmed> {
@@ -220,7 +228,8 @@ impl Account {
             data_path,
             uid,
             image: ImageIdentity::current()?,
-            disposable: true,
+            #[cfg(test)]
+            disposable: false,
         };
         account.current()?;
         Ok(account)
@@ -1333,17 +1342,28 @@ fn publish_with_home_lock(
 }
 
 #[cfg(test)]
-fn verify_existing(
-    account: &Account,
-    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
-) -> Result<(), Unconfirmed> {
+fn verify_existing(account: &Account, observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed> {
+    operate_existing(account, false, |_| (), observe)
+}
+
+/// The exact final account publication is independently reopened before an
+/// ordinary operation. No proposed path, retained creator, or setup authority
+/// can substitute for the original account records.
+pub(crate) fn with_published_materials<T>(root: &Path, writable: bool, action: impl FnOnce(&MaterialsOwner<'_>) -> T) -> Result<T, Unconfirmed> {
+    let account = Account::open_paths(Uuid::nil())?;
+    require(root.as_os_str() == Path::new(&account.parents.workspace_path).as_os_str())?;
+    operate_existing(&account, writable, action, #[cfg(test)] &|_| Ok(()))
+}
+
+fn operate_existing<T>(account: &Account, writable: bool, action: impl FnOnce(&MaterialsOwner<'_>) -> T,
+    #[cfg(test)] observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<T, Unconfirmed> {
     let parents = &account.parents;
     let config = parents.config.path.last();
     let data = parents.data.path.last();
     let data_names = Names::new(data, Some(vec![WORKSPACE.to_bytes().into()]))?;
     let configuration = Names::new(config, Some(control_names()))?;
-    let config_lock = lock_parent(&parents.config, false)?;
-    let data_lock = lock_parent(&parents.data, false)?;
+    let config_lock = lock_parent(&parents.config, writable)?;
+    let data_lock = lock_parent(&parents.data, writable)?;
     let before = || {
         parents_held(account, &config_lock, &data_lock)?;
         configuration.settled()
@@ -1382,6 +1402,7 @@ fn verify_existing(
         &origin_witness,
         &materials.evidence(),
     )?;
+    require(verified.lifecycle == ordinary_records::Lifecycle::Published)?;
     let held = HeldRecords {
         objects,
         origin,
@@ -1401,8 +1422,11 @@ fn verify_existing(
         require(read.endpoint == verified.endpoint && read.lifecycle == verified.lifecycle)
     };
     current()?;
-    let owner = held.owner(account, Path::new(&parents.workspace_path), false, &current);
+    let owner = held.owner(account, Path::new(&parents.workspace_path), writable, &current);
     original_export::check_ordinary_origin(&owner, false)?;
+    let outcome = action(&owner);
+    owner.recheck()?;
+    #[cfg(test)]
     observe("before-release")?;
     current()?;
     let (origin_bytes, chain, terminal) = (
@@ -1411,6 +1435,7 @@ fn verify_existing(
         held.terminal.clone(),
     );
     let binding = release(held, data_lock, config_lock, None)?;
+    #[cfg(test)]
     observe("after-release")?;
     after_release(
         account,
@@ -1423,7 +1448,13 @@ fn verify_existing(
     configuration.settled()?;
     data_names.settled()?;
     entries.settled()?;
-    account.current()
+    account.current()?;
+    Ok(outcome)
+}
+
+#[cfg(test)]
+pub(crate) fn require_disposable_publication_account() -> Result<(), Unconfirmed> {
+    disposable_account().map(|_| ())
 }
 
 #[cfg(test)]

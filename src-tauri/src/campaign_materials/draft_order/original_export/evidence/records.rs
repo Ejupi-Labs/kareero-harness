@@ -1,21 +1,17 @@
 //! Closed, bounded encodings for the independent Materials publications.
-#[cfg(test)]
 use super::{ClaimBinding, FileBinding};
 use super::{MaterialsWorkspace, ObjectWitness, Unconfirmed};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 pub(super) const MAX_RECORD: usize = 16 * 1024;
-#[cfg(test)]
 pub(super) const MAX_OPERATIONS: usize = 1024;
 pub(super) const ZERO_DIGEST: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 const PURPOSE: &str = "saved-cv-materials-original-export";
 
-#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ExportBinding {
@@ -34,16 +30,13 @@ pub(super) enum Phase {
         operation: Uuid,
         store: ObjectWitness,
     },
-    #[cfg(test)]
-    ExportReserved {
+        ExportReserved {
         binding: ExportBinding,
     },
-    #[cfg(test)]
-    ExportClaimed {
+        ExportClaimed {
         binding: ExportBinding,
     },
-    #[cfg(test)]
-    ExportCompleted {
+        ExportCompleted {
         binding: ExportBinding,
         file: Box<FileBinding>,
     },
@@ -96,12 +89,10 @@ impl Record {
             Phase::OriginReserved { operation } | Phase::OriginSettled { operation, .. } => {
                 valid_operation(*operation)
             }
-            #[cfg(test)]
-            Phase::ExportReserved { binding } | Phase::ExportClaimed { binding } => {
+                        Phase::ExportReserved { binding } | Phase::ExportClaimed { binding } => {
                 valid_operation(binding.claim.operation()) && binding.claim.valid()
             }
-            #[cfg(test)]
-            Phase::ExportCompleted { binding, file } => {
+                        Phase::ExportCompleted { binding, file } => {
                 valid_operation(binding.claim.operation())
                     && binding.claim.valid()
                     && file.valid_for(&binding.claim)
@@ -168,7 +159,6 @@ fn valid_operation(id: Uuid) -> bool {
     id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
 }
 
-#[cfg(test)]
 pub(super) fn operation_name(name: &str) -> Result<Uuid, Unconfirmed> {
     let id = Uuid::parse_str(name).map_err(|_| Unconfirmed)?;
     if !valid_operation(id) || id.to_string() != name {
@@ -198,7 +188,6 @@ pub(super) fn decode<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T,
 
 /// The directory enumeration has no chronological meaning. Follow the actual
 /// digest links from the settled origin and reject any fork, gap or extra group.
-#[cfg(test)]
 pub(super) fn ordered_head<'a>(
     origin: &'a str,
     links: impl IntoIterator<Item = (&'a str, &'a str)>,

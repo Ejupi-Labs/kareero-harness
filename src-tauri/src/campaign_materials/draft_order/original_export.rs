@@ -1,15 +1,12 @@
 //! The independent record follows the original file, the winning Save
 //! transaction and the exact generated document. No page is credited here.
-#[cfg(test)]
 use super::super::{BoundDatabase, Reviews, StoreKind, StoredDocument, filename};
 use super::super::{FILE, initialize_materials, schema_version};
 use super::*;
 use crate::career_document_db::{original_handle, reserved_byte_held};
 #[cfg(test)]
-use crate::{
-    applicant_enrollment_bootstrap::linux::anchor::workspace_birth::FreshWorkspace,
-    saved_cv_inspection::contract::{SavedLineage, sha256},
-};
+use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::FreshWorkspace;
+use crate::saved_cv_inspection::contract::{SavedLineage, sha256};
 use crate::{
     applicant_enrollment_bootstrap::linux::{
         ObjectWitness, Unconfirmed, anchor::workspace_birth::MaterialsOwner,
@@ -19,7 +16,6 @@ use crate::{
 use std::fs::File;
 
 mod evidence;
-#[cfg(test)]
 use evidence::ExportLedger;
 use evidence::OriginReservation;
 pub(crate) use evidence::verify_materials_origin;
@@ -33,19 +29,12 @@ pub(super) enum Milestone {
     CreatedStore,
     InitializedStore,
     StoreSettled,
-    #[cfg(test)]
     BeforeClaim,
-    #[cfg(test)]
     ReservedClaim,
-    #[cfg(test)]
     PendingCommit,
-    #[cfg(test)]
     Committed,
-    #[cfg(test)]
     Claimed,
-    #[cfg(test)]
     Imported,
-    #[cfg(test)]
     Completed,
 }
 
@@ -121,7 +110,6 @@ pub(crate) fn create_ordinary(
             Milestone::CreatedStore => "materials-created",
             Milestone::InitializedStore => "materials-initialized",
             Milestone::StoreSettled => "materials-settled",
-            #[cfg(test)]
             _ => return Err(Unconfirmed),
         })
     })?;
@@ -246,7 +234,11 @@ pub(crate) fn check_ordinary_origin(
     pristine: bool,
 ) -> Result<(), Unconfirmed> {
     let original = Original::open(owner)?;
-    evidence::check_initial_origin(owner, &original.object)?;
+    if pristine {
+        evidence::check_initial_origin(owner, &original.object)?;
+    } else {
+        let _ = ExportLedger::open(owner, &original.object)?;
+    }
     let bound = store(owner.workspace(), false)
         .map_err(|_| Unconfirmed)?
         .ok_or(Unconfirmed)?;
@@ -276,7 +268,6 @@ pub(crate) fn check_ordinary_origin(
     owner.recheck()
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ClaimBinding {
@@ -289,7 +280,6 @@ struct ClaimBinding {
     bytes: u32,
 }
 
-#[cfg(test)]
 impl ClaimBinding {
     fn new(input: &ExportInput, stored: &Stored) -> Result<Self, Unconfirmed> {
         validate_export(input).map_err(|_| Unconfirmed)?;
@@ -334,7 +324,6 @@ impl ClaimBinding {
     }
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct FileBinding {
@@ -343,7 +332,6 @@ struct FileBinding {
     saved_lineage: String,
 }
 
-#[cfg(test)]
 impl FileBinding {
     fn valid_for(&self, claim: &ClaimBinding) -> bool {
         let file = &self.document;
@@ -364,7 +352,6 @@ impl FileBinding {
 
 /// Independently re-read the ordinary claim, its full ancestry and the generated
 /// document. A display receipt, even with identical words, is only a lookup key.
-#[cfg(test)]
 fn resolve(
     owner: &MaterialsOwner<'_>,
     original: &Original,
@@ -431,7 +418,6 @@ fn resolve(
     Ok((claim, file, saved))
 }
 
-#[cfg(test)]
 pub(super) fn verify(
     owner: &MaterialsOwner<'_>,
     entry: SavedCvEntry<'_>,
@@ -446,17 +432,21 @@ pub(super) fn verify(
 
 /// Only this transaction's winner can publish the later phases. The ordinary
 /// receipt is independent of evidence, including after a lost acknowledgement.
-#[cfg(test)]
 pub(super) struct WinningSave<'a, 'scope> {
     owner: &'a MaterialsOwner<'scope>,
+    #[cfg(test)]
     observe: &'a dyn Fn(Milestone),
     reserved: Option<(Original, ExportLedger, ClaimBinding)>,
     claimed: bool,
     imported: bool,
 }
 
-#[cfg(test)]
 impl WinningSave<'_, '_> {
+    fn point(&self, _milestone: Milestone) {
+        #[cfg(test)]
+        (self.observe)(_milestone);
+    }
+
     pub(super) fn marker(&self) -> Result<BoundDatabase, Error> {
         self.owner.recheck().map_err(|_| Error::StoreUnavailable)?;
         if !self.owner.writable() {
@@ -495,7 +485,7 @@ impl WinningSave<'_, '_> {
         input: &ExportInput,
         stored: &Stored,
     ) -> Result<(), Unconfirmed> {
-        (self.observe)(Milestone::BeforeClaim);
+        self.point(Milestone::BeforeClaim);
         let original = Original::open(self.owner)?;
         self.exclusive(&original, db, named)?;
         require(
@@ -509,7 +499,7 @@ impl WinningSave<'_, '_> {
         ledger.reserve(self.owner, &claim)?;
         self.exclusive(&original, db, named)?;
         self.reserved = Some((original, ledger, claim));
-        (self.observe)(Milestone::ReservedClaim);
+        self.point(Milestone::ReservedClaim);
         Ok(())
     }
 
@@ -522,7 +512,7 @@ impl WinningSave<'_, '_> {
         let (original, _, expected) = self.reserved.as_ref().ok_or(Unconfirmed)?;
         self.exclusive(original, db, named)?;
         require(ClaimBinding::from_claim(db, input)? == *expected)?;
-        (self.observe)(Milestone::PendingCommit);
+        self.point(Milestone::PendingCommit);
         self.exclusive(original, db, named)
     }
 
@@ -531,7 +521,7 @@ impl WinningSave<'_, '_> {
         mut marker: BoundDatabase,
         input: &ExportInput,
     ) -> Result<(), Unconfirmed> {
-        (self.observe)(Milestone::Committed);
+        self.point(Milestone::Committed);
         let (original, ledger, expected) = self.reserved.as_mut().ok_or(Unconfirmed)?;
         let owner = self.owner;
         original.binding(owner, &marker.witness)?;
@@ -545,13 +535,13 @@ impl WinningSave<'_, '_> {
         original.settled(owner)?;
         ledger.claimed(owner, expected)?;
         self.claimed = true;
-        (self.observe)(Milestone::Claimed);
+        self.point(Milestone::Claimed);
         Ok(())
     }
 
     pub(super) fn imported(&mut self) {
         self.imported = self.claimed;
-        (self.observe)(Milestone::Imported);
+        self.point(Milestone::Imported);
     }
 
     fn finish(&mut self, receipt: &ExportReceipt) -> Result<(), Unconfirmed> {
@@ -561,7 +551,7 @@ impl WinningSave<'_, '_> {
             let (claim, file, _) = resolve(self.owner, original, entry)?;
             require(claim == *expected)?;
             ledger.complete(self.owner, &claim, &file)?;
-            (self.observe)(Milestone::Completed);
+            self.point(Milestone::Completed);
         }
         // A replay, a losing contender or a recovered receipt can only read.
         // None of them can publish a missing step.
@@ -569,7 +559,6 @@ impl WinningSave<'_, '_> {
     }
 }
 
-#[cfg(test)]
 type SaveResult = (Result<ExportReceipt, Error>, Result<(), Unconfirmed>);
 
 #[cfg(test)]
@@ -588,11 +577,21 @@ pub(super) fn save_observed(
     input: ExportInput,
     observe: &dyn Fn(Milestone),
 ) -> SaveResult {
+    save_inner(owner, reviews, input, observe)
+}
+
+pub(super) fn save_published(owner: &MaterialsOwner<'_>, reviews: &Reviews, input: ExportInput) -> Result<ExportReceipt, Error> {
+    save_inner(owner, reviews, input, #[cfg(test)] &|_| {}).0
+}
+
+fn save_inner(owner: &MaterialsOwner<'_>, reviews: &Reviews, input: ExportInput,
+    #[cfg(test)] observe: &dyn Fn(Milestone)) -> SaveResult {
     if owner.recheck().is_err() {
         return (Err(Error::StoreUnavailable), Err(Unconfirmed));
     }
     let mut trace = WinningSave {
         owner,
+        #[cfg(test)]
         observe,
         reserved: None,
         claimed: false,

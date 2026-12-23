@@ -1,12 +1,10 @@
 //! Independent Materials origin, with later export phases available only in the
 //! controlled Linux native exercise. All effects borrow the workspace owner.
-#[cfg(test)]
 use super::{ClaimBinding, FileBinding};
 use crate::applicant_enrollment_bootstrap::linux::{
     ObjectWitness, Unconfirmed,
     anchor::workspace_birth::{MaterialsOwner, MaterialsWorkspace},
 };
-#[cfg(test)]
 use std::{collections::BTreeMap, ffi::CString};
 use std::{ffi::CStr, fs::File};
 use uuid::Uuid;
@@ -14,10 +12,8 @@ use uuid::Uuid;
 mod records;
 pub(crate) use records::verify_materials_origin;
 mod storage;
-#[cfg(test)]
 use records::{ExportBinding, MAX_OPERATIONS, operation_name, ordered_head};
 use records::{Phase, Publication, ZERO_DIGEST};
-#[cfg(test)]
 use storage::{CLAIMED, COMPLETED, RESERVED, names};
 use storage::{
     CONTROL, Names, ORIGIN_RESERVED, ORIGIN_SETTLED, directory_current, exact_names, named_witness,
@@ -127,8 +123,7 @@ impl<'a, 'scope> Control<'a, 'scope> {
         )
     }
 
-    #[cfg(test)]
-    fn operation_current(
+        fn operation_current(
         &self,
         name: &CStr,
         directory: &File,
@@ -138,8 +133,7 @@ impl<'a, 'scope> Control<'a, 'scope> {
         directory_current(&self.directory, name, directory, witness)
     }
 
-    #[cfg(test)]
-    fn with_operation<T>(
+        fn with_operation<T>(
         &self,
         id: Uuid,
         create: bool,
@@ -324,7 +318,6 @@ pub(super) fn check_initial_origin(
     control.finish(result)
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy)]
 enum Stage {
     Reserved,
@@ -332,7 +325,6 @@ enum Stage {
     Completed,
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct OperationEvidence {
     binding: ExportBinding,
@@ -341,7 +333,6 @@ struct OperationEvidence {
     completed: Option<Publication>,
 }
 
-#[cfg(test)]
 impl OperationEvidence {
     fn id(&self) -> Uuid {
         self.binding.claim.operation()
@@ -420,7 +411,6 @@ impl OperationEvidence {
     }
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Snapshot {
     origin: Origin,
@@ -428,7 +418,6 @@ struct Snapshot {
     completed: BTreeMap<Uuid, OperationEvidence>,
 }
 
-#[cfg(test)]
 impl Snapshot {
     fn read(
         control: &Control<'_, '_>,
@@ -526,7 +515,6 @@ impl Snapshot {
 /// An existing-only ledger holds no file or lock beyond the borrow supplied on
 /// each call. Only this live instance can advance its own independently reserved
 /// operation. Opening a partial or unexpected inventory never recovers it.
-#[cfg(test)]
 pub(super) struct ExportLedger {
     store: ObjectWitness,
     control: ObjectWitness,
@@ -535,7 +523,6 @@ pub(super) struct ExportLedger {
     poisoned: bool,
 }
 
-#[cfg(test)]
 impl ExportLedger {
     pub(super) fn open(
         owner: &MaterialsOwner<'_>,

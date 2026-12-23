@@ -1896,6 +1896,22 @@ pub(crate) fn save_file(
     save_file_at_commit(reviews, root, input, crate::campaign::now)
 }
 
+/// Actual modern File Save. If no qualifying native publication can supply an
+/// owner, the ordinary Save remains available. Once the callback is entered,
+/// preserve its exact ordinary result even if evidence or release is held.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn save_file_with_published_owner(reviews: &super::Reviews, root: &Path, input: ExportInput) -> Result<ExportReceipt, Error> {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
+    let mut attempted = None;
+    let _ = with_published_materials(root, true, |owner| {
+        attempted = Some(original_export::save_published(owner, reviews, input.clone()));
+    });
+    match attempted {
+        Some(result) => result,
+        None => save_file(reviews, root, input),
+    }
+}
+
 fn save_file_at_commit(
     reviews: &super::Reviews,
     root: &Path,
@@ -1907,7 +1923,7 @@ fn save_file_at_commit(
         root,
         input,
         clock,
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
         None,
     )
 }
@@ -1917,7 +1933,7 @@ fn save_with_claim(
     root: &Path,
     input: ExportInput,
     clock: impl FnOnce() -> i64,
-    #[cfg(all(test, target_os = "linux"))] mut trace: Option<
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))] mut trace: Option<
         &mut original_export::WinningSave<'_, '_>,
     >,
 ) -> Result<ExportReceipt, Error> {
@@ -1952,12 +1968,12 @@ fn save_with_claim(
         #[cfg(test)]
         tests::pause_at(root, "before-draft-file-marker");
         let ordinary = || store(root, true)?.ok_or(Error::StoreUnavailable);
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
         let mut marker = match trace.as_deref() {
             Some(controlled) => controlled.marker()?,
             None => ordinary()?,
         };
-        #[cfg(not(all(test, target_os = "linux")))]
+        #[cfg(not(all(target_os = "linux", any(test, feature = "cv-inspection-workspace"))))]
         let mut marker = ordinary()?;
         let tx = marker
             .db
@@ -1967,7 +1983,7 @@ fn save_with_claim(
         if frozen.save_attempted || &frozen.draft != selected {
             return Err(Error::ReviewUnavailable);
         }
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
         if let Some(controlled) = trace.as_deref_mut() {
             controlled
                 .reserve(&tx, &marker.witness, &input, &frozen)
@@ -1991,7 +2007,7 @@ fn save_with_claim(
         .map_err(|_| Error::StoreUnavailable)?;
         career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
             .map_err(|_| Error::StoreUnavailable)?;
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
         if let Some(controlled) = trace.as_deref() {
             controlled
                 .pending(&tx, &marker.witness, &input)
@@ -2002,7 +2018,7 @@ fn save_with_claim(
         // A later writer may have its own journal. That does not undo this marker.
         career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
             .map_err(|_| Error::WriteOutcomeUnknown)?;
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
         if let Some(controlled) = trace.as_deref_mut() {
             // The one-shot claim already committed. A missing evidence record
             // cannot change the ordinary import or turn a retry into an issuer.
@@ -2010,12 +2026,12 @@ fn save_with_claim(
         } else {
             drop(marker);
         }
-        #[cfg(not(all(test, target_os = "linux")))]
+        #[cfg(not(all(target_os = "linux", any(test, feature = "cv-inspection-workspace"))))]
         drop(marker);
         #[cfg(test)]
         tests::pause_at(root, "after-draft-file-marker");
         let document = super::import_frozen(root, &input.revision, frozen)?;
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
         if let Some(controlled) = trace {
             controlled.imported();
         }
