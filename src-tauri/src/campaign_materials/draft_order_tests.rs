@@ -3090,8 +3090,10 @@ fn seed_disposable_sourced_cv(root: &Path) {
             .min()
             .unwrap();
         assert!(valid_until > now && valid_until <= now + 600);
+        // Single-thread libtest can print the selected test name on this line.
+        // Keep the receipt on a complete line in either output layout.
         println!(
-            "{}",
+            "\n{}",
             json!({
                 "schema": SOURCED_CV_SEED_SCHEMA,
                 "goalId": goal_id,
