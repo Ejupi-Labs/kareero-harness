@@ -1,7 +1,9 @@
-import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
+import { savedGroup, savedLabels, savedSourceReads, savedTime } from './saved-opportunities';
 import { isListingEnterModifier, listingEnterKey } from './listing-decision';
 import { focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import type { RetainedSearchEntry } from './retained-search-entry';
+import type { GoalSummary } from './local-goals';
+import { emptyPantaForm, type CurrentPantaForm } from './current-panta-form';
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
@@ -60,20 +62,21 @@ type FollowUp = Exclude<ReadRequest, { operation: 'search' }>;
 const followUpKey = (request: FollowUp) => JSON.stringify([request.operation, request.fromReadId,
   request.operation === 'detail' ? request.listingId : null]);
 type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved' | 'pending';
-const emptyBrief = (): VacancyBrief => ({ terms: '', canton: null, location: null, internshipOnly: false });
 
 type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacancy) => void };
 
 export function mountVacancySearch(
   host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
-  references?: HTMLElement, entry?: RetainedSearchEntry,
+  references?: HTMLElement, entry?: RetainedSearchEntry, working?: { goal: GoalSummary; form: CurrentPantaForm },
 ) {
   const doc = host.ownerDocument;
   let alive = true;
   let epoch = 0;
   let listVersion = 0;
   let screen: Screen = agent?.initial ?? 'home';
-  let brief = emptyBrief();
+  let brief = working?.form.read() ?? emptyPantaForm();
+  let rememberCurrent: (() => void) | null = null;
+  let reviewBrief: VacancyBrief | null = null;
   let review: VacancyReview | null = null;
   let reviewLocation: SwissLocation | null = null;
   let reviewOrigin: FollowUp | null = null;
@@ -226,6 +229,8 @@ export function mountVacancySearch(
     return title;
   }
   function invalidate() {
+    rememberCurrent?.();
+    rememberCurrent = null;
     epoch++;
     termProposals?.dispose();
     termProposals = null;
@@ -238,6 +243,7 @@ export function mountVacancySearch(
     review = null;
     reviewOrigin = null;
     reviewLocation = null;
+    reviewBrief = null;
     busy = '';
   }
   function go(next: Screen, message = '') {
@@ -320,6 +326,10 @@ export function mountVacancySearch(
       }
       busy = '';
       review = next;
+      if (request.operation === 'search') {
+        const { terms, canton, location, internshipOnly } = request;
+        reviewBrief = { terms, canton, location, internshipOnly };
+      }
       reviewLocation = request.operation === 'search' ? request.location
         : next.operation === 'detail' ? null : lastSearchLocation;
       screen = 'review';
@@ -338,11 +348,13 @@ export function mountVacancySearch(
   async function confirm(grant: VacancyReview) {
     if (busy || review !== grant || screen !== 'review') return;
     const location = reviewLocation;
+    const submitted = reviewBrief;
     review = null;
     reviewOrigin = null;
     reviewLocation = null;
-    if (grant.operation === 'search' && !grant.retry) {
-      openBrief = { ...brief };
+    reviewBrief = null;
+    if (grant.operation === 'search' && !grant.retry && submitted) {
+      openBrief = submitted;
       searchFields = grant.fields.map(field => ({ ...field }));
       lastSearchLocation = location;
       pageReads.clear();
@@ -483,6 +495,17 @@ export function mountVacancySearch(
       shelf.body.append(line);
     }
   }
+  function goalIdentity() {
+    if (!working) return null;
+    const { title, id, createdAt } = working.goal;
+    const context = el('p', undefined, 'supporting panta-goal');
+    const time = el('time', savedTime(createdAt));
+    time.dateTime = createdAt;
+    const reference = el('span', ` · Reference ${id.slice(0, 8)}…${id.slice(-8)}`);
+    reference.title = id;
+    context.append(el('strong', `Goal ${title}`), ' · Saved ', time, reference);
+    return context;
+  }
   function drawBrief(parent: HTMLElement) {
     const form = el('form', undefined, 'panta-fields');
     const terms = el('input');
@@ -523,7 +546,17 @@ export function mountVacancySearch(
     const suggestions = el('div');
     const currentValues = (): VacancyBrief => ({ terms: terms.value, canton: region.control.value || null,
       location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked });
+    const ownsForm = () => alive && screen === 'brief' && !busy && body.contains(form);
+    const remember = () => {
+      if (!ownsForm()) return;
+      brief = currentValues();
+      working?.form.remember(brief);
+    };
+    rememberCurrent = remember;
+    form.addEventListener('input', remember);
+    form.addEventListener('change', remember);
     const fill = (criteria: VacancyBrief) => {
+      if (!ownsForm()) return;
       if (terms.value !== criteria.terms) {
         terms.value = criteria.terms; terms.dispatchEvent(new Event('input', { bubbles: true }));
       }
@@ -535,21 +568,37 @@ export function mountVacancySearch(
       if (internship.checked !== criteria.internshipOnly) {
         internship.checked = criteria.internshipOnly; internship.dispatchEvent(new Event('change', { bubbles: true }));
       }
+      remember();
     };
     termProposals?.dispose(); savedCriteria?.dispose();
     savedCriteria = mountSavedPantaCriteria(form, { read: currentValues, fill, terms }, goalId, entry);
     const scope = el('p', 'Panta covers vacancies connected to Switzerland. Role terms, the canton and the internships filter go to Panta after confirmation. Kareero checks work location on this device.', 'supporting');
-    form.append(field, filters, typeLabel, scope, actions(submit, action('Keep working locally', () => localHome()), savedCriteria.trigger), savedCriteria.panel);
+    const currentScope = el('p', 'Your current form stays with this goal while Kareero is open. Use Saved criteria to keep a set after quitting.', 'supporting');
+    const clear = action('Clear current form', () => {
+      if (!ownsForm()) return;
+      fill(emptyPantaForm());
+      // Even if all fields were already blank, retire an earlier Fill or replacement.
+      terms.dispatchEvent(new Event('input', { bubbles: true }));
+      working?.form.clear();
+      note = 'Current form cleared. Saved criteria are unchanged.';
+      status.textContent = note;
+      focusWorkspaceControl(terms, field);
+    });
+    const comparisonIdentity = goalIdentity();
+    if (comparisonIdentity) savedCriteria.panel.prepend(comparisonIdentity);
+    form.append(field, filters, typeLabel, scope, currentScope,
+      actions(submit, action('Keep working locally', () => localHome()), savedCriteria.trigger, clear), savedCriteria.panel);
     termProposals = mountRoleProposals(suggestions, goalId, terms);
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (!alive || !body.contains(form) || screen !== 'brief' || busy) return;
-      brief = { ...currentValues(), terms: terms.value.trim() };
-      const words = brief.terms.split(/\s+/u);
-      if (!brief.terms || new TextEncoder().encode(brief.terms).length > 200 || words.length > 12) {
+      if (!ownsForm()) return;
+      remember();
+      const submitted = { ...brief, terms: brief.terms.trim() };
+      const words = submitted.terms.split(/\s+/u);
+      if (!submitted.terms || new TextEncoder().encode(submitted.terms).length > 200 || words.length > 12) {
         note = 'Enter up to 12 role terms and 200 UTF-8 bytes.'; status.textContent = note; terms.focus(); return;
       }
-      void prepare({ operation: 'search', goalId, ...brief });
+      void prepare({ operation: 'search', goalId, ...submitted });
     });
     if (result) form.prepend(el('p', 'Review search prepares a fresh search. Saved criteria fill this form only.', 'supporting'));
     parent.append(form, suggestions);
@@ -849,6 +898,10 @@ export function mountVacancySearch(
         actions(action('Open Panta search', () => go('brief')), action('Sources to verify', () => void showPending())));
       (references ?? panel).append(shelf.group);
     }
+    if (screen === 'brief' || screen === 'review' || busy) {
+      const identity = goalIdentity();
+      if (identity) title.after(identity);
+    }
     body.replaceChildren(panel); status.textContent = note;
     if (focus) {
       const target = returnTo ? resultActions.get(followUpKey(returnTo)) :
@@ -864,7 +917,7 @@ export function mountVacancySearch(
       const result = await entry.list();
       return alive ? result : null;
     },
-    dispose() { alive = false; cancelReadingReveal(); keyLifetime.abort(); presses.clear(); reads.dispose(); reading.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
+    dispose() { rememberCurrent?.(); working?.form.close(); alive = false; cancelReadingReveal(); keyLifetime.abort(); presses.clear(); reads.dispose(); reading.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
   };
 }
 
