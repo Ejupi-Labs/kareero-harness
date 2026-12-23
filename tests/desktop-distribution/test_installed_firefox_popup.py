@@ -295,7 +295,8 @@ class FirefoxPopupControls(unittest.TestCase):
             chosen = firefox.accessible_picker([stable[0], changed], (FILE_TITLE,), VIEW)
             self.assertIsNone(firefox.picker_location(chosen, VIEW))
         web = dict(stable[1], ancestors=POPUP, path=(2, 0, 0))
-        self.assertIsNone(firefox.accessible_picker([stable[0], web], (FILE_TITLE,), VIEW))
+        delayed = firefox.accessible_picker([stable[0], web], (FILE_TITLE,), VIEW)
+        self.assertIsNone(firefox.picker_location(delayed, VIEW))
         duplicate = dict(stable[1], path=(1, 0, 1))
         with self.failure("firefox-file-picker-focus"):
             firefox.accessible_picker([*stable, duplicate], (FILE_TITLE,), VIEW)
@@ -410,6 +411,25 @@ class FirefoxPopupControls(unittest.TestCase):
                 peer = dict(row("", competing_role, ancestors=rows[0]["ancestors"]), path=(1, 1), states=set())
                 with self.subTest(role=role, peer=competing_role), self.failure("firefox-file-picker-shape"):
                     firefox.accessible_picker([*rows, peer], (FILE_TITLE,), VIEW)
+
+    def test_dialog_and_chooser_chain_checks_the_whole_dialog_before_location_input(self):
+        app = (("application", "Firefox"),)
+        dialog = dict(row(FILE_TITLE, "dialog", ancestors=app), path=(1, 0), native_path="/dialog")
+        chooser = dict(row(FILE_TITLE, "file chooser", ancestors=(*app, ("dialog", FILE_TITLE))),
+                       path=(1, 0, 0), native_path="/chooser")
+        field = dict(row("Location:", "entry", ancestors=(*chooser["ancestors"], ("file chooser", FILE_TITLE)),
+                         focused=True), path=(1, 0, 0, 0), labelled_by="")
+        field["states"].add("EDITABLE")
+        rows = [dialog, chooser, field]
+        chosen = firefox.accessible_picker(rows, (FILE_TITLE,), VIEW)
+        self.assertIs(firefox.picker_location(chosen, VIEW), field)
+        pinned = firefox.picker_identity(chosen)
+        dialog["native_path"] = "/changed"
+        with self.failure("firefox-file-picker-shape"):
+            firefox.accessible_picker(rows, (FILE_TITLE,), VIEW, pinned)
+        outsider = dict(row("Hidden", "text", ancestors=chooser["ancestors"]), path=(1, 0, 1), states={"FOCUSED"})
+        with self.failure("firefox-file-picker-focus"):
+            firefox.accessible_picker([*rows, outsider], (FILE_TITLE,), VIEW)
 
     def test_final_failure_allowlist_contains_the_fixed_chooser_categories(self):
         for category in ("registry", "roots", "incomplete", "caption"):
