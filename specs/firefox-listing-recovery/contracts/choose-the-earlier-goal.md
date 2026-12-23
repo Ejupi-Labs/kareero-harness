@@ -492,3 +492,40 @@ listing review and destination checks before a deliberate Send. Exercise
 changed and unreadable second observations, missing prior evidence, a
 remnant with content, a visible offer and refusal. Verify no extra input
 and no private text in failures. Repeat the real paired browser journey.
+
+## Distinguish a notification action from a delegated ancestor action
+
+A positive action count alone does not identify a Firefox question. The
+[Firefox accessible action implementation](https://github.com/mozilla-firefox/firefox/blob/main/accessible/generic/LocalAccessible.cpp)
+can expose an ancestor's activation as `clickAncestor` on a descendant
+without a primary action. Never invoke an accessibility action to find
+out which one applies, and never interact with an empty notification.
+
+For this paired Firefox build, refine the earlier zero-action check on
+the one anonymous notification only. Accept an inventory of zero actions,
+or exactly one delegated ancestor action with the full, case-sensitive
+nonlocalized name above. In the latter case require two complete fresh
+observations of the same anonymous surface and delegated action in the
+original Firefox fixture **before opening the extension popup**. Match
+the native owner, path, frame, ancestry, interface set, state, geometry
+and action at the reviewed popup, during keyboard traversal and before
+the first request. No baseline is permission. The control for the first
+request must still be the original reviewed popup's own focused button.
+
+Require empty name, text, description, no children, no links or selections,
+no activity, focus, editing or value. Check the actual counts and their
+types. Reject an unknown, directly clickable, duplicate, inconsistent or
+unreadable action, a missing baseline for a delegated action, a competing
+window, or any partial permission choices. A transient frame that is
+active or focused cannot be omitted from that decision just because a
+visibility flag is missing. Return only closed refusal categories. Retain
+no native labels, paths, coordinates, counts or action strings in reports.
+
+Keep the completed-click comparison bound to the exact original native
+presentation. A changed native action or chooser cannot qualify even when
+the extension shows an answer. Preserve the full verified live offer,
+permission and collection wording, stable native Deny and Allow, one
+physical Allow click, independent visible extension answer, exact reviewed
+listing and destination, and one deliberate Send. Prove refusal before
+any input for conflicting controls and check the whole paired desktop
+visit, including cold recovery in the chosen goal.
