@@ -5,6 +5,7 @@ import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
 import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
 import type { Fact } from './local-profile-facts';
+import { createLetterFileService } from './campaign-letter-file';
 import { visibleButton, writingPreferenceFixture } from './writing-preference-parent.test-fixture';
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
@@ -1210,7 +1211,7 @@ describe('deliberate local Campaign letter preparation', () => {
   }
   async function localSetup(scope = context) {
     const preferences = writingPreferenceFixture();
-    const app = setup(scope, { writingPreferences: preferences.adapter, onWritingCareerProfile: vi.fn() });
+    const app = setup(scope, { writingPreferences: preferences.adapter, onWritingCareerProfile: vi.fn(), readLetter: vi.fn(async () => null) });
     const check = vi.fn(async (_input: MaterialRequest) => ({ outcome: 'available', value: expected }));
     const prepare = vi.fn(async (input: MaterialRequest, _intent: unknown) => ({ outcome: 'available', value: localValue(input) }));
     Object.assign(app.service, { checkLocalLetter: check, prepareLocalLetter: prepare });
@@ -1237,8 +1238,28 @@ describe('deliberate local Campaign letter preparation', () => {
       expect(review?.textContent).toContain('Local composition');
       expect(review?.textContent?.split(fact.contribution)).toHaveLength(2);
       expect(app.control('save')).toBeTruthy();
+      expect(app.control('edit-letter')).toBeTruthy();
       expect(app.service.save).not.toHaveBeenCalled(); expect(app.service.review).not.toHaveBeenCalled();
     } finally { app.view.dispose(); }
+  });
+
+  it('requires the edited Word review to carry the exact original local body', async () => {
+    const request = { ...context, operationId: operation.operationId, kind: 'letter' as const, language: 'it',
+      facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const original = localValue(request) as MaterialReview;
+    const revision = { id: id(90), ordinal: 1, original: original.operation, wording: { opening: 'My opening', motivation: '', closing: '' } } as import('./campaign-letter-draft').LetterRevision;
+    const anchor = { original: original.operation };
+    const file = { input: { anchor, revisionId: revision.id }, contents: { title, revision,
+      facts: request.facts, narrative: null, localLetter: original.localLetter }, filename: 'Cover letter.docx',
+      byteLength: 200, contentDigest: 'a'.repeat(64), reviewDigest: 'b'.repeat(64) };
+    const call = vi.fn(async (command: string) => command === 'review_campaign_letter_file'
+      ? { status: 'current', canSave: true, presentation: id(92), file } : id(91));
+    const service = createLetterFileService(call, anchor, original);
+    expect(await service.review(revision)).toMatchObject({ status: 'current', canSave: true, file });
+    const changed = structuredClone(file); changed.contents.localLetter!.letter.passages[0].segments[0].text = 'Changed words';
+    call.mockImplementation(async command => command === 'review_campaign_letter_file'
+      ? { status: 'current', canSave: true, presentation: id(92), file: changed } : id(91));
+    expect(await service.review(revision)).toBeNull();
   });
 
   it('holds a lost local result and retries the same exact expectation without calling source-only review', async () => {
