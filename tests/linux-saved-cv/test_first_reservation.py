@@ -1,10 +1,14 @@
 """Refusal controls for the independent native first-reservation observer."""
 
+import sqlite3
 import unittest
+import uuid
 from unittest.mock import patch
 
 import observe
 import ordinary_publication as publication
+import ordinary_publication_records as records
+import published_save_records
 
 
 class FirstReservationControls(unittest.TestCase):
@@ -34,9 +38,6 @@ class FirstReservationControls(unittest.TestCase):
 
     def test_guard_records_cannot_accept_a_published_phase_or_equal_byte_peer(self):
         from first_reservation import verify_row
-        import ordinary_publication_records as records
-        import uuid
-
         owner = str(uuid.uuid4())
         version, peer = str(uuid.uuid4()), str(uuid.uuid4())
         generation, nonce, store = (str(uuid.uuid4()) for _ in range(3))
@@ -60,6 +61,56 @@ class FirstReservationControls(unittest.TestCase):
             verify_row(row, generation, {**binding, 'fileVersionId': peer}, lock, nonce, proof)
         with self.assertRaises(observe.Refusal):
             verify_row(row, generation, binding, lock, nonce, 'b' * 64)
+
+    def test_real_material_review_append_binds_uuid_token_and_original_context(self):
+        from first_reservation import verify_review_append
+
+        def new_id():
+            return str(uuid.uuid4())
+
+        for context_key in ('campaignId', 'pantaContextId'):
+            with self.subTest(context=context_key), sqlite3.connect(':memory:') as db:
+                db.execute(publication.DATABASE_SCHEMA)
+                db.execute(published_save_records.MATERIALS_SCHEMA['cv_drafts'])
+                goal, context, draft, head, operation, token = (new_id() for _ in range(6))
+                selection = {'goalId': goal, 'vacancyId': new_id(), 'postingIndex': 0, 'revision': 1}
+                anchor = {context_key: context, 'assessmentId': new_id(), 'selection': selection}
+                scope = {'context': anchor, 'publication': {'title': 'Synthetic original'}}
+                request = {'operationId': head, **anchor, 'kind': 'cv', 'language': 'en',
+                           'facts': [], 'narrative': None}
+                content = b'PK synthetic reviewed content'
+                content_digest = observe.digest(content)
+
+                def row(key, import_token, attempted, **changes):
+                    value = {'request': {**request, 'operationId': key, **changes},
+                             'eligibility': {}, 'source': {}, 'facts': [], 'paragraphs': []}
+                    raw = records.canonical(value).decode()
+                    review = observe.digest(records.canonical([value, content_digest]))
+                    return (key, value['request']['selection']['goalId'], review,
+                            observe.digest(raw.encode()), import_token, raw, content, content_digest, attempted)
+
+                db.execute('INSERT INTO cv_drafts VALUES(?,?,?,?,?,?)',
+                           (draft, context, draft, records.canonical(scope).decode(), head, head))
+                old_token = new_id()
+                db.execute('INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,?)', (row(head, old_token, 1)))
+                before = {name: db.execute('SELECT * FROM ' + name + ' ORDER BY 1').fetchall()
+                          for name in ('cv_drafts', 'material_reviews')}
+                expected = row(operation, token, 0)
+
+                def check(appended):
+                    db.execute('INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,?)', appended)
+                    try:
+                        after = dict(before, material_reviews=db.execute('SELECT * FROM material_reviews ORDER BY 1').fetchall())
+                        return verify_review_append(before, after)
+                    finally:
+                        db.execute('DELETE FROM material_reviews WHERE operation=?', (operation,))
+
+                self.assertEqual(check(expected), expected)
+                for changed in (row(operation, 'a' * 64, 0), row(operation, old_token, 0),
+                                row(operation, token, 1), row(operation, token, 0, **{context_key: new_id()}),
+                                row(operation, token, 0, selection={**selection, 'goalId': new_id()})):
+                    with self.assertRaises(observe.Refusal):
+                        check(changed)
 
     def test_worker_must_reach_begin_before_the_real_lock_or_busy_refusal(self):
         from first_reservation import WriterActor
