@@ -92,18 +92,16 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   identity.dir = 'auto'; status.className = 'feedback'; status.tabIndex = -1;
   originalDetails.className = 'saved-cv-supporting-details'; originalDetails.hidden = true;
   let original: ConfirmedPacketCv | undefined, pending: Pending | undefined;
+  let retry: HTMLButtonElement | undefined, compare: HTMLButtonElement | undefined;
   const current = () => !owner.signal.aborted && panel.isConnected && opener.isConnected && options.current();
   function button(label: string, key: string, action: () => void) {
     const node = doc.createElement('button'); node.type = 'button'; node.className = 'button button-secondary';
     node.textContent = label; node.dataset.packetCvAction = key;
-    node.onclick = () => { if (current() && !node.hidden && node.getAttribute('aria-disabled') !== 'true') action(); };
+    node.onclick = () => { if (current() && panel.contains(node) && !node.hidden && node.getAttribute('aria-disabled') !== 'true') action(); };
     return node;
   }
   const back = button('Back to packet', 'back', options.onBack);
-  const retry = button('Read saved CV again', 'read', () => startRead(retry));
-  const compare = button('Compare saved text', 'compare', () => startCompare());
-  retry.hidden = compare.hidden = true;
-  panel.append(heading, identity, back, status, originalDetails, retry, compare, text); slot.append(panel);
+  panel.append(heading, identity, back, status, originalDetails, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
   function retire() {
@@ -148,12 +146,18 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     clearTimeout(request.timer); pending = undefined;
     return current() && request.owns();
   }
-  function clearOriginal() {
+  function clearOriginal(keepRetry?: HTMLButtonElement) {
     original = undefined; originalDetails.hidden = true; originalDetails.replaceChildren();
-    retry.hidden = compare.hidden = true; text.replaceChildren();
+    compare?.remove(); compare = undefined;
+    if (retry !== keepRetry) { retry?.remove(); retry = undefined; }
+    text.replaceChildren();
   }
   function unavailable(reason: PacketCvFailure['reason'], comparison = false) {
-    clearOriginal(); retry.hidden = false;
+    clearOriginal(retry);
+    if (!retry) {
+      const action = button('Read saved CV again', 'read', () => startRead(action));
+      retry = action; text.before(action);
+    }
     publish(`${comparison ? 'Could not compare saved text. ' : ''}${cannotRead[reason]} Choose Read saved CV again or Back to packet.`);
   }
   function showOriginal(confirmed: ConfirmedPacketCv) {
@@ -161,12 +165,14 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     const saved = confirmed.review.document, operation = confirmed.review.operation;
     const details = doc.createElement('p'); details.textContent = `Confirmed Word file · ${saved.byteLength} bytes · Original review ${operation.operationId} · Review SHA-256 ${operation.reviewDigest} · Packet review SHA-256 ${reference.packet.operation.reviewDigest}`;
     details.dir = 'auto'; originalDetails.replaceChildren(details); originalDetails.hidden = false;
-    compare.hidden = false;
+    const action = button('Compare saved text', 'compare', () => startCompare(action));
+    compare = action; text.before(action);
     publish('Original saved CV confirmed. Choose Compare saved text to read its retained Word paragraphs.');
+    retry?.remove(); retry = undefined;
   }
   function startRead(action = opener) {
-    if (!current() || pending) return;
-    clearOriginal();
+    if (!current() || pending || (action !== opener && action !== retry)) return;
+    clearOriginal(action);
     const request = begin(action, 'Checking the original saved CV…', () => unavailable('workspace_unavailable'));
     if (!request) return;
     void service.read(reference).then(result => {
@@ -175,11 +181,11 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
       else unavailable(result.reason);
     }).catch(() => { if (finish(request)) unavailable('workspace_unavailable'); });
   }
-  function startCompare() {
-    if (!current() || pending || !original) return;
+  function startCompare(action: HTMLButtonElement) {
+    if (!current() || pending || !original || compare !== action) return;
     const confirmed = original;
     text.replaceChildren();
-    const request = begin(compare, 'Comparing the saved text…', () => unavailable('workspace_unavailable', true));
+    const request = begin(action, 'Comparing the saved text…', () => unavailable('workspace_unavailable', true));
     if (!request) return;
     void service.compare(confirmed).then(result => {
       if (!finish(request)) return;
@@ -196,7 +202,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   return {
     opener, reference, panel, startRead,
     dispose() {
-      retire(); owner.abort(); panel.remove(); opener.removeAttribute('aria-expanded');
+      retire(); owner.abort(); panel.remove(); opener.setAttribute('aria-expanded', 'false');
     },
     focusBack() {
       if (!opener.isConnected) return;

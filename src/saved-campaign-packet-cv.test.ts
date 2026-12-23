@@ -176,7 +176,12 @@ it('keeps the affected saved member visible on an unavailable read and allows a 
   expect(data.host.textContent).toMatch(/could not (be )?confirm/i);
   expect(action(data.host, 'Compare saved text')).toBeUndefined();
   const retry = action(data.host, 'Read saved CV again') ?? chosen;
-  press(retry); await flush(); expect(attempts).toBe(2); expect(action(data.host, 'Compare saved text')).toBeTruthy();
+  press(retry); await flush(); expect(attempts).toBe(2);
+  const previousCompare = action(data.host, 'Compare saved text')!; expect(previousCompare).toBeTruthy();
+  press(chosen); expect(previousCompare.isConnected).toBe(false);
+  previousCompare.click(); expect(data.call.mock.calls.some(([name]) => name === compare)).toBe(false);
+  await flush(); expect(attempts).toBe(3); expect(action(data.host, 'Compare saved text')).not.toBe(previousCompare);
+  expect(action(data.host, 'Compare saved text')).toBeTruthy();
 });
 
 it('a later Back or selection retires original and comparison replies without changing the later focus', async () => {
@@ -187,9 +192,13 @@ it('a later Back or selection retires original and comparison replies without ch
   expect(action(data.host, 'Compare saved text')).toBeUndefined(); expect(document.activeElement).toBe(readers(data.host)[1]);
   chosen = readers(data.host)[1]; press(chosen); await flush();
   press(action(data.host, 'Compare saved text')); const back = action(data.host, 'Back to packet')!; back.focus();
-  const selected = document.createRange(); selected.selectNodeContents(back); document.getSelection()?.addRange(selected);
+  const selected = document.createRange(); selected.selectNodeContents(back);
+  const selection = document.getSelection()!; selection.removeAllRanges(); selection.addRange(selected);
+  expect(selection.toString()).toBe('Back to packet');
+  const endpoints = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
   document.dispatchEvent(new Event('selectionchange'));
   second.deliver(data.matched); await flush();
   expect(data.host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
-  expect(document.activeElement).toBe(back); expect(document.getSelection()?.toString()).toBe('Back to packet');
+  expect(document.activeElement).toBe(back); expect(selection.toString()).toBe('Back to packet');
+  expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(endpoints);
 });
