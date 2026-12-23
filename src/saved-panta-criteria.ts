@@ -2,7 +2,7 @@ import { newGoalId } from './local-goals';
 import { isPantaCriteria, pantaCantons, pantaLocations, samePantaCriteria, type PantaCriteriaSnapshot } from './panta-criteria';
 import type { RetainedSearchEntry } from './retained-search-entry';
 import type { VacancyBrief } from './vacancy-reads';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 type Controls = { read(): VacancyBrief; fill(criteria: VacancyBrief): void; terms: HTMLInputElement };
 type Operation = 'fill' | 'save' | 'remove';
@@ -32,15 +32,19 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   panel.setAttribute('aria-labelledby', title.id);
   trigger.setAttribute('aria-controls', panel.id); trigger.setAttribute('aria-expanded', 'false');
   const status = el('p', '', 'vacancy-notice'); status.setAttribute('role', 'status');
+  const answer = el('div');
+  title.dataset.focusIdentity = '';
+  answer.append(title, status);
   const body = el('div');
   const actions = el('div', undefined, 'actions');
   const cancel = button('Cancel', cancelCurrent);
   const actionArea = el('div', undefined, 'actions'); actionArea.append(actions, cancel);
-  panel.append(title, status, body, actionArea);
+  panel.append(answer, body, actionArea);
+  const reading = watchReadingPosition(doc);
+  let answerVisit: AbortController | undefined;
   let alive = true;
   let token = 0;
   let version = 0;
-  let focusVersion = 0;
   let snapshot: PantaCriteriaSnapshot | null = null;
   let prepared: Preparation | null = null;
   let busy: BusyOperation | null = null;
@@ -51,11 +55,11 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   const ownsFocus = () => panel.contains(doc.activeElement);
   const formatLocation = (value: VacancyBrief['location']) => value === null ? 'Any Swiss location' : pantaLocations[value];
   function report(message: string) { if (status.textContent !== message) status.textContent = message; }
-  function focusChanged() { focusVersion++; }
-  function edited() { version++; describeWorking(); }
+  function focusChanged() { answerVisit?.abort(); }
+  function edited() { version++; answerVisit?.abort(); describeWorking(); }
   form.addEventListener('input', edited);
   form.addEventListener('change', edited);
-  doc.addEventListener('focusin', focusChanged);
+  doc.addEventListener('focusin', focusChanged, true);
 
   function facts(criteria: VacancyBrief) {
     const list = el('dl', undefined, 'vacancy-facts');
@@ -74,7 +78,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   function resetComparison() { body.replaceChildren(); actions.replaceChildren(); working = null; }
   function focusAction(label: string) {
     const target = Array.from(actions.querySelectorAll('button')).find(node => node.textContent === label);
-    focusWorkspaceControl(target ?? title);
+    focusWorkspaceControl(target ?? title, status.textContent ? answer : undefined);
   }
   function idle(focus?: string) {
     cancel.textContent = inFlight || unconfirmed ? 'Close' : 'Cancel';
@@ -94,15 +98,48 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     actions.append(button('Check saved criteria again', () => void check()));
     if (shouldFocus && focus) focusAction(focus);
   }
+  function revealAnswer(anchor: HTMLElement) {
+    // The title and short answer can fit together even when the comparison cannot.
+    revealWorkspaceControl(anchor, answer);
+  }
+  function followAnswer() {
+    answerVisit?.abort();
+    const visit = new AbortController(); answerVisit = visit;
+    const view = doc.defaultView!;
+    const options = { capture: true, signal: visit.signal };
+    const top = view.scrollY, left = view.scrollX;
+    const focused = doc.activeElement, input = version;
+    const { terms } = controls;
+    const selection = [terms.selectionStart, terms.selectionEnd, terms.selectionDirection];
+    const sameSelection = () => selection[0] === terms.selectionStart && selection[1] === terms.selectionEnd && selection[2] === terms.selectionDirection;
+    const stayedHere = reading.capture();
+    const samePosition = () => view.scrollY === top && view.scrollX === left;
+    // Scrollbar and assistive scrolling can leave and return to the same position.
+    // The observer starts after our own reveal and lives only for this answer.
+    view.addEventListener('scroll', () => { if (!samePosition()) visit.abort(); }, { ...options, passive: true });
+    doc.addEventListener('pointerdown', () => visit.abort(), options);
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) visit.abort(); }, options);
+    doc.addEventListener('selectionchange', () => { if (!sameSelection() || !stayedHere()) visit.abort(); }, options);
+    return () => {
+      const unchanged = !visit.signal.aborted && doc.activeElement === focused && version === input
+        && samePosition() && sameSelection() && stayedHere();
+      visit.abort();
+      if (answerVisit === visit) answerVisit = undefined;
+      return unchanged;
+    };
+  }
   function startBusy(operation: BusyOperation, message: string) {
-    // Keep an owned focus target connected across the asynchronous comparison.
-    if (body.contains(doc.activeElement) || actions.contains(doc.activeElement)) title.focus();
+    // Retain a connected focus target without letting the old, taller comparison scroll it away.
+    if (body.contains(doc.activeElement) || actions.contains(doc.activeElement)) focusWithoutMovingReadingPosition(title);
     resetComparison(); busy = operation;
     cancel.textContent = operation === 'change' || inFlight || unconfirmed ? 'Close' : 'Cancel';
     report(message);
-    return ++token;
+    const anchor = doc.activeElement === trigger ? trigger : title;
+    revealAnswer(anchor);
+    return { sequence: ++token, anchor, claim: followAnswer() };
   }
   function close(restore = ownsFocus()) {
+    answerVisit?.abort(); answerVisit = undefined;
     token++; prepared = null; busy = null; snapshot = null;
     panel.hidden = true; trigger.setAttribute('aria-expanded', 'false'); resetComparison(); report('');
     if (restore && alive && trigger.isConnected) focusWorkspaceControl(trigger);
@@ -125,10 +162,12 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     if (busy) return;
     prepared = null; snapshot = null;
     const waiting = 'The earlier change can still finish after closing. Check saved criteria again before making another change.';
-    const sequence = startBusy('read', inFlight ? 'Checking saved criteria on this device… ' + waiting : 'Checking saved criteria on this device…');
+    const { sequence, anchor, claim } = startBusy('read', inFlight ? 'Checking saved criteria on this device… ' + waiting : 'Checking saved criteria on this device…');
+    let reveal = false;
     try {
       const latest = await read();
       if (!active(sequence)) return;
+      reveal = claim();
       snapshot = latest;
       if (unconfirmed) {
         const matched = latest.revision !== unconfirmed.expectedRevision && latest.requestId === unconfirmed.requestId
@@ -140,21 +179,26 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       } else report(inFlight ? waiting : 'Saved criteria checked on this device.');
     } catch {
       if (!active(sequence)) return;
+      reveal = claim();
       const message = unconfirmed ? 'The earlier change is unconfirmed. Saved criteria could not be checked.' : 'Saved criteria could not be checked.';
       report(inFlight ? message + ' ' + waiting : message);
     }
     if (!active(sequence)) return;
     busy = null; idle();
+    if (reveal) revealAnswer(anchor);
   }
   function prepare(operation: Operation) {
     if (!snapshot || busy || inFlight) return;
     const formValues = controls.read();
     if (operation === 'save' && !isPantaCriteria(formValues)) {
       report('Check the role terms. Enter up to 12 role terms and 200 UTF-8 bytes, with no leading or trailing spaces or personal details.');
+      if (doc.activeElement instanceof HTMLElement && ownsFocus()) revealAnswer(doc.activeElement);
       return;
     }
     if (operation === 'save' && samePantaCriteria(formValues, snapshot.criteria)) {
-      report('These criteria are already saved on this device.'); return;
+      report('These criteria are already saved on this device.');
+      if (doc.activeElement instanceof HTMLElement && ownsFocus()) revealAnswer(doc.activeElement);
+      return;
     }
     if (operation !== 'save' && !snapshot.criteria) return;
     const comparison = { operation, snapshot, form: formValues, version };
@@ -163,6 +207,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       void fill(comparison); return;
     }
     const shouldFocus = ownsFocus();
+    if (shouldFocus) focusWithoutMovingReadingPosition(title);
     prepared = comparison; resetComparison(); cancel.textContent = 'Cancel'; report('');
     if (operation === 'fill') body.append(el('p', 'Fill the form with the saved criteria? This will replace your current terms and filters.'));
     if (operation === 'save') body.append(el('p', snapshot.criteria ? 'Replace the saved criteria with the current form?' : 'Save these criteria on this device for this goal?'));
@@ -170,7 +215,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     if (snapshot.criteria) body.append(el('h4', 'Currently saved'), facts(snapshot.criteria));
     if (operation !== 'remove') body.append(el('h4', 'Current form'), facts(formValues));
     actions.append(button(confirmationLabels[operation], confirm));
-    if (shouldFocus) title.focus();
+    if (shouldFocus && doc.activeElement === title) revealWorkspaceControl(title, body.firstElementChild as HTMLElement | null);
   }
   function stillSame(comparison: Preparation) {
     return version === comparison.version && samePantaCriteria(controls.read(), comparison.form);
@@ -187,45 +232,48 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   }
   async function fill(comparison: Preparation) {
     if (!comparison.snapshot.criteria) return;
-    const sequence = startBusy('fill', 'Checking the saved criteria before filling the form…');
-    const focus = focusVersion;
+    const { sequence, anchor, claim } = startBusy('fill', 'Checking the saved criteria before filling the form…');
     const { terms } = controls;
-    const selection = [terms.selectionStart, terms.selectionEnd, terms.selectionDirection];
     const canFocus = ownsFocus() || doc.activeElement === trigger;
+    let reveal = false, filled = false;
     try {
       const latest = await read();
       if (!active(sequence)) return;
+      reveal = claim();
       snapshot = latest;
       if (latest.revision !== comparison.snapshot.revision || latest.requestId !== comparison.snapshot.requestId
         || !samePantaCriteria(latest.criteria, comparison.snapshot.criteria)) {
         report('The saved criteria changed. Review the latest values before filling the form.');
-      } else if (!stillSame(comparison) || focus !== focusVersion
-        || selection[0] !== terms.selectionStart || selection[1] !== terms.selectionEnd || selection[2] !== terms.selectionDirection) {
-        report('Your current form or focus changed while checking. The form has stayed as it is.');
+      } else if (!stillSame(comparison) || !reveal) {
+        report('Your current form, focus or reading position changed while checking. The form has stayed as it is.');
       } else {
-        controls.fill(comparison.snapshot.criteria);
+        controls.fill(comparison.snapshot.criteria); filled = true;
         report('Saved criteria filled. You can edit the form before reviewing a search.');
-        if (canFocus) focusWorkspaceControl(terms, terms.parentElement);
       }
     } catch {
       if (!active(sequence)) return;
+      reveal = claim();
       snapshot = null; report('Saved criteria could not be checked. The form has stayed as it is.');
     }
     if (!active(sequence)) return;
     busy = null; idle();
+    if (filled && canFocus) focusWorkspaceControl(terms, terms.parentElement);
+    else if (reveal) revealAnswer(anchor);
   }
   async function change(comparison: Preparation) {
     const criteria = comparison.operation === 'remove' ? null : comparison.form;
     let requestId: string;
     try { requestId = newGoalId(); }
     catch { report('Saved criteria could not be changed.'); idle(actionLabels[comparison.operation]); return; }
-    const sequence = startBusy('change', 'Checking the local change… The change can still finish after closing.');
+    const { sequence, anchor, claim } = startBusy('change', 'Checking the local change… The change can still finish after closing.');
+    let reveal = false;
     inFlight = true; unconfirmed = { requestId, expectedRevision: comparison.snapshot.revision, criteria };
     try {
       if (!entry) throw 'unavailable';
       const latest = await entry.changePantaCriteria(comparison.snapshot.revision, requestId, criteria, goalId);
       inFlight = false;
       if (!active(sequence)) return;
+      reveal = claim();
       unconfirmed = null; snapshot = latest;
       report(criteria === null ? 'Saved criteria removed from this goal.' : 'Criteria saved on this device for this goal.');
     } catch (error) {
@@ -234,6 +282,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       // correlation, while an issued ambiguous result remains checkable.
       if (error === 'validation' || error === 'stale' || error === 'unavailable') unconfirmed = null;
       if (!active(sequence)) return;
+      reveal = claim();
       if (error === 'validation') {
         report('These terms or filters could not be saved. Check the current form.');
       } else {
@@ -247,9 +296,10 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     }
     if (!active(sequence)) return;
     busy = null; idle();
+    if (reveal) revealAnswer(anchor);
   }
   return { trigger, panel, dispose() {
     alive = false; close(false); form.removeEventListener('input', edited); form.removeEventListener('change', edited);
-    doc.removeEventListener('focusin', focusChanged);
+    doc.removeEventListener('focusin', focusChanged, true); reading.dispose();
   } };
 }
