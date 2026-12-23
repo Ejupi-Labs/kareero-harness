@@ -172,7 +172,7 @@ it.each(['direct', 'agent'] as const)('keeps the active comparison and the retur
   for (const [action, confirmation, answer] of [
     ['Check saved criteria again', null, 'checked'],
     ['Save current criteria', 'Confirm save', 'Criteria saved'],
-    ['Remove saved criteria', 'Confirm removal', 'Criteria removed'],
+    ['Remove saved criteria', 'Confirm removal', 'Saved criteria removed from this goal.'],
   ] as const) {
     if (confirmation === 'Confirm save') view.enter(second);
     if (confirmation) view.click(action);
