@@ -6,7 +6,7 @@ use crate::{
     vacancy_assessment::*,
     vacancy_store::{ASSESSMENTS, BROWSER_ASSESSMENTS, VacancyStore},
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -300,14 +300,13 @@ fn decode(
     {
         return Err(VacancyError::store());
     }
-    if manual {
-        if compare(source, &a.request.draft.criteria).map_err(|_| VacancyError::store())?
+    if manual
+        && (compare(source, &a.request.draft.criteria).map_err(|_| VacancyError::store())?
             != a.preview.findings
             || OffsetDateTime::parse(&a.saved_at, &Rfc3339).is_err()
-            || check_input(&a.request).is_err()
-        {
-            return Err(VacancyError::store());
-        }
+            || check_input(&a.request).is_err())
+    {
+        return Err(VacancyError::store());
     }
     Ok(a)
 }
