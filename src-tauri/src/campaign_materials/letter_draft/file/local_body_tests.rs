@@ -360,20 +360,42 @@ fn frozen_v1_word_bytes_keep_original_paragraph_order_including_whitespace() {
     let mut value = content();
     value.revision.wording.opening = " \nOpening".into();
     let expected = [
-        value.title.as_str(), " ", "Opening", "My motivation", "", "Next motivation line",
+        value.title.as_str(),
+        " ",
+        "Opening",
+        "My motivation",
+        "",
+        "Next motivation line",
         "Vi sottopongo la mia candidatura per la posizione «Operations assistant & stock records», affinché possiate prendere in esame il mio percorso e le attività che presento in questa lettera.",
         "Per la posizione «Operations assistant & stock records», vi propongo di valutare questo contributo, riguardante la mia attività professionale:",
-        "Checked the first shelf.", "", "Recorded the second reading.",
+        "Checked the first shelf.",
+        "",
+        "Recorded the second reading.",
         "A sostegno della stessa candidatura, vi sottopongo inoltre un contributo della mia attività progettuale, da valutare insieme al precedente:",
         "The work log records <one> checked item.",
         "Per completare questi elementi, sottopongo alla vostra valutazione anche un passaggio della documentazione:",
-        "The source note.", "", "A second literal line.", "Personal closing",
+        "The source note.",
+        "",
+        "A second literal line.",
+        "Personal closing",
     ];
-    let paragraphs: Vec<_> = expected.iter().enumerate().map(|(i, line)| Paragraph {
-        style: if i == 0 { ParagraphStyle::Title } else { ParagraphStyle::Body }, text: (*line).into(),
-    }).collect();
+    let paragraphs: Vec<_> = expected
+        .iter()
+        .enumerate()
+        .map(|(i, line)| Paragraph {
+            style: if i == 0 {
+                ParagraphStyle::Title
+            } else {
+                ParagraphStyle::Body
+            },
+            text: (*line).into(),
+        })
+        .collect();
     let bytes = value.document().unwrap();
-    assert_eq!(word_lines(&bytes), expected.iter().map(|line| escape(line)).collect::<Vec<_>>());
+    assert_eq!(
+        word_lines(&bytes),
+        expected.iter().map(|line| escape(line)).collect::<Vec<_>>()
+    );
     assert_eq!(bytes, packet_export::doc_bytes(&paragraphs).unwrap());
 }
 
@@ -381,9 +403,28 @@ fn frozen_v1_word_bytes_keep_original_paragraph_order_including_whitespace() {
 fn v2_personal_slots_replace_defaults_and_blank_restores_them_in_both_languages() {
     for language in ["it", "fr-CH"] {
         let mut value = content();
-        let facts = [confirmed_fact("First confirmed fact.", "employment"), confirmed_fact("Second confirmed fact.", "project")];
-        let choices: Vec<_> = facts.iter().map(|f| FactChoice { id: f.id.clone(), revision: f.revision.clone(), wording: f.contribution.clone() }).collect();
-        let letter = local_letter::compose_version(local_letter::WriterVersion::V2, language, &value.title, &choices, &facts, value.narrative.as_ref(), Direction::VerifiedEmpty).unwrap();
+        let facts = [
+            confirmed_fact("First confirmed fact.", "employment"),
+            confirmed_fact("Second confirmed fact.", "project"),
+        ];
+        let choices: Vec<_> = facts
+            .iter()
+            .map(|f| FactChoice {
+                id: f.id.clone(),
+                revision: f.revision.clone(),
+                wording: f.contribution.clone(),
+            })
+            .collect();
+        let letter = local_letter::compose_version(
+            local_letter::WriterVersion::V2,
+            language,
+            &value.title,
+            &choices,
+            &facts,
+            value.narrative.as_ref(),
+            Direction::VerifiedEmpty,
+        )
+        .unwrap();
         let application = &letter.passages[0].segments;
         let evidence = &letter.passages[1].segments;
         assert_eq!(application.len(), 2);
@@ -392,19 +433,66 @@ fn v2_personal_slots_replace_defaults_and_blank_restores_them_in_both_languages(
         let applied = application[1].text().to_owned();
         let closing = evidence.last().unwrap().text().to_owned();
         value.facts = choices;
-        value.local_letter = Some(Box::new(Projection { letter, direction: PublicDirection::VerifiedEmpty }));
-        for (opening, motivation, end) in [("Personal opening\nNext", "Motivation\nNext", "Personal close"), ("  ", "\n ", "\t"), ("", "", "")] {
-            value.revision.wording = Wording { opening: opening.into(), motivation: motivation.into(), closing: end.into() };
+        value.local_letter = Some(Box::new(Projection {
+            letter,
+            direction: PublicDirection::VerifiedEmpty,
+        }));
+        for (opening, motivation, end) in [
+            (
+                "Personal opening\nNext",
+                "Motivation\nNext",
+                "Personal close",
+            ),
+            ("  ", "\n ", "\t"),
+            ("", "", ""),
+        ] {
+            value.revision.wording = Wording {
+                opening: opening.into(),
+                motivation: motivation.into(),
+                closing: end.into(),
+            };
             let projection = &value.local_letter.as_ref().unwrap().letter;
             let mut expected = vec![value.title.clone()];
-            expected.extend(if opening.trim().is_empty() { greeting.split('\n') } else { opening.split('\n') }.map(str::to_owned));
+            expected.extend(
+                if opening.trim().is_empty() {
+                    greeting.split('\n')
+                } else {
+                    opening.split('\n')
+                }
+                .map(str::to_owned),
+            );
             expected.extend(applied.split('\n').map(str::to_owned));
-            if !motivation.trim().is_empty() { expected.extend(motivation.split('\n').map(str::to_owned)); }
-            for segment in &projection.passages[1].segments[..6] { expected.extend(segment.text().split('\n').map(str::to_owned)); }
-            expected.extend(if end.trim().is_empty() { closing.split('\n') } else { end.split('\n') }.map(str::to_owned));
-            let paragraphs: Vec<_> = expected.iter().enumerate().map(|(i, line)| Paragraph { style: if i == 0 { ParagraphStyle::Title } else { ParagraphStyle::Body }, text: line.clone() }).collect();
+            if !motivation.trim().is_empty() {
+                expected.extend(motivation.split('\n').map(str::to_owned));
+            }
+            for segment in &projection.passages[1].segments[..6] {
+                expected.extend(segment.text().split('\n').map(str::to_owned));
+            }
+            expected.extend(
+                if end.trim().is_empty() {
+                    closing.split('\n')
+                } else {
+                    end.split('\n')
+                }
+                .map(str::to_owned),
+            );
+            let paragraphs: Vec<_> = expected
+                .iter()
+                .enumerate()
+                .map(|(i, line)| Paragraph {
+                    style: if i == 0 {
+                        ParagraphStyle::Title
+                    } else {
+                        ParagraphStyle::Body
+                    },
+                    text: line.clone(),
+                })
+                .collect();
             let bytes = value.document().unwrap();
-            assert_eq!(word_lines(&bytes), expected.iter().map(|line| escape(line)).collect::<Vec<_>>());
+            assert_eq!(
+                word_lines(&bytes),
+                expected.iter().map(|line| escape(line)).collect::<Vec<_>>()
+            );
             assert_eq!(bytes, packet_export::doc_bytes(&paragraphs).unwrap());
         }
     }

@@ -363,8 +363,12 @@ fn exercise_personal_opening(
             .any(|paragraph| paragraph == PERSONAL_OPENING)
     );
     match projection.letter.version {
-        crate::campaign_materials::local_letter::WriterVersion::V1 => expected.insert(1, PERSONAL_OPENING.into()),
-        crate::campaign_materials::local_letter::WriterVersion::V2 => expected[1] = PERSONAL_OPENING.into(),
+        crate::campaign_materials::local_letter::WriterVersion::V1 => {
+            expected.insert(1, PERSONAL_OPENING.into())
+        }
+        crate::campaign_materials::local_letter::WriterVersion::V2 => {
+            expected[1] = PERSONAL_OPENING.into()
+        }
     }
     assert_eq!(word_paragraphs(&actual), expected);
     assert!(claimed(root, operation) == *frozen);
@@ -422,7 +426,11 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert_eq!(json!(initial.intent)["version"], "v2");
     let before_lookup = material_and_document_bytes(root);
     active_document::look_for_preparation(root, config, &request, &initial.intent, None);
-    assert!(recover(config, root, &request, &initial.intent).unwrap().is_none());
+    assert!(
+        recover(config, root, &request, &initial.intent)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(material_count(root), prior);
     assert!(before_lookup == material_and_document_bytes(root));
 
@@ -431,8 +439,11 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     let mut earlier = request.clone();
     earlier.operation_id = Some(Uuid::new_v4());
     let first_intent = preparation::with_current(config, root, |guard| {
-        with_sources(root, &earlier, |draft, _| guard.original_expectation(inputs(&draft)))
-    }).unwrap();
+        with_sources(root, &earlier, |draft, _| {
+            guard.original_expectation(inputs(&draft))
+        })
+    })
+    .unwrap();
     let next = expected(config, root, &earlier).unwrap();
     let mut forged = json!(first_intent);
     forged["version"] = json!("v2");
@@ -440,7 +451,11 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert_ne!(crossed, next.intent);
     assert!(recover(config, root, &earlier, &crossed).is_err());
     assert!(prepare(&reviews, config, root, &earlier, &crossed).is_err());
-    assert!(recover(config, root, &earlier, &first_intent).unwrap().is_none());
+    assert!(
+        recover(config, root, &earlier, &first_intent)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(material_count(root), prior);
 
     let review = prepare(&reviews, config, root, &request, &initial.intent).unwrap();
@@ -518,8 +533,20 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     let after_save = present(&reopened, config, root, operation).unwrap();
     assert_eq!(after_save.document.as_ref(), Some(&stored));
     let edited = exercise_personal_opening(&applicant, &request, &review, &stored, &frozen);
-    active_document::look_for_preparation(root, config, &earlier, &first_intent, Some(&legacy_snapshot));
-    active_document::look_for_preparation(root, config, &request, &initial.intent, Some(&json!(after_save)));
+    active_document::look_for_preparation(
+        root,
+        config,
+        &earlier,
+        &first_intent,
+        Some(&legacy_snapshot),
+    );
+    active_document::look_for_preparation(
+        root,
+        config,
+        &request,
+        &initial.intent,
+        Some(&json!(after_save)),
+    );
     let old_replay = prepare(&reopened, config, root, &earlier, &first_intent).unwrap();
     assert_eq!(json!(old_replay), legacy_snapshot);
     assert!(save(&reopened, config, root, legacy_operation).is_err());
@@ -528,7 +555,13 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     let earlier_document = save(&reopened, config, root, legacy_operation).unwrap();
     assert_eq!(earlier_document.content_digest, legacy.content_digest);
     assert!(word_bytes(root, &earlier_document, legacy_operation) == earlier_bytes.1);
-    exercise_personal_opening(&applicant, &earlier, &legacy, &earlier_document, &earlier_bytes);
+    exercise_personal_opening(
+        &applicant,
+        &earlier,
+        &legacy,
+        &earlier_document,
+        &earlier_bytes,
+    );
     assert!(claimed(root, legacy_operation) == earlier_bytes);
     assert!(claimed(root, operation) == frozen);
     assert_eq!(material_count(root), prior + 2);

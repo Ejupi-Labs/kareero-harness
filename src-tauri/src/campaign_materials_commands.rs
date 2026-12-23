@@ -193,7 +193,9 @@ pub(crate) async fn review_campaign_material<R: Runtime>(
                 }
                 LocalAction::RecoverPreparation { request, intent } => {
                     let result = match prepared_letter::recover(config, &path, &request, &intent)? {
-                        Some(review) => RecoveredLocalLetter::Found { review: Box::new(review) },
+                        Some(review) => RecoveredLocalLetter::Found {
+                            review: Box::new(review),
+                        },
                         None => RecoveredLocalLetter::Absent,
                     };
                     Ok(MaterialReply::Recovery(result))
@@ -842,7 +844,10 @@ fn the_local_letter_choice_cannot_be_inferred_or_supply_an_owner() {
     for mut body in [recover.clone(), prepare.clone()] {
         for version in ["v1", "v2"] {
             body["intent"]["version"] = json!(version);
-            assert!(matches!(from_value(body.clone()), Ok(MaterialInput::Local(_))));
+            assert!(matches!(
+                from_value(body.clone()),
+                Ok(MaterialInput::Local(_))
+            ));
         }
         body["intent"]["version"] = json!("v3");
         assert!(from_value::<MaterialInput>(body).is_err());

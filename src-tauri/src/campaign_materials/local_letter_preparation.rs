@@ -127,7 +127,10 @@ impl Proof {
         intent: &Intent,
         inputs: Inputs<'_>,
     ) -> Result<(), Error> {
-        if &self.intent != intent || self.letter.version != intent.version || !digest_shape(&intent.expected) {
+        if &self.intent != intent
+            || self.letter.version != intent.version
+            || !digest_shape(&intent.expected)
+        {
             return Err(Error::ReviewUnavailable);
         }
         inputs.bound(&self.direction, intent.version)?;
@@ -306,7 +309,11 @@ struct BoundInput<'a> {
 }
 
 impl Inputs<'_> {
-    fn bound<'a>(&'a self, direction: &'a DirectionEvidence, version: Version) -> Result<BoundInput<'a>, Error> {
+    fn bound<'a>(
+        &'a self,
+        direction: &'a DirectionEvidence,
+        version: Version,
+    ) -> Result<BoundInput<'a>, Error> {
         let request = self.request;
         let operation = request
             .operation_id
@@ -394,7 +401,11 @@ impl Inputs<'_> {
         })
     }
 
-    fn compose(self, direction: &DirectionEvidence, version: Version) -> Result<LocalLetter, Error> {
+    fn compose(
+        self,
+        direction: &DirectionEvidence,
+        version: Version,
+    ) -> Result<LocalLetter, Error> {
         local_letter::compose_version(
             version,
             &self.request.language,
@@ -642,7 +653,6 @@ fn the_verified_empty_record_has_no_extra_authority() {
     assert!(serde_json::from_value::<DirectionEvidence>(extra).is_err());
 }
 
-
 // Preserve the original wire encoding independently of the current bound input.
 // This fixture runs only under the test applicant's real protected writing scope.
 #[cfg(all(test, target_os = "linux"))]
@@ -676,9 +686,12 @@ impl Guard<'_> {
             source: inputs.source,
             facts: inputs.facts,
             direction: &self.direction,
-        }).unwrap();
+        })
+        .unwrap();
         self.recheck()?;
-        let expected = self.released.local_preparation_binding(&bytes)
+        let expected = self
+            .released
+            .local_preparation_binding(&bytes)
             .map_err(|_| Error::ReviewUnavailable)?;
         self.recheck()?;
         serde_json::from_value(serde_json::json!({"version":"v1","expected":expected}))

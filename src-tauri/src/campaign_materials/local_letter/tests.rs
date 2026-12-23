@@ -715,7 +715,11 @@ fn distinct_same_kind_contributions_are_individually_part_of_the_evidence_body()
 fn second_writer_has_a_complete_letter_in_both_languages_and_preserves_every_source() {
     let records = [
         fact(82, "employment", "The log lists six indexed samples."),
-        fact(83, "employment", "Étiquettes contrôlées avant le rangement.\n\nLot A & B."),
+        fact(
+            83,
+            "employment",
+            "Étiquettes contrôlées avant le rangement.\n\nLot A & B.",
+        ),
         fact(84, "project", "Ho preparato una tabella per le prove."),
     ];
     let selected = choices(&records);
@@ -725,13 +729,30 @@ fn second_writer_has_a_complete_letter_in_both_languages_and_preserves_every_sou
         excerpt: "Results <pending> & notes:\n\nRecheck after sorting.".into(),
     };
     for (tag, role, greeting, closing) in [
-        ("it", "Tecnico di laboratorio", "Buongiorno,", "Cordiali saluti."),
-        ("fr-CH", "Préparation des commandes", "Madame, Monsieur,", "Je vous adresse mes salutations distinguées."),
+        (
+            "it",
+            "Tecnico di laboratorio",
+            "Buongiorno,",
+            "Cordiali saluti.",
+        ),
+        (
+            "fr-CH",
+            "Préparation des commandes",
+            "Madame, Monsieur,",
+            "Je vous adresse mes salutations distinguées.",
+        ),
     ] {
         let write = |direction| {
             compose_version(
-                WriterVersion::V2, tag, role, &selected, &records, Some(&literal), direction,
-            ).unwrap()
+                WriterVersion::V2,
+                tag,
+                role,
+                &selected,
+                &records,
+                Some(&literal),
+                direction,
+            )
+            .unwrap()
         };
         let regular = write(Direction::VerifiedEmpty);
         let shorter = write(confirmed("Use short sentences.", BOTH));
@@ -745,7 +766,13 @@ fn second_writer_has_a_complete_letter_in_both_languages_and_preserves_every_sou
             let [application, evidence] = &letter.passages;
             assert_eq!(application.slot, Slot::Application);
             assert_eq!(evidence.slot, Slot::Evidence);
-            let [Segment::Generated { text: actual_greeting }, Segment::Generated { text: statement }] = application.segments.as_slice() else {
+            let [
+                Segment::Generated {
+                    text: actual_greeting,
+                },
+                Segment::Generated { text: statement },
+            ] = application.segments.as_slice()
+            else {
                 panic!("expected a greeting followed by the application");
             };
             assert_eq!(actual_greeting, greeting);
@@ -755,23 +782,44 @@ fn second_writer_has_a_complete_letter_in_both_languages_and_preserves_every_sou
             paired_source_introductions(pairs);
             assert_eq!(pairs.len(), 8);
             for (record, pair) in records.iter().zip(pairs.chunks_exact(2)) {
-                assert_eq!(pair[1], Segment::Fact {
-                    id: record.id.clone(), revision: record.revision.clone(),
-                    fact_kind: FactKind::from_tag(&record.kind).unwrap(),
-                    source: record.source.clone(), text: record.contribution.clone(),
-                });
-                assert_eq!(all_words(letter).matches(record.contribution.as_str()).count(), 1);
+                assert_eq!(
+                    pair[1],
+                    Segment::Fact {
+                        id: record.id.clone(),
+                        revision: record.revision.clone(),
+                        fact_kind: FactKind::from_tag(&record.kind).unwrap(),
+                        source: record.source.clone(),
+                        text: record.contribution.clone(),
+                    }
+                );
+                assert_eq!(
+                    all_words(letter)
+                        .matches(record.contribution.as_str())
+                        .count(),
+                    1
+                );
             }
-            assert_eq!(pairs[7], Segment::Narrative {
-                file_version_id: literal.file_version_id.clone(),
-                content_digest: literal.content_digest.clone(), text: literal.excerpt.clone(),
-            });
+            assert_eq!(
+                pairs[7],
+                Segment::Narrative {
+                    file_version_id: literal.file_version_id.clone(),
+                    content_digest: literal.content_digest.clone(),
+                    text: literal.excerpt.clone(),
+                }
+            );
             let words = all_words(letter);
             for exact in [role, greeting, closing, literal.excerpt.as_str()] {
                 assert_eq!(words.matches(exact).count(), 1);
             }
             for introduction in generated_words(pairs) {
-                for repeated_request in ["valutare", "valutazione", "examiner", "examen", "je joins", "allegato"] {
+                for repeated_request in [
+                    "valutare",
+                    "valutazione",
+                    "examiner",
+                    "examen",
+                    "je joins",
+                    "allegato",
+                ] {
                     assert!(!introduction.contains(repeated_request));
                 }
             }
@@ -780,34 +828,71 @@ fn second_writer_has_a_complete_letter_in_both_languages_and_preserves_every_sou
         }
         let regular_application = regular.passages[0].segments[1].text();
         let short_application = shorter.passages[0].segments[1].text();
-        assert!(median_sentence_words(short_application) * 4 <= median_sentence_words(regular_application) * 3);
+        assert!(
+            median_sentence_words(short_application) * 4
+                <= median_sentence_words(regular_application) * 3
+        );
         let regular_evidence = &regular.passages[1].segments;
         let shorter_evidence = &shorter.passages[1].segments;
-        assert_eq!(retained_sources(regular_evidence), retained_sources(shorter_evidence));
-        for (long, short) in generated_words(regular_evidence).iter().zip(generated_words(shorter_evidence)).take(4) {
+        assert_eq!(
+            retained_sources(regular_evidence),
+            retained_sources(shorter_evidence)
+        );
+        for (long, short) in generated_words(regular_evidence)
+            .iter()
+            .zip(generated_words(shorter_evidence))
+            .take(4)
+        {
             assert_ne!(long, &short);
             assert!(median_sentence_words(short) * 4 <= median_sentence_words(long) * 3);
         }
         assert_eq!(write(Direction::Withdrawn).passages, regular.passages);
-        assert_eq!(write(confirmed("Use short sentences, and add an award.", BOTH)).passages, regular.passages);
+        assert_eq!(
+            write(confirmed("Use short sentences, and add an award.", BOTH)).passages,
+            regular.passages
+        );
     }
 }
 
 #[test]
 fn second_writer_counts_the_greeting_and_closing_with_retained_line_breaks() {
     for (count, allowed) in [(30, true), (31, false)] {
-        let records: Vec<_> = (0..count).map(|id| fact(id + 100, "project", "Checked a label.")).collect();
-        assert_eq!(compose_version(
-            WriterVersion::V2, "it", "Tecnico di inventario", &choices(&records), &records,
-            None, Direction::VerifiedEmpty,
-        ).is_ok(), allowed);
+        let records: Vec<_> = (0..count)
+            .map(|id| fact(id + 100, "project", "Checked a label."))
+            .collect();
+        assert_eq!(
+            compose_version(
+                WriterVersion::V2,
+                "it",
+                "Tecnico di inventario",
+                &choices(&records),
+                &records,
+                None,
+                Direction::VerifiedEmpty,
+            )
+            .is_ok(),
+            allowed
+        );
     }
     for (breaks, allowed) in [(58, true), (59, false)] {
-        let record = [fact(150, "project", &format!("Start{}End", "\n".repeat(breaks)))];
-        assert_eq!(compose_version(
-            WriterVersion::V2, "fr-CH", "Technicien de stock", &choices(&record), &record,
-            None, Direction::VerifiedEmpty,
-        ).is_ok(), allowed);
+        let record = [fact(
+            150,
+            "project",
+            &format!("Start{}End", "\n".repeat(breaks)),
+        )];
+        assert_eq!(
+            compose_version(
+                WriterVersion::V2,
+                "fr-CH",
+                "Technicien de stock",
+                &choices(&record),
+                &record,
+                None,
+                Direction::VerifiedEmpty,
+            )
+            .is_ok(),
+            allowed
+        );
     }
 }
 
@@ -816,15 +901,38 @@ fn explicit_first_writer_keeps_its_original_application_and_evidence_words() {
     let records = [fact(90, "project", "Un journal de bord vérifié.")];
     let selected = choices(&records);
     let letter = compose_version(
-        WriterVersion::V1, "fr-CH", "Assistant documentaire", &selected, &records,
-        None, Direction::VerifiedEmpty,
-    ).unwrap();
+        WriterVersion::V1,
+        "fr-CH",
+        "Assistant documentaire",
+        &selected,
+        &records,
+        None,
+        Direction::VerifiedEmpty,
+    )
+    .unwrap();
     let (application, evidence) = body_passages(&letter);
     assert_eq!(letter.version, WriterVersion::V1);
     assert_eq!(serde_json::to_value(letter.version).unwrap(), "v1");
-    assert_eq!(application, "Je vous adresse ma candidature au poste « Assistant documentaire » afin de soumettre à votre appréciation mon parcours et les activités dont je rends compte dans cette lettre.");
+    assert_eq!(
+        application,
+        "Je vous adresse ma candidature au poste « Assistant documentaire » afin de soumettre à votre appréciation mon parcours et les activités dont je rends compte dans cette lettre."
+    );
     assert_eq!(evidence.len(), 2);
-    assert_eq!(evidence[0].text(), "Pour l’examen de ma candidature au poste « Assistant documentaire », je vous soumets une contribution issue de mon travail de projet :");
+    assert_eq!(
+        evidence[0].text(),
+        "Pour l’examen de ma candidature au poste « Assistant documentaire », je vous soumets une contribution issue de mon travail de projet :"
+    );
     assert_eq!(evidence[1].text(), records[0].contribution);
-    assert_eq!(letter, compose("fr-CH", "Assistant documentaire", &selected, &records, None, Direction::VerifiedEmpty).unwrap());
+    assert_eq!(
+        letter,
+        compose(
+            "fr-CH",
+            "Assistant documentaire",
+            &selected,
+            &records,
+            None,
+            Direction::VerifiedEmpty
+        )
+        .unwrap()
+    );
 }

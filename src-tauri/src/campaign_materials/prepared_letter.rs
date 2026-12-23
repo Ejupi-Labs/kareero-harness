@@ -45,7 +45,10 @@ fn digest<T: Serialize>(value: &T) -> Result<String, Error> {
 /// Use the same paragraph order for the reviewed original and its personal copy.
 /// First-generation files must retain their exact historical byte layout.
 pub(super) fn document_paragraphs(
-    letter: &LocalLetter, opening: &str, motivation: &str, closing: &str,
+    letter: &LocalLetter,
+    opening: &str,
+    motivation: &str,
+    closing: &str,
 ) -> Result<Vec<Paragraph>, Error> {
     use super::local_letter::{Segment, Slot, WriterVersion};
     let [application, evidence] = &letter.passages;
@@ -74,16 +77,26 @@ pub(super) fn document_paragraphs(
             append(closing);
         }
         WriterVersion::V2 => {
-            let [Segment::Generated { text: greeting }, Segment::Generated { text: introduction }] = application.segments.as_slice() else {
+            let [
+                Segment::Generated { text: greeting },
+                Segment::Generated { text: introduction },
+            ] = application.segments.as_slice()
+            else {
                 return Err(Error::StoreUnavailable);
             };
-            let Some((Segment::Generated { text: farewell }, body)) = evidence.segments.split_last() else {
+            let Some((Segment::Generated { text: farewell }, body)) =
+                evidence.segments.split_last()
+            else {
                 return Err(Error::StoreUnavailable);
             };
             if body.is_empty() {
                 return Err(Error::StoreUnavailable);
             }
-            append(if opening.trim().is_empty() { greeting } else { opening });
+            append(if opening.trim().is_empty() {
+                greeting
+            } else {
+                opening
+            });
             append(introduction);
             if !motivation.trim().is_empty() {
                 append(motivation);
@@ -91,7 +104,11 @@ pub(super) fn document_paragraphs(
             for segment in body {
                 append(segment.text());
             }
-            append(if closing.trim().is_empty() { farewell } else { closing });
+            append(if closing.trim().is_empty() {
+                farewell
+            } else {
+                closing
+            });
         }
     }
     if paragraphs.len() > 64 {
@@ -337,15 +354,21 @@ fn existing(root: &Path, request: &Request) -> Result<Option<Operation>, Error> 
     let Some(mut bound) = store(root, false)? else {
         return Ok(None);
     };
-    let tx = bound.db.transaction().map_err(|_| Error::StoreUnavailable)?;
+    let tx = bound
+        .db
+        .transaction()
+        .map_err(|_| Error::StoreUnavailable)?;
     let result = operation_in_goal(&tx, &request.selection.goal_id, id)?;
     if result.is_none() {
         // A missing receipt is useful only if this operation is still free.
         // Never invite a retry against another goal or another kind of file.
-        let occupied: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=?)",
-            [id.to_string()], |row| row.get(0),
-        ).map_err(|_| Error::StoreUnavailable)?;
+        let occupied: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=?)",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::StoreUnavailable)?;
         if occupied {
             return Err(Error::RequestConflict);
         }

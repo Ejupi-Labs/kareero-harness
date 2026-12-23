@@ -56,7 +56,12 @@ impl Contents {
             if local.letter.role != self.title {
                 return Err(Error::StoreUnavailable);
             }
-            document_paragraphs(&local.letter, &wording.opening, &wording.motivation, &wording.closing)?
+            document_paragraphs(
+                &local.letter,
+                &wording.opening,
+                &wording.motivation,
+                &wording.closing,
+            )?
         } else {
             let mut paragraphs = vec![Paragraph {
                 style: ParagraphStyle::Title,
