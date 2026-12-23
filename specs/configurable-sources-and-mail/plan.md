@@ -30,3 +30,12 @@ Keep all product targets, dependencies and configuration unchanged. In a separat
 Add one last step to the existing GitHub-hosted Linux check after the normal tests. Keep all existing tests, permissions, triggers and platform jobs intact. Require a disposable runner and the same clean Git revision. Use the existing locked dependencies offline in a private source copy with its own empty target. Pin the two original source inputs and verify the resulting replacements. Build only the library test executable. No shared cache updates, credentials, installation, artifact upload or publication.
 
 Launch only the counted tests in an unprivileged transient service with a fresh private runtime directory and network namespace containing just loopback. Keep the executable and driver read-only with no home, project, secret or network dependency. Bound runtime and clean up after success or failure. Require all three negative controls and the parent with four distinct positive child receipts. Report a failure on skipped, filtered-away, missing, repeated or unexpected evidence even if the executable exited successfully. Unit-test these checks locally with synthetic records before committing the execution step.
+
+## Choose one further request while the search is open
+
+Keep the native service and its existing request scope. Extend the shared results and review surface. Isolate renderer work from the controlled HTTP proof and leave the existing one-request and interruption checks intact.
+
+- [ ] Reproduce loss of the original result on dismissal. Verify both entry points, stale controls, exact scope and focus. Implement the return to results and a clear description of the current choice.
+- [ ] Exercise first and second page coverage, overlapping rows, detail instead of page, local source retention, failure, retry and restart. Preserve the original provider and authority behavior.
+- [ ] Confirm the [open-search walkthrough](panta-criteria-walkthrough.md#choose-a-follow-up-during-an-open-search) in an isolated native and HTTP exercise, with independent review, new failure controls and no change to production networking.
+- [ ] Verify actual interaction and accessibility on the integrated candidate. Record remaining installed and provider scope, including the separate [retained collection](https://github.com/Ejupi-Labs/kareero-harness/issues/64).
