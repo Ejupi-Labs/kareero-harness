@@ -140,7 +140,7 @@ class ColdStoreControls(unittest.TestCase):
         self.write('goal-agent.sqlite3', '''CREATE TABLE sessions(goal_id TEXT, revision INTEGER, state TEXT);
             CREATE TABLE requests(id TEXT, goal_id TEXT, digest BLOB);
             CREATE TABLE delivery_claims(delivery_key TEXT, attempt_id TEXT, goal_id TEXT);
-            PRAGMA user_version=1; PRAGMA application_id=1262969171;''',
+            PRAGMA user_version=1; PRAGMA application_id=0x4b474153;''',
             'INSERT INTO sessions VALUES(?,?,?)', [(GOAL_ID, 2, json.dumps(state))])
 
     def write(self, name, schema, query, rows):
