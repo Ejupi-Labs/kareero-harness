@@ -6,7 +6,7 @@ import re
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 
 class CheckFailure(Exception):
@@ -124,6 +124,140 @@ class Observations(unittest.TestCase):
         rows[-1]["rect"] = (10, 20, 500, 35)
         self.assertEqual(window.document_marks(rows, VIEW), {
             "cv-contribution", "letter-motivation", "letter-contribution"})
+
+    def test_packet_editor_preserves_the_explicit_actions_and_their_reasons(self):
+        driver = object.__new__(window.Window)
+        driver.observations = []
+        driver.manual_action = Mock(return_value="exact listing action")
+        driver.click = Mock()
+        driver.expect = Mock()
+        driver.type = Mock()
+        driver.toggle = Mock()
+        driver.focus = Mock(return_value={"text": window.CONTRIBUTION})
+        driver.read_packet = Mock()
+        driver.read_timestamp = Mock(return_value="2026-01-02T03:04:05Z")
+        driver.no_delivery = Mock()
+        driver.return_focus = Mock()
+
+        driver.prepare_packet()
+
+        self.assertEqual(driver.manual_action.call_args_list, [
+            call("Prepare application packet", "packet-open-control")])
+        self.assertEqual(driver.click.call_args_list, [
+            call("exact listing action", "packet-open-control"),
+            call("Review CV and cover letter", "packet-preview-action"),
+            call("Save reviewed version", "packet-save-action"), call("Back to listing", "return-focus")])
+        self.assertEqual(driver.expect.call_args_list, [
+            call("Review CV and cover letter", reason="packet-open-editor"),
+            call("Save reviewed version", reason="packet-preview-ready"),
+            call("Export Word documents", reason="packet-save-ready")])
+        driver.type.assert_called_once_with("Why are you applying?", window.MOTIVATION, "packet-motivation")
+        self.assertEqual(driver.toggle.call_args_list, [
+            call("I approve this motivation for the letter", "packet-motivation-approval"),
+            call("Include " + window.CONTRIBUTION, "packet-fact-selection")])
+        self.assertEqual(driver.focus.call_args_list, [
+            call("CV wording", window.ENTRIES, "packet-cv-wording"),
+            call("Cover letter wording", window.ENTRIES, "packet-letter-wording")])
+        self.assertEqual(driver.read_packet.call_args_list, [call(review=True), call()])
+        driver.read_timestamp.assert_called_once_with("packet", "packet-save-timestamp")
+        driver.no_delivery.assert_called_once_with()
+        driver.return_focus.assert_called_once_with("exact listing action")
+        self.assertEqual(driver.observations, ["packet-reviewed", "packet-saved", "packet-returned"])
+
+        for values, expected in ((["wrong"], "packet-cv-wording"),
+                                 ([window.CONTRIBUTION, "wrong"], "packet-letter-wording")):
+            with self.subTest(reason=expected):
+                driver.focus.side_effect = [{"text": value} for value in values]
+                driver.click.reset_mock()
+                driver.observations.clear()
+                with self.assertRaisesRegex(CheckFailure, "^" + expected + "$"):
+                    driver.prepare_packet()
+                self.assertEqual(driver.click.call_args_list, [call("exact listing action", "packet-open-control")])
+                self.assertEqual(driver.observations, [])
+
+    def test_document_scan_retains_the_original_positive_marks_and_specific_missing_reason(self):
+        cv = [record("CV", "heading"), record(window.CONTRIBUTION)]
+        letter = [record("Cover letter", "heading")]
+        contribution = record(window.CONTRIBUTION)
+        motivation = record(window.MOTIVATION)
+        cases = (
+            ([], "packet-documents-unseen"),
+            (letter + [contribution, motivation], "packet-cv-contribution"),
+            (cv + letter, "packet-letter-document"),
+            (cv + letter + [contribution], "packet-letter-motivation"),
+            (cv + letter + [motivation], "packet-letter-contribution"),
+            (cv + letter + [contribution, motivation], None),
+        )
+        driver = object.__new__(window.Window)
+        for rows, expected in cases:
+            with self.subTest(reason=expected):
+                def scan(collect, done, reason, incomplete_reason):
+                    self.assertEqual(reason, "packet-document-scan")
+                    collect(rows, VIEW)
+                    if not done():
+                        raise CheckFailure(incomplete_reason())
+                driver.scan = scan
+                if expected:
+                    with self.assertRaisesRegex(CheckFailure, "^" + expected + "$"):
+                        driver.observe_documents()
+                else:
+                    driver.observe_documents()
+
+        driver.scan = Mock(side_effect=CheckFailure("window-identity"))
+        with self.assertRaisesRegex(CheckFailure, "^window-identity$"):
+            driver.observe_documents()
+
+    def test_packet_overview_and_disclosure_use_one_scan_each_with_static_reasons(self):
+        driver = object.__new__(window.Window)
+        driver.observe = Mock()
+        driver.observe_documents = Mock()
+        driver.disclose = Mock()
+        driver.read_packet(review=True)
+        self.assertEqual(driver.observe.call_args_list, [
+            call("Review both documents", window.TITLE, window.GOAL, window.ADDRESS,
+                 window.EXCERPT, "Source unverified", reason="packet-overview-scan",
+                 missing_reasons=(("Review both documents", "packet-overview-heading"),
+                                  (window.TITLE, "packet-overview-listing"),
+                                  (window.GOAL, "packet-overview-listing"),
+                                  (window.ADDRESS, "packet-overview-address"),
+                                  (window.EXCERPT, "packet-overview-excerpt"),
+                                  ("Source unverified", "packet-overview-provenance"))),
+            call(window.CONTRIBUTION, window.SOURCE, reason="packet-evidence-scan",
+                 missing_reasons=((window.CONTRIBUTION, "packet-evidence-contribution"),
+                                  (window.SOURCE, "packet-evidence-source"))),
+        ])
+        driver.observe_documents.assert_called_once_with()
+        driver.disclose.assert_called_once_with("Evidence used in this version", "packet-evidence-disclosure")
+
+        # A missing-text diagnosis is selected only at the end of the same sweep.
+        driver = object.__new__(window.Window)
+        def scan(collect, done, reason, incomplete_reason):
+            self.assertEqual(reason, "packet-evidence-scan")
+            collect([record(window.CONTRIBUTION)], VIEW)
+            self.assertFalse(done())
+            raise CheckFailure(incomplete_reason())
+        driver.scan = scan
+        with self.assertRaisesRegex(CheckFailure, "^packet-evidence-source$"):
+            driver.observe(window.CONTRIBUTION, window.SOURCE, reason="packet-evidence-scan",
+                           missing_reasons=((window.CONTRIBUTION, "packet-evidence-contribution"),
+                                            (window.SOURCE, "packet-evidence-source")))
+
+    def test_scan_deadline_selects_diagnostic_without_retrying_or_masking_input_failure(self):
+        driver = object.__new__(window.Window)
+        driver.wheel = Mock()
+        driver.snapshot = Mock(return_value=[])
+        with patch.object(window.time, "monotonic", side_effect=[0, 24]):
+            with self.assertRaisesRegex(CheckFailure, "^packet-cv-contribution$"):
+                driver.scan(lambda *_: None, lambda: False, "packet-document-scan",
+                            lambda: "packet-cv-contribution")
+        driver.snapshot.assert_not_called()
+        driver.wheel.assert_not_called()
+        with patch.object(window.time, "monotonic", return_value=0):
+            driver.wheel.side_effect = CheckFailure("packet-document-scan")
+            with self.assertRaisesRegex(CheckFailure, "^packet-document-scan$"):
+                driver.scan(lambda *_: None, lambda: False, "packet-document-scan",
+                            lambda: "packet-cv-contribution")
+        driver.wheel.assert_called_once_with(4, 36, "packet-document-scan")
 
     def test_saved_timestamp_requires_the_specific_visible_receipt(self):
         first = "2026-01-02T03:04:05.123456789Z"

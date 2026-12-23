@@ -53,6 +53,36 @@ class InstalledPacketReceiptTests(unittest.TestCase):
         self.assertTrue(check.accepted(check.checked_result(self.passed, self.pins, 0)))
         self.assertIsNone(check.checked_result(partial | {"reason": "complete"}, self.pins, 0))
 
+    def test_packet_failure_codes_are_explicit_and_never_qualify_a_partial_run(self):
+        reasons = (
+            "packet-open-control", "packet-open-editor", "packet-motivation",
+            "packet-motivation-approval", "packet-fact-selection", "packet-cv-wording",
+            "packet-letter-wording", "packet-preview-action", "packet-preview-ready",
+            "packet-overview-scan", "packet-overview-heading", "packet-overview-listing",
+            "packet-overview-address", "packet-overview-excerpt", "packet-overview-provenance",
+            "packet-document-scan", "packet-documents-unseen", "packet-cv-contribution",
+            "packet-letter-document", "packet-letter-motivation", "packet-letter-contribution",
+            "packet-evidence-disclosure", "packet-evidence-scan",
+            "packet-evidence-contribution", "packet-evidence-source",
+            "packet-save-action", "packet-save-ready", "packet-save-timestamp",
+            "reopen-packet-control", "reopen-packet-history", "reopen-packet-version",
+            "reopen-packet-open", "reopen-packet-ready", "reopen-packet-timestamp",
+            "reopen-packet-receipt-mismatch", "packet-export-action", "packet-export-scan",
+            "packet-export-confirmation", "packet-export-cv", "packet-export-letter",
+        )
+        partial = check.new_receipt(self.pins)
+        end = check.STEPS.index("assessment-returned") + 1
+        partial.update(observations=list(check.STEPS[:end]),
+                       viewports=[{"width": 960, "height": 700}])
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                failed = partial | {"reason": reason}
+                self.assertEqual(check.checked_result(failed, self.pins, 0), failed)
+                self.assertFalse(check.accepted(failed))
+                self.assertIsNone(check.checked_result(self.passed | {"reason": reason}, self.pins, 0))
+        for value in ("packet-cv-wording: private text", "packet-document-scan /private/path"):
+            self.assertIsNone(check.checked_result(partial | {"reason": value}, self.pins, 0))
+
     def test_recovery_refuses_a_second_result_and_an_extra_link(self):
         with tempfile.TemporaryDirectory() as path:
             home = Path(path)
