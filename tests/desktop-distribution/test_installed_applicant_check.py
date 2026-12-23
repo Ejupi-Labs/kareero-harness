@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import tempfile
 import unittest
@@ -87,9 +88,105 @@ class RouteReceiptTests(unittest.TestCase):
             self.assertEqual(incomplete["outcome"], "INCOMPLETE")
             self.assertEqual(incomplete["reason"], "scope-retirement")
             self.assertEqual(incomplete["observations"], original["observations"])
+            failed_carrier = check.read_route(path, 1, "existing-fact", PINS)
+            self.assertEqual(failed_carrier["outcome"], "INCOMPLETE")
+            self.assertEqual(failed_carrier["reason"], "carrier-incomplete")
+            self.assertEqual(failed_carrier["observations"], original["observations"])
+
+    def test_private_result_ignores_adjacent_service_diagnostics_and_refuses_replacement(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            observation = result("existing-fact")
+            (home / "service.stdout").write_text("xdg activation diagnostics\n" + json.dumps(observation) + "\n")
+            check.write_private_result(home, observation)
+            self.assertEqual(check.read_private_result(home), observation)
+            with self.assertRaises((OSError, check.CheckFailure)):
+                check.write_private_result(home, observation)
+            (home / check.RESULT_NAME).unlink()
+            (home / check.RESULT_NAME).symlink_to(home / "service.stdout")
+            with self.assertRaises((OSError, check.CheckFailure)):
+                check.read_private_result(home)
+
+    def test_duplicate_keys_cannot_suppress_an_independent_other_route(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            first = Path(temporary) / "first"
+            first.write_text('{"schema":"duplicate","schema":"other"}')
+            self.assertIsNone(check.read_route(first, 0, "first-launch", PINS))
+            summary = check.summarize_routes(PINS, {"first-launch": None, "existing-fact": result("existing-fact")})
+            self.assertEqual(summary["routes"]["existing-fact"]["outcome"], "PASS")
 
 
 class NativeRecordTests(unittest.TestCase):
+    def test_only_on_screen_review_values_and_exact_native_confirmation_time_qualify(self):
+        def node(text, rect, role="paragraph"):
+            return {"name": text, "text": "", "role": role, "states": {"VISIBLE", "SHOWING"}, "rect": rect}
+
+        tree = [node("Proposed applicant", (15, 20, 200, 30)),
+                node("Synthetic writing applicant", (15, 70, 260, 30)),
+                node("No direction will be saved.", (15, 850, 300, 30)),
+                node("Unrelated hidden parent", (0, 0, 800, 700), role="document web"),
+                node("Confirmed 2026-01-02 at 03:04:05 UTC", (15, 160, 400, 30))]
+        visible = check.visible_text(tree, (0, 0, 960, 700))
+        self.assertIn("Synthetic writing applicant", visible)
+        self.assertNotIn("No direction will be saved.", visible)
+        self.assertNotIn("Unrelated hidden parent", visible)
+        self.assertEqual(check.confirmation_time(visible, 1767323045), 1767323045)
+        with self.assertRaises(check.CheckFailure):
+            check.confirmation_time(visible, 1767323046)
+        with self.assertRaises(check.CheckFailure):
+            check.confirmation_time("Confirmed 2026-02-31 at 03:04:05 UTC")
+
+    def test_owner_scope_binds_exact_completed_record_and_immutable_reservation(self):
+        from uuid import UUID
+        pins = tuple(UUID(int=number).bytes for number in range(1, 5))
+        receipt = {key: str(UUID(bytes=value)) for key, value in zip(
+            ("operationId", "applicantId", "enrollmentGeneration", "selectionGeneration"), pins)}
+        witness = lambda inode: {"device": 2, "inode": inode, "handle_type": 1, "handle": [inode]}
+        reserved = {"version": 2, "state": "reserved", "principal": 1234, "receipt": receipt,
+                    **{name: witness(index) for index, name in enumerate(
+                        ("record", "control_parent", "workspace", "writing_directory", "settlement"), 1)}}
+        encode = lambda value: json.dumps(value, separators=(",", ":")).encode() + b"\n"
+        complete = {**reserved, "state": "complete", **{name: witness(index) for index, name in enumerate(
+                    ("namespace", "main", "journal", "history"), 6)},
+                    "reservation_digest": list(hashlib.sha256(encode(reserved)).digest())}
+        scope, parsed = check.owner_scope(encode(reserved) + encode(complete), pins, 1234)
+        self.assertEqual(scope, hashlib.sha256(encode(complete)).digest())
+        self.assertEqual(parsed, complete)
+        altered = copy.deepcopy(complete)
+        altered["receipt"]["applicantId"] = str(UUID(int=99))
+        with self.assertRaises(check.CheckFailure):
+            check.owner_scope(encode(reserved) + encode(altered), pins, 1234)
+        altered = copy.deepcopy(complete)
+        altered["reservation_digest"][0] ^= 1
+        with self.assertRaises(check.CheckFailure):
+            check.owner_scope(encode(reserved) + encode(altered), pins, 1234)
+
+    def test_history_binds_genesis_and_the_four_saved_effects(self):
+        scope = b"s" * 32
+        operation = b"o" * 16
+        intent = b"i" * 32
+        states = [b"g" * 32, b"g" * 32, b"p" * 32, b"p" * 32, b"s" * 32]
+        frames = []
+        for phase, ledger in enumerate(states):
+            prev = hashlib.sha256(frames[-1]).digest() if frames else bytes(32)
+            frames.append(bytes((1, phase)) + scope + prev + ledger +
+                          (operation + intent if phase else bytes(48)))
+        genesis = frames[0]
+        history = b"".join(frames)
+        self.assertTrue(check.valid_history(genesis, scope, states[0]))
+        self.assertTrue(check.valid_history(history, scope, states[0], operation, intent, states[2], states[4]))
+        for position in (1, 36, 67, 109, 125, 146 + 1, 4 * 146 + 67):
+            changed = bytearray(history)
+            changed[position] ^= 1
+            self.assertFalse(check.valid_history(bytes(changed), scope, states[0], operation, intent, states[2], states[4]))
+        self.assertFalse(check.valid_history(history[:-146], scope, states[0], operation, intent, states[2], states[4]))
+
+    def test_saved_owner_cannot_be_replaced_even_with_the_same_inode(self):
+        name = "control/writing-preferences.owner.json"
+        before = {name: [1, 2, 0o600, 1, "a" * 64]}
+        after = {name: [1, 2, 0o600, 1, "b" * 64]}
+        self.assertFalse(check.unchanged_except_direction(before, after))
+
     def test_original_operation_must_match_the_reviewed_source(self):
         operation = "10000000-0000-4000-8000-000000000001"
         direction = "20000000-0000-4000-8000-000000000001"

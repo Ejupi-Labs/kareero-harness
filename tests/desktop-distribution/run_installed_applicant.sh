@@ -55,6 +55,16 @@ run_route() (
             sudo -n pgrep -u "$uid" >/dev/null 2>&1
             if [[ $? != 1 ]]; then closed=no; fi
             if [[ "$closed" == yes ]]; then
+                if [[ "$service" == yes ]]; then
+                    sudo -n -u "$account" /usr/bin/env -i HOME="$stage/home" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+                        /usr/bin/python3 -EsB "$stage/installed_applicant_check.py" "${pins[@]}" recover "$route" \
+                        >"$reports/$route.json" 2>"$reports/$route.recovery.stderr"
+                    if [[ $? != 0 && "$status" == 0 ]]; then status=96; fi
+                    sudo -n pgrep -u "$uid" >/dev/null 2>&1
+                    if [[ $? != 1 ]]; then closed=no; fi
+                fi
+            fi
+            if [[ "$closed" == yes ]]; then
                 sudo -n /usr/sbin/userdel "$account" >/dev/null 2>&1 || closed=no
                 if getent passwd "$account" >/dev/null || getent group "$account" >/dev/null; then closed=no; fi
             fi
@@ -98,7 +108,7 @@ run_route() (
         /usr/bin/dbus-run-session -- /usr/bin/xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
         /usr/bin/python3 -EsB "$stage/installed_applicant_check.py" "${pins[@]}" \
         run "$route" "$stage/$(basename "$archive")" "$stage/package.json" \
-        >"$reports/$route.json" 2>"$reports/$route.stderr"
+        >"$reports/$route.stdout" 2>"$reports/$route.stderr"
 )
 
 # The second route must execute even when the first package, launch or product check is held.

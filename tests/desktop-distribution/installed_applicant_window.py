@@ -11,7 +11,7 @@ import time
 import pyatspi
 from gi.repository import GLib
 
-from installed_applicant_check import CheckFailure, require, sha
+from installed_applicant_check import CheckFailure, VISIBLE_TEXT_ROLES, confirmation_time, require, sha, visible_text
 
 
 BUTTONS = ("push button", "button")
@@ -105,11 +105,14 @@ def relations(node, kind):
 
 def describe(node):
     state = node.getState()
-    result = {"name": normalize(node.name or ""), "role": node.getRoleName(),
+    role = node.getRoleName()
+    if role == "section" and node.childCount == 0:
+        role = "section-text"
+    result = {"name": normalize(node.name or ""), "role": role,
               "text": get_text(node), "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
     if not result["name"] and result["role"] in BUTTONS + ENTRIES + ("check box",):
         result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
-    if result["role"] in BUTTONS + ENTRIES + ("check box", "heading") or "FOCUSED" in result["states"]:
+    if result["role"] in VISIBLE_TEXT_ROLES or "FOCUSED" in result["states"]:
         try:
             rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
             result["rect"] = (rect.x, rect.y, rect.width, rect.height)
@@ -298,7 +301,15 @@ class Window:
         raise CheckFailure(reason)
 
     def texts(self, *values, reason="control-unavailable"):
-        return self.wait(lambda tree: all(value in blob(tree) for value in values), reason)
+        return self.wait(lambda tree: all(value in visible_text(tree, self.client()) for value in values), reason)
+
+    def focused_review(self, name, *values):
+        self.focus(name)
+        tree = self.texts(*values, reason="review-association")
+        focused = [node for node in controls(tree, name, BUTTONS) if "FOCUSED" in node["states"]]
+        require(len(focused) == 1, "review-association")
+        self.visible(focused[0])
+        return focused[0], visible_text(tree, self.client())
 
     def key(self, key):
         self.active()
@@ -346,24 +357,25 @@ class Window:
         self.click("Review fact")
         self.texts(contribution, source)
         self.click("Confirm and save")
-        self.wait(lambda tree: contribution in blob(tree) and source in blob(tree)
+        self.wait(lambda tree: contribution in visible_text(tree, self.client()) and source in visible_text(tree, self.client())
                   and bool(controls(tree, "Check applicant for writing", BUTTONS)), "native-state", seconds=25)
 
     def open_setup(self):
         self.click("Check applicant for writing")
         unavailable = "Applicant setup is unavailable in this workspace."
-        tree = self.wait(lambda rows: bool(controls(rows, "Display name", ENTRIES)) or unavailable in blob(rows),
+        tree = self.wait(lambda rows: bool(controls(rows, "Display name", ENTRIES)) or unavailable in visible_text(rows, self.client()),
                          "setup-unavailable", seconds=25)
-        return unavailable not in blob(tree)
+        return unavailable not in visible_text(tree, self.client())
 
     def review_applicant(self, applicant):
         self.type("Display name", applicant)
         self.click("Review a separate new applicant")
-        self.texts("Proposed applicant", applicant, "New workspace code", "No direction will be saved.", reason="review-association")
-        confirm = self.focus("Confirm this applicant")
+        confirm, screen = self.focused_review("Confirm this applicant", "Proposed applicant", applicant,
+                                              "New workspace code", "No direction will be saved.")
         description = confirm["description"]
         cue = re.search(r"New workspace code\s+([0-9a-f]{6}-[0-9a-f]{6})", description)
-        require(applicant in description and "No direction will be saved." in description and cue, "review-association")
+        require(applicant in description and "No direction will be saved." in description and cue
+                and cue.group(1) in screen, "review-association")
         return sha(cue.group(1).encode())
 
     def confirm_applicant(self):
@@ -384,23 +396,24 @@ class Window:
         self.key("space")
         self.wait(lambda tree: any("CHECKED" in node["states"] for node in controls(tree, "Italian", ("check box",))))
         self.click("Review direction")
-        self.texts("Review your direction", direction, "Italian", "across goals", reason="review-association")
-        button = self.focus("Save direction")
+        button, _ = self.focused_review("Save direction", "Review your direction", "Synthetic writing applicant",
+                                        direction, "Italian", "across goals")
         require(all(value in button["description"] for value in ("Synthetic writing applicant", direction, "Italian", "across goals")), "review-association")
 
     def save_direction(self, direction):
         self.focus("Save direction")
         self.key("Return")
         self.texts("Save direction: original change confirmed.", reason="writing-unavailable")
-        self.read_direction(direction)
+        return self.read_direction(direction)
 
-    def read_direction(self, direction):
+    def read_direction(self, direction, expected_time=None):
         observed = self.texts("Current", direction, "Entered by you", "Italian", "Confirmed", reason="writing-unavailable")
-        require(re.search(r"Confirmed \d{4}-\d{2}-\d{2} at \d{2}:\d{2}:\d{2} UTC", blob(observed)), "writing-unavailable")
+        return confirmation_time(visible_text(observed, self.client()), expected_time)
 
-    def view_source(self, direction):
+    def view_source(self, direction, expected_time):
         self.click("View source")
-        self.texts("Original direction", direction, "Entered by you", "Italian")
+        observed = self.texts("Original direction", direction, "Entered by you", "Italian", "Confirmed")
+        confirmation_time(visible_text(observed, self.client()), expected_time)
 
     def return_source(self):
         self.click("Back to writing preferences")
@@ -409,9 +422,10 @@ class Window:
         require(len(focused) == 1, "control-unavailable")
         self.visible(focused[0])
 
-    def check_last_change(self, direction):
+    def check_last_change(self, direction, expected_time):
         self.click("Check last change")
         self.texts("The original change was saved.", "Current", direction, "Italian")
+        self.read_direction(direction, expected_time)
 
     def close(self):
         require(not self.closed, "window-close")

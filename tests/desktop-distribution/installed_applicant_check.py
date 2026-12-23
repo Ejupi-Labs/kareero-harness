@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -39,6 +40,11 @@ REASONS = {"complete", "first-use-unavailable", "account-preflight", "package-ve
            "native-state", "window-close", "scope-retirement", "unexpected-failure", "carrier-incomplete"}
 PIN_LENGTHS = {"sourceRevision": 40, "tree": 40, "archiveSha256": 64, "desktopSha256": 64}
 MAX_OUTPUT = 16384
+RESULT_NAME = "installed-applicant-result.json"
+HISTORY_FRAME_BYTES = 146
+VISIBLE_TEXT_ROLES = {"paragraph", "label", "heading", "text", "static", "status bar", "alert", "button",
+                      "push button", "entry", "check box", "list item", "description term", "description value",
+                      "section-text"}
 
 
 class CheckFailure(Exception):
@@ -54,6 +60,33 @@ def require(condition, reason="native-state"):
 
 def exact_hex(value, length):
     return isinstance(value, str) and re.fullmatch(rf"[a-f0-9]{{{length}}}", value) is not None
+
+
+def visible_text(tree, viewport):
+    left, top, width, height = viewport
+    observed = []
+    for node in tree:
+        rect = node.get("rect")
+        if (node["role"] not in VISIBLE_TEXT_ROLES or not {"VISIBLE", "SHOWING"} <= node["states"]
+                or not rect or rect[2] <= 0 or rect[3] <= 0):
+            continue
+        x, y, w, h = rect
+        if left - 1 <= x and top - 1 <= y and x + w <= left + width + 1 and y + h <= top + height + 1:
+            observed.append(node["name"])
+            if node["name"] != node["text"]:
+                observed.append(node["text"])
+    return " ".join(" ".join(observed).split())
+
+
+def confirmation_time(text, expected=None):
+    found = set(re.findall(r"Confirmed (\d{4}-\d{2}-\d{2} at \d{2}:\d{2}:\d{2} UTC)", text))
+    require(len(found) == 1, "writing-unavailable")
+    try:
+        observed = int(datetime.strptime(found.pop(), "%Y-%m-%d at %H:%M:%S UTC").replace(tzinfo=timezone.utc).timestamp())
+    except (ValueError, OverflowError, OSError):
+        raise CheckFailure("writing-unavailable") from None
+    require(observed > 0 and (expected is None or type(expected) is int and observed == expected), "writing-unavailable")
+    return observed
 
 
 def required_observations(route):
@@ -247,7 +280,9 @@ def original_registry(control, workspace):
         require(only(db, "SELECT operation, applicant, enrollment, selection, kind, outcome FROM applicant_receipts") ==
                 (*pins, "enrollment", "selected"))
         require(only(db, "SELECT count(*) FROM applicant_namespace_intents") == (1,))
-    return registry, pins, sha(binding[3].encode())
+    root = registry / ("applicant-writing-" + UUID(enrollment["writing_child"]).hex)
+    require(UUID(enrollment["writing_child"]).int and private_object(root, True))
+    return registry, pins, sha(binding[3].encode()), root
 
 
 def valid_direction_record(revision, operation, operation_id):
@@ -257,39 +292,107 @@ def valid_direction_record(revision, operation, operation_id):
         return (source["operation"] == intent["operation"] == operation_id
                 and UUID(source["direction"]).int != 0 and UUID(operation_id).int != 0
                 and source["revision"] == 1 and source["predecessor"] == intent["expected_base"] == 0
-                and source["state"] == "Confirmed" and source["actor"] == "Applicant" and source["confirmed_at"] > 0
+                and source["state"] == "Confirmed" and source["actor"] == "Applicant"
+                and type(source["confirmed_at"]) is int and source["confirmed_at"] > 0
                 and source["content"] == content and intent["action"] == {"Save": content}
                 and operation["outcome"] == {"Settled": 1})
     except (TypeError, KeyError, ValueError, AttributeError):
         return False
 
 
-def direction_state(registry, control, pins, head):
+def bound_digest(domain, scope, data=b""):
+    return hashlib.sha256(domain + scope + data).digest()
+
+
+def compact_json(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def owner_scope(data, pins, principal):
+    lines = data.splitlines(keepends=True)
+    require(0 < len(data) <= MAX_OUTPUT and len(lines) == 2 and all(line.endswith(b"\n") for line in lines))
+    reserved, complete = (read_json(line) for line in lines)
+    require(all(compact_json(record) + b"\n" == line for record, line in zip((reserved, complete), lines)))
+    common = {"version", "state", "principal", "receipt", "record", "control_parent", "workspace",
+              "writing_directory", "settlement"}
+    added = {"namespace", "main", "journal", "history", "reservation_digest"}
+    require(set(reserved) == common and set(complete) == common | added)
+    require(reserved["version"] == 2 and reserved["principal"] == principal and reserved["state"] == "reserved"
+            and complete["state"] == "complete" and all(reserved[key] == complete[key] for key in common - {"state"}))
+    expected = {key: str(UUID(bytes=value)) for key, value in zip(
+        ("operationId", "applicantId", "enrollmentGeneration", "selectionGeneration"), pins)}
+    require(reserved["receipt"] == expected and bytes(complete["reservation_digest"]) == hashlib.sha256(lines[0]).digest())
+    return hashlib.sha256(lines[1]).digest(), complete
+
+
+def owner_objects(record, paths):
+    for key, path in paths.items():
+        witness = record[key]
+        info = private_object(path, key in {"control_parent", "workspace", "writing_directory", "namespace"})
+        require(set(witness) == {"device", "inode", "handle_type", "handle"} and
+                (witness["device"], witness["inode"]) == (info.st_dev, info.st_ino)
+                and type(witness["handle_type"]) is int and 0 < len(bytes(witness["handle"])) <= 128)
+
+
+def ledger_fingerprint(scope, revision_count, revision_digest, operation=None, operation_digest=None):
+    data = revision_count.to_bytes(8, "big") + revision_digest + int(operation is not None).to_bytes(8, "big")
+    if operation is not None:
+        data += operation + operation_digest
+    return bound_digest(b"kareero-writing-ledger-v1", scope, data)
+
+
+def valid_history(data, scope, genesis, operation=None, intent=None, pending=None, settled=None):
+    states = (genesis,) if operation is None else (genesis, genesis, pending, pending, settled)
+    frames = []
+    for phase, ledger in enumerate(states):
+        predecessor = hashlib.sha256(frames[-1]).digest() if frames else bytes(32)
+        action = operation + intent if phase else bytes(48)
+        frames.append(bytes((1, phase)) + scope + predecessor + ledger + action)
+    return len(data) == HISTORY_FRAME_BYTES * len(states) and data == b"".join(frames)
+
+
+def direction_state(registry, control, pins, writing_root, head):
     path = registry / "writing-preferences" / "direction.sqlite3"
-    private_object(control / "writing-preferences.owner.json", False)
-    private_object(control / "writing-preferences.history", False)
+    owner_path = control / "writing-preferences.owner.json"
+    history_path = control / "writing-preferences.history"
+    owner_data, history = read_private(owner_path), read_private(history_path)
+    expected_scope, complete = owner_scope(owner_data, pins, os.geteuid())
+    owner_objects(complete, {"record": owner_path, "control_parent": control, "workspace": registry,
+                            "writing_directory": writing_root, "settlement": control / "applicant-settlement",
+                            "namespace": path.parent, "main": path, "journal": path.with_name(path.name + "-journal"),
+                            "history": history_path})
     with copied_database(path) as db:
         version, signature, principal, scope, operation, applicant, enrollment, selection = only(db,
             "SELECT version, signature, principal, scope, operation, applicant, enrollment, selection FROM writing_preference_store")
         require((version, signature, principal) == (1, "kareero-writing-preferences", os.geteuid()))
-        require((operation, applicant, enrollment, selection) == pins and len(scope) == 32)
+        require((operation, applicant, enrollment, selection) == pins and scope == expected_scope)
         require(only(db, "SELECT slot, revision FROM writing_direction_head") == (1, head))
+        predecessor = bound_digest(b"kareero-writing-genesis-v1", scope)
+        genesis_ledger = ledger_fingerprint(scope, 0, predecessor)
         if head == 0:
             require(only(db, "SELECT count(*) FROM writing_direction_revisions") == (0,)
                     and only(db, "SELECT count(*) FROM writing_direction_operations") == (0,))
-            return
+            require(valid_history(history, scope, genesis_ledger))
+            return owner_data, history, None
         number, raw_revision, revision_digest = only(db, "SELECT revision, record, digest FROM writing_direction_revisions")
         operation_id, raw_operation, operation_digest = only(db, "SELECT operation, record, digest FROM writing_direction_operations")
         require(number == 1 and len(operation_id) == 16)
-        require(hashlib.sha256(b"kareero-writing-revision-v1" + scope + raw_revision).digest() == revision_digest)
-        require(hashlib.sha256(b"kareero-writing-operation-v1" + scope + raw_operation).digest() == operation_digest)
+        require(bound_digest(b"kareero-writing-revision-v1", scope, raw_revision) == revision_digest)
+        require(bound_digest(b"kareero-writing-operation-v1", scope, raw_operation) == operation_digest)
         revision, record = read_json(raw_revision), read_json(raw_operation)
         require(valid_direction_record(revision, record, str(UUID(bytes=operation_id))))
-        intent = json.dumps(record["intent"], ensure_ascii=False, separators=(",", ":")).encode()
-        require(bytes(revision["intent_digest"]) == hashlib.sha256(b"kareero-writing-intent-v1" + scope + intent).digest())
+        require(compact_json(revision) == raw_revision and compact_json(record) == raw_operation)
+        intent = bound_digest(b"kareero-writing-intent-v1", scope, compact_json(record["intent"]))
+        require(bytes(revision["intent_digest"]) == intent and bytes(revision["previous_digest"]) == predecessor)
+        pending_digest = bound_digest(b"kareero-writing-operation-v1", scope,
+                                      compact_json({"intent": record["intent"], "outcome": "Pending"}))
+        pending_ledger = ledger_fingerprint(scope, 0, predecessor, operation_id, pending_digest)
+        settled_ledger = ledger_fingerprint(scope, 1, revision_digest, operation_id, operation_digest)
+        require(valid_history(history, scope, genesis_ledger, operation_id, intent, pending_ledger, settled_ledger))
+        return owner_data, history, revision["source"]["confirmed_at"]
 
 
-def account_preflight(route):
+def registered_home(route):
     account = pwd.getpwuid(os.geteuid())
     home = Path(account.pw_dir)
     expected = "kareero-writing-" + ("blank" if route == "first-launch" else "fact")
@@ -302,6 +405,11 @@ def account_preflight(route):
         info = ancestor.lstat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
                 and os.access(ancestor, os.R_OK | os.X_OK), "account-preflight")
+    return home
+
+
+def account_preflight(route):
+    home = registered_home(route)
     require(socket.if_nameindex() == [(1, "lo")] and not any(key.startswith("WEBKIT_DISABLE_") for key in os.environ), "account-preflight")
     paths = {"XDG_DATA_HOME": home / ".local/share", "XDG_CONFIG_HOME": home / "config",
              "XDG_CACHE_HOME": home / "cache", "XDG_STATE_HOME": home / "state", "XDG_RUNTIME_DIR": home / "runtime"}
@@ -340,7 +448,7 @@ def install_package(args, home, pins):
 
 
 def unchanged_except_direction(before, after):
-    allowed = {"control/writing-preferences.owner.json", "control/writing-preferences.history",
+    allowed = {"control/writing-preferences.history",
                "registry/writing-preferences/direction.sqlite3", "registry/writing-preferences/direction.sqlite3-journal"}
     return (before.keys() == after.keys() and all(before[key] == after[key] for key in before.keys() - allowed)
             and all(before[key][:4] == after[key][:4] for key in before.keys() & allowed))
@@ -396,9 +504,9 @@ def prove_route(args, pins, receipt):
             observe("enrollment-confirmed")
             app.close()
             observe("first-window-closed")
-        registry, original, cue_digest = original_registry(control, workspace)
+        registry, original, cue_digest, writing_root = original_registry(control, workspace)
         require(cue == cue_digest)
-        direction_state(registry, control, original, 0)
+        genesis_owner, genesis_history, _ = direction_state(registry, control, original, writing_root, 0)
         genesis = protected(control, registry)
         evidence["enrollment"] = snapshot_digest({key: value for key, value in genesis.items()
                                                   if "writing-preferences" not in key})
@@ -413,13 +521,15 @@ def prove_route(args, pins, receipt):
             observe("empty-visible")
             app.review_direction(DIRECTION)
             observe("direction-reviewed")
-            app.save_direction(DIRECTION)
+            writer_time = app.save_direction(DIRECTION)
             observe("direction-saved")
             app.close()
             observe("writer-closed")
-        new_registry, new_original, _ = original_registry(control, workspace)
-        require(new_registry == registry and new_original == original)
-        direction_state(registry, control, original, 1)
+        new_registry, new_original, _, new_root = original_registry(control, workspace)
+        require(new_registry == registry and new_original == original and new_root == writing_root)
+        saved_owner, saved_history, confirmed_at = direction_state(registry, control, original, writing_root, 1)
+        require(saved_owner == genesis_owner and saved_history[:HISTORY_FRAME_BYTES] == genesis_history
+                and writer_time == confirmed_at)
         saved = protected(control, registry)
         require(unchanged_except_direction(genesis, saved))
         evidence["saved"] = snapshot_digest(saved)
@@ -430,18 +540,19 @@ def prove_route(args, pins, receipt):
             receipt["viewports"].append(app.viewport)
             observe("reader-window")
             app.open_preferences(APPLICANT, "Current")
-            app.read_direction(DIRECTION)
+            app.read_direction(DIRECTION, confirmed_at)
             observe("current-discovered")
-            app.view_source(DIRECTION)
+            app.view_source(DIRECTION, confirmed_at)
             observe("source-read")
             app.return_source()
             observe("source-focus-returned")
-            app.check_last_change(DIRECTION)
+            app.check_last_change(DIRECTION, confirmed_at)
             observe("check-confirmed")
             app.close()
             observe("reader-closed")
-        require(original_registry(control, workspace)[:2] == (registry, original))
-        direction_state(registry, control, original, 1)
+        cold_registry, cold_original, _, cold_root = original_registry(control, workspace)
+        require((cold_registry, cold_original, cold_root) == (registry, original, writing_root))
+        require(direction_state(registry, control, original, writing_root, 1) == (saved_owner, saved_history, confirmed_at))
         evidence["afterRead"] = snapshot_digest(protected(control, registry))
         require(evidence["saved"] == evidence["afterRead"])
         if route == "existing-fact":
@@ -454,15 +565,54 @@ def read_route(file, status, route, pins):
     try:
         if file.stat().st_size <= MAX_OUTPUT:
             data = read_json(file.read_bytes())
-            if status == 97:
+            if status:
                 receipt = valid_receipt(data, route, pins, 0)
                 if receipt is not None:
-                    receipt.update(outcome="INCOMPLETE", reason="scope-retirement")
+                    reason = "scope-retirement" if status == 97 else "carrier-incomplete"
+                    receipt.update(outcome="INCOMPLETE", reason=reason)
                     return receipt
             return valid_receipt(data, route, pins, status)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         pass
     return None
+
+
+@contextmanager
+def result_directory(home):
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700, "account-preflight")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def write_private_result(home, receipt):
+    data = json.dumps(receipt, sort_keys=True).encode("utf-8") + b"\n"
+    require(len(data) <= MAX_OUTPUT)
+    with result_directory(home) as directory:
+        fd = os.open(RESULT_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.fsync(directory)
+
+
+def read_private_result(home):
+    with result_directory(home) as directory:
+        fd = os.open(RESULT_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as file:
+            before = os.fstat(file.fileno())
+            require(stat.S_ISREG(before.st_mode) and before.st_uid == os.geteuid()
+                    and stat.S_IMODE(before.st_mode) == 0o600 and before.st_nlink == 1
+                    and 0 < before.st_size <= MAX_OUTPUT)
+            data = file.read(MAX_OUTPUT + 1)
+            after = os.fstat(file.fileno())
+            require(len(data) == before.st_size == after.st_size
+                    and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns)
+        return read_json(data)
 
 
 def main():
@@ -474,6 +624,8 @@ def main():
     run.add_argument("route", choices=ROUTES)
     run.add_argument("archive", type=Path)
     run.add_argument("package_receipt", type=Path)
+    transfer = sub.add_parser("recover")
+    transfer.add_argument("route", choices=ROUTES)
     report = sub.add_parser("summarize")
     report.add_argument("blank", type=Path)
     report.add_argument("blank_status", type=int)
@@ -488,6 +640,15 @@ def main():
                                          "existing-fact": read_route(args.fact, args.fact_status, "existing-fact", pins)})
         print(json.dumps(result, sort_keys=True))
         return 0 if result["outcome"] == "PASS" else 1
+    if args.action == "recover":
+        try:
+            data = read_private_result(registered_home(args.route))
+            receipt = valid_receipt(data, args.route, pins, 0)
+            require(receipt is not None)
+            print(json.dumps(receipt, sort_keys=True))
+            return 0
+        except Exception:
+            return 2
     receipt = new_receipt(args.route, pins)
     try:
         prove_route(args, pins, receipt)
@@ -496,7 +657,10 @@ def main():
         receipt.update(outcome="FAIL", reason=reason)
     except Exception:
         receipt.update(outcome="INCOMPLETE", reason="unexpected-failure")
-    print(json.dumps(receipt, sort_keys=True), flush=True)
+    try:
+        write_private_result(registered_home(args.route), receipt)
+    except Exception:
+        return 2
     return 0
 
 
