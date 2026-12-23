@@ -365,3 +365,6 @@ pub(crate) fn leave_saved_goal_entry(
 ) -> Result<(), Unavailable> {
     state.leave(&Caller::from_window(&window)?, handle(input)?)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod panta_criteria_tests;
