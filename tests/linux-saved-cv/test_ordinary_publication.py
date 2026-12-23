@@ -34,6 +34,30 @@ class ActivityRefusals(unittest.TestCase):
             with self.assertRaises(observe.Refusal):
                 state.accept(wrong)
 
+    def test_native_decision_requires_its_distinct_preparation_pause(self):
+        self.assertNotIn(publication.NATIVE_PREPARED, publication.MILESTONES)
+        state = publication.Activity([publication.NATIVE_PREPARED])
+        state.accept(publication.READY)
+        with self.assertRaises(observe.Refusal):
+            state.accept(publication.HELD)
+        state.accept(publication.PAUSED + publication.NATIVE_PREPARED)
+        state.accept(publication.HELD)
+        state.finish("HELD", True)
+        self.assertEqual(publication.NATIVE_CHOICE_COUNTS, {
+            "nativeChoiceCases": 3, "nativeChoiceActors": 4, "nativePreparations": 3,
+            "nativeDeclines": 1, "nativeCompetitionRefusals": 1,
+            "nativePublications": 1, "nativeColdConfirmed": 1,
+        })
+
+    def test_competing_missing_edge_requires_create_and_delete_of_the_same_name(self):
+        edge = b"configuration"
+        events = [(7, publication.IN_CREATE | publication.IN_ISDIR, 0, edge),
+                  (7, publication.IN_DELETE | publication.IN_ISDIR, 0, edge)]
+        publication.require_restored_edge(events, 7, edge)
+        for changed in (events[:1], events[::-1], [events[0], (7, events[1][1], 0, b"other")], events + events):
+            with self.assertRaises(observe.Refusal):
+                publication.require_restored_edge(changed, 7, edge)
+
     def test_move_requires_matching_cookie_and_watched_original(self):
         sibling = b".kareero-cv-synthetic.pending"
         directory = publication.IN_ISDIR
