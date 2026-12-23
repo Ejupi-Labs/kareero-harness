@@ -1603,6 +1603,11 @@ class FirefoxSession:
         second = before_permission(current, present)
         require(first == second and permission_context(raw, self.process.pid) ==
                 permission_context(current, self.process.pid), PERMISSION_OFFER_CHANGED)
+        def targets(surface):
+            return [(row["path"], row["role"], row["name"], frozenset(row["states"]), row["rect"])
+                    for row in surface if "FOCUSED" in row["states"] or row["name"] == "Allow local delivery"]
+
+        require(targets(raw) == targets(current), PERMISSION_OFFER_CHANGED)
         self.empty_notification = second
 
     def permission_clear(self, raw):
