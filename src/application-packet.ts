@@ -321,6 +321,11 @@ export function mountApplicationPacket(
     saved = null;
     preview = null;
   }
+  // The workspace reveals a focused control with its enclosing question
+  // or saved group. Finish that same movement before watching a new read.
+  function focusInContext(control: HTMLElement) {
+    focusWorkspaceControl(control, control.closest<HTMLElement>('[data-focus-context]'));
+  }
   function offerFirstFact(panel: HTMLElement, evidence: EvidenceSource, profile: ApplicationProfile) {
     const prompt = el('div');
     prompt.className = 'application-first-fact';
@@ -363,7 +368,7 @@ export function mountApplicationPacket(
           // A receipt can arrive after this first read. Keep a passive check
           // within reach so the person need not enter the same fact again.
           announce('No confirmed facts yet. If you just saved one, check again before adding another. Your answers are still here.');
-          focusWorkspaceControl(add);
+          focusInContext(add);
           return;
         }
         // Only the confirmed facts may change. In particular, do not call
@@ -372,7 +377,7 @@ export function mountApplicationPacket(
         notice = 'Your answers are here. Choose which confirmed facts to include.';
         draw();
         const first = host.querySelector<HTMLInputElement>('[data-packet-focus^="fact-"]');
-        if (first) focusWorkspaceControl(first);
+        if (first) focusInContext(first);
       });
     }
 
@@ -395,13 +400,13 @@ export function mountApplicationPacket(
           closeFact();
           closeFact = null;
           host.replaceChildren(panel);
-          focusWorkspaceControl(add);
+          focusInContext(add);
           refresh();
         });
       } catch {
         host.replaceChildren(panel);
         announce('Career profile could not open. Your answers are still here.');
-        focusWorkspaceControl(add);
+        focusInContext(add);
       }
     }
   }
@@ -1217,7 +1222,7 @@ export function mountApplicationPacket(
     host.replaceChildren(panel);
     if (focus && !quietFinish) {
       // Settle our own reveal before tracking later keyboard and scroll changes.
-      if (pending || localListing) focusWorkspaceControl(heading);
+      if (pending || localListing) focusInContext(heading);
       else heading.focus();
     }
   }
