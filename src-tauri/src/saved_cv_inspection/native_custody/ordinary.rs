@@ -707,3 +707,9 @@ pub(crate) fn check_settled_child(
     let closed = parent_watch.close();
     result.and(closed)
 }
+
+#[cfg(test)]
+#[path = "ordinary_reservation.rs"]
+mod reservation;
+#[cfg(test)]
+pub(crate) use reservation::{read_first_child, reserve_first_child};

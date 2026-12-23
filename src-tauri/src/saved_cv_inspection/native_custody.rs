@@ -1190,3 +1190,5 @@ mod ordinary_tests;
 mod ordinary;
 #[cfg(target_os = "linux")]
 pub(crate) use ordinary::{ChildWitnesses, check_settled_child, create_reserved_child};
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use ordinary::{read_first_child, reserve_first_child};
