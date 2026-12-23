@@ -53,6 +53,19 @@ class InstalledPacketReceiptTests(unittest.TestCase):
         self.assertTrue(check.accepted(check.checked_result(self.passed, self.pins, 0)))
         self.assertIsNone(check.checked_result(partial | {"reason": "complete"}, self.pins, 0))
 
+    def test_only_a_retired_validated_visit_can_preserve_a_failure_and_continue(self):
+        partial = check.new_receipt(self.pins)
+        partial.update(observations=list(check.STEPS[:2]), reason="packet-motivation-question")
+        self.assertEqual(check.summary_exit(check.checked_result(partial, self.pins, 0)), 42)
+        self.assertEqual(check.summary_exit(check.checked_result(self.passed, self.pins, 0)), 0)
+        for unresolved in (check.checked_result(partial, self.pins, 97),
+                           check.checked_result(partial, self.pins | {"tree": "d" * 40}, 0),
+                           check.checked_result(partial | {"reason": "scope-retirement"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "window-close"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "unexpected-failure"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "unknown"}, self.pins, 0)):
+            self.assertEqual(check.summary_exit(unresolved), 1)
+
     def test_packet_failure_codes_are_explicit_and_never_qualify_a_partial_run(self):
         reasons = (
             "packet-open-control", "packet-open-editor", "packet-motivation",

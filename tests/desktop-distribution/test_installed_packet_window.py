@@ -146,7 +146,7 @@ class Observations(unittest.TestCase):
     def test_motivation_entry_distinguishes_the_visible_control_from_retained_text(self):
         name = "Why are you applying?"
         driver = object.__new__(window.Window)
-        field = record(name, "entry", states=ENABLED | {"FOCUSED"})
+        field = record(name, "entry", states=ENABLED | {"FOCUSED", "FOCUSABLE", "EDITABLE"})
         driver.client = Mock(return_value=VIEW)
         driver.active = Mock()
         driver.snapshot = Mock(return_value=[field])
@@ -237,10 +237,23 @@ class Observations(unittest.TestCase):
             select()
             driver.key.assert_called_once_with("space", "packet-fact-key")
 
+    def test_the_visible_motivation_question_is_not_a_second_editable_answer(self):
+        name = "Why are you applying?"
+        caption = record(name, "text")
+        field = record(name, "entry", states=ENABLED | {"FOCUSABLE", "EDITABLE"})
+        other = record(name, "text", states=ENABLED | {"FOCUSED", "EDITABLE"})
+        self.assertIs(window.unique_control([caption, field], name, window.ENTRIES), field)
+        self.assertEqual(window.controls([caption], name, window.ENTRIES), [])
+        for rows in ([field, other], [record(name, "entry", states=ENABLED | {"EDITABLE"})],
+                     [record(name, "text", states=ENABLED | {"FOCUSABLE"})]):
+            with self.assertRaises(CheckFailure):
+                window.unique_control(rows, name, window.ENTRIES)
+
     def test_packet_editor_preserves_the_explicit_actions_and_their_reasons(self):
         driver = object.__new__(window.Window)
         driver.observations = []
         driver.manual_action = Mock(return_value="exact listing action")
+        driver.observe = Mock()
         driver.click = Mock()
         driver.expect = Mock()
         driver.type = Mock()
@@ -263,6 +276,7 @@ class Observations(unittest.TestCase):
             call("Review CV and cover letter", reason="packet-open-editor"),
             call("Save reviewed version", reason="packet-preview-ready"),
             call("Export Word documents", reason="packet-save-ready")])
+        driver.observe.assert_called_once_with("Why are you applying?", reason="packet-motivation-question")
         driver.type.assert_called_once_with("Why are you applying?", window.MOTIVATION, "packet-motivation")
         self.assertEqual(driver.toggle.call_args_list, [
             call("I approve this motivation for the letter", "packet-motivation-approval"),
