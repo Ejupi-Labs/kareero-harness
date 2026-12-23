@@ -106,3 +106,18 @@ open outcomes for missing results.
 
 - [ ] T013 [FR-010] Build three isolated Firefox histories through normal requests. Preserve the distinct assigned listing in every history. Cover a new status with an unused retry exchange, a committed retry without an observed reply and a retry facing an unrelated occupant.
 - [ ] T014 [SC-006] Check the reopened native result and exact operation, exchange, receipt and assignment changes. Verify that obsolete or unrelated retry requests cannot displace a listing. Run the listing inbox tests and compare the results with [the extension recovery work](https://github.com/Ejupi-Labs/kareero-browser-extension/issues/12). Keep SC-004 independent.
+
+## Recover a real Firefox listing in a chosen goal
+
+- [ ] T015 [FR-011] Bind the two immutable checkouts, package identities,
+  regular Firefox installation and fresh isolated account for a manual run.
+  Exercise refusal paths for a wrong build, occupied registration, mismatched
+  listing, duplicate send, unconfirmed result and incomplete retirement.
+- [ ] T016 [FR-011] Open the paired popup using Firefox, review the actual
+  fixture, observe the native permission decision and send once. Match the
+  original confirmation with one waiting item. Require observable focus.
+- [ ] T017 [FR-012] Defer, close, reopen and choose the earlier goal. Check
+  the same listing there after a second restart. Check the newer goal and
+  compare read-only evidence after each close. Retire the entire scope.
+- [ ] T018 [SC-007] Independently compare the installed proof with both sources
+  and the contract. Report the exact scope and any incomplete stage.

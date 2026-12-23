@@ -1,0 +1,68 @@
+# Choose the earlier goal for a listing received through Firefox
+
+## Inputs
+
+Use the default installed Linux x86-64 package from this checkout and the
+[reviewed extension](https://github.com/Ejupi-Labs/kareero-browser-extension/tree/f498a126313dd1b82cc4f1e0877e3a73e3f29736).
+In the ordinary Ubuntu package job, allow this comparison only on the first
+explicit dispatch in the upstream repository from the dedicated topic.
+Keep the normal CI cases intact. Require clean exact source and tree identities.
+Build the paired XPI with the extension's normal packaging command. Verify
+the archive and source manifest, executable identities and loopback fixture
+before handing them to the isolated account. No runner credentials or network
+outside its private loopback. Keep the default OS, desktop and browser sandbox.
+Use native Firefox 153 or later. An unsupported installation, Snap or portal
+remapping, an occupied registration slot or a missing control leaves the case
+incomplete. Do not change the browser settings to make the check pass.
+
+## One transfer and four desktop lifetimes
+
+1. Install in a new ordinary account. Create two distinct goals in order
+   using the desktop. Quit cleanly. Confirm their distinct identities, no
+   assignment and no existing inbox history.
+2. Pair using the installed Firefox pairing command. Require only the paired
+   extension identity and the correct installed native host. Reopen the app.
+   In regular Firefox load the unmodified temporary paired XPI using the visible
+   debugging page. Open the extension from the toolbar on the owned synthetic
+   Odoo fixture on loopback. The first state is unread. Choose Read this listing.
+   Inspect Research Associate, Materials, Linden Field Lab, Odoo job 1, the
+   canonical address, observed UTC instant and fictional excerpt, scrolling
+   if needed. Observe the Firefox permission prompt following Allow local
+   delivery. Grant this once. If Firefox closes the popup, reopen and read
+   the same source again. Confirm the local destination and no application.
+   Choose Send to Kareero once. Require a confirmation and a single instruction
+   for finding the listing. Verify one matching waiting item in the desktop.
+   Choose Review later. Verify focus returns to its entry and quit normally.
+3. Reopen the same installation. Verify the pending item. Choose the earlier
+   goal, check it in both the selector and destination, link once and verify
+   the confirmation. Quit normally.
+4. Reopen again. Inspect the same Browser item under the earlier goal. Verify
+   no corresponding item under the newer goal. Quit and compare the closed
+   records with the earlier observations. Remove the owned pairing and retire
+   the temporary extension, fixture, processes and account.
+
+## Observation and refusal
+
+Use actual system input, matching only uniquely owned active windows and
+visible controls with the expected role and name. Exercise the keyboard and
+observe focus on the user actions. Pointer input is allowed for native chrome,
+permission and file controls. Do not use a browser driver, debug protocol,
+injected script, hidden controls, alternate receiver or wrapper. An ambiguous
+action, denied grant, unconfirmed reply or unexpected navigation stops the
+trial. Do not infer success from later store contents or retry the Send.
+
+Check closed stores without writes after each desktop exit. Require the
+fresh Odoo v1 inbox, one Firefox operation, one admitted submission, one
+matching receipt, canonical payload and stable saved listing. Resolve the
+actual goal IDs from the two desktop-created records. Deferral leaves the
+posting waiting. Only its ownership changes when linked to the earlier
+goal. Reject extra submissions, content drift, hidden duplicates, wrong
+goals or evidence of mail, provider access or application submission.
+An observed Send and one durable submission do not establish native transport
+attempt counts. The [paired witness](paired-witness.md) still governs those.
+
+Publish bounded phase names, platform and build identities, stable digests
+and result only. Never publish raw accessibility trees, user records, absolute
+paths, profile contents or captured keystrokes. Fail closed if retirement
+cannot be confirmed. Keep the ARM64 paired witness and independent accessibility
+and failure journeys separate.

@@ -206,3 +206,24 @@ When I check a listing again I need the desktop to identify that listing, even i
 **FR-010** For a known, uncommitted attempt in an empty inbox, a new Firefox status request may provide a fresh retry exchange for that operation. An earlier exchange must no longer authorize submission. A retry already accepted by the desktop must remain attributable to its own operation, digest, committed exchange and receipt. After a retry encounters a different occupant, a check while that occupant remains must neither claim its receipt nor offer a retry.
 
 **SC-006** In three isolated native histories, compare the ordinary responses with the stored operations, exchanges, receipts, pending item and original goal assignment before and after the check. Reopen through a fresh inbox instance. Verify no submission or new listing is caused by status alone. Keep this controlled result separate from the installed Firefox recovery in SC-004.
+
+## Recover a real Firefox transfer in the earlier of two goals
+
+An applicant sees a public opening in Firefox. They review the title, employer,
+address and excerpt before choosing to send it to their installed Kareero. They
+are not ready to file it yet. When they return tomorrow, they can choose an
+earlier goal and find the posting there after another restart.
+
+- **FR-011** For the additional Linux x86-64 comparison, start with the regular
+  paired Firefox extension in a fresh ordinary account. Require the actual
+  permission decision and one explicit Send from the visible popup. Stop on
+  uncertainty. No automated resend, injected observation or alternate receiver.
+- **FR-012** Verify the receipt against the waiting item, the reopened item
+  after Review later and the one linked record after a second restart. Choose
+  the earlier of two goals visibly and verify that the newer one remains empty.
+- **SC-007** A person can follow this path with the installed pair using only
+  the [ordinary controls](contracts/choose-the-earlier-goal.md). Four desktop
+  lifetimes agree with one durable receipt and one assignment. Installation,
+  browser interactions, visible outcome and disposal must all be observed.
+  Preserve the distinct ARM64, denial, ambiguity, lost reply, keyboard,
+  speech and native transport requirements above.
