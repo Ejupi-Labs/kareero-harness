@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from test_installed_inbox_window import (
     CheckFailure, FIRST, SECOND, controls, record, require, window as inbox_window,
@@ -89,8 +89,48 @@ class CapturedWindowControls(unittest.TestCase):
         exact = [open_version, record(f"Latest · {TIME}", role="text")]
         self.assertTrue(capture.original_history(exact))
         for rows in ([open_version, open_version], [open_version, record("Open saved version 2")],
-                     [record("Open saved version 2")], [record("Start a new version")]):
+                     [record("Open saved version 2")], [record("Start a new version")],
+                     [open_version, record("Open saved version 0")],
+                     [open_version, record("Open saved version 2", states={"VISIBLE"})]):
             self.assertFalse(capture.original_history(rows))
+
+    def test_review_and_save_click_only_the_original_packet_actions(self):
+        driver, mark = Mock(), Mock()
+        driver.focus.return_value = {"text": capture.CONTRIBUTION}
+        with patch.multiple(capture, packet_identity=Mock(), read_packet=Mock(),
+                            packet_time=Mock(return_value=TIME)):
+            self.assertEqual(capture.prepare_packet(driver, FIRST, SECOND, mark), TIME)
+            self.assertEqual([item.args[0] for item in driver.click.call_args_list][1:],
+                             ["Review CV and cover letter", "Save reviewed version", "Back to listing"])
+            self.assertIsNotNone(driver.click.call_args_list[0].args[0].fullmatch(
+                f"Prepare or reopen CV and letter for {SECOND.title}, from your browser, "
+                f"Lever public posting · {SECOND.posting_id} · Apr 20, 2026, 8:30 AM UTC · Reference {SECOND.receipt_id}"))
+            driver.type.assert_called_once_with("Why are you applying?", capture.MOTIVATION, "capture-packet-motivation")
+            self.assertEqual([item.args[0] for item in driver.toggle.call_args_list], [
+                "I approve this motivation for the letter", "Include " + capture.CONTRIBUTION,
+                "I confirm my revised wording matches this fact"])
+            self.assertEqual(mark.call_args_list, [call(step) for step in (
+                "packet-opened", "packet-wording-approved", "packet-reviewed", "packet-saved", "packet-returned")])
+
+    def test_cold_packet_refuses_different_saved_time_before_export_and_restores_agent_focus(self):
+        for actual_time in (TIME, REVIEW_TIME):
+            driver, mark = Mock(), Mock()
+            driver.snapshot.return_value = [record("Open saved version 1")]
+            with patch.multiple(capture, expect_unselected_packet=Mock(), packet_identity=Mock(),
+                                read_packet=Mock(), packet_time=Mock(return_value=actual_time)):
+                if actual_time != TIME:
+                    with self.assertRaises(CheckFailure):
+                        capture.reopen_packet(driver, FIRST, SECOND, TIME, mark)
+                    self.assertNotIn("Export Word documents", [item.args[0] for item in driver.click.call_args_list])
+                    mark.assert_not_called()
+                else:
+                    self.assertEqual(capture.reopen_packet(driver, FIRST, SECOND, TIME, mark), TIME)
+                    self.assertEqual([item.args[0] for item in driver.click.call_args_list], [
+                        "Prepare or reopen CV and letter", "Open saved version 1",
+                        "Export Word documents", "Back to agent session"])
+                    driver.return_focus.assert_called_once_with("Prepare or reopen CV and letter")
+                    self.assertEqual(mark.call_args_list, [call(step) for step in (
+                        "original-packet-reopened", "word-export-confirmed", "packet-returned-to-agent")])
 
     def test_first_window_is_direct_only_and_cold_window_enters_exact_agent_selection(self):
         driver, receiver = Mock(), object()
