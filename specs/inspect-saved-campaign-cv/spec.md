@@ -147,3 +147,7 @@ I saved a CV for an opening and changed it again later. I want to read the words
 **Bounded increment of FR-001, FR-002 and FR-008.** Keep the passive file result. For a confirmed generated plain DOCX, make its stored evidence readable and offer **Compare saved text**. A deliberate comparison checks the same saved version again and presents its actual text in order. Preserve the exact text of every matching occurrence, including the final one. Distinguish a proved difference from an unavailable comparison. Retain the receipt even when confirmation is lost.
 
 This is an additional content read within T007. It supplies no page or visual evidence. It never describes layout, required coverage or the person's review as complete. No Start, automatic repair, replacement, inspection status, case record, authority or side effect is implied. The remaining recorded inspection and release obligations are unchanged. Apply the [saved text contract](contracts/saved-cv-inspection.md#compare-saved-text) and [independent acceptance](acceptance.md#read-what-the-saved-docx-contains).
+
+### Reopen the particular CV that I saved
+
+Two exported CVs can look identical. Follow [the original Materials file and its export](contracts/confirm-the-original-saved-cv.md) from independent creation to the exact generated version in the controlled Linux case. An inability to confirm its origin leaves the existing file receipt and saved text comparison available. It cannot grant inspection or delivery authority.

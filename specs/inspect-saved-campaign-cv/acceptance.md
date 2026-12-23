@@ -380,3 +380,7 @@ Run each specimen in a fresh independently identified parent pair. Read back the
 - Measure zero inspection child, provision, setup, inspection generation, attempt, snapshot, enrollment, Materials, application grant, provider, model, network or send effects in the positive controlled birth and every passive read. The separate earlier-creator negative deliberately contains its prior legitimate goals or other original material and must retain it unchanged.
 
 Later ordinary desktop verification for Campaign and retained Panta must include a 600 × 480 compact client at doubled text, alongside ordinary width. Verify that exact reference and current status are accessible, the full focus outline and Check/Back controls are physically reachable, actual speech identifies the selected file and outcome, and a delayed response preserves later keyboard focus, scroll and selection. Keep the parent owner proof and zero effects separate from the visual and speech acceptance.
+
+### Prove the origin of the original saved CV
+
+Run the [creation, Save and cold lookup controls](contracts/confirm-the-original-saved-cv.md#acceptance). Report the exact workspace and Materials implementation, synthetic routes, independent process observations and differences in on-disk state privately. Keep results for the existing receipt and text comparison separate from page inspection and email evidence.
