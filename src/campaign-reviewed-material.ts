@@ -483,6 +483,19 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
     feedback.textContent = `${localReadFailure} Choose Open to check the original review again.`;
   }
+  function retireLocalPreparation() {
+    // The operation may already be durable. Keep its exact recovery request,
+    // but never let a reply to the previous view restore personal content.
+    if ((awaitingLocal || pending?.localLetter) && (busy || checking)) {
+      epoch++;
+      busy = false;
+      checking = false;
+      message = awaitingLocal
+        ? 'The local letter is not confirmed. Check or retry this exact review.'
+        : 'The save is not confirmed. Check this same save.';
+    }
+    clearLocalPreview();
+  }
   function clearLocalPreview() {
     if (!review?.localLetter) return;
     review = null;
@@ -2367,8 +2380,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     try { result = await service.save(item.operation); }
     catch { result = { outcome: 'unavailable' }; }
     clearTimeout(timer);
-    if (disposed || pending !== item) return;
-    if (result.outcome === 'draft_owned') {
+    if (disposed || pending !== item || (item.localLetter && ticket !== epoch)) return;
+    if (result.outcome === 'draft_owned' && !item.localLetter) {
       epoch++;
       pending = null;
       busy = false;
@@ -2506,7 +2519,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   return {
     mount(target: HTMLElement) {
       if (disposed) return;
-      if (host) clearLocalPreview();
+      if (host) retireLocalPreparation();
       writingVisitGeneration++;
       invalidateLocalChoice();
       if (writingVisit) closeWritingVisit(writingVisit, false);
@@ -2514,11 +2527,11 @@ export function createCampaignReviewedMaterial(options: Options) {
       if (host && host !== target && preparationHeader?.section.parentElement === host) host.replaceChildren();
       retirePreparationHeader();
       host = target; textInteraction = observeReviewText(target); render('heading', true, undefined, true);
-      if (!pending && !busy && !checking) void load();
+      if (!pending && !awaitingLocal && !busy && !checking) void load();
       void probeDraft(false, true);
     },
     unmount() {
-      clearLocalPreview();
+      retireLocalPreparation();
       writingVisitGeneration++;
       invalidateLocalChoice();
       if (writingVisit) closeWritingVisit(writingVisit, false);
