@@ -1,6 +1,6 @@
 //! Closed version-two value protocol for publishing an ordinary workspace.
 //! File operations and live creator authority remain outside this module.
-use super::records::{Originals, ZERO_DIGEST, decode, digest, frame, frame_payload, canonical};
+use super::records::{Originals, ZERO_DIGEST, canonical, decode, digest, frame, frame_payload};
 use super::*;
 use crate::campaign_materials::draft_order::original_export::verify_materials_origin;
 use serde_json::Value;
@@ -150,13 +150,18 @@ fn valid_id(id: Uuid) -> bool {
 }
 
 fn valid_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn distinct_witnesses(witnesses: &[&ObjectWitness]) -> bool {
     witnesses.iter().enumerate().all(|(index, witness)| {
         (1..=128).contains(&witness.handle.len())
-            && witnesses[..index].iter().all(|other| other.device != witness.device || other.inode != witness.inode)
+            && witnesses[..index]
+                .iter()
+                .all(|other| other.device != witness.device || other.inode != witness.inode)
     })
 }
 
@@ -164,14 +169,24 @@ fn valid_path(path: &str) -> bool {
     path.len() <= 4096
         && !path.contains('\0')
         && path.starts_with('/')
-        && path[1..].split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && path[1..]
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."))
         && path.rsplit('/').next() == Some("com.ejupilabs.kareero")
 }
 
 impl Publication {
     pub fn reserve(originals: &Originals<'_>, operation_id: Uuid) -> Result<Self, Unconfirmed> {
-        if !valid_id(operation_id) || originals.account_uid == 0 || !valid_path(originals.path)
-            || !distinct_witnesses(&[originals.config, originals.control, originals.data, originals.chain, originals.terminal])
+        if !valid_id(operation_id)
+            || originals.account_uid == 0
+            || !valid_path(originals.path)
+            || !distinct_witnesses(&[
+                originals.config,
+                originals.control,
+                originals.data,
+                originals.chain,
+                originals.terminal,
+            ])
         {
             return Err(Unconfirmed);
         }
@@ -190,35 +205,70 @@ impl Publication {
             preparation_name: format!(".kareero-cv-{operation_id}.pending"),
         };
         let mut publication = Self {
-            origin: Vec::new(), chain: Vec::new(), terminal: Vec::new(), original,
-            ordinal: 0, chain_head: ZERO_DIGEST.into(), terminal_head: ZERO_DIGEST.into(),
-            binding: None, lifecycle: None, materials_digest: None, materials_objects: None,
+            origin: Vec::new(),
+            chain: Vec::new(),
+            terminal: Vec::new(),
+            original,
+            ordinal: 0,
+            chain_head: ZERO_DIGEST.into(),
+            terminal_head: ZERO_DIGEST.into(),
+            binding: None,
+            lifecycle: None,
+            materials_digest: None,
+            materials_objects: None,
         };
         publication.append("birth_reserved", None, None, &PhaseFields::default())?;
         publication.origin = canonical(&publication.original)?;
         Ok(publication)
     }
 
-    fn append(&mut self, phase: &str, workspace: Option<&ObjectWitness>, origin_file: Option<&ObjectWitness>, fields: &PhaseFields<'_>) -> Result<(), Unconfirmed> {
+    fn append(
+        &mut self,
+        phase: &str,
+        workspace: Option<&ObjectWitness>,
+        origin_file: Option<&ObjectWitness>,
+        fields: &PhaseFields<'_>,
+    ) -> Result<(), Unconfirmed> {
         if self.ordinal >= 6 {
             return Err(Unconfirmed);
         }
         let original = &self.original;
         let chain_frame = frame(&Chain {
-            version: 2, purpose: PURPOSE, ordinal: self.ordinal,
-            previous_digest: self.chain_head.clone(), account_uid: original.account_uid,
-            operation_id: original.operation_id, config_parent: &original.config_parent,
-            control_directory: &original.control_directory, data_parent: &original.data_parent,
-            workspace_path: &original.workspace_path, phase, workspace,
-            preparation_name: &original.preparation_name, fields,
+            version: 2,
+            purpose: PURPOSE,
+            ordinal: self.ordinal,
+            previous_digest: self.chain_head.clone(),
+            account_uid: original.account_uid,
+            operation_id: original.operation_id,
+            config_parent: &original.config_parent,
+            control_directory: &original.control_directory,
+            data_parent: &original.data_parent,
+            workspace_path: &original.workspace_path,
+            phase,
+            workspace,
+            preparation_name: &original.preparation_name,
+            fields,
         })?;
         let chain = [self.chain.as_slice(), &chain_frame].concat();
-        let birth = if self.ordinal == 0 { digest(&chain_frame) } else { original.birth_digest.clone() };
+        let birth = if self.ordinal == 0 {
+            digest(&chain_frame)
+        } else {
+            original.birth_digest.clone()
+        };
         let terminal_frame = frame(&Terminal {
-            version: 2, purpose: PURPOSE, ordinal: self.ordinal,
-            previous_digest: self.terminal_head.clone(), operation_id: original.operation_id,
-            birth_digest: &birth, chain_length: chain.len(), chain_digest: digest(&chain),
-            phase, workspace, origin_file, preparation_name: &original.preparation_name, fields,
+            version: 2,
+            purpose: PURPOSE,
+            ordinal: self.ordinal,
+            previous_digest: self.terminal_head.clone(),
+            operation_id: original.operation_id,
+            birth_digest: &birth,
+            chain_length: chain.len(),
+            chain_digest: digest(&chain),
+            phase,
+            workspace,
+            origin_file,
+            preparation_name: &original.preparation_name,
+            fields,
         })?;
         if chain.len() > MAX_LOG || self.terminal.len() + terminal_frame.len() > MAX_LOG {
             return Err(Unconfirmed);
@@ -232,21 +282,46 @@ impl Publication {
         Ok(())
     }
 
-    pub fn prepare(&mut self, originals: &Originals<'_>, workspace: &ObjectWitness, origin: &ObjectWitness) -> Result<(), Unconfirmed> {
-        if self.ordinal != 1 || self.origin != Self::reserve(originals, self.original.operation_id)?.origin
-            || !distinct_witnesses(&[originals.config, originals.control, originals.data, originals.chain, originals.terminal, workspace, origin])
+    pub fn prepare(
+        &mut self,
+        originals: &Originals<'_>,
+        workspace: &ObjectWitness,
+        origin: &ObjectWitness,
+    ) -> Result<(), Unconfirmed> {
+        if self.ordinal != 1
+            || self.origin != Self::reserve(originals, self.original.operation_id)?.origin
+            || !distinct_witnesses(&[
+                originals.config,
+                originals.control,
+                originals.data,
+                originals.chain,
+                originals.terminal,
+                workspace,
+                origin,
+            ])
         {
             return Err(Unconfirmed);
         }
-        self.append("workspace_prepared", Some(workspace), Some(origin), &PhaseFields::default())?;
+        self.append(
+            "workspace_prepared",
+            Some(workspace),
+            Some(origin),
+            &PhaseFields::default(),
+        )?;
         self.binding = Some(MaterialsWorkspace {
-            account_uid: originals.account_uid, operation_id: self.original.operation_id,
-            scope: self.original.operation_id, config_parent: originals.config.clone(),
-            data_parent: originals.data.clone(), control: originals.control.clone(),
-            chain: originals.chain.clone(), terminal: originals.terminal.clone(),
-            workspace: workspace.clone(), origin: origin.clone(),
+            account_uid: originals.account_uid,
+            operation_id: self.original.operation_id,
+            scope: self.original.operation_id,
+            config_parent: originals.config.clone(),
+            data_parent: originals.data.clone(),
+            control: originals.control.clone(),
+            chain: originals.chain.clone(),
+            terminal: originals.terminal.clone(),
+            workspace: workspace.clone(),
+            origin: origin.clone(),
             birth_digest: self.original.birth_digest.clone(),
-            chain_digest: digest(&self.chain), terminal_digest: digest(&self.terminal),
+            chain_digest: digest(&self.chain),
+            terminal_digest: digest(&self.terminal),
         });
         self.lifecycle = Some(Lifecycle::Prepared);
         Ok(())
@@ -257,16 +332,44 @@ impl Publication {
             return Err(Unconfirmed);
         }
         let binding = self.binding.as_ref().ok_or(Unconfirmed)?;
-        if !distinct_witnesses(&[&binding.config_parent, &binding.data_parent, &binding.control,
-            &binding.chain, &binding.terminal, &binding.origin, &binding.workspace,
-            evidence.control, evidence.reserved_file, evidence.settled_file, evidence.store]) {
+        if !distinct_witnesses(&[
+            &binding.config_parent,
+            &binding.data_parent,
+            &binding.control,
+            &binding.chain,
+            &binding.terminal,
+            &binding.origin,
+            &binding.workspace,
+            evidence.control,
+            evidence.reserved_file,
+            evidence.settled_file,
+            evidence.store,
+        ]) {
             return Err(Unconfirmed);
         }
-        let materials_digest = verify_materials_origin(binding, evidence.control, evidence.reserved_file,
-            evidence.settled_file, evidence.store, evidence.reserved, evidence.settled)?;
-        self.append_bound("workspace_published", &PhaseFields { materials_origin_digest: Some(&materials_digest), ..Default::default() })?;
+        let materials_digest = verify_materials_origin(
+            binding,
+            evidence.control,
+            evidence.reserved_file,
+            evidence.settled_file,
+            evidence.store,
+            evidence.reserved,
+            evidence.settled,
+        )?;
+        self.append_bound(
+            "workspace_published",
+            &PhaseFields {
+                materials_origin_digest: Some(&materials_digest),
+                ..Default::default()
+            },
+        )?;
         self.materials_digest = Some(materials_digest);
-        self.materials_objects = Some([evidence.control.clone(), evidence.reserved_file.clone(), evidence.settled_file.clone(), evidence.store.clone()]);
+        self.materials_objects = Some([
+            evidence.control.clone(),
+            evidence.reserved_file.clone(),
+            evidence.settled_file.clone(),
+            evidence.store.clone(),
+        ]);
         self.lifecycle = Some(Lifecycle::Published);
         Ok(())
     }
@@ -278,18 +381,32 @@ impl Publication {
         self.append(phase, Some(&workspace), Some(&origin), fields)
     }
 
-    fn append_setup(&mut self, phase: &str, setup: &Setup, inspection: Option<&Inspection>, retirement: Option<Uuid>) -> Result<(), Unconfirmed> {
+    fn append_setup(
+        &mut self,
+        phase: &str,
+        setup: &Setup,
+        inspection: Option<&Inspection>,
+        retirement: Option<Uuid>,
+    ) -> Result<(), Unconfirmed> {
         let material = self.materials_digest.clone().ok_or(Unconfirmed)?;
-        self.append_bound(phase, &PhaseFields {
-            materials_origin_digest: Some(&material), setup_operation_id: Some(setup.operation_id),
-            generation: Some(setup.generation), binding_digest: Some(&setup.binding_digest),
-            inspection: Some(inspection), retirement_operation_id: retirement,
-        })
+        self.append_bound(
+            phase,
+            &PhaseFields {
+                materials_origin_digest: Some(&material),
+                setup_operation_id: Some(setup.operation_id),
+                generation: Some(setup.generation),
+                binding_digest: Some(&setup.binding_digest),
+                inspection: Some(inspection),
+                retirement_operation_id: retirement,
+            },
+        )
     }
 
     pub fn reserve_setup(&mut self, setup: Setup) -> Result<(), Unconfirmed> {
-        if self.lifecycle != Some(Lifecycle::Published) || !valid_id(setup.operation_id)
-            || !valid_id(setup.generation) || setup.operation_id == setup.generation
+        if self.lifecycle != Some(Lifecycle::Published)
+            || !valid_id(setup.operation_id)
+            || !valid_id(setup.generation)
+            || setup.operation_id == setup.generation
             || [setup.operation_id, setup.generation].contains(&self.original.operation_id)
             || !valid_digest(&setup.binding_digest)
         {
@@ -301,13 +418,27 @@ impl Publication {
     }
 
     pub fn settle_setup(&mut self, inspection: Inspection) -> Result<(), Unconfirmed> {
-        let Some(Lifecycle::SetupReserved(setup)) = self.lifecycle.clone() else { return Err(Unconfirmed); };
+        let Some(Lifecycle::SetupReserved(setup)) = self.lifecycle.clone() else {
+            return Err(Unconfirmed);
+        };
         let binding = self.binding.as_ref().ok_or(Unconfirmed)?;
         let materials = self.materials_objects.as_ref().ok_or(Unconfirmed)?;
-        if !distinct_witnesses(&[&binding.config_parent, &binding.data_parent, &binding.control,
-            &binding.chain, &binding.terminal, &binding.origin, &binding.workspace,
-            &materials[0], &materials[1], &materials[2], &materials[3],
-            &inspection.child, &inspection.provision, &inspection.ledger]) {
+        if !distinct_witnesses(&[
+            &binding.config_parent,
+            &binding.data_parent,
+            &binding.control,
+            &binding.chain,
+            &binding.terminal,
+            &binding.origin,
+            &binding.workspace,
+            &materials[0],
+            &materials[1],
+            &materials[2],
+            &materials[3],
+            &inspection.child,
+            &inspection.provision,
+            &inspection.ledger,
+        ]) {
             return Err(Unconfirmed);
         }
         self.append_setup("setup_settled", &setup, Some(&inspection), None)?;
@@ -321,7 +452,14 @@ impl Publication {
             Some(Lifecycle::SetupSettled(setup, inspection)) => (setup, Some(inspection)),
             _ => return Err(Unconfirmed),
         };
-        if !valid_id(operation) || [self.original.operation_id, setup.operation_id, setup.generation].contains(&operation) {
+        if !valid_id(operation)
+            || [
+                self.original.operation_id,
+                setup.operation_id,
+                setup.generation,
+            ]
+            .contains(&operation)
+        {
             return Err(Unconfirmed);
         }
         self.append_setup("retired", &setup, inspection.as_ref(), Some(operation))?;
@@ -329,7 +467,12 @@ impl Publication {
         Ok(())
     }
 
-    fn prepared(originals: &Originals<'_>, origin_bytes: &[u8], workspace: &ObjectWitness, origin_file: &ObjectWitness) -> Result<Self, Unconfirmed> {
+    fn prepared(
+        originals: &Originals<'_>,
+        origin_bytes: &[u8],
+        workspace: &ObjectWitness,
+        origin_file: &ObjectWitness,
+    ) -> Result<Self, Unconfirmed> {
         let origin: Origin = decode(origin_bytes)?;
         let mut expected = Self::reserve(originals, origin.operation_id)?;
         if expected.origin != origin_bytes {
@@ -339,7 +482,14 @@ impl Publication {
         Ok(expected)
     }
 
-    pub fn verify_prepared(originals: &Originals<'_>, origin: &[u8], chain: &[u8], terminal: &[u8], workspace: &ObjectWitness, origin_file: &ObjectWitness) -> Result<MaterialsWorkspace, Unconfirmed> {
+    pub fn verify_prepared(
+        originals: &Originals<'_>,
+        origin: &[u8],
+        chain: &[u8],
+        terminal: &[u8],
+        workspace: &ObjectWitness,
+        origin_file: &ObjectWitness,
+    ) -> Result<MaterialsWorkspace, Unconfirmed> {
         let expected = Self::prepared(originals, origin, workspace, origin_file)?;
         if expected.chain != chain || expected.terminal != terminal {
             return Err(Unconfirmed);
@@ -347,13 +497,23 @@ impl Publication {
         expected.binding.ok_or(Unconfirmed)
     }
 
-    pub fn verify(originals: &Originals<'_>, origin: &[u8], chain: &[u8], terminal: &[u8], workspace: &ObjectWitness, origin_file: &ObjectWitness, evidence: &MaterialsEvidence<'_>) -> Result<VerifiedPublication, Unconfirmed> {
+    pub fn verify(
+        originals: &Originals<'_>,
+        origin: &[u8],
+        chain: &[u8],
+        terminal: &[u8],
+        workspace: &ObjectWitness,
+        origin_file: &ObjectWitness,
+        evidence: &MaterialsEvidence<'_>,
+    ) -> Result<VerifiedPublication, Unconfirmed> {
         if chain.len() > MAX_LOG || terminal.len() > MAX_LOG {
             return Err(Unconfirmed);
         }
         let mut expected = Self::prepared(originals, origin, workspace, origin_file)?;
         expected.publish(evidence)?;
-        let mut remaining = chain.strip_prefix(expected.chain.as_slice()).ok_or(Unconfirmed)?;
+        let mut remaining = chain
+            .strip_prefix(expected.chain.as_slice())
+            .ok_or(Unconfirmed)?;
         while !remaining.is_empty() {
             let (payload, rest) = frame_payload(remaining)?;
             // Candidate phase fields select a typed transition. The complete
@@ -376,8 +536,14 @@ impl Publication {
             return Err(Unconfirmed);
         }
         Ok(VerifiedPublication {
-            binding: expected.binding.ok_or(Unconfirmed)?, lifecycle: expected.lifecycle.ok_or(Unconfirmed)?,
-            endpoint: Endpoint { chain_length: chain.len(), chain_digest: digest(chain), terminal_length: terminal.len(), terminal_digest: digest(terminal) },
+            binding: expected.binding.ok_or(Unconfirmed)?,
+            lifecycle: expected.lifecycle.ok_or(Unconfirmed)?,
+            endpoint: Endpoint {
+                chain_length: chain.len(),
+                chain_digest: digest(chain),
+                terminal_length: terminal.len(),
+                terminal_digest: digest(terminal),
+            },
         })
     }
 }

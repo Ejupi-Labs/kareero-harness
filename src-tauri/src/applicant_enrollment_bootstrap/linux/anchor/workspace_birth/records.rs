@@ -6,7 +6,8 @@ pub(super) const PURPOSE: &str = "saved-cv-inspection-workspace-birth";
 pub(super) const MAX_PAYLOAD: usize = 8192;
 pub(super) const MAX_LOG: usize = 16404;
 pub(super) const MAX_ORIGIN: usize = 8192;
-pub(super) const ZERO_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub(super) const ZERO_DIGEST: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

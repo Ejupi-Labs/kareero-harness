@@ -136,7 +136,11 @@ pub(crate) fn verify_materials_origin(
         || !settled.valid(workspace, control, settled_file)
         || reserved.predecessor != ZERO_DIGEST
         || settled.predecessor != format!("{:x}", Sha256::digest(reserved_bytes))
-        || settled.phase != (Phase::OriginSettled { operation, store: store.clone() })
+        || settled.phase
+            != (Phase::OriginSettled {
+                operation,
+                store: store.clone(),
+            })
     {
         return Err(Unconfirmed);
     }

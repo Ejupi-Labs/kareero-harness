@@ -11,10 +11,10 @@ use std::{
 };
 
 pub(crate) mod observation;
-mod records;
 mod ordinary_records;
 #[cfg(test)]
 mod ordinary_records_tests;
+mod records;
 mod tests;
 use records::{MAX_LOG, MAX_ORIGIN, Originals, Publication};
 
