@@ -78,3 +78,9 @@ When I return to a saved goal in Opportunities or open Panta search myself in it
 4. A filled form still requires **Review search** and separate confirmation. Start from the first page under ordinary source controls. Saving a set grants no future action. Nothing here restores a page, creates a source connection, pauses an active source, or changes access to an employer, campaign, Companion, model or mail.
 
 Verify with [the two-goal walkthrough](panta-criteria-walkthrough.md) and [the local contract](contracts/panta-criteria.md). The [provider request rules](../panta-current-contract/spec.md) and [separate retained collection](../resume-retained-panta-collection/spec.md) keep their own acceptance criteria.
+
+## Count the request after filling saved terms
+
+Saving, reading, filling or removing the four criteria and dismissing Review must leave the provider idle. After reopening the same goal in another process, a person may change the filters for today and review them. Only a deliberate confirmation of the displayed operation may make one GET and charge the original brief once. A duplicate confirmation and keeping an observed vacancy do neither. Transmit the confirmed query, limit, region and engagement. Evaluate the workplace choice locally.
+
+Treat the HTTP receiver, the recorded debit, the returned vacancies and the saved local setting as independent observations. A supplied response alone cannot establish the request count. Keep the existing coverage for provider waits, separately confirmed continuation, unresolved locations and partial pages. Never enable the retained-page writer or change the ordinary endpoint for this check.
