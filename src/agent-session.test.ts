@@ -3,6 +3,8 @@ import { verifyUnsavedOmissionAndPlacement } from './campaign-cv-omission.test-f
 import { verifySectionDrag } from './campaign-cv-section-drag-route.test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
+import * as applicationPacket from './application-packet';
+import * as vacancyAssessment from './vacancy-assessment';
 import { agentToolOutcome, createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
 import type { BrowserListing } from './browser-listings';
 import type { Goal } from './local-goals';
@@ -1572,6 +1574,114 @@ describe('inspecting local saved vacancies from the current session', () => {
     expect(view.root.textContent).toContain('Selected reviewed version 1 for ' + vacancy.title);
     expect(view.forGoal).toHaveBeenCalledExactlyOnceWith(goalId);
     for (const call of [view.native, view.pending, view.assign]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it('opens the exact linked Browser application as a personal action and returns through its original result', async () => {
+    const view = await opened();
+    const retire = vi.fn();
+    let returnFromPacket!: () => void;
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, scope, back) => {
+      expect(scope).toEqual({ goalId, vacancyId: browser.id });
+      returnFromPacket = back;
+      const field = document.createElement('input');
+      field.setAttribute('aria-label', 'Local application answer');
+      host.append(field);
+      field.focus();
+      return { dispose: retire };
+    });
+    try {
+      edit(view.root, 'agent-saved-terms', 'coastal team');
+      edit(view.root, 'agent-instruction', 'Keep my other selected vacancy.');
+      const query = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+      query.setSelectionRange(2, 6, 'backward');
+      const result = view.button('View browser listing');
+      result.focus(); result.click(); await flush();
+      const details = view.root.querySelector('.browser-observation')!;
+      const prepare = view.button('Prepare or reopen CV and letter');
+      expect(prepare.closest('.agent-listing-detail')).toBeTruthy();
+      expect(prepare.getAttribute('aria-label')).toContain(browser.title);
+      prepare.focus(); prepare.click(); await flush();
+      expect(install).toHaveBeenCalledTimes(1);
+      const [, scope, , , inSession, origin] = install.mock.calls[0];
+      expect(scope).toEqual({ goalId, vacancyId: browser.id });
+      expect(inSession).toBeUndefined();
+      expect(origin).toEqual({ origin: 'goal', goalTitle: earlier.title, listing });
+      expect(details.closest('[hidden]')).toBeTruthy();
+      expect(view.native).not.toHaveBeenCalled();
+      returnFromPacket(); await flush();
+      expect(retire).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(prepare);
+      expect(view.root.querySelector('.browser-observation')).toBe(details);
+      expect(details.closest('[hidden]')).toBeNull();
+      view.button('Back to saved results').click();
+      expect(document.activeElement).toBe(result);
+      expect(view.root.querySelector('#agent-saved-terms')).toBe(query);
+      expect([query.value, query.selectionStart, query.selectionEnd, query.selectionDirection]).toEqual(['coastal team', 2, 6, 'backward']);
+      expect(view.root.textContent).toContain('Selected reviewed version 1 for ' + vacancy.title);
+      expect(view.native).not.toHaveBeenCalled();
+      expect(view.pending).not.toHaveBeenCalled();
+      expect(view.assign).not.toHaveBeenCalled();
+    } finally { install.mockRestore(); }
+  });
+
+  it('opens the exact linked Browser assessment as a separate personal action and retires it when the session closes', async () => {
+    const view = await opened();
+    const retire = vi.fn();
+    const install = vi.spyOn(vacancyAssessment, 'mountVacancyAssessment').mockImplementation(() => ({ dispose: retire }));
+    try {
+      view.button('View browser listing').click(); await flush();
+      const assess = view.button('Assess for this goal');
+      assess.click(); await flush();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(install.mock.calls[0][1]).toEqual({ goalId, vacancyId: browser.id });
+      view.dispose();
+      expect(retire).toHaveBeenCalledOnce();
+      assess.click(); await flush();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(view.native).not.toHaveBeenCalled();
+    } finally { install.mockRestore(); }
+  });
+
+  it.each(['source missing', 'result changed'] as const)('refuses preparation when the %s before the deliberate action', async changed => {
+    const view = await opened();
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(() => ({ dispose: vi.fn() }));
+    try {
+      const original = view.button('View browser listing');
+      original.click(); await flush();
+      const prepare = view.button('Prepare or reopen CV and letter');
+      if (changed === 'source missing') view.forGoal.mockResolvedValueOnce([]);
+      else {
+        view.native.mockResolvedValueOnce({ ...view.state, revision: 4, vacancies: [manualVacancy] });
+        view.button('Check session').click(); await flush();
+      }
+      prepare.click(); await flush();
+      expect(install).not.toHaveBeenCalled();
+      expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+      expect(view.root.textContent).toMatch(/unavailable|could not read|saved result/i);
+      const back = [...view.root.querySelectorAll('button')].find(button => button.textContent === 'Back to saved results');
+      if (back) back.click();
+      expect(document.activeElement).toBe(changed === 'source missing' ? original : view.root.querySelector('#agent-saved-results'));
+    } finally { install.mockRestore(); }
+  });
+
+  it('disposes the personal Browser packet and returns to results if its current summary is removed', async () => {
+    const view = await opened();
+    const retire = vi.fn();
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(host => {
+      const field = document.createElement('input'); host.append(field); field.focus();
+      return { dispose: retire };
+    });
+    try {
+      view.button('View browser listing').click(); await flush();
+      view.button('Prepare or reopen CV and letter').click(); await flush();
+      expect(install).toHaveBeenCalledTimes(1);
+      view.native.mockResolvedValueOnce({ ...view.state, revision: 4, vacancies: [manualVacancy] });
+      view.button('Check session').click(); await flush();
+      expect(retire).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(view.root.querySelector('#agent-saved-results'));
+      expect(view.root.querySelector('.agent-listing-detail')?.hasAttribute('hidden')).toBe(true);
+      expect(view.native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session']);
+    } finally { install.mockRestore(); }
   });
 
   it.each(['missing', 'digest', 'receipt', 'operation', 'duplicate', 'time', 'employer', 'title', 'failed'] as const)(
