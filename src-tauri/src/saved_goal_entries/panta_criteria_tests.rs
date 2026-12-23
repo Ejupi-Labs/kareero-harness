@@ -3,6 +3,8 @@ use crate::goals::CreateGoalInput;
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::symlink};
 
+mod reopen_search;
+
 struct Fixture {
     _temporary: tempfile::TempDir,
     caller: Caller,
