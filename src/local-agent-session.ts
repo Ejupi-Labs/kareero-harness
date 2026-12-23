@@ -4,7 +4,7 @@ import { validSelection, type Finding } from './local-assessments';
 import type { PacketDraft } from './local-packets';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import { isManualListing } from './local-manual-listings';
-import { verifiedReplyList, type EmployerReply, type RecordReply } from './employer-reply';
+import { verifiedAcceptances, verifiedReplyList, type EmployerReply, type RecordReply } from './employer-reply';
 
 export type AgentVacancy = { id: string; title: string; employer: string | null; provider: string; observedAt: string };
 export type AgentPacket = { vacancyId: string; operationId: string | null; version: number | null; facts: { id: string; revision: string }[]; draft?: PacketDraft | null };
@@ -173,7 +173,7 @@ export function isAgentSnapshot(v: unknown, goalId: string): v is AgentSnapshot 
     || (context.selectedVacancy?.id ?? null) !== context.selectedVacancyId) return false;
   return every(v.plan, step) && every(v.events, event)
     && every(v.vacancies, vacancy) && nullable(v.assessment, assessment) && nullable(v.packet, (value): value is AgentPacket => packet(value, goalId))
-    && every(v.applications, application) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId)
+    && every(v.applications, application) && verifiedAcceptances(v.applications) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId)
     && (v.reportedReplies === undefined || v.reportedReplies === null ||
       verifiedReplyList(v.reportedReplies, goalId, v.revision, v.applications));
 }

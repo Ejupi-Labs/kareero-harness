@@ -19,7 +19,7 @@ import { isManualListing, type ManualListing } from './local-manual-listings';
 import { manualListingEvidence } from './manual-listings';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 import { createReplyHistory } from './agent-reply-history';
-import type { ReplyRequest } from './employer-reply';
+import { receiptFor, sameReceipt, type Acceptance, type ReplyRequest } from './employer-reply';
 import { readCapturedAttachments, sameCapturedAttachments, type CapturedAttachments } from './local-packets';
 import { mailTarget, matchingCapturedPacket, matchingCapturedApplication, sameVacancy,
   type CapturedMailIntent, type MailReviewAction } from './captured-mail';
@@ -97,6 +97,7 @@ type ListingInspection = {
   cancelPreparationRead?: () => void;
   browserPersonal?: boolean;
   sourceUnavailable?: boolean;
+  applicationHistory?: { render(): void; dispose(): void; end(): void };
 };
 
 function isLocalSearch(request: Request): request is SavedSearchRequest {
@@ -520,7 +521,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     } else if (target === retrySearch && !event.repeat && !event.defaultPrevented && acceptsInput(retrySearch)) {
       retryPresses.set(key, { start: event, modifierChanged: false });
     } else if (listingInspection?.browserPersonal && (detail.contains(target) ||
-      localCapturedReturn !== null && capturedArea.contains(target)) &&
+      localCapturedReturn !== null && capturedArea.contains(target) ||
+      target.dataset.agentFocus === 'return-listing-application') &&
       target instanceof HTMLButtonElement && !target.disabled && !event.repeat &&
       !event.defaultPrevented && acceptsInput(target)) {
       // A personal editor can return through the detail to its original
@@ -1438,6 +1440,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   function closeInspection() {
+    listingInspection?.applicationHistory?.dispose();
     listingInspection?.cancelPreparationRead?.();
     listingInspection?.preparation?.dispose();
     listingInspection = null;
@@ -1552,6 +1555,169 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
   }
 
+  function listingApplicationHistory(inspection: ListingInspection, listing: BrowserListing, container: HTMLElement) {
+    const historyPanel = el('div', undefined, 'actions');
+    const choices = el('div', undefined, 'agent-listing-applications');
+    const open = button('Application history for this listing', 'listing-application-history', () => void enter());
+    historyPanel.append(open);
+    container.append(historyPanel, choices);
+    let expanded = false;
+    let signature = '';
+    let sequence = 0;
+    let active: { receipt: Acceptance; origin: HTMLButtonElement; top: number } | null = null;
+    let returnControl: HTMLButtonElement | null = null;
+
+    const owns = () => alive && listingInspection === inspection && container.isConnected && !inspection.preparation;
+    const sourceCurrent = () => {
+      const rows = shownVacancies().filter(row => row.id === inspection.item.id);
+      return rows.length === 1 && sameSummary(rows[0], inspection.item);
+    };
+    async function checkSource() {
+      try {
+        const observed = await readBrowserObservation(inspection.item);
+        return owns() && sourceCurrent() && !!observed && exactCapture(listing, observed);
+      } catch { return false; }
+    }
+    function candidates() {
+      if (!current || !snapshot || !sourceCurrent() || inspection.sourceUnavailable) return [];
+      return snapshot.applications.filter(item => item.review.vacancyId === inspection.item.id &&
+        item.review.vacancyTitle === inspection.item.title && !item.review.campaignMail && receiptFor(item))
+        .sort((a, b) => b.receipt!.settledAt.localeCompare(a.receipt!.settledAt) || a.id.localeCompare(b.id));
+    }
+    function match(receipt: Acceptance) {
+      return candidates().find(item => {
+        const accepted = receiptFor(item);
+        return accepted && sameReceipt(receipt, accepted);
+      });
+    }
+    function heading(item: AgentApplication) {
+      const nodes = [...applicationList.querySelectorAll<HTMLElement>('[data-agent-focus]')]
+        .filter(node => node.dataset.agentFocus === 'application-' + item.id);
+      return nodes.length === 1 ? nodes[0] : null;
+    }
+    function note(message: string) {
+      inspection.message.textContent = message;
+      setStatus(message, true);
+    }
+    function end() {
+      active = null;
+      returnControl?.remove();
+      returnControl = null;
+    }
+    function restoreOrigin(visit: NonNullable<typeof active>) {
+      const original = visit.origin.isConnected ? visit.origin :
+        [...choices.querySelectorAll<HTMLButtonElement>('[data-agent-focus]')]
+          .find(node => node.dataset.agentFocus === visit.origin.dataset.agentFocus);
+      const target = original && !original.closest('[hidden]') ? original : open.hidden ? detail.querySelector<HTMLElement>('[data-agent-focus="back-saved-results"]')! : open;
+      const viewport = doc.defaultView!;
+      const shift = target.getBoundingClientRect().top - visit.top;
+      if (Math.abs(shift) > 1) viewport.scrollTo({ top: viewport.scrollY + shift, behavior: 'instant' });
+      focusWithoutMovingReadingPosition(target);
+      revealWorkspaceControl(target);
+    }
+    function render() {
+      const items = candidates();
+      open.hidden = !items.length;
+      open.setAttribute('aria-expanded', String(expanded));
+      open.setAttribute('aria-label', 'Application history for this listing' + (items.length ? ' · ' + items.length + ' accepted' : ''));
+      choices.hidden = !expanded || !items.length;
+      const displayed = expanded ? items : [];
+      const key = JSON.stringify(displayed.map(item => [receiptFor(item), item.review.accountLabel, item.review.recipient,
+        item.review.subject, item.review.packetVersion]));
+      if (key !== signature) {
+        signature = key;
+        preserveFocus(choices, () => {
+          choices.replaceChildren(...displayed.map(item => {
+            const receipt = receiptFor(item)!;
+            const label = [item.review.recipient, item.review.accountLabel, item.review.subject,
+              'Reviewed version ' + item.review.packetVersion, receipt.settledAt, receipt.providerRef].join(' · ');
+            return button(label, 'listing-application-' + item.id, () => void enter(receipt));
+          }));
+        }, open);
+      }
+      if (!active) return;
+      const accepted = match(active.receipt);
+      const target = accepted && heading(accepted);
+      if (!target || !owns()) {
+        end();
+        if (owns()) note('The earlier application could not be confirmed. Return to the saved listing.');
+        return;
+      }
+      if (!returnControl?.isConnected || returnControl.parentElement !== target.parentElement) {
+        returnControl?.remove();
+        returnControl = button(expanded ? 'Back to listing history' : 'Back to listing', 'return-listing-application', () => void back());
+        target.after(returnControl);
+      }
+    }
+
+    async function enter(requested?: Acceptance) {
+      if (!owns() || open.hidden || active) return;
+      const origin = requested ? [...choices.querySelectorAll<HTMLButtonElement>('[data-agent-focus]')]
+        .find(node => node.dataset.agentFocus === 'listing-application-' + requested.applicationId) : open;
+      if (!origin || !acceptsInput(origin)) return;
+      const attempt = ++sequence;
+      const originalFocus = doc.activeElement;
+      const top = origin.getBoundingClientRect().top;
+      const reading = position.capture();
+      const controller = new AbortController();
+      let changed = false;
+      const interrupt = () => { changed = true; };
+      for (const event of ['focusin', 'input', 'pointerdown', 'copy', 'visibilitychange'])
+        doc.addEventListener(event, interrupt, { capture: true, signal: controller.signal });
+      doc.addEventListener('keydown', event => { if (!heldRetryEvents.has(event)) interrupt(); },
+        { capture: true, signal: controller.signal });
+      const ownsRead = () => owns() && attempt === sequence && !changed && doc.activeElement === originalFocus && reading();
+      let confirmed = false;
+      try {
+        confirmed = await checkSource() && ownsRead() && await refresh(false) && ownsRead() && await checkSource();
+      } finally { controller.abort(); }
+      if (!ownsRead()) return;
+      if (!confirmed) { note('Could not confirm the linked listing or its accepted applications.'); return; }
+      const items = candidates();
+      if (!requested && items.length > 1) {
+        expanded = !expanded;
+        render();
+        if (expanded) focusWorkspaceControl(choices.querySelector<HTMLElement>('button')!);
+        return;
+      }
+      const item = requested ? match(requested) : items.length === 1 ? items[0] : undefined;
+      const target = item && heading(item);
+      const acceptance = item && receiptFor(item);
+      if (!target || !acceptance) { note('The earlier application could not be confirmed.'); return; }
+      active = { receipt: acceptance, origin, top };
+      render();
+      focusWorkspaceControl(target);
+    }
+
+    async function back() {
+      const visit = active;
+      if (!visit || !owns()) return;
+      const attempt = ++sequence;
+      const focus = doc.activeElement;
+      const reading = position.capture();
+      const confirmed = await checkSource();
+      if (!owns() || active !== visit || sequence !== attempt) return;
+      const waiting = doc.activeElement === focus && reading();
+      end();
+      if (!confirmed) {
+        inspection.sourceUnavailable = true;
+        note('The linked listing is unavailable in the current saved results.');
+        if (waiting) backToResults(inspection);
+        else closeInspection();
+        return;
+      }
+      if (!match(visit.receipt)) note('The earlier application could not be confirmed. Return to the saved listing.');
+      if (waiting) restoreOrigin(visit);
+    }
+
+    inspection.applicationHistory = {
+      render,
+      end,
+      dispose() { sequence++; end(); },
+    };
+    render();
+  }
+
   function browserPreparation(inspection: ListingInspection, listing: BrowserListing) {
     inspection.browserPersonal = true;
     const body = inspection.body;
@@ -1638,6 +1804,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       update('Saved listing loaded.');
       if (!stayed) return;
 
+      inspection.applicationHistory?.end();
       const editor = el('section', undefined, 'vacancy-search');
       contents.hidden = true;
       detailBack.hidden = true;
@@ -1763,6 +1930,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     contents.append(actions(assess, packet));
     body.append(contents);
+    listingApplicationHistory(inspection, retained, contents);
   }
 
   function manualPreparation(inspection: ListingInspection, listing: ManualListing) {
@@ -2725,6 +2893,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       else work.replaceChildren();
     }, check);
     drawCapturedMail();
+    listingInspection?.applicationHistory?.render();
     // A pending request may be the first successful read on returning from
     // an inbox. The slower passive read must not restore the action twice.
     if (snapshot && view.returnFocus) {

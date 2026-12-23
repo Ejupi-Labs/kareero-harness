@@ -7,7 +7,7 @@ export type ReplyDraft = {
   receivedOn: string | null;
   note: string;
 };
-type Acceptance = {
+export type Acceptance = {
   applicationId: string; reviewDigest: string; attemptId: string; settledAt: string; providerRef: string;
 };
 export type EmployerReply = ReplyDraft & Acceptance & {
@@ -38,7 +38,7 @@ function draft(value: Partial<Record<keyof ReplyDraft, unknown>>) {
     && (value.receivedOn === null || validReplyDay(value.receivedOn)) && validReplyNote(value.note);
 }
 
-function receiptFor(item: AgentApplication): Acceptance | null {
+export function receiptFor(item: AgentApplication): Acceptance | null {
   const receipt = item.receipt;
   if (item.status !== 'sent' || !receipt || !isGoalId(item.id) || !isGoalId(receipt.attemptId) ||
       !utc(receipt.settledAt) || !/^[a-f0-9]{64}$/u.test(item.reviewDigest) ||
@@ -48,7 +48,7 @@ function receiptFor(item: AgentApplication): Acceptance | null {
     providerRef: receipt.providerRef, settledAt: receipt.settledAt };
 }
 
-function sameReceipt(a: Acceptance, b: Partial<Record<keyof Acceptance, unknown>>) {
+export function sameReceipt(a: Acceptance, b: Partial<Record<keyof Acceptance, unknown>>) {
   return a.applicationId === b.applicationId && a.reviewDigest === b.reviewDigest && a.attemptId === b.attemptId &&
     a.providerRef === b.providerRef && a.settledAt === b.settledAt;
 }
@@ -62,18 +62,28 @@ export function replyAction(item: AgentApplication, values: ReplyDraft): RecordR
 const reportFields = ['applicationId', 'reviewDigest', 'attemptId', 'providerRef', 'settledAt',
   'response', 'receivedOn', 'note', 'goalId', 'requestId', 'revision', 'recordedAt'];
 
-export function verifiedReplyList(list: unknown, goalId: string, revision: number, applications: AgentApplication[]): list is EmployerReply[] {
-  if (!Array.isArray(list) || list.length > replyLimit) return false;
+function acceptanceIndex(applications: AgentApplication[]): Map<string, Acceptance> | null {
   const targets = new Map<string, Acceptance>(), attempts = new Set<string>(), ids = new Set<string>();
   for (const app of applications) {
-    if (ids.has(app.id)) return false;
+    if (ids.has(app.id)) return null;
     ids.add(app.id);
     if (!app.receipt) continue;
     const target = receiptFor(app);
-    if (!target || attempts.has(target.attemptId)) return false;
+    if (!target || attempts.has(target.attemptId)) return null;
     attempts.add(target.attemptId);
     targets.set(app.id, target);
   }
+  return targets;
+}
+
+export function verifiedAcceptances(applications: AgentApplication[]) {
+  return acceptanceIndex(applications) !== null;
+}
+
+export function verifiedReplyList(list: unknown, goalId: string, revision: number, applications: AgentApplication[]): list is EmployerReply[] {
+  if (!Array.isArray(list) || list.length > replyLimit) return false;
+  const targets = acceptanceIndex(applications);
+  if (!targets) return false;
   let previous = 0;
   const requests = new Set<string>();
   for (const value of list) {
