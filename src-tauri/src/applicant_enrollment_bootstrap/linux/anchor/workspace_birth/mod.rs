@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) mod observation;
+pub(crate) mod ordinary;
 mod ordinary_records;
 #[cfg(test)]
 mod ordinary_records_tests;
@@ -1071,11 +1072,12 @@ impl HeldSettlement {
 /// A borrowed native workspace owner for one synchronous controlled Materials
 /// operation. The birth controls remain private to the original verifier.
 pub(crate) struct MaterialsOwner<'a> {
-    parents: &'a Parents,
-    boundary: &'a ProcessBoundary,
-    held: &'a HeldSettlement,
-    config_lock: &'a File,
-    data_lock: &'a File,
+    workspace: &'a Path,
+    configuration: &'a File,
+    directory: &'a File,
+    binding: &'a MaterialsWorkspace,
+    continuity: &'a OriginalContinuity,
+    verify: &'a dyn Fn() -> Result<(), Unconfirmed>,
     writable: bool,
     refused: Cell<bool>,
 }
@@ -1095,19 +1097,19 @@ impl MaterialsDirectoryCreation {
 
 impl MaterialsOwner<'_> {
     pub(crate) fn workspace(&self) -> &Path {
-        Path::new(&self.parents.workspace_path)
+        self.workspace
     }
 
     pub(crate) fn configuration(&self) -> &File {
-        self.parents.config.path.last()
+        self.configuration
     }
 
     pub(crate) fn directory(&self) -> &File {
-        &self.held.workspace
+        self.directory
     }
 
     pub(crate) fn binding(&self) -> &MaterialsWorkspace {
-        &self.held.binding
+        self.binding
     }
 
     pub(crate) fn writable(&self) -> bool {
@@ -1120,11 +1122,7 @@ impl MaterialsOwner<'_> {
         immutable: bool,
     ) -> Result<(), Unconfirmed> {
         self.recheck()?;
-        if self
-            .parents
-            .continuity
-            .observe(original, immutable)
-            .is_err()
+        if self.continuity.observe(original, immutable).is_err()
         {
             self.refused.set(true);
             return Err(Unconfirmed);
@@ -1136,16 +1134,7 @@ impl MaterialsOwner<'_> {
         if self.refused.get() {
             return Err(Unconfirmed);
         }
-        let current = (|| {
-            self.boundary.current()?;
-            if ObjectWitness::original(self.config_lock, true)? != self.parents.config.original
-                || ObjectWitness::original(self.data_lock, true)? != self.parents.data.original
-            {
-                return Err(Unconfirmed);
-            }
-            self.held.current(self.parents)?;
-            self.boundary.current()
-        })();
+        let current = (self.verify)();
         if current.is_err() {
             self.refused.set(true);
         }
@@ -1171,12 +1160,23 @@ fn operate_existing<T>(
     boundary.current()?;
     let held = HeldSettlement::open(&parents, writable)?;
     let outcome = {
+        let verify = || {
+            boundary.current()?;
+            if ObjectWitness::original(&config_lock, true)? != parents.config.original
+                || ObjectWitness::original(&data_lock, true)? != parents.data.original
+            {
+                return Err(Unconfirmed);
+            }
+            held.current(&parents)?;
+            boundary.current()
+        };
         let owner = MaterialsOwner {
-            parents: &parents,
-            boundary: &boundary,
-            held: &held,
-            config_lock: &config_lock,
-            data_lock: &data_lock,
+            workspace: Path::new(&parents.workspace_path),
+            configuration: parents.config.path.last(),
+            directory: &held.workspace,
+            binding: &held.binding,
+            continuity: &parents.continuity,
+            verify: &verify,
             writable,
             refused: Cell::new(false),
         };

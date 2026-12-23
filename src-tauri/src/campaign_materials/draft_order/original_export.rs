@@ -86,29 +86,53 @@ pub(super) fn create_observed(
     observe: &dyn Fn(Milestone),
 ) -> Result<(), Unconfirmed> {
     fresh.verify(owner)?;
-    observe(Milestone::BeforeStoreReservation);
+    create_admitted(owner, &|step| { observe(step); Ok(()) })
+}
+
+/// A separate ordinary, borrowed preparation owner supplies its one-use grant.
+pub(crate) fn create_ordinary(
+    owner: &MaterialsOwner<'_>,
+    fresh: crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::OrdinaryFreshWorkspace<'_>,
+    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
+    fresh.verify(owner)?;
+    create_admitted(owner, &|step| observe(match step {
+        Milestone::BeforeStoreReservation => "before-materials-reservation",
+        Milestone::ReservedStore => "materials-reserved",
+        Milestone::CreatedStore => "materials-created",
+        Milestone::InitializedStore => "materials-initialized",
+        Milestone::StoreSettled => "materials-settled",
+        _ => return Err(Unconfirmed),
+    }))
+}
+
+fn create_admitted(
+    owner: &MaterialsOwner<'_>,
+    observe: &dyn Fn(Milestone) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
+    observe(Milestone::BeforeStoreReservation)?;
     let reserved = OriginReservation::reserve(owner)?;
-    observe(Milestone::ReservedStore);
+    observe(Milestone::ReservedStore)?;
     let first = evidence::create_store(owner)?;
     let issued = initialize(owner, &first, observe);
     let closed = evidence::checked_close(first);
     let original = issued?;
     closed?;
-    observe(Milestone::InitializedStore);
+    observe(Milestone::InitializedStore)?;
     reserved.settle(owner, &original)?;
-    observe(Milestone::StoreSettled);
+    observe(Milestone::StoreSettled)?;
     check_origin(owner)
 }
 
 fn initialize(
     owner: &MaterialsOwner<'_>,
     first: &File,
-    observe: &dyn Fn(Milestone),
+    observe: &dyn Fn(Milestone) -> Result<(), Unconfirmed>,
 ) -> Result<ObjectWitness, Unconfirmed> {
     let root = owner.workspace();
     let original = ObjectWitness::original(first, false)?;
     owner.observe_materials_original(first, false)?;
-    observe(Milestone::CreatedStore);
+    observe(Milestone::CreatedStore)?;
     evidence::store_current(owner, &original)?;
     require(first.metadata()?.len() == 0)?;
     let mut bound =
@@ -192,6 +216,24 @@ pub(super) fn check_origin(owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed
     require(original_handle(&bound.db))?;
     bound.db.close().map_err(|_| Unconfirmed)?;
     original.settled(owner)
+}
+
+pub(crate) fn check_ordinary_origin(owner: &MaterialsOwner<'_>, pristine: bool) -> Result<(), Unconfirmed> {
+    check_origin(owner)?;
+    if pristine {
+        let original = Original::open(owner)?;
+        let mut bound = store(owner.workspace(), false).map_err(|_| Unconfirmed)?.ok_or(Unconfirmed)?;
+        let tx = bound.db.transaction().map_err(|_| Unconfirmed)?;
+        let (_, version, _) = schema_version(&tx).map_err(|_| Unconfirmed)?;
+        let rows: i64 = tx.query_row("SELECT count(*) FROM material_reviews", [], |row| row.get(0)).map_err(|_| Unconfirmed)?;
+        require(version == 1 && rows == 0 && original_handle(&tx))?;
+        storage_schema::recognize(&tx).map_err(|_| Unconfirmed)?;
+        original.binding(owner, &bound.witness)?;
+        tx.commit().map_err(|_| Unconfirmed)?;
+        bound.db.close().map_err(|_| Unconfirmed)?;
+        original.settled(owner)?;
+    }
+    owner.recheck()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

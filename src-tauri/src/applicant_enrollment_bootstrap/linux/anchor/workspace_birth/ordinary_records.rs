@@ -176,6 +176,20 @@ fn valid_path(path: &str) -> bool {
 }
 
 impl Publication {
+    pub fn preparation_name(&self) -> &str {
+        &self.original.preparation_name
+    }
+
+    pub fn recorded_preparation_name(bytes: &[u8]) -> Result<String, Unconfirmed> {
+        let origin: Origin = decode(bytes)?;
+        if !valid_id(origin.operation_id) || origin.version != 2 || origin.purpose != PURPOSE
+            || origin.preparation_name != format!(".kareero-cv-{}.pending", origin.operation_id)
+        {
+            return Err(Unconfirmed);
+        }
+        Ok(origin.preparation_name)
+    }
+
     pub fn reserve(originals: &Originals<'_>, operation_id: Uuid) -> Result<Self, Unconfirmed> {
         if !valid_id(operation_id)
             || originals.account_uid == 0
