@@ -650,13 +650,16 @@ class LinuxArchiveTests(unittest.TestCase):
             payload = linux_install.checked_release(root, first['active'])
             self.assertTrue((payload / 'INSTALL.txt').read_bytes().startswith(INSPECTION_GUIDANCE + b'\n'))
             self.assertEqual({path.name for path in checked}, {'kareero', 'kareero-cli'})
-            self.assertTrue(all(any(path.parent == payload and path.name == program for path in checked)
-                                for program in ('kareero', 'kareero-cli')))
+            self.assertEqual(len(checked), 2)
+            self.assertTrue(all(path.parent != payload and path.parent.name == 'release' for path in checked))
             self.assertNotIn('--prepare-cv-inspection-workspace', (apps / 'com.ejupilabs.kareero.desktop').read_text())
             shutil.rmtree(inspection)
             checked.clear()
             linux_install.checked_release(root, first['active'])
-            self.assertEqual(checked, [payload / 'kareero', payload / 'kareero-cli'])
+            with (patch.object(linux_install, 'paths', return_value=(root, bins, apps)),
+                  patch.object(linux_install.sys, 'argv', ['linux_install.py', 'status']), patch('builtins.print')):
+                linux_install.main()
+            self.assertEqual(checked, [])
             with self.assertRaises(ValueError):
                 linux_install.install(root, normal, first, bins, apps)
             self.assertEqual(linux_install.state(root), first)
@@ -667,6 +670,7 @@ class LinuxArchiveTests(unittest.TestCase):
                   patch.object(linux_install.sys, 'argv', ['linux_install.py', 'rollback']), patch('builtins.print')):
                 linux_install.main()
             self.assertEqual(linux_install.state(root)['active'], first['active'])
+            self.assertEqual(checked, [])
 
             alternate, alt_bins, alt_apps = self.install_locations('installed-default')
             linux_install.install(alternate, normal, None, alt_bins, alt_apps)
@@ -676,6 +680,7 @@ class LinuxArchiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 linux_install.install(alternate, payload, alternate_state, alt_bins, alt_apps)
             self.assertEqual(linux_install.state(alternate), alternate_state)
+            self.assertEqual(checked, [])
 
     def test_wrong_installed_inspection_diagnostic_or_identity_drift_stops_before_activation(self):
         linux_install = self.inspection_reader()
