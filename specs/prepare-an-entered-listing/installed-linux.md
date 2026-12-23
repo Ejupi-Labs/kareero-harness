@@ -90,3 +90,34 @@ through a redraw, separate conflicting or repeated labels and changes to
 the typed value. Check compact light and dark views with larger text.
 Keep the installed entered-job and captured-job journeys, cold documents
 and separate intentional attachment choice as the acceptance tests.
+
+## Follow the focused control inside its document
+
+A fresh WebKit accessibility snapshot can report keyboard focus on the
+scroll pane, the web document and the focused form control at the same
+time. Prove which control receives the key before acting on the selected
+fact, motivation, approval and wording fields in both application routes.
+
+Keep one unique, verified ancestry for every item in the private snapshot.
+Capture the parent from the actual traversal of the owned tree. Validate
+the depth, identity and structure, including separate roots. Never infer
+ownership from row order alone, shared text, rectangles, roles or the last
+focused item. Reject missing or duplicated identities, invalid or cyclic
+links, incomplete trees and an unstable focused chain. Verify the current
+roles, focus states and exact parent links again before returning the
+snapshot. Keep all existing process, relation, bounds and retirement checks.
+
+Require the sole intended control to have both keyboard focus and the
+ability to receive focus. Any other focused and focusable item must be
+a non-editable scroll pane or web document on its strict ancestor chain.
+Refuse a second field, an unrelated container or window, an editable or
+interactive ancestor, and a focus change during observation. Use the same
+decision when reading back a checkbox or text. Keep the existing refusal
+categories, unique native label, full visibility, one Space activation,
+Tab order and reverse travel. No extra input to resolve ambiguity.
+
+Cover the focused field alone and inside both focused containers, a sibling
+pane, a competing field, multiple roots, a broken chain and stale evidence.
+Require complete installed results for the entered and captured application
+and preserve other goals and reviewed versions. This correction affects
+only the installed observer. It grants no mail or application authority.
