@@ -419,6 +419,8 @@ export function mountApplicationPacket(
       const suspended = [...panel.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement | HTMLSelectElement>(
         'input:enabled, textarea:enabled, button:enabled, select:enabled',
       )];
+      const listing = panel.querySelector('.packet-listing details:not([inert])');
+      listing?.setAttribute('inert', '');
       const resume = suspended.map(control => {
         control.disabled = true;
         const value = control.value;
@@ -430,6 +432,7 @@ export function mountApplicationPacket(
         };
       });
       function restore() {
+        listing?.removeAttribute('inert');
         for (const enable of resume) enable();
         ask();
         focusInContext(add);
@@ -465,7 +468,7 @@ export function mountApplicationPacket(
       choices.onchange = () => {
         if (!ownsQuestion(choices)) return;
         const posting = context.postings[Number(choices.value)];
-        if (!posting) return;
+        if (!posting || (localListing && posting.selection.revision === draft.selection.revision)) return;
         edited();
         draft.selection = posting.selection;
         draw();
