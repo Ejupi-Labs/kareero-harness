@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+mod complete_letter;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Language {
     #[serde(rename = "it")]
@@ -29,6 +31,7 @@ pub(crate) enum Direction<'a> {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WriterVersion {
     V1,
+    V2,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -314,7 +317,8 @@ fn literal_introduction(language: Language, style: Style) -> String {
 /// The caller must first qualify the original vacancy, applicant direction,
 /// confirmed fact revisions and literal bytes. This bounded writer rechecks
 /// the supplied structure and equality without acquiring or changing authority.
-pub(crate) fn compose(
+pub(crate) fn compose_version(
+    version: WriterVersion,
     language: &str,
     role: &str,
     choices: &[FactChoice],
@@ -359,7 +363,14 @@ pub(crate) fn compose(
         }
         let kind = FactKind::from_tag(&fact.kind)?;
         evidence.push(Segment::Generated {
-            text: contribution_introduction(language, style, role, kind, previous),
+            text: match version {
+                WriterVersion::V1 => {
+                    contribution_introduction(language, style, role, kind, previous)
+                }
+                WriterVersion::V2 => {
+                    complete_letter::contribution_introduction(language, style, kind, previous)
+                }
+            },
         });
         evidence.push(Segment::Fact {
             id: fact.id.clone(),
@@ -372,7 +383,10 @@ pub(crate) fn compose(
     }
     if let Some(literal) = narrative {
         evidence.push(Segment::Generated {
-            text: literal_introduction(language, style),
+            text: match version {
+                WriterVersion::V1 => literal_introduction(language, style),
+                WriterVersion::V2 => complete_letter::literal_introduction(language, style),
+            },
         });
         evidence.push(Segment::Narrative {
             file_version_id: literal.file_version_id.clone(),
@@ -380,12 +394,28 @@ pub(crate) fn compose(
             text: literal.excerpt.clone(),
         });
     }
+    let application_segments = match version {
+        WriterVersion::V1 => vec![Segment::Generated {
+            text: application(language, style, role),
+        }],
+        WriterVersion::V2 => {
+            evidence.push(Segment::Generated {
+                text: complete_letter::closing(language).into(),
+            });
+            vec![
+                Segment::Generated {
+                    text: complete_letter::greeting(language).into(),
+                },
+                Segment::Generated {
+                    text: complete_letter::application(language, style, role),
+                },
+            ]
+        }
+    };
     let passages = [
         BodyPassage {
             slot: Slot::Application,
-            segments: vec![Segment::Generated {
-                text: application(language, style, role),
-            }],
+            segments: application_segments,
         },
         BodyPassage {
             slot: Slot::Evidence,
@@ -404,7 +434,7 @@ pub(crate) fn compose(
         return Err(Error::ReviewUnavailable);
     }
     let letter = LocalLetter {
-        version: WriterVersion::V1,
+        version,
         language,
         style,
         applicability,
@@ -421,6 +451,26 @@ pub(crate) fn compose(
         return Err(Error::ReviewUnavailable);
     }
     Ok(letter)
+}
+
+#[cfg(test)]
+pub(crate) fn compose(
+    language: &str,
+    role: &str,
+    choices: &[FactChoice],
+    facts: &[ProfileFact],
+    narrative: Option<&NarrativeChoice>,
+    direction: Direction<'_>,
+) -> Result<LocalLetter, Error> {
+    compose_version(
+        WriterVersion::V1,
+        language,
+        role,
+        choices,
+        facts,
+        narrative,
+        direction,
+    )
 }
 
 #[cfg(test)]
