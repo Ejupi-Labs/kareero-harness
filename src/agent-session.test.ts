@@ -169,7 +169,7 @@ function savedOpeningDecision(goal: Goal, n: number) {
   return { goal, row, receipt, fact, result: { ...vacancy, id: `saved-${n}`, title: `Saved result ${n}` } };
 }
 
-type HistoryFault = 'saved' | 'denied' | 'empty' | 'unreadable' | 'revoked' | 'lost' | 'crossed' | 'late' | 'pending';
+type HistoryFault = 'saved' | 'denied' | 'empty' | 'unreadable' | 'revoked' | 'lost' | 'crossed' | 'late' | 'pending' | 'pending-linked';
 function nativeSessionHistory(fault: HistoryFault = 'saved') {
   const goals = [savedOpeningDecision({ ...earlier, title: 'Calibration technician' }, 100),
     savedOpeningDecision({ ...latest, title: 'Calibration technician' }, 200)];
@@ -184,6 +184,8 @@ function nativeSessionHistory(fault: HistoryFault = 'saved') {
   }
   const timeline: [string, unknown][] = [];
   const delayed = deferred();
+  const pending = fault === 'pending' || fault === 'pending-linked';
+  let linkedReceipt: VerifiedAssessmentReceipt | undefined;
   const retained: Call = async (command, args) => {
     timeline.push([command, args?.input]);
     const input = args?.input as { id?: string; entry?: string; action?: string; request?: { action: string; original?: unknown; continuation?: unknown; criteria?: unknown; reference?: string; completeness?: unknown } };
@@ -211,7 +213,7 @@ function nativeSessionHistory(fault: HistoryFault = 'saved') {
     if (command !== 'goal_campaign_search') throw new Error('Unexpected retained history operation ' + command);
     expect(current?.role).toBe('history');
     const data = saved.get(current!.goalId)!;
-    if (fault === 'pending' && input.action === 'current_verified_opening') {
+    if (pending && input.action === 'current_verified_opening') {
       const opening = { ...data.row.source, reference: data.row.request.review.reference, employer: 'Sample employer', originGoalLabel: null };
       if (input.request?.action === 'search') {
         expect(input.request).toEqual({ action: 'search', terms: '', continuation: null });
@@ -221,11 +223,16 @@ function nativeSessionHistory(fault: HistoryFault = 'saved') {
       return { status: 'available', opening, observation: data.row.source };
     }
     expect(input.action).toBe('personal_opening_assessment');
-    if (fault === 'pending' && input.request?.action === 'review') {
+    if (pending && input.request?.action === 'review') {
       expect(input.request.reference).toBe(data.row.request.review.reference); expect(input.request.completeness).toEqual([]);
+      if (fault === 'pending-linked') {
+        const { decision } = data.receipt;
+        linkedReceipt = { ...data.receipt, decision: { ...decision, personal: { facts: [], assessedAt: decision.personal!.assessedAt },
+          assessment: { ...decision.assessment, plan: input.request.criteria as MatchingPlan, findings: [] } } };
+      }
       return { receipt: { ...data.row.request, observation: data.row.source, criteria: input.request.criteria }, facts: [] };
     }
-    if (fault === 'pending' && input.request?.action === 'assess') {
+    if (pending && input.request?.action === 'assess') {
       expect(input.request.original).toEqual(data.row.request); throw 'write_outcome_unknown';
     }
     if (input.request?.action === 'history') {
@@ -237,6 +244,7 @@ function nativeSessionHistory(fault: HistoryFault = 'saved') {
       expect(input.request).toEqual({ action: 'check', original: data.row.request });
       if (fault === 'revoked') throw 'stale_parent';
       if (fault === 'lost' || fault === 'pending') return null;
+      if (fault === 'pending-linked') return linkedReceipt;
       if (fault === 'crossed') return goals.find(other => other !== data)!.receipt;
       return data.receipt;
     }
@@ -391,8 +399,48 @@ it('does not restore the History opener after a later focus round trip during th
   expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
 });
 
-it('leaves the exact earlier uncertain personal assessment Check untouched by the new History route', async () => {
-  const fixture = nativeSessionHistory('pending'); const data = fixture.goals[0];
+it.each(['repeat', 'modifier edge', 'delayed return'] as const)('does not reopen History on a held Return through %s', async mode => {
+  const fixture = nativeSessionHistory(); const view = fixture.view(); await view.open();
+  view.button('Choose a source').click(); view.button(historyAction).click(); await flush();
+  const reads = () => fixture.timeline.filter(([name]) => name === 'goal_campaign_search');
+  const press = (control: HTMLElement, key: string, type = 'keydown', repeat = false) => {
+    const event = new KeyboardEvent(type, { key, code: key === 'Enter' ? 'Enter' : key, bubbles: true, cancelable: true, repeat });
+    control.dispatchEvent(event); return event;
+  };
+  const back = view.button('Back to agent session'); back.focus();
+  const delayed = deferred();
+  if (mode === 'delayed return') fixture.ordinary.mockImplementationOnce(async () => delayed.promise);
+  expect(press(back, 'Enter').defaultPrevented).toBe(false); back.click(); await flush();
+  if (mode === 'delayed return') {
+    const heading = [...view.root.querySelectorAll<HTMLElement>('h1')].find(item => item.textContent === 'Agent session')!;
+    expect(document.activeElement).toBe(heading);
+    expect(press(heading, 'Enter', 'keydown', true).defaultPrevented).toBe(true);
+    delayed.resolve(fixture.sessions.get(goalId)); await flush();
+  }
+  const opener = view.button(historyAction);
+  expect(document.activeElement).toBe(opener);
+  if (mode === 'modifier edge') press(opener, 'Shift');
+  const repeat = press(opener, 'Enter', 'keydown', mode !== 'modifier edge');
+  // Model the native button activation only where the actual keyboard listener permits it.
+  if (!repeat.defaultPrevented) opener.click();
+  await flush();
+  expect(repeat.defaultPrevented).toBe(true);
+  expect(reads()).toHaveLength(1);
+  expect(document.activeElement).toBe(opener);
+  if (mode === 'modifier edge') press(opener, 'Shift', 'keyup');
+  const another = view.button('Search online'); another.focus();
+  expect(press(another, 'Enter', 'keydown', true).defaultPrevented).toBe(false);
+  opener.focus(); press(opener, 'Enter', 'keyup');
+  const fresh = press(opener, 'Enter'); expect(fresh.defaultPrevented).toBe(false); opener.click(); await flush();
+  expect(reads()).toHaveLength(2);
+  expect(fixture.timeline.filter(([name]) => name === 'enter_verified_openings')).toHaveLength(2);
+  expect(fixture.timeline.filter(([name]) => name === 'return_from_verified_openings')).toHaveLength(1);
+  expect(view.root.textContent).toContain('1 saved assessment.');
+  press(view.root.querySelector('h1')!, 'Enter', 'keyup');
+});
+
+it.each(['pending', 'pending-linked'] as const)('leaves the exact earlier uncertain personal assessment Check untouched by %s History', async mode => {
+  const fixture = nativeSessionHistory(mode); const data = fixture.goals[0];
   const view = fixture.view(); await view.open(); view.button('Choose a source').click();
   view.button('Previously verified openings').click(); await flush();
   view.button('Review opening').click(); await flush(); view.button('Review for this goal').click();
@@ -407,21 +455,32 @@ it('leaves the exact earlier uncertain personal assessment Check untouched by th
   view.button('Back to agent session').click(); await flush();
   const before = fixture.timeline.length;
   view.button(historyAction).click(); await flush();
-  expect(view.root.textContent).toContain('No saved assessments for previously verified openings.');
-  view.button('Back to agent session').click(); await flush();
-  expect(fixture.timeline.slice(before).filter(([name]) => name === 'goal_campaign_search')).toEqual([
+  const historyRequests = () => fixture.timeline.slice(before).filter(([name]) => name === 'goal_campaign_search');
+  expect(historyRequests()).toEqual([
     ['goal_campaign_search', { action: 'personal_opening_assessment', entry: expect.any(String), request: { action: 'history', continuation: null } }],
   ]);
+  if (mode === 'pending-linked') {
+    const row = [...view.root.querySelectorAll('button')].find(button => button.textContent?.startsWith('Read assessment ·'))!;
+    expect(row.textContent).toContain(data.row.request.review.operationId);
+    row.focus(); row.click(); await flush();
+    expect(view.root.textContent).toContain('Original assessment recovered.');
+    expect(historyRequests()).toEqual([
+      ['goal_campaign_search', { action: 'personal_opening_assessment', entry: expect.any(String), request: { action: 'history', continuation: null } }],
+      ['goal_campaign_search', { action: 'personal_opening_assessment', entry: expect.any(String), request: { action: 'check', original: data.row.request } }],
+    ]);
+  } else expect(view.root.textContent).toContain('No saved assessments for previously verified openings.');
+  view.button('Back to agent session').click(); await flush();
   view.button('Previously verified openings').click(); await flush(); view.button('Review opening').click(); await flush();
   const check = view.button('Check this assessment'); expect(check.getAttribute('aria-label')).toBe(originalCheck);
   const requests = () => fixture.timeline.filter(([name]) => name === 'goal_campaign_search').map(([, input]) =>
     (input as { request: { action: string; original?: unknown } }).request);
   expect(requests().filter(req => req.action === 'review')).toHaveLength(1);
   expect(requests().filter(req => req.action === 'assess')).toEqual([{ action: 'assess', original: data.row.request }]);
-  expect(requests().filter(req => req.action === 'check')).toEqual([]);
+  const earlierChecks = mode === 'pending-linked' ? [{ action: 'check', original: data.row.request }] : [];
+  expect(requests().filter(req => req.action === 'check')).toEqual(earlierChecks);
   check.click(); await flush();
-  expect(requests().filter(req => req.action === 'check')).toEqual([{ action: 'check', original: data.row.request }]);
-  expect(view.root.textContent).toContain('original assessment is unconfirmed');
+  expect(requests().filter(req => req.action === 'check')).toEqual([...earlierChecks, { action: 'check', original: data.row.request }]);
+  expect(view.root.textContent).toContain(mode === 'pending-linked' ? 'Saved assessment for ' + data.goal.title : 'original assessment is unconfirmed');
   expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
 });
 
