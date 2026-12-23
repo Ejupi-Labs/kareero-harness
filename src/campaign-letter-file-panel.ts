@@ -1,4 +1,5 @@
 import { appendLocalLetterBody } from './campaign-local-letter';
+import { sameValue } from './campaign-cv-draft';
 import { letterSlots, type LetterRevision, type LetterSlot } from './campaign-letter-draft';
 import type { FileSave, LetterFileService, ReviewedLetterFile } from './campaign-letter-file';
 
@@ -11,7 +12,8 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
   const eligibility = doc.createElement('section');
   eligibility.setAttribute('aria-label', 'Current letter file eligibility');
   eligibility.setAttribute('aria-live', 'off');
-  eligibility.textContent = 'Current file eligibility · Save is unavailable for the earlier reviewed revision.';
+  const earlierEligibility = 'Current file eligibility · Save is unavailable for the earlier reviewed revision.';
+  eligibility.textContent = earlierEligibility;
   eligibility.hidden = true;
   function button(label: string) {
     const control = doc.createElement('button');
@@ -35,17 +37,28 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
   }
   const title = heading('h3', 'Reviewed letter file'), body = doc.createElement('div');
   title.tabIndex = -1;
-  function report(text: string) {
+  function report(text: string, reviewNeeded = false) {
     afterSelection(message, () => {
       if (message.textContent !== text) message.textContent = text;
       if (!eligibility.hidden) afterSelection(eligibility, () => { eligibility.hidden = true; });
     });
     // The selected status retains its text until release. Its eventual update
     // remains the single live announcement of the earlier revision.
-    if (text === earlier && message.textContent !== text) eligibility.hidden = false;
+    if ((text === earlier || reviewNeeded) && message.textContent !== text) {
+      afterSelection(eligibility, () => {
+        const explanation = text === earlier ? earlierEligibility : 'Current file eligibility · ' + text;
+        if (eligibility.textContent !== explanation) eligibility.textContent = explanation;
+        eligibility.hidden = false;
+      });
+    }
+  }
+  function reviewUnavailable(reason: string) {
+    if (service.hasLocalLetter) {
+      report(reason + ' Your saved wording is retained. Choose Review letter file again before saving.', true);
+    } else report(reason);
   }
   function show(file: ReviewedLetterFile) {
-    if (presented?.reviewDigest === file.reviewDigest) return;
+    if (presented && sameValue(presented, file)) return;
     if (!title.parentNode) detail.append(title, body);
     const previousFocus = doc.activeElement;
     const replacesFocus = !!previousFocus && body.contains(previousFocus);
@@ -103,7 +116,8 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
     busy = false;
     review.removeAttribute('aria-busy');
     if (!result) {
-      report(presented && presented.input.revisionId !== current.id ? earlier : 'The saved letter file review could not be confirmed.');
+      if (presented && presented.input.revisionId !== current.id) report(earlier);
+      else reviewUnavailable('The saved letter file review could not be confirmed.');
       return;
     }
     if (result.status === 'earlier') head(result.current);
@@ -114,12 +128,19 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
       show(result.file);
       presented = result.file;
       const stale = current?.id !== requested.id;
-      ready = result.status === 'current' && result.canSave && !stale && !submitted.has(presented.reviewDigest);
+      const alreadyRequested = submitted.has(presented.reviewDigest);
+      ready = result.status === 'current' && result.canSave && !stale && !alreadyRequested;
+      if (!ready && result.status === 'current' && result.canSave) service.retire();
       save.hidden = !ready;
-      report(ready ? 'File ready to save.' : stale ? earlier :
-        result.status === 'held' ? 'File Save is held. The original source could not be confirmed.' :
-        result.status === 'current' && !result.canSave ? 'The saved letter has been reviewed. File Save is unavailable.' :
-        'This file save has already been requested.');
+      if (ready) report('File ready to save.');
+      else if (stale) report(earlier);
+      else if (service.hasLocalLetter && alreadyRequested) {
+        report('This file save has already been requested. Check this file save to recover its original result.');
+      }
+      else if (result.status === 'held') reviewUnavailable('File Save is held. The original source could not be confirmed.');
+      else if (result.status === 'current' && !result.canSave) {
+        reviewUnavailable('The saved letter has been reviewed. File Save is unavailable.');
+      } else report('This file save has already been requested.');
       if (ownsFocus && doc.activeElement === review && doc.getSelection()?.isCollapsed !== false) title.focus({ preventScroll: true });
     });
   }
@@ -315,8 +336,10 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
         const check = retainRequest(file, requestId, result);
         if (doc.activeElement === save) check.focus({ preventScroll: true });
       }
-      report(result?.status === 'earlier' ? earlier : result?.status === 'held' ?
-        'File Save is held. The original source could not be confirmed.' : result?.status === 'pending' ?
+      if (result?.status === 'held') {
+        reviewUnavailable(service.hasLocalLetter ? 'File Save is held. The original source or current presentation could not be confirmed.' :
+          'File Save is held. The original source could not be confirmed.');
+      } else report(result?.status === 'earlier' ? earlier : result?.status === 'pending' ?
         'The original letter file save is pending.' : result?.status === 'uncertain' ?
         'The original file save started. Its import could not be confirmed.' : 'The original letter file save could not be confirmed.');
     }
