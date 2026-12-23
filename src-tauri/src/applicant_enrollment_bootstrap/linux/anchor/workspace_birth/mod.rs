@@ -9,7 +9,10 @@ use std::{
 };
 
 #[cfg(test)]
-use std::{io::BufRead, process::{ChildStdout, Command, Output, Stdio}};
+use std::{
+    io::BufRead,
+    process::{ChildStdout, Command, Output, Stdio},
+};
 
 #[cfg(test)]
 pub(crate) mod observation;
@@ -24,9 +27,9 @@ mod ordinary_tests;
 mod records;
 #[cfg(test)]
 mod tests;
-use records::{MAX_ORIGIN, Originals};
 #[cfg(test)]
 use records::{MAX_LOG, Publication};
+use records::{MAX_ORIGIN, Originals};
 
 const CONTROL: &CStr = c"saved-cv-inspection-workspace-ownership";
 const WORKSPACE: &CStr = c"com.ejupilabs.kareero";

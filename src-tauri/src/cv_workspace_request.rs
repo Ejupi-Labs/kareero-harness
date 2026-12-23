@@ -3,7 +3,11 @@
 use crate::applicant_enrollment_bootstrap::linux::anchor::PreparedWorkspace;
 use gtk::{ResponseType, prelude::*};
 use std::{
-    cell::Cell, ffi::OsString, os::unix::ffi::OsStrExt, path::{Path, PathBuf}, rc::Rc,
+    cell::Cell,
+    ffi::OsString,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    rc::Rc,
 };
 
 #[cfg(test)]
@@ -12,7 +16,8 @@ mod tests;
 const SELECTOR: &str = "--prepare-cv-inspection-workspace";
 const QUESTION: &str = "Use this new workspace for CV inspection records?";
 const OVERVIEW: &str = "Kareero will create a new workspace and an empty local store for application materials. This keeps the original records needed to check saved CVs later.";
-const LATER: &str = "You can choose whether to set up CV inspection records later. Page inspection is unavailable.";
+const LATER: &str =
+    "You can choose whether to set up CV inspection records later. Page inspection is unavailable.";
 const INTERRUPTED: &str = "If setup stops partway through, some folders or files may remain.";
 const CONTINUING: &str = "Continue to Today skips this step. If Today creates a workspace first, you can’t add these original records to it later.";
 const TODAY: &str = "Continue to Today";
@@ -29,14 +34,22 @@ enum Request {
 
 fn request(arguments: impl IntoIterator<Item = OsString>) -> Request {
     let mut args = arguments.into_iter();
-    let Some(first) = args.next() else { return Request::Ordinary };
+    let Some(first) = args.next() else {
+        return Request::Ordinary;
+    };
     if first == SELECTOR {
-        return if args.next().is_none() { Request::Review } else { Request::Invalid };
+        return if args.next().is_none() {
+            Request::Review
+        } else {
+            Request::Invalid
+        };
     }
     if std::iter::once(first).chain(args).any(|arg| {
         let bytes = arg.as_os_str().as_bytes();
         bytes == SELECTOR.as_bytes()
-            || bytes.strip_prefix(SELECTOR.as_bytes()).is_some_and(|tail| tail.starts_with(b"="))
+            || bytes
+                .strip_prefix(SELECTOR.as_bytes())
+                .is_some_and(|tail| tail.starts_with(b"="))
     }) {
         Request::Invalid
     } else {
@@ -54,17 +67,27 @@ struct Locations<'a> {
 // line breaks or direction overrides that could disguise the final name.
 fn location(path: &Path) -> Option<&str> {
     let text = path.to_str()?;
-    (path.is_absolute() && !text.chars().any(|c| {
-        c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' |
+    (path.is_absolute()
+        && !text.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' |
             '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    })).then_some(text)
+        }))
+    .then_some(text)
 }
 
-fn locations<'a>(configuration: &'a Path, workspace: &'a Path, missing: &'a [PathBuf]) -> Option<Locations<'a>> {
+fn locations<'a>(
+    configuration: &'a Path,
+    workspace: &'a Path,
+    missing: &'a [PathBuf],
+) -> Option<Locations<'a>> {
     Some(Locations {
         configuration: location(configuration)?,
         workspace: location(workspace)?,
-        directories: missing.iter().map(|directory| location(directory)).collect::<Option<_>>()?,
+        directories: missing
+            .iter()
+            .map(|directory| location(directory))
+            .collect::<Option<_>>()?,
     })
 }
 
@@ -96,7 +119,13 @@ fn finish(choice: Choice, create: impl FnOnce() -> bool) -> Outcome {
     match choice {
         Choice::Continue => Outcome::Continued,
         Choice::Unavailable => Outcome::Held,
-        Choice::Create => if create() { Outcome::Created } else { Outcome::Held },
+        Choice::Create => {
+            if create() {
+                Outcome::Created
+            } else {
+                Outcome::Held
+            }
+        }
     }
 }
 
@@ -192,14 +221,22 @@ fn held() {
 
 fn review(prepared: &PreparedWorkspace) -> Choice {
     let Some(paths) = locations(
-        prepared.configuration_path(), prepared.workspace_path(), prepared.missing_directories(),
-    ) else { return Choice::Unavailable };
+        prepared.configuration_path(),
+        prepared.workspace_path(),
+        prepared.missing_directories(),
+    ) else {
+        return Choice::Unavailable;
+    };
     let (dialog, content) = shell(QUESTION);
     content.pack_start(&paragraph(OVERVIEW, false), false, false, 0);
     field(&content, "Workspace", paths.workspace);
     field(&content, "Configuration", paths.configuration);
     if !paths.directories.is_empty() {
-        field(&content, "Additional private folders to create", &paths.directories.join("\n"));
+        field(
+            &content,
+            "Additional private folders to create",
+            &paths.directories.join("\n"),
+        );
     }
     for line in [INTERRUPTED, LATER, CONTINUING] {
         content.pack_start(&paragraph(line, false), false, false, 0);

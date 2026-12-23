@@ -6,27 +6,23 @@ use crate::applicant_enrollment_bootstrap::linux::{
     ObjectWitness, Unconfirmed,
     anchor::workspace_birth::{MaterialsOwner, MaterialsWorkspace},
 };
-use std::{
-    ffi::CStr,
-    fs::File,
-};
-use uuid::Uuid;
 #[cfg(test)]
 use std::{collections::BTreeMap, ffi::CString};
+use std::{ffi::CStr, fs::File};
+use uuid::Uuid;
 
 mod records;
 pub(crate) use records::verify_materials_origin;
 mod storage;
-use records::{Phase, Publication, ZERO_DIGEST};
 #[cfg(test)]
 use records::{ExportBinding, MAX_OPERATIONS, operation_name, ordered_head};
-use storage::{
-    CONTROL, Names, ORIGIN_RESERVED, ORIGIN_SETTLED,
-    directory_current, exact_names, named_witness, new_directory, open_directory, publish,
-    read_publication, sidecars_absent, store_absent,
-};
+use records::{Phase, Publication, ZERO_DIGEST};
 #[cfg(test)]
 use storage::{CLAIMED, COMPLETED, RESERVED, names};
+use storage::{
+    CONTROL, Names, ORIGIN_RESERVED, ORIGIN_SETTLED, directory_current, exact_names, named_witness,
+    new_directory, open_directory, publish, read_publication, sidecars_absent, store_absent,
+};
 
 pub(super) use storage::{checked_close, store_current};
 
@@ -310,7 +306,10 @@ impl Origin {
 
 /// The first ordinary publication accepts exactly the two original Materials
 /// records. Later per-operation export evidence is not issued in this feature.
-pub(super) fn check_initial_origin(owner: &MaterialsOwner<'_>, store: &ObjectWitness) -> Result<(), Unconfirmed> {
+pub(super) fn check_initial_origin(
+    owner: &MaterialsOwner<'_>,
+    store: &ObjectWitness,
+) -> Result<(), Unconfirmed> {
     let control = Control::open(owner, None)?;
     let result = (|| {
         exact_names(&control.directory, &[ORIGIN_RESERVED, ORIGIN_SETTLED])?;

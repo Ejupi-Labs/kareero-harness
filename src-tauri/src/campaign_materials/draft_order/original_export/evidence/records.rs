@@ -1,7 +1,7 @@
 //! Closed, bounded encodings for the independent Materials publications.
-use super::{MaterialsWorkspace, ObjectWitness, Unconfirmed};
 #[cfg(test)]
 use super::{ClaimBinding, FileBinding};
+use super::{MaterialsWorkspace, ObjectWitness, Unconfirmed};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 #[cfg(test)]

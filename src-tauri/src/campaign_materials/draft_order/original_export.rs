@@ -1,27 +1,28 @@
 //! The independent record follows the original file, the winning Save
 //! transaction and the exact generated document. No page is credited here.
-use super::super::{FILE, initialize_materials, schema_version};
 #[cfg(test)]
 use super::super::{BoundDatabase, Reviews, StoreKind, StoredDocument, filename};
-use crate::career_document_db::{original_handle, reserved_byte_held};
+use super::super::{FILE, initialize_materials, schema_version};
 use super::*;
+use crate::career_document_db::{original_handle, reserved_byte_held};
+#[cfg(test)]
+use crate::{
+    applicant_enrollment_bootstrap::linux::anchor::workspace_birth::FreshWorkspace,
+    saved_cv_inspection::contract::{SavedLineage, sha256},
+};
 use crate::{
     applicant_enrollment_bootstrap::linux::{
-        ObjectWitness, Unconfirmed,
-        anchor::workspace_birth::MaterialsOwner,
+        ObjectWitness, Unconfirmed, anchor::workspace_birth::MaterialsOwner,
     },
     store_file::StoreFile,
 };
 use std::fs::File;
-#[cfg(test)]
-use crate::{applicant_enrollment_bootstrap::linux::anchor::workspace_birth::FreshWorkspace,
-    saved_cv_inspection::contract::{SavedLineage, sha256}};
 
 mod evidence;
-pub(crate) use evidence::verify_materials_origin;
-use evidence::OriginReservation;
 #[cfg(test)]
 use evidence::ExportLedger;
+use evidence::OriginReservation;
+pub(crate) use evidence::verify_materials_origin;
 
 /// The observation callback belongs to the controlled child. It never crosses
 /// the desktop command boundary and cannot replace a writer or a returned value.
@@ -246,7 +247,9 @@ pub(crate) fn check_ordinary_origin(
 ) -> Result<(), Unconfirmed> {
     let original = Original::open(owner)?;
     evidence::check_initial_origin(owner, &original.object)?;
-    let bound = store(owner.workspace(), false).map_err(|_| Unconfirmed)?.ok_or(Unconfirmed)?;
+    let bound = store(owner.workspace(), false)
+        .map_err(|_| Unconfirmed)?
+        .ok_or(Unconfirmed)?;
     original.binding(owner, &bound.witness)?;
     require(original_handle(&bound.db))?;
     bound.db.close().map_err(|_| Unconfirmed)?;

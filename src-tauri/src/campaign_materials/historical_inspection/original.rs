@@ -1,7 +1,9 @@
 //! A fresh legacy Start must exclude an older writer through the custody commit.
 use super::*;
-use crate::{career_document_db::{original_handle, reserved_byte_held}, saved_cv_inspection::contract::ReservationResult};
-
+use crate::{
+    career_document_db::{original_handle, reserved_byte_held},
+    saved_cv_inspection::contract::ReservationResult,
+};
 
 impl OriginalMaterials {
     /// All other source reads are complete. The caller owns the inspection lock.
@@ -132,7 +134,6 @@ impl OriginalMaterials {
         }
     }
 }
-
 
 #[cfg(test)]
 #[path = "reservation_tests.rs"]

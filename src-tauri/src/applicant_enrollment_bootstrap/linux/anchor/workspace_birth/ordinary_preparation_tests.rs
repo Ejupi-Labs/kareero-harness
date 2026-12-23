@@ -76,7 +76,11 @@ fn ordinary_feature_does_not_compile_the_disposable_actor_entry_points() {
     let manifest = include_str!("../../../../../Cargo.toml");
     let publisher = include_str!("ordinary.rs");
     let controlled = include_str!("mod.rs");
-    assert!(manifest.lines().any(|line| line == "cv-inspection-workspace = []"));
+    assert!(
+        manifest
+            .lines()
+            .any(|line| line == "cv-inspection-workspace = []")
+    );
     for (source, item) in [
         (publisher, "fn disposable_account"),
         (publisher, "pub(super) fn ready_gate"),

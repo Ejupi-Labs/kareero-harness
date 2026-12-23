@@ -307,7 +307,6 @@ pub(crate) fn reserved_byte_held(identity: (u64, u64)) -> bool {
     false
 }
 
-
 /// Use the ordinary pager on a file the controlled owner still holds after
 /// exclusive creation. This path cannot create, recover or adopt a database.
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
@@ -328,7 +327,8 @@ fn connect_bound(
     writable: bool,
     allow_empty: bool,
     guard: MutexGuard<'static, ()>,
-    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))] original: Option<&std::fs::File>,
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    original: Option<&std::fs::File>,
 ) -> Result<BoundDatabase, VacancyError> {
     let path = root.join(leaf);
     let witness = StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;

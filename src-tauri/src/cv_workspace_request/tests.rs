@@ -27,12 +27,23 @@ fn only_the_exact_request_can_open_the_confirmation() {
 fn the_decision_shows_each_actual_location_and_complete_missing_list() {
     let config = Path::new("/account/Personal & work/<settings>/com.ejupilabs.kareero");
     let workspace = Path::new("/account/Local files/com.ejupilabs.kareero");
-    let missing = [PathBuf::from("/account/Personal & work"), PathBuf::from("/account/Local files")];
+    let missing = [
+        PathBuf::from("/account/Personal & work"),
+        PathBuf::from("/account/Local files"),
+    ];
     let choice = locations(config, workspace, &missing).unwrap();
     assert_eq!(choice.configuration, config.to_str().unwrap());
     assert_eq!(choice.workspace, workspace.to_str().unwrap());
-    assert_eq!(choice.directories, ["/account/Personal & work", "/account/Local files"]);
-    assert!(locations(config, workspace, &[]).unwrap().directories.is_empty());
+    assert_eq!(
+        choice.directories,
+        ["/account/Personal & work", "/account/Local files"]
+    );
+    assert!(
+        locations(config, workspace, &[])
+            .unwrap()
+            .directories
+            .is_empty()
+    );
     assert!(OVERVIEW.contains("empty"));
     assert!(OVERVIEW.contains("application materials"));
     assert!(LATER.contains("Page inspection"));
@@ -60,9 +71,14 @@ fn never_confirm_a_partial_or_misleading_display_of_a_location() {
 #[test]
 fn dismissal_timeout_and_default_response_cannot_create_a_workspace() {
     for response in [
-        ResponseType::None, ResponseType::DeleteEvent, ResponseType::Close,
-        ResponseType::Cancel, ResponseType::Reject, ResponseType::Ok,
-        ResponseType::Yes, ResponseType::Other(1),
+        ResponseType::None,
+        ResponseType::DeleteEvent,
+        ResponseType::Close,
+        ResponseType::Cancel,
+        ResponseType::Reject,
+        ResponseType::Ok,
+        ResponseType::Yes,
+        ResponseType::Other(1),
     ] {
         assert_eq!(decision(response, false), Choice::Continue);
     }

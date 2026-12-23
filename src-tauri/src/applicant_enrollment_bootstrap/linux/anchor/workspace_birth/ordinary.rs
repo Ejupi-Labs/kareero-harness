@@ -1090,7 +1090,11 @@ fn publish_with_home_lock(
         entries.current()
     };
     let phase = |name: &str| {
-        consent.point(#[cfg(test)] observe, name)?;
+        consent.point(
+            #[cfg(test)]
+            observe,
+            name,
+        )?;
         basic()
     };
     let mut publication =
@@ -1169,7 +1173,11 @@ fn publish_with_home_lock(
             consent,
         };
         original_export::create_ordinary(&owner, fresh, &|name| {
-            consent.point(#[cfg(test)] observe, name)?;
+            consent.point(
+                #[cfg(test)]
+                observe,
+                name,
+            )?;
             owner.recheck()
         })?;
         original_export::check_ordinary_origin(&owner, true)?;
@@ -1183,7 +1191,11 @@ fn publish_with_home_lock(
     exact_names(&held.workspace, &[MATERIALS_DATABASE])?;
     absent(data, WORKSPACE)?;
     movement.current()?;
-    consent.point(#[cfg(test)] observe, "before-move")?;
+    consent.point(
+        #[cfg(test)]
+        observe,
+        "before-move",
+    )?;
     // A competing creator or a substituted directory may have appeared while
     // the user still had a chance to withdraw. Never expose a stale sibling.
     prepared()?;
@@ -1206,7 +1218,11 @@ fn publish_with_home_lock(
         true,
     )?;
     absent(data, &sibling)?;
-    consent.point(#[cfg(test)] observe, "after-move")?;
+    consent.point(
+        #[cfg(test)]
+        observe,
+        "after-move",
+    )?;
     let final_path = Path::new(&parents.workspace_path);
     let final_prepared = || {
         before()?;
@@ -1215,10 +1231,18 @@ fn publish_with_home_lock(
         require(MaterialOriginals::read(account, &held.workspace, false)? == originals)
     };
     final_prepared()?;
-    consent.point(#[cfg(test)] observe, "before-parent-sync")?;
+    consent.point(
+        #[cfg(test)]
+        observe,
+        "before-parent-sync",
+    )?;
     final_prepared()?;
     data.sync_all()?;
-    consent.point(#[cfg(test)] observe, "after-parent-sync")?;
+    consent.point(
+        #[cfg(test)]
+        observe,
+        "after-parent-sync",
+    )?;
     final_prepared()?;
     {
         let owner = held.owner(account, final_path, false, &final_prepared);
@@ -1229,7 +1253,11 @@ fn publish_with_home_lock(
     // During this final append the prior bytes change, but physical originals,
     // the move and independent Materials records continue to be revalidated.
     let final_phase = |name: &str| {
-        consent.point(#[cfg(test)] observe, name)?;
+        consent.point(
+            #[cfg(test)]
+            observe,
+            name,
+        )?;
         before()?;
         held.objects.current(parents)?;
         entries.settled()?;
@@ -1264,7 +1292,11 @@ fn publish_with_home_lock(
     require(verified.lifecycle == ordinary_records::Lifecycle::Published)?;
     parents.continuity.observe(&held.objects.chain, true)?;
     parents.continuity.observe(&held.objects.terminal, true)?;
-    consent.point(#[cfg(test)] observe, "before-release")?;
+    consent.point(
+        #[cfg(test)]
+        observe,
+        "before-release",
+    )?;
     before()?;
     held.current(account, WORKSPACE, &entries)?;
     require(MaterialOriginals::read(account, &held.workspace, false)? == originals)?;
@@ -1274,7 +1306,11 @@ fn publish_with_home_lock(
         held.terminal.clone(),
     );
     let binding = release(held, data_lock, config_lock, Some(home_lock))?;
-    consent.point(#[cfg(test)] observe, "after-release")?;
+    consent.point(
+        #[cfg(test)]
+        observe,
+        "after-release",
+    )?;
     after_release(
         account,
         &binding,
