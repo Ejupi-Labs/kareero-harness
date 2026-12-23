@@ -48,7 +48,7 @@ afterEach(() => {
 
 function setup(initial = snapshot(), view: AgentView = Object.assign({}, { capturedMail: intent() })) {
   let state = initial;
-  let choices: AgentChoices = { models: [], accounts: [account] };
+  let choices: AgentChoices | null = { models: [], accounts: [account] };
   const changes = vi.fn(async (_args: unknown) => state);
   const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     if (command === 'get_goal_agent_session') return structuredClone(state);
@@ -67,7 +67,10 @@ function setup(initial = snapshot(), view: AgentView = Object.assign({}, { captu
   let canLeave = () => true;
   const mount = () => {
     const child = mountAgentSession(root, Object.assign({ goal, view, adapter: createAgentAdapter(native),
-      readChoices: async () => structuredClone(choices), readBrowserListings: async () => [listing, namesake],
+      readChoices: async () => {
+        if (choices === null) throw new Error('Connections unavailable');
+        return structuredClone(choices);
+      }, readBrowserListings: async () => [listing, namesake],
       makeId: () => id(request++), back, connections, inbox, online: vi.fn(), panta: vi.fn(),
       assess: vi.fn(), packet: vi.fn() }, { returnCapturedMail: returned }));
     canLeave = child.canLeave;
@@ -95,7 +98,7 @@ function setup(initial = snapshot(), view: AgentView = Object.assign({}, { captu
   }
   return { root, view, native, changes, mount, button, click, field, edit, compose, returned, back, connections, inbox,
     canLeave: () => canLeave(),
-    setState: (next: AgentSnapshot) => { state = next; }, setChoices: (next: AgentChoices) => { choices = next; } };
+    setState: (next: AgentSnapshot) => { state = next; }, setChoices: (next: AgentChoices | null) => { choices = next; } };
 }
 
 const noForm = (f: ReturnType<typeof setup>) => expect(f.field('recipient')).toBeNull();
@@ -323,10 +326,39 @@ describe('continuing the exact captured Word attachment pair', () => {
     const f = setup(); f.setChoices({ models: [], accounts: [] });
     f.mount(); await flush();
     noForm(f);
-    expect(f.root.textContent).toMatch(/Connect.*Gmail account/);
-    expect(f.root.textContent).toContain(files[1].sha256);
-    await f.click('Open Connections');
+    const area = f.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain('Open Connections to connect a Gmail account before reviewing this application.');
+    expect(f.root.textContent).not.toContain('Enter the email details');
+    expect(area.textContent).toContain(files[1].sha256);
+    const open = f.button('Go to Connections');
+    expect(area.contains(open!)).toBe(true);
+    await f.click('Go to Connections');
     expect(f.connections).toHaveBeenCalledTimes(1);
+    expect(f.changes).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes an unreadable account list from an empty one and recovers the original files', async () => {
+    const f = setup();
+    f.setChoices(null);
+    f.mount(); await flush();
+    const area = f.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    noForm(f);
+    expect(area.textContent).toContain('Kareero could not check your Gmail accounts.');
+    expect(area.textContent).not.toContain('connect a Gmail account');
+    expect(f.root.textContent).not.toContain('Enter the email details');
+    f.setChoices({ models: [], accounts: [] });
+    await f.click('Check session');
+    noForm(f);
+    expect(area.textContent).toContain('Open Connections to connect a Gmail account');
+    expect(area.textContent).not.toContain('could not check your Gmail accounts');
+    f.setChoices({ models: [], accounts: [account] });
+    await f.click('Check session');
+    expect(area.textContent).toContain('Write your email');
+    expect(f.field('recipient')?.value).toBe('');
+    expect(f.field('account')?.value).toBe('');
+    expect(f.button('Go to Connections')).toBeUndefined();
+    for (const file of files) expect(area.textContent).toContain(file.sha256);
+    expect(f.connections).not.toHaveBeenCalled();
     expect(f.changes).not.toHaveBeenCalled();
   });
 

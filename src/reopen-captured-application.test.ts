@@ -468,6 +468,11 @@ function publicVersion(saved: Saved, item: BrowserListing): Saved {
 const finishedOriginal = publicVersion(version1, publicOriginal);
 const documentPaths = { cv: 'local/original/CV.docx', letter: 'local/original/Cover letter.docx' };
 
+const publicFiles = [
+  { name: 'CV.docx', bytes: 1824, sha256: '6'.repeat(64) },
+  { name: 'Cover letter.docx', bytes: 1458, sha256: '7'.repeat(64) },
+];
+
 function publicApplicationPeer() {
   const base = capturedApplicationPeer();
   const captures = [publicOriginal, publicNeighbor, publicOther];
@@ -498,6 +503,16 @@ function publicApplicationPeer() {
       case 'get_goal_agent_session': return structuredClone(input.goalId === goal.id ? state : otherState);
       case 'update_goal_agent_session': {
         const request = args?.input as { goalId: string; expectedRevision: number; requestId: string; action: { kind: string; vacancyId: string } };
+        if (request.action.kind === 'use_reviewed_packet') {
+          expect(request).toEqual({ goalId: goal.id, expectedRevision: state.revision, requestId,
+            action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: finishedOriginal.operation.operationId } });
+          expect(state.context.selectedVacancyId).toBe(scope.vacancyId);
+          expect(saved.get(scope.vacancyId)).toEqual([finishedOriginal]);
+          state = { ...state, revision: state.revision + 1, packet: { vacancyId: scope.vacancyId,
+            operationId: finishedOriginal.operation.operationId, version: finishedOriginal.version,
+            facts: finishedOriginal.reviewed.facts.map(({ id, revision }) => ({ id, revision })) } };
+          return structuredClone(state);
+        }
         const item = captures.find(capture => browserAssessmentId(capture) === request.action.vacancyId);
         expect(item).toBeDefined();
         expect(request).toEqual({ goalId: goal.id, expectedRevision: state.revision, requestId,
@@ -522,6 +537,11 @@ function publicApplicationPeer() {
         expect(args).toEqual({ input: { goalId: found!.operation.goalId, vacancyId: found!.operation.vacancyId, operationId: found!.operation.operationId } });
         return structuredClone(found);
       }
+      case 'get_captured_packet_attachments':
+        expect(args).toEqual({ input: { operation: finishedOriginal.operation, version: finishedOriginal.version } });
+        expect(currentFactsUnavailable).toBe(false);
+        expect(saved.get(scope.vacancyId)).toEqual([finishedOriginal]);
+        return structuredClone({ packet: finishedOriginal, attachments: publicFiles });
       case 'preview_application_packet':
         expect(args).toEqual({ input: finishedOriginal.reviewed.draft });
         reviewed = structuredClone(finishedOriginal);
@@ -581,6 +601,52 @@ describe('finishing a public Browser application after the save acknowledgement 
     return { view, back };
   }
 
+  it.each(entries)('offers only the verified public files from %s after the other entry saved them', async nextEntry => {
+    const peer = publicApplicationPeer(), external = installPeer(peer);
+    const chosen = peer.session(), unrelated = peer.otherSession();
+    const { view: first } = await reviewPublic(peer, nextEntry === 'Agent' ? 'Direct' : 'Agent');
+    await press(button(first.panel(), save));
+    expect(JSON.parse(localStorage.getItem(marker)!)).toEqual(originalOperation);
+    first.close();
+    const reopened = mount(peer);
+    await openPublicApplication(reopened, nextEntry);
+    await press(button(reopened.panel(), 'Check this save'));
+    expect(peer.requestsBy('check_application_packet_save')).toEqual([checkRequest]);
+    expect(localStorage.getItem(marker)).toBeNull();
+    assertSaved(reopened, finishedOriginal, goal, publicOriginal);
+    expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
+    await press(button(reopened.panel(), 'Review Word attachments'));
+    const sections = reopened.panel().querySelectorAll('.packet-attachment');
+    expect(sections).toHaveLength(2);
+    publicFiles.forEach((file, index) => {
+      expect(sections[index].textContent).toContain(file.name);
+      expect(sections[index].textContent).toContain(file.sha256);
+    });
+    expect(reopened.panel().textContent).not.toContain(listing.payload.employer!);
+    expect(reopened.panel().textContent).not.toContain(listing.payload.excerpt!);
+    await press(button(reopened.panel(), 'Continue to Gmail in Agent'));
+    expect(peer.session()).toEqual(chosen);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    await press(button(reopened.root, 'Use these reviewed documents'));
+    const area = reopened.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain(publicOriginal.commitReceiptId);
+    expect(area.textContent).not.toContain(publicNeighbor.commitReceiptId);
+    expect(area.textContent).toContain('Open Connections to connect a Gmail account');
+    expect(area.querySelector('#agent-recipient')).toBeNull();
+    expect(peer.session().packet?.operationId).toBe(originalOperation.operationId);
+    expect(peer.session().applications).toEqual([]);
+    expect(peer.otherSession()).toEqual(unrelated);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([{ input: { goalId: goal.id, requestId,
+      expectedRevision: chosen.revision, action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId,
+        packetOperationId: originalOperation.operationId } } }]);
+    expect(peer.requestsBy('get_captured_packet_attachments').length).toBeGreaterThanOrEqual(2);
+    expect(peer.requestsBy('save_application_packet')).toEqual([checkRequest]);
+    expect(peer.requestsBy('export_application_packet')).toEqual([]);
+    expect(peer.unexpected).toEqual([]);
+    expect(external.fetch).not.toHaveBeenCalled();
+    expect(external.openedWindow).not.toHaveBeenCalled();
+  });
+
   it.each(entries)('recovers the exact durable V2 save in the other entry after %s preparation with current facts unavailable', async firstEntry => {
     const peer = publicApplicationPeer(), external = installPeer(peer);
     const nextEntry: Entry = firstEntry === 'Direct' ? 'Agent' : 'Direct';
@@ -631,6 +697,8 @@ describe('finishing a public Browser application after the save acknowledgement 
     expect(peer.session()).toEqual(sessionBeforeCheck);
     expect(peer.otherSession()).toEqual(otherSessionBeforeCheck);
     expect(buttons(reopened.panel(), useVersion).every(control => control.disabled || control.getAttribute('aria-disabled') === 'true')).toBe(true);
+    expect(buttons(reopened.panel(), 'Review Word attachments')).toHaveLength(0);
+    expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
     expect(localStorage.getItem(marker)).toBeNull();
     expect(peer.requestsBy('export_application_packet')).toEqual([]);
     await press(button(reopened.panel(), 'Revise this version'));
