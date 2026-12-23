@@ -459,4 +459,64 @@ describe('entered packet save recovery', () => {
     f.setCheck(async () => f.saved()); await f.click('Check this save');
     expect(f.has('Export Word documents')).toBe(true);
   });
+  it('cannot resubmit a dispatched review after the retained request goes missing', async () => {
+    const f = fixture();
+    f.mount();
+    await f.prepare();
+    await f.click('Save reviewed version');
+    localStorage.removeItem(key);
+    await f.click('Check this save');
+    await f.click('Read save status again');
+    expect(f.has('Save reviewed version')).toBe(false);
+    expect(f.has('Retry the same save')).toBe(false);
+    expect(f.has('Read save status again')).toBe(true);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'check_application_packet_save')).toHaveLength(0);
+    localStorage.setItem(key, pending);
+    await f.click('Read save status again');
+    expect(f.has('Check this save')).toBe(true);
+    expect(f.has('Retry the same save')).toBe(false);
+  });
+
+  it('leaves a replacement intact if the earlier response arrives during Check', async () => {
+    const f = fixture();
+    f.mount();
+    await f.prepare();
+    await f.click('Save reviewed version');
+    const replacement = JSON.stringify({ ...operation, operationId: '123e4567-e89b-42d3-a456-426614174097' });
+    f.setCheck(async () => {
+      localStorage.setItem(key, replacement);
+      return f.saved();
+    });
+    await f.click('Check this save');
+    expect(localStorage.getItem(key)).toBe(replacement);
+    expect(f.has('Export Word documents')).toBe(false);
+    expect(f.has('Retry the same save')).toBe(false);
+    await f.click('Read save status again');
+    expect(f.has('Check this save')).toBe(true);
+    expect(f.has('Save reviewed version')).toBe(false);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+  });
+
+  it.each([null, 'unreadable', 'extra field'])('does not save when storage reads back %s', async (failure) => {
+    const f = fixture();
+    f.mount();
+    await f.prepare();
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {});
+    const read = vi.spyOn(Storage.prototype, 'getItem').mockReturnValueOnce(null).mockImplementation(() => {
+      if (failure === 'unreadable') throw new Error('device unavailable');
+      if (failure === 'extra field') return JSON.stringify({ ...operation, details: 'untrusted' });
+      return null;
+    });
+    try {
+      await f.click('Save reviewed version');
+      expect(write).toHaveBeenCalledWith(key, pending);
+      expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(0);
+      expect(f.has('Save reviewed version')).toBe(true);
+      expect(f.host.textContent).toContain('I want to work on water research.');
+    } finally {
+      write.mockRestore();
+      read.mockRestore();
+    }
+  });
 });
