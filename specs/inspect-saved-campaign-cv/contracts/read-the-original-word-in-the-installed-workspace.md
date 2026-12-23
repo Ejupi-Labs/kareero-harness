@@ -57,7 +57,9 @@ in History and never use a fixture to recover a missing original.
 1. In a normal installed launch, open the exact saved goal and locate the chosen
    Campaign posting in its shortlist. Identify the publication and the retained
    selection before activating **Prepare application**, independently of its
-   visible title. Activate **Prepare a document from confirmed facts**, select
+   visible title. Check the current eligible assessment and source. Choose
+   **Review documents for this vacancy** to open its packet. Activate
+   **Prepare a document from confirmed facts**, select
    **CV variant**, choose the two original contributions and review their words and
    sources using **Review draft text**. Use **Take over editing** to open the saved
    CV draft. The review, draft root and later file must be created by these user
@@ -104,9 +106,10 @@ order and before closing that active editing visit, explicitly restore the earli
 order as a new draft revision and Review and Save its file. Verify distinct file
 versions and original Save operations with equal bytes before accepting their
 equal-byte relationship. Use the separately verified retained Panta source stage
-and the existing Agent session's **Review campaign documents** picker. Select
-the exact Panta posting, including
-its source identity, and **Review documents for this vacancy**. Generate, take
+and the existing Agent session's **Review campaign documents** picker. Verify
+the publication authority, tenant and posting ID in the label of the exact
+Panta row. Activating that row opens the packet directly. Confirm the
+original source and goal on entry before continuing. Generate, take
 over, review and Save a CV through the same actual editor. Open its confirmed
 receipt, compare original text and sources and separately Check **Uninspected**.
 No additional setup or child generation may occur. After normal process exit,
