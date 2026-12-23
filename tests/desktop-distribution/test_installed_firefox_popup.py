@@ -365,6 +365,11 @@ class FirefoxPopupControls(unittest.TestCase):
             for caption in (None, "Different — Mozilla Firefox"):
                 with self.failure("firefox-file-picker-roots"):
                     firefox.firefox_tree(PID, chooser_only=True, browser_caption=caption)
+            unknown = native_node("unknown", "", visible, [document])
+            frame.getChildAtIndex.side_effect = lambda index: [unknown][index]
+            with self.failure("firefox-file-picker-roots"):
+                firefox.firefox_tree(PID, chooser_only=True, browser_caption=MAIN_ROW[4])
+            frame.getChildAtIndex.side_effect = lambda index: [document][index]
             document.getChildAtIndex.side_effect = lambda index: [content][index]
             full = firefox.firefox_tree(PID)
             self.assertTrue(any(item["name"] == "Debugging content" for item in full))
@@ -384,6 +389,10 @@ class FirefoxPopupControls(unittest.TestCase):
             with self.failure("firefox-file-picker-roots"):
                 firefox.firefox_tree(PID, chooser_only=True, browser_caption=MAIN_ROW[4])
             app.getChildAtIndex.side_effect = lambda index: [frame, chooser][index]
+            with patch.object(type(app), "childCount", new_callable=PropertyMock, create=True) as count:
+                count.side_effect = [2, 3]
+                with self.failure("firefox-file-picker-roots"):
+                    firefox.firefox_tree(PID, chooser_only=True, browser_caption=MAIN_ROW[4])
             chooser.childCount = 2
             chooser.getChildAtIndex.side_effect = lambda index: [field, document][index]
             document.getChildAtIndex.side_effect = RuntimeError("embedded document")
