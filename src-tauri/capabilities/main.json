@@ -37,6 +37,7 @@
     "allow-goal-search",
     "allow-goal-vacancies",
     "allow-person-goal-navigation",
+    "allow-move-saved-materials-entry",
     "allow-person-retained-search",
     "allow-goal-model-proposals",
     "allow-local-vacancy-assessments",

@@ -534,6 +534,8 @@ pub fn run() {
             draft_commands::confirm_goal_draft,
             draft_commands::decline_goal_draft,
             saved_goal_entries::open_saved_goal_entry,
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+            saved_goal_entries::move_saved_materials_entry,
             saved_goal_entries::suspend_person_agent_view,
             saved_goal_entries::enter_person_agent,
             retained_entries::enter_agent_panta_search,

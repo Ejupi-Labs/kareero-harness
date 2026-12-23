@@ -67,9 +67,13 @@ pub(crate) enum Route {
     AgentSearch {
         parent: Uuid,
     },
-    AwayFromAgent {
-        parent: Uuid,
-    },
+    AwayFromAgent { parent: Uuid },
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    MaterialsHistory,
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    MaterialsDiscovery { session: Uuid },
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    MaterialsDocuments { session: Uuid, discovery: bool },
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Move {
@@ -129,7 +133,7 @@ mod inspection_scope {
                 || &entry.caller != caller
                 || entry.goal.id != goal
                 || entry.window_instance != state.window_instance
-                || !matches!(entry.route, Route::Direct | Route::Agent { .. })
+                || !matches!(entry.route, Route::Direct | Route::MaterialsHistory | Route::MaterialsDocuments { .. })
             {
                 return None;
             }
@@ -263,6 +267,10 @@ impl Entries {
             (Route::AgentSearch { parent } | Route::AwayFromAgent { parent }, Move::OpenAgent) => {
                 Route::Agent { session: parent }
             }
+            #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+            (Route::MaterialsDocuments { session, .. } | Route::MaterialsDiscovery { session }, Move::OpenAgent) => Route::Agent { session },
+            #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+            (Route::MaterialsDocuments { session, .. } | Route::MaterialsDiscovery { session }, Move::LeaveAgentView) => Route::AwayFromAgent { parent: session },
             (Route::Agent { session }, Move::OpenSearch) => Route::AgentSearch { parent: session },
             (Route::Agent { session }, Move::LeaveAgentView) => {
                 Route::AwayFromAgent { parent: session }
@@ -289,6 +297,34 @@ impl Entries {
             .filter(|e| e.handle == handle && e.caller == *caller)
             .ok_or(Unavailable)?;
         entry.handle = next_handle;
+        entry.route = next;
+        Ok(entry.handle.to_string())
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    pub(crate) fn move_materials(&self, caller: &Caller, handle: Uuid, step: MaterialsStep) -> Result<String, Unavailable> {
+        if caller.window != "main" { return Err(Unavailable); }
+        let original = self.get(caller, handle)?;
+        let session = matches!(original.route, Route::Agent { .. } | Route::MaterialsDiscovery { .. } | Route::MaterialsDocuments { .. });
+        let next = match (original.route.clone(), step) {
+            (Route::Direct | Route::MaterialsDocuments { .. }, MaterialsStep::OpenHistory) => Route::MaterialsHistory,
+            (Route::MaterialsHistory, MaterialsStep::ReturnToGoal) => Route::Direct,
+            (Route::Agent { session }, MaterialsStep::OpenDiscovery) => Route::MaterialsDiscovery { session },
+            (Route::Agent { session }, MaterialsStep::OpenDocuments) => Route::MaterialsDocuments { session, discovery: false },
+            (Route::MaterialsDiscovery { session }, MaterialsStep::OpenDocuments) => Route::MaterialsDocuments { session, discovery: true },
+            (Route::MaterialsDocuments { session, discovery: true }, MaterialsStep::ReturnToDiscovery) => Route::MaterialsDiscovery { session },
+            _ => return Err(Unavailable),
+        };
+        original.goal.read(|| self.get(caller, handle).is_ok(), |actual| {
+            if actual != original.opened { return Err(Unavailable); }
+            if session {
+                crate::goal_agent::original_person_session(&caller.profile, &original.goal.id.to_string()).map_err(|_| Unavailable)?;
+            }
+            Ok(())
+        })?;
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        let entry = state.entry.as_mut().filter(|entry| entry.handle == handle && entry.caller == *caller).ok_or(Unavailable)?;
+        entry.handle = Uuid::new_v4();
         entry.route = next;
         Ok(entry.handle.to_string())
     }
@@ -426,4 +462,24 @@ pub(crate) fn leave_saved_goal_entry(
     input: EntryInput,
 ) -> Result<(), Unavailable> {
     state.leave(&Caller::from_window(&window)?, handle(input)?)
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MaterialsStep { OpenHistory, ReturnToGoal, OpenDocuments, OpenDiscovery, ReturnToDiscovery }
+
+#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MaterialsMoveInput { entry: String, step: MaterialsStep }
+
+#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+#[tauri::command]
+pub(crate) async fn move_saved_materials_entry(window: WebviewWindow, state: State<'_, Arc<Entries>>, input: MaterialsMoveInput) -> Result<String, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let handle = Uuid::parse_str(&input.entry).map_err(|_| Unavailable)?;
+    if input.entry != handle.to_string() { return Err(Unavailable); }
+    let entries = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || entries.move_materials(&caller, handle, input.step)).await.map_err(|_| Unavailable)?
 }
