@@ -55,7 +55,7 @@ export function mountApplicationPacket(
   useInSession?: (item: Saved) => void,
   entry?: CapturedPacketEntry,
   continueToGmail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
-  resume?: Saved,
+  resume?: CapturedAttachments,
   profile?: ApplicationProfile,
 ) {
   const doc = host.ownerDocument;
@@ -78,6 +78,7 @@ export function mountApplicationPacket(
   const reviewedAttachments = new Map<string, CapturedAttachments>();
   let continuationSequence = 0;
   let returning = captured && resume ? structuredClone(resume) : undefined;
+  let returnedVersion: Saved | undefined;
 
   function leaveListing() {
     if (manual) retire();
@@ -887,8 +888,9 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  function showVersion(value: Saved, message = '') {
+  function showVersion(value: Saved, message = '', handback = false) {
     attachmentReview = null;
+    returnedVersion = handback ? value : undefined;
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
@@ -896,7 +898,10 @@ export function mountApplicationPacket(
     needsFreshReview = false;
     preview = null;
     notice = message;
-    draw(true);
+    if (handback && currentCapturedVersion(context, value)) {
+      draw();
+      panelFocus('review-attachments', true);
+    } else draw(true);
   }
   function reviewWordAttachments(value: Saved) {
     if (!captured || pending || saved !== value || !currentCapturedVersion(context, value)) return;
@@ -1067,9 +1072,12 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  function panelFocus(key: string) {
-    [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
-      .find(el => el.dataset.packetFocus === key)?.focus();
+  function panelFocus(key: string, reveal = false) {
+    const control = [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
+      .find(el => el.dataset.packetFocus === key);
+    if (!control) return;
+    if (reveal) focusInContext(control);
+    else control.focus();
   }
   function protectDraft(from: HTMLButtonElement, choice: string, run: () => void) {
     confirmation?.remove();
@@ -1200,15 +1208,29 @@ export function mountApplicationPacket(
         ? 'A newer version is available. You can export this copy or revise it as a new version.'
         : 'The listing or selected facts have changed. Revise this version before using it again.'));
     }
+    let review: HTMLButtonElement | undefined;
+    if (captured && current) {
+      review = button('Review Word attachments', () => reviewWordAttachments(value), returnedVersion === value);
+      review.dataset.packetFocus = 'review-attachments';
+    }
+    if (returnedVersion === value) {
+      const handback = el('div');
+      handback.dataset.focusContext = '';
+      handback.append(el('p', 'Returned to saved ' + version + '.'));
+      if (review) {
+        // A held activation from the mail step must never open the pair.
+        review.onkeydown = event => {
+          if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+        };
+        handback.append(review);
+      }
+      panel.append(handback);
+    }
     panel.append(exact(value.reviewed));
     if (captured && !context) panel.append(button('Check listing and facts', () => checkRecoveredContext(value), true));
     const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured && !!context);
     if (captured) panel.append(reviseButton);
-    if (captured && current) {
-      const review = button('Review Word attachments', () => reviewWordAttachments(value));
-      review.dataset.packetFocus = 'review-attachments';
-      panel.append(review);
-    }
+    if (review && returnedVersion !== value) panel.append(review);
     panel.append(button('Export Word documents', () => {
       void action('export', () => api.export(scope, value.operation.operationId), paths => {
         announce('Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter);
@@ -1263,7 +1285,7 @@ export function mountApplicationPacket(
       attachmentReview = null;
       notice = '';
       draw();
-      panelFocus('review-attachments');
+      panelFocus('review-attachments', returnedVersion === value);
     }));
     panel.append(actions);
   }
@@ -1369,7 +1391,8 @@ export function mountApplicationPacket(
       draw(true);
     });
     if (!loaded || !returning || !alive || !host.isConnected || context !== loaded) return;
-    const target = returning;
+    const review = returning;
+    const target = review.packet;
     returning = undefined;
     if (pending) return;
     try { validateCapturedPacketRecord(target); }
@@ -1401,7 +1424,8 @@ export function mountApplicationPacket(
       }
       validateCapturedVersion(context, value, { row });
       if (!sameCapturedVersion(target, value)) throw new Error('packet_response_unavailable');
-      showVersion(value);
+      reviewedAttachments.set(value.operation.operationId, review);
+      showVersion(value, '', true);
     });
   }
   function retire() {

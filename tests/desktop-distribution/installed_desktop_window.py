@@ -548,17 +548,32 @@ class Window:
         self.scan(collect, lambda: len(seen) == len(set(values)), reason,
                   incomplete_reason if missing_reasons else None)
 
-    def close(self):
-        require(not self.closed, "window-close")
+    def close(self, *, qualified=False):
+        def failure(reason):
+            return reason if qualified else "window-close"
+
+        def image_matches():
+            try:
+                return sha(self.image.read_bytes()) == self.digest
+            except OSError:
+                if qualified:
+                    return False
+                raise
+
+        require(not self.closed, "window-identity" if qualified else "window-close")
+        if qualified:
+            self.active()
+            require(image_matches(), "window-close-image")
         self.descendants.update(owned_descendants(self.process.pid))
         self.key("Alt+F4")
         try:
-            require(self.process.wait(timeout=18) == 0, "window-close")
+            require(self.process.wait(timeout=18) == 0, failure("window-close-exit"))
         except subprocess.TimeoutExpired:
-            raise CheckFailure("window-close") from None
+            raise CheckFailure(failure("window-close-timeout")) from None
         deadline = time.monotonic() + 8
         while (not group_gone(self.process.pid) or not descendants_gone(self.descendants)) and time.monotonic() < deadline:
             time.sleep(0.1)
-        require(group_gone(self.process.pid) and descendants_gone(self.descendants)
-                and sha(self.image.read_bytes()) == self.digest, "window-close")
+        require(group_gone(self.process.pid), failure("window-close-group"))
+        require(descendants_gone(self.descendants), failure("window-close-descendants"))
+        require(image_matches(), failure("window-close-image"))
         self.closed = True
