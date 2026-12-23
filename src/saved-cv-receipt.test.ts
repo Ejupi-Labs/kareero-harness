@@ -33,6 +33,7 @@ const mounted: Array<{ dispose(): void }> = [];
 afterEach(() => {
   mounted.splice(0).forEach(view => view.dispose());
   document.getSelection()?.removeAllRanges(); document.body.replaceChildren();
+  Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__');
   document.documentElement.scrollTop = 0; localStorage.clear(); vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -3753,6 +3754,150 @@ const comparisonPaths = [
   ...paths,
   ...contexts.flatMap(source => (['save', 'check'] as const).map(kind => ({ source, kind }))),
 ];
+
+const checkInspection = 'check_saved_campaign_cv_inspection';
+const setupInspection = 'setup_saved_campaign_cv_inspection';
+const checkRecord = 'Check inspection record';
+const setUpRecords = 'Set up inspection records';
+const confirmationId = fixtureId(971);
+const workspaceLocation = '/synthetic/workspace/com.ejupilabs.kareero';
+
+function inspectionReceipt(source: typeof contexts[number], kind: 'history' | 'material_receipt' | 'draft_receipt',
+  handler: Invoke, options: { enabled?: unknown; legacy?: boolean; deadline?: number } = {}) {
+  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: options.enabled ?? true });
+  const data = fixture(source), row = options.legacy ? data.original : data.restored;
+  const file = options.legacy ? data.result(row) : data.result(row, data.after);
+  const immediate = { receipt: receiptFor(data.after, row), view: data.after };
+  const entry = kind === 'draft_receipt' ? immediate : kind;
+  const reference = kind === 'draft_receipt' ? { kind, goalId, receipt: immediate.receipt }
+    : { kind, goalId, operation: row.operation, document: row.document };
+  const call = vi.fn<Invoke>(async (name, args) => name === command ? file : handler(name, args));
+  const store = new SavedCvReceipts(goalId, call, options.deadline);
+  expect(store.observe(row, kind === 'draft_receipt' ? immediate : undefined)).toBe(true);
+  const receipt = savedCvReceiptControl(document, store.select(row, entry)!, () => true);
+  document.body.append(receipt.panel);
+  mounted.push({ dispose: receipt.close });
+  return { ...data, row, file, reference, call, receipt, host: receipt.panel };
+}
+
+it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_receipt'] as const).map(kind => ({ source, kind }))))(
+  'checks and sets up the exact $source $kind only through three separate native actions', async ({ source, kind }) => {
+    let response: unknown;
+    const entry = inspectionReceipt(source, kind, async () => response);
+    const { host, receipt, file, call, reference, row } = entry;
+    expect(button(host, checkRecord)).toBeUndefined();
+    await click(receipt.action);
+    expect(call.mock.calls).toEqual([[command, { input: reference }]]);
+    const check = button(host, checkRecord)!;
+    expect(check.getAttribute('aria-label')).toContain(row.document!.fileVersionId);
+    expect(check.getAttribute('aria-label')).toContain(row.document!.filename);
+    expect(button(host, setUpRecords)).toBeUndefined();
+    expect(button(host, 'Compare saved text')).toBeDefined();
+    response = { state: 'setup_available', binding: file.binding };
+    await click(check);
+    expect(call.mock.calls.at(-1)).toEqual([checkInspection, { input: reference }]);
+    expect(host.textContent).toContain('Setup available');
+    expect(host.textContent).toContain('Inspection records have not been set up for this workspace.');
+    expect(button(host, 'Confirm setup')).toBeUndefined();
+    response = { state: 'prepared', workspace: workspaceLocation, confirmationId, binding: file.binding };
+    await click(button(host, setUpRecords));
+    expect(call.mock.calls.at(-1)).toEqual([setupInspection, { input: { action: 'prepare', reference } }]);
+    expect(host.textContent).toContain(workspaceLocation);
+    expect(host.textContent).toContain(row.document!.fileVersionId);
+    expect(host.textContent).toContain('Page inspection is unavailable.');
+    expect(button(host, 'Cancel')).toBeDefined();
+    response = { state: 'setup_complete', binding: file.binding, confirmationId };
+    await click(button(host, 'Confirm setup'));
+    expect(call.mock.calls.at(-1)).toEqual([setupInspection, { input: { action: 'confirm', reference, confirmationId } }]);
+    expect(host.textContent).toContain('Inspection records were set up');
+    expect(host.textContent).not.toContain('Uninspected');
+    expect(button(host, 'Confirm setup')).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(4);
+    response = { state: 'uninspected', binding: file.binding };
+    await click(button(host, checkRecord));
+    expect(host.textContent).toContain('No inspection attempt is recorded for this version.');
+    expect(button(host, setUpRecords)).toBeUndefined();
+    expect(button(host, 'Compare saved text')).toBeDefined();
+    expect(host.textContent).not.toMatch(/Start inspection|Mark reviewed/u);
+  });
+
+it.each([{ enabled: false }, { enabled: 'true' }, { legacy: true }])('keeps ordinary file operations for %j', async options => {
+  const entry = inspectionReceipt('Campaign', 'history', async () => { throw Error('unexpected inspection'); }, options);
+  await click(entry.receipt.action);
+  expect(button(entry.host, checkRecord)).toBeUndefined();
+  expect(button(entry.host, 'Compare saved text')).toBeDefined();
+  expect(entry.call).toHaveBeenCalledTimes(1);
+});
+
+it.each(['reference_unavailable', 'workspace_unavailable', 'original_save_unavailable', 'inspection_unavailable', 'wrong file', 'extra field'])(
+  'never offers setup on an unconfirmed inspection result with %s', async fault => {
+    let response: unknown;
+    const entry = inspectionReceipt('Panta', 'history', async () => response);
+    const binding = structuredClone(entry.file.binding);
+    if (fault === 'wrong file') binding.fileVersionId = entry.original.document!.fileVersionId;
+    response = fault === 'wrong file' ? { state: 'setup_available', binding }
+      : fault === 'extra field' ? { state: 'setup_available', binding, token: 'unexpected' }
+      : { state: 'unconfirmed', reason: fault };
+    await click(entry.receipt.action); await click(button(entry.host, checkRecord));
+    expect(entry.host.textContent).toContain('The inspection record for this version could not be confirmed.');
+    expect(button(entry.host, setUpRecords)).toBeUndefined();
+    expect(button(entry.host, checkRecord)).toBeDefined();
+    expect(button(entry.host, 'Compare saved text')).toBeDefined();
+  });
+
+it.each(['cancel', 'close', 'timeout', 'mismatched reply'] as const)(
+  'withdraws the exact native setup token after %s without another preparation or confirmation', async ending => {
+    const pending = delayed();
+    let response: unknown;
+    const entry = inspectionReceipt('Panta', 'material_receipt', async (name, args) => {
+      if (name === checkInspection) return response;
+      const input = args?.input as { action: string };
+      if (input.action === 'prepare') return pending.response;
+      expect(input.action).toBe('cancel');
+      return { state: 'cancelled', confirmationId };
+    });
+    response = { state: 'setup_available', binding: entry.file.binding };
+    await click(entry.receipt.action); await click(button(entry.host, checkRecord));
+    if (ending === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await click(button(entry.host, setUpRecords));
+    if (ending === 'close') entry.receipt.close();
+    if (ending === 'timeout') await vi.advanceTimersByTimeAsync(10_000);
+    const binding = structuredClone(entry.file.binding);
+    if (ending === 'mismatched reply') binding.fileVersionId = entry.original.document!.fileVersionId;
+    pending.deliver({ state: 'prepared', workspace: workspaceLocation, confirmationId, binding }); await flush();
+    if (ending === 'cancel') await click(button(entry.host, 'Cancel'));
+    expect(entry.call.mock.calls.filter(([name]) => name === setupInspection)).toEqual([
+      [setupInspection, { input: { action: 'prepare', reference: entry.reference } }],
+      [setupInspection, { input: { action: 'cancel', reference: entry.reference, confirmationId } }],
+    ]);
+    expect(button(entry.host, 'Confirm setup')).toBeUndefined();
+    if (ending !== 'close') expect(button(entry.host, checkRecord)).toBeDefined();
+  });
+
+it('retains the later reader and prevents a held Return from becoming setup consent', async () => {
+  const pending = delayed();
+  let response: unknown;
+  const entry = inspectionReceipt('Campaign', 'history', async name => name === checkInspection ? pending.response : response);
+  await click(entry.receipt.action); await click(button(entry.host, checkRecord));
+  const later = document.body.appendChild(document.createElement('input'));
+  later.value = 'Synthetic look-up'; later.focus(); later.setSelectionRange(2, 8, 'backward');
+  document.documentElement.scrollTop = 67; document.dispatchEvent(new Event('scroll'));
+  pending.deliver({ state: 'setup_available', binding: entry.file.binding }); await flush();
+  expect(document.activeElement).toBe(later);
+  expect([later.selectionStart, later.selectionEnd, later.selectionDirection]).toEqual([2, 8, 'backward']);
+  expect(document.documentElement.scrollTop).toBe(67);
+  response = { state: 'prepared', workspace: workspaceLocation, confirmationId, binding: entry.file.binding };
+  const setup = button(entry.host, setUpRecords)!;
+  setup.focus(); setup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  setup.click(); await flush();
+  const confirm = button(entry.host, 'Confirm setup')!;
+  confirm.focus();
+  const held = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  confirm.dispatchEvent(held);
+  expect(held.defaultPrevented).toBe(true);
+  expect(entry.call).toHaveBeenCalledTimes(3);
+  confirm.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+});
 
 it.each(comparisonPaths)('compares only the confirmed $source $kind receipt and reads every occurrence', async path => {
   const reply = delayed(), compare = vi.fn(() => reply.response);
