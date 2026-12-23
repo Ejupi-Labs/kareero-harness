@@ -5,9 +5,11 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from applicant_assessment_check import (
-    CASES, CHECKS, CheckFailed, check_directory, check_evidence, check_inventory,
+    CASES, CHECKS, COEXISTENCE, COMMANDS, SETUP, CheckFailed,
+    check_directory, check_evidence, check_inventory, check_writing_record,
     check_output, prepare_case, require_readable_ancestor, select_binary,
 )
 
@@ -102,6 +104,55 @@ class AssessmentChecks(unittest.TestCase):
             self.assertEqual(old.read_bytes(), b"synthetic existing saved item")
             with self.assertRaises(CheckFailed):
                 prepare_case(root, case)
+
+    def test_writing_case_must_enter_the_requested_fixture_and_reach_the_command(self):
+        self.assertEqual(len(COMMANDS), 13)
+        self.assertEqual(len(SETUP), 4)
+        self.assertEqual(len(COEXISTENCE), 2)
+        self.assertEqual(len(CASES), 23)
+        self.assertEqual(len(set(CASES.values())), 23)
+        self.assertEqual(set(CHECKS), set(CASES))
+        for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
+            lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
+            if case in COMMANDS or case in COEXISTENCE:
+                lines.append("STORE_WRITING_FIXTURE_ENTERED")
+            if case in COMMANDS or case == "writing-return":
+                lines.append("WRITING_COMMAND_FIXTURE_ENTERED")
+            if case in COMMANDS:
+                lines.append("WRITING_COMMAND_BOUNDARY_REACHED action=open")
+            success = self.result(case) + "\n".join(lines)
+            check_output(case, success)
+            for signal in [*lines, CHECKS[case]]:
+                with self.assertRaises(CheckFailed):
+                    check_output(case, success.replace(signal, ""))
+            for signal in (CHECKS[case], lines[0]):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, success + "\n" + signal)
+
+    def test_writing_recovery_requires_matching_original_receipt_and_source(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "writing-direction-restart-evidence.json"
+            with self.assertRaises(CheckFailed):
+                check_writing_record(path)
+            change = {"text": "Short and direct", "languages": ["it", "fr-CH"]}
+            revision = {**change, "version": 1}
+            evidence = {
+                "applicant": {key: str(uuid4()) for key in
+                              ("operationId", "applicantId", "enrollmentGeneration", "selectionGeneration")},
+                "change": change, "revision": revision, "receipt": {"change": change, "revision": revision},
+                "writer_document": str(uuid4()), "writer_visit": str(uuid4()),
+                "enrollment_hashes": ["1" * 64] * 5,
+                "protected_hashes": {"data": {"device": 1, "inode": 2, "mode": 0o700, "links": 2, "sha256": None}},
+            }
+            path.write_text(json.dumps(evidence))
+            path.chmod(0o600)
+            check_writing_record(path)
+            for alteration in ({"receipt": {"change": change, "revision": {}}},
+                               {"change": {"text": "Other words"}}, {"enrollment_hashes": []},
+                               {"writer_visit": evidence["writer_document"]}, {"protected_hashes": {}}):
+                path.write_text(json.dumps({**evidence, **alteration}))
+                with self.assertRaises(CheckFailed):
+                    check_writing_record(path)
 
     def test_refuses_missing_partial_or_aliased_restart_records(self):
         with tempfile.TemporaryDirectory() as name:
