@@ -248,3 +248,78 @@ fn abandoned_staging_is_never_used_as_a_setting_and_confirmed_removal_retires_it
     assert!(!staging.exists());
     assert_eq!(fs::read(&ledger).unwrap().as_slice(), b"independent provider fixture");
 }
+
+#[test]
+fn saved_criteria_wire_requires_objects_and_preserves_the_prior_revision() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let entry = f.open(&entries, f.first);
+    let request = Uuid::new_v4();
+    let values_as_array = json!(["quality engineer", "BS", "physical_ch", false]);
+    assert_eq!(entries.read_criteria(&f.caller, json!([entry.to_string(), f.first.to_string()])).err(), Some(CriteriaError::Unavailable));
+    let base_as_array = json!([entry.to_string(), f.first.to_string(), "initial", request.to_string(), criteria()]);
+    assert_eq!(f.change(&entries, base_as_array).err(), Some(CriteriaError::Validation));
+    let values_as_array_input = change(entry, f.first, "initial", request, values_as_array.clone());
+    assert_eq!(f.change(&entries, values_as_array_input).err(), Some(CriteriaError::Validation));
+    let mut location_as_map = criteria();
+    location_as_map["location"] = json!({"physical_ch": null});
+    assert_eq!(f.change(&entries, change(entry, f.first, "initial", request, location_as_map.clone())).err(), Some(CriteriaError::Validation));
+    assert!(!f.record_path(f.first).exists());
+    assert_eq!(json!(f.read(&entries, entry, f.first).unwrap().snapshot)["revision"], "initial");
+
+    let receipt = f.change(&entries, change(entry, f.first, "initial", request, criteria())).unwrap();
+    let saved = json!(receipt.snapshot);
+    let previous = fs::read(f.record_path(f.first)).unwrap();
+    let revision = saved["revision"].as_str().unwrap();
+    let next = Uuid::new_v4();
+    assert_eq!(f.change(&entries, json!([entry.to_string(), f.first.to_string(), revision, next.to_string(), null])).err(), Some(CriteriaError::Validation));
+    assert_eq!(f.change(&entries, change(entry, f.first, revision, next, values_as_array)).err(), Some(CriteriaError::Validation));
+    assert_eq!(f.change(&entries, change(entry, f.first, revision, next, location_as_map)).err(), Some(CriteriaError::Validation));
+    assert_eq!(json!(f.read(&entries, entry, f.first).unwrap().snapshot), saved);
+    assert_eq!(fs::read(f.record_path(f.first)).unwrap(), previous);
+}
+
+#[test]
+fn stored_criteria_requires_objects_with_unique_fields_at_every_level() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let entry = f.open(&entries, f.first);
+    let original = f.change(&entries, change(entry, f.first, "initial", Uuid::new_v4(), criteria())).unwrap();
+    let snapshot = json!(original.snapshot);
+    let path = f.record_path(f.first);
+    let committed = fs::read_to_string(&path).unwrap();
+    let record: Value = serde_json::from_str(&committed).unwrap();
+    let fresh = change(entry, f.first, snapshot["revision"].as_str().unwrap(), Uuid::new_v4(), Value::Null);
+    let as_array = json!([record["version"], record["profile"], record["goalCreatedAt"], record["baseRevision"], record["snapshot"]]);
+    let mut profile_array = record.clone();
+    profile_array["profile"] = json!([record["profile"]["device"], record["profile"]["inode"]]);
+    let mut snapshot_array = record.clone();
+    snapshot_array["snapshot"] = json!([snapshot["goalId"], snapshot["revision"], snapshot["requestId"], snapshot["criteria"]]);
+    let mut criteria_array = record.clone();
+    criteria_array["snapshot"]["criteria"] = json!(["quality engineer", "BS", "physical_ch", false]);
+    let mut location_map = record.clone();
+    location_map["snapshot"]["criteria"]["location"] = json!({"physical_ch": null});
+    for malformed in [as_array, profile_array, snapshot_array, criteria_array, location_map] {
+        let bytes = serde_json::to_vec(&malformed).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(f.read(&entries, entry, f.first).err(), Some(CriteriaError::Unavailable));
+        assert_eq!(f.change(&entries, fresh.clone()).err(), Some(CriteriaError::Unavailable));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    for (field, value) in [
+        ("version", &record["version"]),
+        ("device", &record["profile"]["device"]),
+        ("revision", &snapshot["revision"]),
+        ("terms", &snapshot["criteria"]["terms"]),
+    ] {
+        let field = format!("\"{field}\":{value}");
+        assert!(committed.contains(&field));
+        let malformed = committed.replacen(&field, &format!("{field},{field}"), 1);
+        fs::write(&path, &malformed).unwrap();
+        assert_eq!(f.read(&entries, entry, f.first).err(), Some(CriteriaError::Unavailable));
+        assert_eq!(f.change(&entries, fresh.clone()).err(), Some(CriteriaError::Unavailable));
+        assert_eq!(fs::read_to_string(&path).unwrap(), malformed);
+    }
+    fs::write(&path, &committed).unwrap();
+    assert_eq!(json!(f.read(&entries, entry, f.first).unwrap().snapshot), snapshot);
+}
