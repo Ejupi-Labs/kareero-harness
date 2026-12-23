@@ -250,6 +250,39 @@ class PantaCvControls(unittest.TestCase):
         rows.insert(rows.index(heading), node((0, 6, 2), 'Profile fact 3', 'description term'))
         with self.failure('sources'):
             history.comparison_details(rows, SEED, VERSION)
+        rows = comparison_rows()
+        status = next(row for row in rows if row['name'] == history.MATCHES)
+        status['text'] = 'Comparison unavailable'
+        with self.failure('status'):
+            history.comparison_details(rows, SEED, VERSION)
+
+    def test_exact_native_list_marker_belongs_to_its_own_item(self):
+        for marker_role in ('text', 'static', 'list marker'):
+            rows = comparison_rows()
+            words = next(row for row in rows if row['address'] == (0, 5, 1, 0))
+            caption = next(row for row in rows if row['address'] == (0, 5, 1, 1))
+            words['address'] = (0, 5, 1, 1)
+            caption['address'] = (0, 5, 1, 2)
+            marker = node((0, 5, 1, 0), '2.', marker_role)
+            rows.insert(rows.index(words), marker)
+            history.comparison_details(rows, SEED, VERSION)
+            marker.update(name='1.', text='1.')
+            with self.failure('paragraph'):
+                history.comparison_details(rows, SEED, VERSION)
+            marker.update(name='2.', text='2.', address=(0, 5, 1, 3))
+            rows.remove(marker)
+            rows.insert(rows.index(caption) + 1, marker)
+            with self.failure('paragraph'):
+                history.comparison_details(rows, SEED, VERSION)
+
+    def test_comparison_preserves_confirmed_file_lineage(self):
+        baseline = history.inspected_file(confirmed_rows(), SEED, VERSION, SIZE, CONFIRMED)
+        binding = (SIZE, CONFIRMED, history.visible_file_binding(baseline))
+        history.comparison_details(comparison_rows(), SEED, VERSION, binding)
+        rows = comparison_rows()
+        next(row for row in rows if row['name'] == PARENT).update(name=LETTER_VERSION, text=LETTER_VERSION)
+        with self.failure('status'):
+            history.comparison_details(rows, SEED, VERSION, binding)
 
     def test_comparison_sweep_cannot_combine_different_owned_lists_or_incomplete_views(self):
         starting = comparison_rows()
