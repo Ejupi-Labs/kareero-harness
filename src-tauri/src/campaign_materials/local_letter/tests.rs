@@ -15,7 +15,7 @@ fn fact(index: usize, kind: &str, contribution: &str) -> ProfileFact {
         contribution: contribution.into(),
         source: format!("Source note {index}"),
         revision: identity(index + 400),
-        confirmed_at: "2026-04-15T10:00:00Z".into(),
+        confirmed_at: "2026-04-15T10:00:00.000Z".into(),
     }
 }
 
@@ -42,12 +42,41 @@ fn confirmed<'a>(instruction: &'a str, languages: &'a [Language]) -> Direction<'
     Direction::Confirmed { instruction, languages }
 }
 
-fn two_body_passages(letter: &LocalLetter) -> (&str, &str) {
-    let [Passage::Generated { slot: Slot::Application, text: application }, Passage::Generated { slot: Slot::Evidence, text: evidence }, ..] = letter.passages.as_slice() else {
-        panic!("expected two attributable local body passages");
+fn body_passages(letter: &LocalLetter) -> (&str, &[Passage]) {
+    let [Passage::Generated { slot: Slot::Application, text: application }, evidence @ ..] = letter.passages.as_slice() else {
+        panic!("expected an application body and an evidence body");
     };
-    assert_eq!(letter.passages.iter().filter(|passage| matches!(passage, Passage::Generated { .. })).count(), 2);
+    assert!(matches!(evidence.first(), Some(Passage::Generated { slot: Slot::Evidence, .. })));
     (application, evidence)
+}
+
+fn generated_words(evidence: &[Passage]) -> Vec<&str> {
+    evidence.iter().filter_map(|passage| match passage {
+        Passage::Generated { slot: Slot::Evidence, text } => Some(text.as_str()),
+        Passage::Generated { .. } => panic!("unexpected body slot"),
+        _ => None,
+    }).collect()
+}
+
+fn retained_sources(evidence: &[Passage]) -> Vec<&Passage> {
+    evidence.iter().filter(|passage| !matches!(passage, Passage::Generated { .. })).collect()
+}
+
+fn all_words(letter: &LocalLetter) -> String {
+    let (application, evidence) = body_passages(letter);
+    let mut segments = vec![application];
+    segments.extend(evidence.iter().map(|passage| match passage {
+        Passage::Generated { text, .. } | Passage::Fact { text, .. } | Passage::Narrative { text, .. } => text.as_str(),
+    }));
+    segments.join("\n")
+}
+
+fn paired_source_introductions(evidence: &[Passage]) {
+    assert_eq!(evidence.len() % 2, 0);
+    for pair in evidence.chunks_exact(2) {
+        assert!(matches!(&pair[0], Passage::Generated { slot: Slot::Evidence, .. }));
+        assert!(matches!(&pair[1], Passage::Fact { .. } | Passage::Narrative { .. }));
+    }
 }
 
 // A rough local regression guard over unrelated synthetic inputs. Independent
@@ -83,35 +112,46 @@ fn both_locales_write_two_relevant_shorter_body_passages_without_rewriting_any_s
         assert_eq!(regular.style, Style::Regular);
         assert_eq!(concise.style, Style::ShortSentences);
         assert_eq!(concise.applicability, Applicability::Applied);
-        let (regular_application, regular_evidence) = two_body_passages(&regular);
-        let (concise_application, concise_evidence) = two_body_passages(&concise);
+        let (regular_application, regular_evidence) = body_passages(&regular);
+        let (concise_application, concise_evidence) = body_passages(&concise);
         for application in [regular_application, concise_application] {
             assert_eq!(application.matches(role).count(), 1);
             assert!(!application.contains("Use short sentences"));
         }
-        for evidence in [regular_evidence, concise_evidence] {
-            assert!(evidence.contains(employment));
-            assert!(evidence.contains(project));
-            assert!(!evidence.contains("Use short sentences"));
+        assert_ne!(regular_application, concise_application);
+        assert!(median_sentence_words(concise_application) * 4 <= median_sentence_words(regular_application) * 3);
+        for (letter, evidence) in [(&regular, regular_evidence), (&concise, concise_evidence)] {
+            paired_source_introductions(evidence);
+            let generated = generated_words(evidence);
+            assert!(generated[0].contains(role));
+            assert!(generated[0].contains(employment));
+            assert!(generated[1].contains(project));
+            assert!(!generated.join(" ").contains("Use short sentences"));
+            let full = all_words(letter);
+            for source in [&facts[0].contribution, &facts[1].contribution, &excerpt.excerpt] {
+                assert_eq!(full.matches(source).count(), 1);
+            }
         }
-        for (longer, shorter) in [(regular_application, concise_application), (regular_evidence, concise_evidence)] {
+        let regular_generated = generated_words(regular_evidence);
+        let concise_generated = generated_words(concise_evidence);
+        for (longer, shorter) in regular_generated.iter().zip(&concise_generated).take(2) {
             assert_ne!(longer, shorter);
             assert!(median_sentence_words(shorter) * 4 <= median_sentence_words(longer) * 3);
         }
         let retained = [
-            Passage::Narrative { file_version_id: excerpt.file_version_id.clone(), content_digest: excerpt.content_digest.clone(), text: excerpt.excerpt.clone() },
             Passage::Fact { id: facts[0].id.clone(), revision: facts[0].revision.clone(), fact_kind: FactKind::Employment, source: facts[0].source.clone(), text: facts[0].contribution.clone() },
             Passage::Fact { id: facts[1].id.clone(), revision: facts[1].revision.clone(), fact_kind: FactKind::Project, source: facts[1].source.clone(), text: facts[1].contribution.clone() },
+            Passage::Narrative { file_version_id: excerpt.file_version_id.clone(), content_digest: excerpt.content_digest.clone(), text: excerpt.excerpt.clone() },
         ];
-        assert_eq!(regular.passages[2..], retained);
-        assert_eq!(concise.passages[2..], retained);
+        assert_eq!(retained_sources(regular_evidence), retained.iter().collect::<Vec<_>>());
+        assert_eq!(retained_sources(concise_evidence), retained.iter().collect::<Vec<_>>());
         assert_eq!(compose(tag, role, &selected, &facts, Some(&excerpt), confirmed("Use short sentences.", BOTH)).unwrap(), concise);
         let encoded = serde_json::to_value(&concise).unwrap();
         assert_eq!(encoded["version"], "v1");
         assert_eq!(encoded["language"], tag);
         assert_eq!(encoded["passages"][0]["kind"], "generated");
         assert_eq!(encoded["passages"][0]["slot"], "application");
-        assert_eq!(encoded["passages"][3]["factKind"], "employment");
+        assert_eq!(encoded["passages"][2]["factKind"], "employment");
         assert_eq!(serde_json::from_value::<LocalLetter>(encoded).unwrap(), concise);
     }
 }
@@ -154,19 +194,22 @@ fn the_job_and_evidence_context_change_the_composition_without_adding_claims() {
             let first = compose(tag, "Stock assistant", &choices(&employment), &employment, None, direction).unwrap();
             let second = compose(tag, "Records assistant", &choices(&employment), &employment, None, direction).unwrap();
             let different_evidence = compose(tag, "Stock assistant", &choices(&project), &project, None, direction).unwrap();
-            let (opening, evidence) = two_body_passages(&first);
-            let (other_opening, same_evidence) = two_body_passages(&second);
-            let (_, project_evidence) = two_body_passages(&different_evidence);
+            let (opening, evidence) = body_passages(&first);
+            let (other_opening, other_evidence) = body_passages(&second);
+            let (_, project_evidence) = body_passages(&different_evidence);
             assert!(opening.contains("Stock assistant"));
             assert!(other_opening.contains("Records assistant"));
             assert!(!other_opening.contains("Stock assistant"));
-            assert_eq!(evidence, same_evidence);
-            assert!(evidence.contains(employed_marker));
-            assert!(!evidence.contains(project_marker));
-            assert!(project_evidence.contains(project_marker));
-            assert!(!project_evidence.contains(employed_marker));
-            assert_eq!(first.passages.len(), 3);
-            assert_eq!(different_evidence.passages.len(), 3);
+            assert_ne!(evidence, other_evidence);
+            assert!(generated_words(evidence)[0].contains("Stock assistant"));
+            assert!(generated_words(other_evidence)[0].contains("Records assistant"));
+            assert!(generated_words(evidence)[0].contains(employed_marker));
+            assert!(!generated_words(evidence)[0].contains(project_marker));
+            assert!(generated_words(project_evidence)[0].contains(project_marker));
+            assert!(!generated_words(project_evidence)[0].contains(employed_marker));
+            assert_eq!(retained_sources(evidence), retained_sources(other_evidence));
+            paired_source_introductions(evidence);
+            paired_source_introductions(project_evidence);
         }
     }
 }
@@ -234,6 +277,59 @@ fn exact_document_limits_hold_unbounded_or_ambiguous_source_data() {
     let role = "役".repeat(2000);
     let value = compose("it", &role, &choices(&exactly), &exactly, Some(&literal), Direction::VerifiedEmpty).unwrap();
     assert_eq!(value.role, role);
-    assert!(matches!(&value.passages[2], Passage::Narrative { text, .. } if text == &literal.excerpt));
-    assert!(matches!(&value.passages[3], Passage::Fact { text, .. } if text == &exactly[0].contribution));
+    let (_, evidence) = body_passages(&value);
+    let retained = retained_sources(evidence);
+    assert!(matches!(retained[0], Passage::Fact { text, .. } if text == &exactly[0].contribution));
+    assert!(matches!(retained[1], Passage::Narrative { text, .. } if text == &literal.excerpt));
+}
+
+#[test]
+fn distinct_same_kind_contributions_are_individually_part_of_the_evidence_body() {
+    let facts = [
+        fact(70, "employment", "The handover report records four inspected shelves."),
+        fact(71, "employment", "The shift register records work on packaging, under supervision."),
+    ];
+    let alternative = [
+        fact(72, "employment", "The log records checks of incoming labels without independent approval."),
+        facts[1].clone(),
+    ];
+    let literal = narrative();
+    for tag in ["it", "fr-CH"] {
+        let role = "Warehouse support";
+        let mut styles = Vec::new();
+        for direction in [Direction::VerifiedEmpty, confirmed("Use short sentences.", BOTH)] {
+            let letter = compose(tag, role, &choices(&facts), &facts, Some(&literal), direction).unwrap();
+            let changed = compose(tag, role, &choices(&alternative), &alternative, Some(&literal), direction).unwrap();
+            let (_, evidence) = body_passages(&letter);
+            let (_, changed_evidence) = body_passages(&changed);
+            paired_source_introductions(evidence);
+            paired_source_introductions(changed_evidence);
+            assert_ne!(evidence, changed_evidence);
+            assert_ne!(evidence[1], changed_evidence[1]);
+            assert_eq!(&evidence[2..], &changed_evidence[2..]);
+            assert!(generated_words(evidence)[0].contains(role));
+            for (record, source) in facts.iter().zip(retained_sources(evidence)) {
+                assert!(matches!(source, Passage::Fact { id, revision, text, .. } if id == &record.id && revision == &record.revision && text == &record.contribution));
+            }
+            for generated in generated_words(evidence) {
+                for authorship_claim in ["ho descritto", "mie parole", "ma description", "mes propres mots", "j’ai décrit", "conservando le parole", "conservant les termes"] {
+                    assert!(!generated.contains(authorship_claim));
+                }
+            }
+            for record in &facts {
+                assert_eq!(all_words(&letter).matches(&record.contribution).count(), 1);
+            }
+            assert_eq!(all_words(&letter).matches(&literal.excerpt).count(), 1);
+            assert!(!all_words(&changed).contains(&facts[0].contribution));
+            assert_eq!(all_words(&changed).matches(&alternative[0].contribution).count(), 1);
+            styles.push(letter);
+        }
+        let (_, longer) = body_passages(&styles[0]);
+        let (_, shorter) = body_passages(&styles[1]);
+        assert_eq!(retained_sources(longer), retained_sources(shorter));
+        for (regular, concise) in generated_words(longer).iter().zip(generated_words(shorter)).take(2) {
+            assert_ne!(regular, &concise);
+            assert!(median_sentence_words(concise) * 4 <= median_sentence_words(regular) * 3);
+        }
+    }
 }
