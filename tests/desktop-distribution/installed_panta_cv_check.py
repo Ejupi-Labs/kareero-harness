@@ -27,11 +27,11 @@ SOURCES = CAMPAIGN_SOURCES + (
     'installed_panta_cv_publications.py', 'installed_panta_cv_window.py', 'installed_panta_cv_history.py',
     'installed_panta_cv_phases.py',
 )
-WINDOWS = ('agent-prepare-window', 'agent-history-window')
+WINDOWS = ('agent-prepare-window', 'direct-history-window')
 STEPS = (
     'ordinary-account', 'installed-package', 'empty-workspace', 'producer-retired', 'seed-verified',
     'agent-prepare-window', *PREPARE_STEPS, 'agent-prepare-window-closed', 'confirmed-records-verified',
-    'agent-history-window', *REOPEN_STEPS, 'agent-history-window-closed', 'history-records-unchanged',
+    'direct-history-window', *REOPEN_STEPS, 'direct-history-window-closed', 'history-records-unchanged',
     'installed-identities-verified', 'scope-retired',
 )
 DIGESTS = {'seed-verified': 'seedSha256', 'confirmed-records-verified': 'confirmedSha256',
@@ -137,11 +137,11 @@ def prove_route(args, pins, receipt):
                 current_grant(seed, 172)
                 with desktop.launch() as second:
                     require(len(desktop.past_processes) == 2, 'window-identity')
-                    mark('agent-history-window', view=second.viewport)
+                    mark('direct-history-window', view=second.viewport)
                     reopen(second, seed.receipt, confirmed, mark)
                     current_grant(seed)
                     second.close()
-                mark('agent-history-window-closed')
+                mark('direct-history-window-closed')
             digest = read_history(root, confirmed)
             require(digest == confirmed.digest, 'sourced-cv-drift')
             mark('history-records-unchanged', digest=digest)
