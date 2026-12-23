@@ -47,7 +47,7 @@ afterEach(async () => {
 });
 type Origin = 'settings' | 'letter';
 
-function start(peer: ReturnType<typeof writingWire> | undefined) {
+function start(peer: ReturnType<typeof writingWire> | undefined, applicantCall?: Invoke) {
   if (peer) peers.add(peer);
   const unrelated = document.body.appendChild(document.createElement('button'));
   unrelated.textContent = 'Read elsewhere';
@@ -92,7 +92,9 @@ function start(peer: ReturnType<typeof writingWire> | undefined) {
     throw new Error('Unexpected non-writing action ' + command);
   });
   const options = {
-    entrance: false, makeId: () => id(++nextId), writingPreferenceInvoke: peer?.invoke,
+    entrance: false, makeId: () => id(++nextId), writingPreferenceInvoke: peer && applicantCall
+      ? (command: string, args?: Record<string, unknown>) => command === 'manage_writing_preference' ? peer.invoke(command, args) : applicantCall(command, args)
+      : peer?.invoke,
     adapter: {
       today: async () => ({ ok: true as const, value: goal }), get: async () => ({ ok: true as const, value: goal }),
       listSavedGoals: async () => ({ ok: true as const, value: { goals: [], nextGoalId: null } }),
@@ -159,7 +161,7 @@ function start(peer: ReturnType<typeof writingWire> | undefined) {
     await clickField('review');
     await vi.waitFor(() => expect(field('review-heading').textContent).toBe('Review draft text'));
   }
-  async function parent(origin: Origin, prepare = false) {
+  async function parent(origin: Origin, prepare = false, entry: 'shortlist' | 'agent' = 'shortlist') {
     await flush();
     if (origin === 'settings') {
       await click('Settings');
@@ -168,8 +170,14 @@ function start(peer: ReturnType<typeof writingWire> | undefined) {
     } else {
       const goalAction = `Open goal, ${goal.title}, Most recent goal`;
       await clickWhenReady(goalAction);
-      await clickWhenReady('Prepare application');
-      await clickWhenReady('Review documents for this vacancy');
+      if (entry === 'agent') {
+        await clickWhenReady('Open agent session');
+        await clickWhenReady('Review campaign documents');
+        await clickWhenReady(`${candidate.title} · ${candidate.organization} · Publication greenhouse / sample / 42`);
+      } else {
+        await clickWhenReady('Prepare application');
+        await clickWhenReady('Review documents for this vacancy');
+      }
       await clickWhenReady('Prepare a document from confirmed facts');
       await vi.waitFor(() => {
         expect(root.querySelector('.material-preparation h1')?.textContent).toBe('Prepare a document');
@@ -962,4 +970,129 @@ it('reapplies a losing intent to the newly discovered withdrawn base only after 
     action:'revise',base:'30000000-0000-4000-8000-000000000001:2',text:nextWords,languages:['fr-CH'],
   });
   wire.clean();
+});
+
+
+describe('reviewing the applicant from the current writing preferences entry', () => {
+  const proposed = { reviewId: id(401), displayName: 'Sample applicant', workspaceCode: 'aabbcc-ddeeff' };
+  const receipt = { operationId: id(402), applicantId: id(403), enrollmentGeneration: id(404), selectionGeneration: id(405) };
+  const confirmed = { status: 'confirmed', reviewId: proposed.reviewId, presentation: proposed, receipt, restartVerified: true, writingPrepared: true };
+  function applicantFixture() {
+    const confirm = vi.fn<Invoke>().mockResolvedValue(confirmed);
+    const call = vi.fn<Invoke>(async (command, args) => {
+      const input = args?.input as Record<string, unknown>;
+      if (command === 'check_local_applicant') {
+        const target = input.target as { action: string };
+        if (target.action === 'return_eligibility') {
+          expect(input.version).toBe(2);
+          return { status: 'not_available' };
+        }
+        if (target.action === 'first_use') {
+          expect(input).toEqual({ version: 1, target: { action: 'first_use' } });
+          return { status: 'ready' };
+        }
+      }
+      if (command === 'review_local_applicant') {
+        if (input.action === 'read_generation') return { status: 'generation', generation: id(406) };
+        if (input.action === 'review_named_new_for_writing') {
+          expect(input).toEqual({ action: 'review_named_new_for_writing', request: { predecessor: id(406), requestId: expect.any(String) }, displayName: proposed.displayName });
+          return { status: 'named_proposal', presentation: proposed };
+        }
+        if (input.action === 'withdraw') return null;
+      }
+      if (command === 'confirm_local_applicant') return confirm(command, args);
+      throw new Error('Unexpected applicant command ' + command);
+    });
+    return { call, confirm };
+  }
+  async function review(app: App) {
+    await app.click('Set up writing for this workspace');
+    const input = app.root.querySelector<HTMLInputElement>('#applicant-display-name')!;
+    expect(input).toBeTruthy(); input.focus(); input.value = proposed.displayName;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await app.click('Review a separate new applicant');
+    const disclosure = app.root.querySelector('#applicant-writing-disclosure');
+    expect(disclosure?.textContent).toContain('empty space for writing preferences');
+    expect(disclosure?.textContent).toContain('No direction will be saved.');
+    const button = visibleButton(app.root, 'Confirm this applicant')!;
+    expect(button.getAttribute('aria-describedby')).toContain('applicant-writing-disclosure');
+    return button;
+  }
+  async function leaveProfile(app: App, destination: 'Back to Settings' | 'Back to Cover letter preparation' | 'Back to Today') {
+    await app.click('Continue without writing preferences');
+    expect(visibleButton(app.root, destination)).toBeDefined();
+    await app.click(destination);
+  }
+
+  it.each(['shortlist', 'agent'] as const)('returns to the exact unfinished %s campaign after declining and after confirming', async entry => {
+    const wire = writingWire(), nativeApplicant = applicantFixture(), app = start(wire, nativeApplicant.call);
+    await app.parent('letter', false, entry);
+    await app.clickField(`fact-${fact.id}`); await app.clickField(`narrative-${narrative.fileVersionId}`);
+    const language = app.setField('language', ' fr- ');
+    const excerpt = app.field<HTMLTextAreaElement>('excerpt');
+    const factBox = app.field<HTMLInputElement>(`fact-${fact.id}`), kind = app.field<HTMLSelectElement>('kind');
+    const preparation = app.root.querySelector('.material-preparation');
+    expect(factBox.checked).toBe(true); expect(excerpt.value).toBe(narrative.excerpt);
+    excerpt.setSelectionRange(2, 8, 'forward'); language.setSelectionRange(1, 4, 'backward');
+    const scroll = document.scrollingElement ?? document.documentElement;
+    scroll.scrollTop = 241; scroll.scrollLeft = 13;
+    const original = app.native.mock.calls.slice();
+    for (const confirm of [false, true]) {
+      wire.queue('document', 'open_unavailable');
+      const opener = await app.open('letter');
+      await app.activate('Open Career profile');
+      expect(visibleButton(app.root, 'Writing preferences')).toBeUndefined();
+      expect(app.root.querySelector('#profile-heading')?.textContent).toBe('Career profile');
+      const stale = await review(app);
+      expect(nativeApplicant.confirm).toHaveBeenCalledTimes(0);
+      if (confirm) {
+        await app.click('Confirm this applicant'); stale.click(); await flush();
+        expect(nativeApplicant.confirm).toHaveBeenCalledExactlyOnceWith('confirm_local_applicant', { input: { version: 2, reviewId: proposed.reviewId } });
+        expect(app.root.querySelector('[data-focus="applicant-enrollment-status"]')?.textContent).toContain('You can now set writing preferences');
+      }
+      await leaveProfile(app, 'Back to Cover letter preparation');
+      stale.click(); await flush();
+      expect(preparation).toBe(app.root.querySelector('.material-preparation'));
+      expect(app.field('language')).toBe(language); expect(language.value).toBe(' fr- ');
+      expect([language.selectionStart, language.selectionEnd, language.selectionDirection]).toEqual([1, 4, 'backward']);
+      expect(app.field('kind')).toBe(kind); expect(kind.value).toBe('letter');
+      expect(app.field(`fact-${fact.id}`)).toBe(factBox); expect(factBox.checked).toBe(true);
+      expect(app.field('excerpt')).toBe(excerpt); expect(excerpt.value).toBe(narrative.excerpt);
+      expect([excerpt.selectionStart, excerpt.selectionEnd, excerpt.selectionDirection]).toEqual([2, 8, 'forward']);
+      expect(document.activeElement).toBe(opener);
+      expect([scroll.scrollTop, scroll.scrollLeft]).toEqual([241, 13]);
+      expect(nativeApplicant.confirm).toHaveBeenCalledTimes(confirm ? 1 : 0);
+      expect(app.native.mock.calls.filter(([name]) => name !== 'list_profile_facts')).toEqual(original.filter(([name]) => name !== 'list_profile_facts'));
+    }
+    expect(count(wire,'open')).toBe(2);
+    expect(count(wire,'commit')).toBe(0); expect(count(wire,'check')).toBe(0);
+    wire.clean();
+  });
+
+  it('returns to the actual Settings opener while leaving unresolved enrollment to its original request', async () => {
+    const wire = writingWire(), nativeApplicant = applicantFixture(), app = start(wire, nativeApplicant.call);
+    const response = deferred<unknown>(); nativeApplicant.confirm.mockReturnValueOnce(response.promise);
+    await app.parent('settings'); wire.queue('document', 'open_unavailable'); await app.open('settings');
+    await app.activate('Open Career profile'); const stale = await review(app);
+    await app.click('Confirm this applicant'); stale.click(); await flush();
+    expect(nativeApplicant.confirm).toHaveBeenCalledExactlyOnceWith('confirm_local_applicant', { input: { version: 2, reviewId: proposed.reviewId } });
+    await leaveProfile(app, 'Back to Settings');
+    expect(document.activeElement).toBe(visibleButton(app.root, 'Writing preferences'));
+    const before = app.root.textContent, focus = document.activeElement;
+    response.resolve(confirmed); await flush(); stale.click();
+    expect(app.root.textContent).toBe(before); expect(document.activeElement).toBe(focus);
+    expect(nativeApplicant.confirm).toHaveBeenCalledTimes(1); expect(count(wire,'open')).toBe(1);
+    wire.queue('document', 'open_confirmed'); await app.open('settings'); await app.back('settings');
+    expect(count(wire,'open')).toBe(2); expect(count(wire,'commit')).toBe(0); wire.clean();
+  });
+
+  it('uses the same explicit enrollment projection from the existing Today profile entry', async () => {
+    const wire = writingWire(), nativeApplicant = applicantFixture(), app = start(wire, nativeApplicant.call);
+    await flush(); await app.click('Career profile'); await review(app);
+    await app.click('Confirm this applicant');
+    expect(nativeApplicant.confirm).toHaveBeenCalledExactlyOnceWith('confirm_local_applicant', { input: { version: 2, reviewId: proposed.reviewId } });
+    await leaveProfile(app, 'Back to Today');
+    expect(document.activeElement).toBe(visibleButton(app.root, 'Career profile'));
+    expect(wire.requests).toEqual([]); wire.clean();
+  });
 });
