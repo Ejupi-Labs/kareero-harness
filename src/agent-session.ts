@@ -516,7 +516,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       heldRetryEvents.add(event);
     } else if (target === retrySearch && !event.repeat && !event.defaultPrevented && acceptsInput(retrySearch)) {
       retryPresses.set(key, { start: event, modifierChanged: false });
-    } else if (listingInspection?.browserPersonal && detail.contains(target) &&
+    } else if (listingInspection?.browserPersonal && (detail.contains(target) ||
+      localCapturedReturn !== null && capturedArea.contains(target)) &&
       target instanceof HTMLButtonElement && !target.disabled && !event.repeat &&
       !event.defaultPrevented && acceptsInput(target)) {
       // A personal editor can return through the detail to its original
@@ -841,9 +842,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const waiting = capturedArea.contains(doc.activeElement);
     capturedNotice('Checking the saved documents before returning…');
     draw();
+    const active = doc.activeElement;
+    const reading = position.capture();
     const confirmed = await freshCaptured();
     if (!alive || owner !== localCapturedReturn || captured !== flow) return;
-    const stayed = waiting && capturedArea.contains(doc.activeElement);
+    const stayed = waiting && active === doc.activeElement && reading();
     captured = null;
     localCapturedReturn = null;
     capturedArea.remove();
@@ -2394,7 +2397,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           if (held) {
             capturedForm.append(actions(button('Clear held mail draft', 'clear-captured-draft', () => { clearMail(); capturedFormKey = ''; draw(); })));
           } else if (accountRead === 'available') {
-            capturedForm.append(actions(button('Go to Connections', 'captured-connections', () => leaveSession(options.connections!), true)));
+            if (localCapturedReturn) {
+              capturedForm.append(el('p', 'Return to your saved documents and close the packet before opening Connections.', 'supporting'));
+            } else {
+              capturedForm.append(actions(button('Go to Connections', 'captured-connections', () => leaveSession(options.connections!), true)));
+            }
           }
         }
       }, capturedArea.querySelector<HTMLElement>('h2')!);
