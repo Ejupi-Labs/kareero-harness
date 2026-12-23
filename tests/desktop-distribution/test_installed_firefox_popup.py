@@ -1158,6 +1158,156 @@ class FirefoxPopupControls(unittest.TestCase):
     def grant_session(self, returned):
         return self.grant_sequence(returned)
 
+    @staticmethod
+    def permission_desktop(*branches):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        tab = native_node("page tab", firefox.TITLE, visible | {"SELECTED"})
+        toolbar = native_node("tool bar", "Navigation", visible,
+                              [native_node("button", "Extensions", visible)])
+        frame = native_node("frame", MAIN_ROW[4], visible, [tab, toolbar, *branches])
+        application = native_node("application", "Firefox", visible, [frame])
+        return native_node("desktop frame", "Desktop", visible, [application])
+
+    @staticmethod
+    def permission_document(*children):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        document = native_node("document web", firefox.POPUP, visible, children)
+        document.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(x=0, y=0, width=400, height=600)
+        return document
+
+    def original_permission_desktop(self):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        return self.permission_desktop(self.permission_document(native_node("button", "Allow local delivery", visible)))
+
+    def readable_unread_desktop(self, *additional, focused=False):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        button = native_node("button", "Read this listing", visible | ({"FOCUSED", "FOCUSABLE"} if focused else set()))
+        answer = native_node("paragraph", "Local delivery is allowed.", visible)
+        return self.permission_desktop(self.permission_document(button, answer, *additional))
+
+    @contextmanager
+    def acquired_permissions(self, *desktops):
+        registry = Mock()
+        registry.getDesktop.side_effect = chain(desktops, repeat(desktops[-1]))
+        constants = {"STATE_" + name: name for name in firefox.STATES}
+        with patch.multiple(firefox.pyatspi, create=True, Registry=registry, DESKTOP_COORDS=0, **constants), \
+             patch.object(firefox, "normalize", side_effect=lambda text: " ".join(text.split())), \
+             patch.object(firefox, "get_text", return_value=""), \
+             patch.object(firefox, "belongs", side_effect=lambda candidate, expected: candidate == expected):
+            yield registry
+
+    def acquired_grant_session(self, *, real_reopen=False):
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.observations.extend(firefox.FIREFOX_STEPS[:5])
+        session.process = Mock(pid=PID)
+        session.active = Mock(return_value=MAIN)
+        session.viewport = Mock(return_value=VIEW)
+        session.focus, session.key, session.click = Mock(), Mock(), Mock()
+        original_wait = session.wait
+        session.wait = Mock(side_effect=lambda predicate, reason, *args, **kwargs: prompt()[-1]
+                            if reason == "firefox-permission-prompt" else original_wait(predicate, reason, *args, **kwargs))
+        if not real_reopen:
+            session.open_popup = Mock()
+        session.review = Mock(return_value=STAMP)
+        session.read = Mock(return_value="2026-04-20T08:31:47.123Z")
+        return session
+
+    def broken_popup_or_prompt(self, kind):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        if kind == "popup":
+            branch = self.permission_document()
+            branch.getState.side_effect = RuntimeError("popup state temporarily unavailable")
+        else:
+            caption = native_node("heading", firefox.ADDON + " requests additional settings", visible)
+            caption.getState.side_effect = RuntimeError("prompt child temporarily unavailable")
+            branch = native_node("notification", "", visible, [caption])
+        return self.permission_desktop(branch)
+
+    def test_partial_popup_or_prompt_branch_cannot_prove_absence_or_reopen(self):
+        for kind in ("popup", "prompt"):
+            with self.subTest(kind=kind):
+                broken = self.broken_popup_or_prompt(kind)
+                with self.acquired_permissions(broken), self.failure("firefox-accessibility"):
+                    firefox.firefox_tree(PID)
+                session = self.acquired_grant_session()
+                with self.acquired_permissions(self.original_permission_desktop(), broken), \
+                     self.permission_clock(), self.failure("firefox-permission-evidence"):
+                    session.grant(STAMP)
+                session.open_popup.assert_not_called()
+                self.assert_no_post_grant_action(session)
+
+    def test_partial_history_or_reviewed_branch_cannot_authorize_a_fresh_read(self):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        for name in ("Previous send", "Listing details"):
+            with self.subTest(name=name):
+                hidden_by_error = native_node("heading", name, visible)
+                hidden_by_error.getState.side_effect = RuntimeError("review history temporarily unavailable")
+                broken = self.readable_unread_desktop(hidden_by_error)
+                session = self.acquired_grant_session()
+                with self.acquired_permissions(self.original_permission_desktop(), broken), \
+                     self.permission_clock(), self.failure("firefox-permission-evidence"):
+                    session.grant(STAMP)
+                session.open_popup.assert_not_called()
+                self.assert_no_post_grant_action(session)
+                session = self.acquired_grant_session()
+                with self.acquired_permissions(self.original_permission_desktop(), broken, self.readable_unread_desktop()) as registry, \
+                     self.permission_clock():
+                    self.assertEqual(session.grant(STAMP), session.read.return_value)
+                self.assertEqual(registry.getDesktop.call_count, 3)
+                session.read.assert_called_once_with(granted=True)
+                session.open_popup.assert_not_called()
+
+    def test_real_partial_tree_interrupts_grace_even_with_a_readable_tab_and_toolbar(self):
+        absent = self.permission_desktop()
+        for kind in ("popup", "prompt"):
+            with self.subTest(kind=kind):
+                session = self.acquired_grant_session()
+                with self.acquired_permissions(self.original_permission_desktop(), *([absent] * 4),
+                                               self.broken_popup_or_prompt(kind), *([absent] * 5),
+                                               self.readable_unread_desktop()), self.permission_clock():
+                    self.assertEqual(session.grant(STAMP), session.read.return_value)
+                session.open_popup.assert_not_called()
+                session.read.assert_called_once_with(granted=True)
+                session.click.assert_called_once()
+
+    def test_lost_evidence_during_toolbar_wait_requires_a_new_grace_before_click(self):
+        absent = self.permission_desktop()
+        session = self.acquired_grant_session(real_reopen=True)
+        with self.acquired_permissions(self.original_permission_desktop(), *([absent] * 6),
+                                       self.broken_popup_or_prompt("popup"), *([absent] * 4),
+                                       self.readable_unread_desktop()), self.permission_clock():
+            self.assertEqual(session.grant(STAMP), session.read.return_value)
+        session.click.assert_called_once_with(prompt()[-1], "firefox-permission-prompt")
+        session.read.assert_called_once_with(granted=True)
+
+    def test_lost_evidence_after_the_toolbar_click_prevents_the_addon_click(self):
+        absent = self.permission_desktop()
+        session = self.acquired_grant_session(real_reopen=True)
+        with self.acquired_permissions(self.original_permission_desktop(), *([absent] * 7),
+                                       self.broken_popup_or_prompt("prompt")), self.permission_clock(), \
+             self.failure("firefox-permission-evidence"):
+            session.grant(STAMP)
+        self.assertEqual(session.click.call_count, 2)
+        self.assertEqual(session.click.call_args_list[-1].args[0]["name"], "Extensions")
+        session.read.assert_not_called()
+        session.review.assert_not_called()
+        self.assertIsNone(session.permission_return)
+
+    def test_a_partial_tree_between_fresh_read_focus_and_activation_prevents_return(self):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        history = native_node("heading", "Previous send", visible)
+        history.getState.side_effect = RuntimeError("history temporarily unavailable")
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.process = Mock(pid=PID)
+        session.active = Mock(return_value=MAIN)
+        session.viewport = Mock(return_value=VIEW)
+        session.key = Mock()
+        with self.acquired_permissions(self.readable_unread_desktop(), self.readable_unread_desktop(history, focused=True)), \
+             self.permission_clock(), self.failure("firefox-permission-evidence"):
+            session.read(granted=True)
+        session.key.assert_called_once_with("Tab", "firefox-focus")
+
+
     def assert_no_post_grant_action(self, session):
         session.read.assert_not_called()
         session.review.assert_not_called()
