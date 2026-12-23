@@ -133,7 +133,7 @@ def debugging_rows(registration, count=0):
     frame = (*app, ("frame", MAIN_ROW[4]))
     page = (*frame, ("document web", firefox.DEBUG))
     toolbar = (*frame, ("tool bar", "Navigation"))
-    return [dict(row("Firefox", "application", ancestors=()), path=(1,), native_path="/app", registration=registration),
+    rows = [dict(row("Firefox", "application", ancestors=()), path=(1,), native_path="/app", registration=registration),
             dict(row(MAIN_ROW[4], "frame", ancestors=app), path=(1, 0), native_path="/main", caption=MAIN_ROW[4]),
             dict(row(firefox.DEBUG, "document web", ancestors=frame, rect=VIEW), path=(1, 0, 0), native_path="/debug"),
             dict(row(firefox.DEBUG, "page tab", ancestors=frame), path=(1, 0, 1), native_path="/tab",
@@ -142,6 +142,7 @@ def debugging_rows(registration, count=0):
             dict(row("Address", "entry", ancestors=toolbar), path=(1, 0, 2, 0), native_path="/address", raw_text=firefox.DEBUG_URL),
             dict(row(f"Temporary Extensions ({count})", "button", ancestors=page), path=(1, 0, 0, 0), native_path="/count"),
             dict(row("Load Temporary Add-on…", "button", ancestors=page), path=(1, 0, 0, 1), native_path="/load")]
+    return [dict(item, owner=PID) for item in rows]
 
 
 def bound_picker(registration, *, title=OTHER_TITLE, location=False, outer_role="file chooser"):
@@ -150,7 +151,7 @@ def bound_picker(registration, *, title=OTHER_TITLE, location=False, outer_role=
     outer = nested[0]
     panel = dict(row("", "panel", ancestors=(*outer["ancestors"], (outer["role"], outer["name"]))),
                  path=(1, 1, 0), native_path="/synthetic/panel")
-    return [*rows, outer, panel, *nested[1:]]
+    return [dict(item, owner=PID) for item in (*rows, outer, panel, *nested[1:])]
 
 
 def native_node(role, name, states, children=(), owner=PID):
@@ -234,6 +235,7 @@ class FirefoxPopupControls(unittest.TestCase):
         for change, category in (("missing-x", "caption-missing"), ("missing-window", "caption-missing"),
                                  ("outer-conflict", "caption-outer-conflict"), ("initial-entry", "focus"),
                                  ("hidden-table", "focus"), ("registration", "registry"), ("siblings", "shape"),
+                                 ("wrong-owner", "dialog-owner"),
                                  ("web", "shape")):
             with self.subTest(change=change):
                 session = self.bound_session(registration)
@@ -250,6 +252,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     rows[0]["registration"] = object()
                 elif change == "siblings":
                     next(row for row in rows if row.get('native_path') == '/synthetic/inner')['path'] = (1, 2)
+                elif change == "wrong-owner":
+                    next(row for row in rows if row.get('native_path') == '/synthetic/inner')['owner'] = PID + 1
                 elif change == "web":
                     rows.append(dict(row("", "document web", ancestors=(*rows[-1]['ancestors'],)), path=(1, 1, 0, 0, 7)))
                 with patch.object(firefox, 'firefox_tree', return_value=rows), \
