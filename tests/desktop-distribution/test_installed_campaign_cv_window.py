@@ -122,6 +122,54 @@ class KeyboardEvidence(unittest.TestCase):
         with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
             cv.publication_control(rows, 'Prepare application', 'Goal · Employer unknown · https://example.test/one', shortlist=True)
 
+    def test_shortlist_refuses_title_or_caption_in_nested_list_item(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        for key in ('title', 'caption'):
+            with self.subTest(key=key):
+                rows = self.shortlist_rows()
+                nested = row('nested', 'item', 'list item', position=3)
+                target = next(item for item in rows if item['id'] == key)
+                target['parent'] = target['actual_parent'] = 'nested'
+                rows.insert(-1, nested)
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+                    cv.publication_control(rows, 'Prepare application', context, shortlist=True)
+
+    def test_shortlist_refuses_return_when_owner_stops_showing(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        initial = self.shortlist_rows()
+        focused = self.shortlist_rows()
+        focused[-1]['states'].add('FOCUSED')
+        hidden_owner = self.shortlist_rows()
+        hidden_owner[-1]['states'].add('FOCUSED')
+        hidden_owner[6]['states'].discard('SHOWING')
+        view = (0, 0, 100, 100)
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(initial, view), (initial, view), (focused, view), (hidden_owner, view)])
+        journey.key = Mock()
+        with patch.object(cv.time, 'sleep'), self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-activation$'):
+            cv.activate_publication(journey, 'Prepare application', context, shortlist=True)
+        journey.key.assert_not_called()
+
+    def test_shortlist_scrolls_then_focuses_and_returns_once(self):
+        context = 'Goal · Employer unknown · https://example.test/one'
+        offscreen = self.shortlist_rows()
+        for item in offscreen[6:]:
+            item['rect'] = (5, 250, 50, 20)
+            item['states'].discard('SHOWING')
+        visible = self.shortlist_rows()
+        focused = self.shortlist_rows()
+        focused[-1]['states'].add('FOCUSED')
+        view = (0, 0, 100, 100)
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(offscreen, view), (offscreen, view), (visible, view),
+                                             (visible, view), (focused, view), (focused, view)])
+        journey.owned_keyboard = Mock()
+        journey.key = Mock()
+        with patch.object(cv, 'command') as command, patch.object(cv.time, 'sleep'):
+            cv.activate_publication(journey, 'Prepare application', context, shortlist=True)
+        command.assert_called_once()
+        self.assertEqual([call.args for call in journey.key.call_args_list], [('Tab',), ('Return',)])
+
     def test_selected_publication_requires_its_separate_exact_related_caption(self):
         context = 'Inspector · greenhouse / synthetic / 42'
         action = 'Review documents for this vacancy'
