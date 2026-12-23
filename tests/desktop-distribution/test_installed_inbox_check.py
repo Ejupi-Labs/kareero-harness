@@ -97,6 +97,11 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             mode = dict(documents=True, attachments=attachments)
             _, steps, _ = check.contract(**mode)
             for reason in ("capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement",
+                           "capture-fact-empty-list", "capture-fact-caption-only",
+                           "capture-fact-include-changed", "capture-fact-next-unnamed",
+                           "capture-fact-next-review", "capture-fact-next-choice",
+                           "capture-fact-next-other", "capture-fact-next-unfocused",
+                           "capture-fact-deadline",
                            "capture-fact-relation", "capture-fact-duplicate", "capture-fact-state",
                            "capture-packet-approval-readback", "capture-packet-wording-focus"):
                 halted = check.new_receipt(self.pins, **mode)

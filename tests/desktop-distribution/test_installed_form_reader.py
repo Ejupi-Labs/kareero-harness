@@ -76,6 +76,46 @@ class FormReaderTests(unittest.TestCase):
         self.assertEqual(child.wait.call_count, 2)
         self.assertEqual(window.active.call_count, 2)
 
+    def test_exact_choice_with_missing_state_wins_over_a_different_focused_checkbox(self):
+        window = Mock()
+        heard = choice("I approve this motivation for the letter")
+        target = choice(states={"FOCUSABLE", "ENABLED", "SENSITIVE"})
+        window.snapshot.return_value = [heard, target]
+        with patch.object(question.time, "sleep"), self.assertRaisesRegex(ValueError, "^packet-fact-state$"):
+            question.reach_field(window, target["name"], ("check box",), "packet-fact", require)
+        window.focused_in_view.assert_not_called()
+
+    def test_identify_the_observed_stop_without_accepting_any_other_choice(self):
+        approval = choice("I approve this motivation for the letter")
+        empty = ("Which project or job supports this application? Add and confirm it in Career profile, "
+                 "then return to this listing.")
+        for rows, expected in (
+                ([choice(empty, role="paragraph", states={"VISIBLE"})], "empty-list"),
+                ([choice(role="label", states={"VISIBLE"})], "caption-only"),
+                ([choice("Include a different contribution")], "include-changed"),
+                ([choice("")], "next-unnamed"),
+                ([choice("Review CV and cover letter", role="push button")], "next-review"),
+                ([choice("Unrelated private fact")], "next-choice"),
+                ([choice("Unrelated private control", role="entry")], "next-other"),
+                ([], "next-unfocused")):
+            for reason in ("packet-fact", "capture-fact"):
+                window = Mock()
+                window.snapshot.side_effect = [[approval]] + [rows] * 24
+                with self.subTest(expected=expected, reason=reason), patch.object(question.time, "sleep"), \
+                        self.assertRaisesRegex(ValueError, "^" + reason + "-" + expected + "$"):
+                    question.reach_field(window, choice()["name"], ("check box",), reason, require)
+                window.focused_in_view.assert_not_called()
+                self.assertEqual([call.args[0] for call in window.key.call_args_list], ["Tab"] * 24)
+
+    def test_report_the_traversal_deadline_independently_of_an_unknown_checkbox(self):
+        window = Mock()
+        window.snapshot.return_value = [choice("Private choice")]
+        with patch.object(question.time, "monotonic", side_effect=[0, 29]), \
+                self.assertRaisesRegex(ValueError, "^capture-fact-deadline$"):
+            question.reach_field(window, choice()["name"], ("check box",), "capture-fact", require)
+        window.key.assert_not_called()
+        window.focused_in_view.assert_not_called()
+
     def test_offscreen_contribution_is_reached_before_visibility_is_required(self):
         window = Mock()
         target = choice()

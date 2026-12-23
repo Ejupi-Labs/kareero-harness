@@ -72,6 +72,11 @@ class InstalledPacketReceiptTests(unittest.TestCase):
         reasons = (
             "packet-open-control", "packet-open-editor", "packet-motivation",
             "packet-form-reader-unavailable", "packet-form-reader-retirement", "packet-fact-relation",
+            "packet-fact-empty-list", "packet-fact-caption-only",
+            "packet-fact-include-changed", "packet-fact-next-unnamed",
+            "packet-fact-next-review", "packet-fact-next-choice",
+            "packet-fact-next-other", "packet-fact-next-unfocused",
+            "packet-fact-deadline",
             "packet-fact-name", "packet-fact-duplicate", "packet-motivation-approval-readback",
             "packet-cv-wording-state", "packet-letter-wording-focus",
             "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
