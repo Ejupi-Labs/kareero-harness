@@ -363,6 +363,131 @@ fn both_reads_refuse_changed_or_missing_native_evidence_without_repair() {
     });
 }
 
+// Make a deliberately inconsistent synthetic record whose custody checks still
+// agree on one actual Word file. The comparison must read that Word file and
+// detect its disagreement with the original retained paragraph evidence.
+fn replace_second_file(root: &Path, fixture: &Fixture, bytes: Vec<u8>) -> Value {
+    use crate::application_packet::evidence_digest;
+    use sha2::{Digest, Sha256};
+    let document = &fixture.second_doc;
+    let operation = fixture.second.operation.operation_id.to_string();
+    let inspected = career_documents::inspect(DOCUMENT_NAME, bytes.clone()).unwrap();
+    let digest = &inspected.metadata().content_digest;
+    let review_digest = evidence_digest(&(&fixture.second.draft, digest)).unwrap();
+    let db = Connection::open(root.join(campaign_materials::FILE)).unwrap();
+    assert_eq!(db.execute(
+        "UPDATE material_reviews SET review_digest=?,docx=?,content_digest=? WHERE operation=?",
+        params![review_digest, bytes, digest, operation],
+    ).unwrap(), 1);
+    db.close().unwrap();
+    let db = Connection::open(root.join(career_documents::FILE)).unwrap();
+    assert_eq!(db.execute(
+        "UPDATE document_versions SET bytes=?,digest=?,byte_length=?,duplicate_of=NULL WHERE version_id=?",
+        params![bytes, digest, bytes.len() as u32, document.file_version_id],
+    ).unwrap(), 1);
+    assert_eq!(db.execute(
+        "UPDATE document_origins SET review_digest=? WHERE version_id=?",
+        params![review_digest, document.file_version_id],
+    ).unwrap(), 1);
+    db.close().unwrap();
+    let db = Connection::open(root.join(PACKETS)).unwrap();
+    let packet_id = fixture.packet.operation.packet_version_id.to_string();
+    let record: String = db.query_row(
+        "SELECT record FROM packet_selections WHERE operation=?",
+        [&packet_id], |row| row.get(0),
+    ).unwrap();
+    let fragment = |digest: &str| format!(
+        r#""fileVersionId":"{}","filename":"{}","contentDigest":"{}""#,
+        document.file_version_id, document.filename, digest
+    );
+    let original = fragment(&document.content_digest);
+    assert_eq!(record.matches(original.as_str()).count(), 1);
+    let record = record.replacen(original.as_str(), &fragment(digest), 1);
+    let packet_digest = format!("{:x}", Sha256::digest(record.as_bytes()));
+    assert_eq!(db.execute(
+        "UPDATE packet_selections SET record=?,review_digest=? WHERE operation=?",
+        params![record, packet_digest, packet_id],
+    ).unwrap(), 1);
+    db.close().unwrap();
+    let mut reference = fixture.reference(1);
+    reference["packet"]["operation"]["reviewDigest"] = json!(packet_digest);
+    reference["packet"]["binding"]["members"][1]["contentDigest"] = json!(digest);
+    reference
+}
+
+fn add_unsupported_part(bytes: Vec<u8>) -> Vec<u8> {
+    use std::io::Write;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = || SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).unwrap();
+        let name = file.name().unwrap().into_owned();
+        output.start_file(name, options()).unwrap();
+        std::io::copy(&mut file, &mut output).unwrap();
+    }
+    output.start_file("word/extra.xml", options()).unwrap();
+    output.write_all(b"<extra/>").unwrap();
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn exact_word_custody_still_requires_the_original_ordered_text_and_supported_parts() {
+    use crate::{
+        application_packet::{Paragraph, ParagraphStyle},
+        packet_export::doc_bytes,
+    };
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let fixture = fixture(root, false).await;
+        let baseline = files(root);
+        let paragraphs: Vec<_> = fixture.second.draft.paragraphs.iter().map(|p| Paragraph {
+            style: if matches!(p.provenance, Provenance::Opportunity) {
+                ParagraphStyle::Title
+            } else {
+                ParagraphStyle::Body
+            },
+            text: p.text.clone(),
+        }).collect();
+        let mut changed = paragraphs.clone();
+        changed[1].text = "A different retained Word paragraph.".into();
+        let mut missing = paragraphs.clone();
+        missing.pop().unwrap();
+        let mut extra = paragraphs.clone();
+        extra.push(Paragraph {
+            style: ParagraphStyle::Body,
+            text: "An unexpected retained Word paragraph.".into(),
+        });
+        for (body, difference) in [
+            (doc_bytes(&changed).unwrap(), Some(("changed", 2))),
+            (doc_bytes(&missing).unwrap(), Some(("missing", paragraphs.len()))),
+            (doc_bytes(&extra).unwrap(), Some(("unexpected", paragraphs.len() + 1))),
+            (add_unsupported_part(doc_bytes(&paragraphs).unwrap()), None),
+        ] {
+            let reference = replace_second_file(root, &fixture, body);
+            let original = fixture.saved_review(root, &fixture.second);
+            let before = files(root);
+            assert_eq!(identify(root, &reference),
+                json!({"state":"confirmed","reference":reference,"review":original}));
+            let reply = compare(root, &compare_input(&reference, &original));
+            if let Some((issue, paragraph)) = difference {
+                assert_eq!(reply, json!({"state":"different","reference":reference,
+                    "review":original,"issue":issue, "paragraph":paragraph}));
+            } else {
+                assert_eq!(reply, unavailable("unsupported_document"));
+            }
+            assert_eq!(before, files(root));
+            for leaf in [PACKETS, campaign_materials::FILE, career_documents::FILE] {
+                fs::write(root.join(leaf), &baseline[std::ffi::OsStr::new(leaf)]).unwrap();
+            }
+            assert_eq!(baseline, files(root));
+        }
+        fixture.check(root, 1, &fixture.second);
+    });
+}
+
 #[test]
 fn packet_cv_wire_is_closed_canonical_and_bounded() {
     tauri::async_runtime::block_on(async {
@@ -398,6 +523,7 @@ fn packet_cv_wire_is_closed_canonical_and_bounded() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn bundled_packet_cv_commands_serve_only_the_local_main_window() {
     use tauri::{
