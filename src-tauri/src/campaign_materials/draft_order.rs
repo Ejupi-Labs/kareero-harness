@@ -1893,6 +1893,8 @@ pub(crate) fn save_file(
     root: &Path,
     input: ExportInput,
 ) -> Result<ExportReceipt, Error> {
+    #[cfg(all(test, target_os = "linux"))]
+    tests::reservation_file_route(root, "direct-draft");
     save_file_at_commit(reviews, root, input, crate::campaign::now)
 }
 
@@ -1908,6 +1910,8 @@ pub(crate) fn save_file_with_published_owner(
     use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
     let mut attempted = None;
     let _ = with_published_materials(root, true, |owner| {
+        #[cfg(test)]
+        tests::reservation_file_route(root, "published-owner");
         attempted = Some(original_export::save_published(
             owner,
             reviews,
@@ -1916,7 +1920,11 @@ pub(crate) fn save_file_with_published_owner(
     });
     match attempted {
         Some(result) => result,
-        None => save_file(reviews, root, input),
+        None => {
+            #[cfg(test)]
+            tests::reservation_file_route(root, "published-fallback");
+            save_file(reviews, root, input)
+        }
     }
 }
 

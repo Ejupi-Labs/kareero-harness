@@ -52,13 +52,25 @@ class PublicationReceiptTests(unittest.TestCase):
                          "inspectionUnwitnessedRefusals": 4}
         doubled = {key: value * 2 for key, value in self.inspection.items()
                    if key.startswith(("publishedSave", "inspection"))}
-        self.complete = {**self.inspection, **doubled, "schema": "linux-saved-cv-v6",
+        self.reservation = {**self.inspection, **doubled, "schema": "linux-saved-cv-v6",
                          "reservationCases": 4, "reservationActors": 14, "reservationWriterActors": 6,
                          "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
                          "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
                          "reservationPeerRefusals": 2, "reservationConfirmed": 2,
                          "reservationColdReads": 4, "reservationEmptyReads": 4, "reservationOriginalLockChecks": 4,
                          "reservationUnpublishedRows": 2}
+        additional = {key: value * 3 for key, value in self.reservation.items()
+                      if key.startswith(("publishedSave", "inspection"))}
+        self.complete = {**self.reservation, **additional, "schema": "linux-saved-cv-v7",
+                         "laterSaveCases": 8, "laterSaveWriterActors": 12, "laterSaveColdActors": 24,
+                         "laterSaveReservationActors": 28, "laterSavePreparations": 12,
+                         "laterSaveDraftBaselines": 2, "laterSavePublishedBaselines": 2,
+                         "laterSaveWriterFirstMaterialsRefusals": 2, "laterSaveWriterFirstOwnerRefusals": 2,
+                         "laterSaveGuardFirstDraftBlocks": 2, "laterSaveGuardFirstFallbackBlocks": 2,
+                         "laterSaveDraftClaims": 6, "laterSavePublishedClaims": 6,
+                         "laterSaveAfterRelease": 4, "laterSavePeerRefusals": 4, "laterSaveColdReads": 24,
+                         "laterSaveEmptyReads": 8, "laterSaveReservationColdReads": 8,
+                         "laterSaveUnpublishedRows": 4, "laterSaveOriginalLockChecks": 8}
 
     def publish(self, observed, status=0):
         self.path.write_text(json.dumps(observed))
@@ -87,6 +99,9 @@ class PublicationReceiptTests(unittest.TestCase):
         status, result = self.publish(self.choice)
         self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
         self.assertEqual(receipt.observed(self.path, "e" * 64), self.choice)
+        status, result = self.publish(self.reservation)
+        self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
+        self.assertEqual(receipt.observed(self.path, "e" * 64), self.reservation)
 
     def test_wrong_count_missing_evidence_and_unclean_exit_never_pass(self):
         for key, value in self.complete.items():
@@ -119,6 +134,11 @@ class PublicationReceiptTests(unittest.TestCase):
         status, result = self.publish(failed, status=1)
         self.assertEqual((status, result["refusal"], result["reservationOriginalLockChecks"]),
                          (1, "RESERVATION_LOCK", 1))
+        failed = dict(self.complete, outcome="INCOMPLETE", case="LATER_WORD_SAVE", refusal="RESERVATION_SEQUENCE",
+                      laterSaveGuardFirstFallbackBlocks=1)
+        status, result = self.publish(failed, status=1)
+        self.assertEqual((status, result["refusal"], result["laterSaveGuardFirstFallbackBlocks"]),
+                         (1, "RESERVATION_SEQUENCE", 1))
 
 
 class RetainedWorkspacesTests(unittest.TestCase):

@@ -449,6 +449,14 @@ fn published_reservation_writer_actor() {
     assert_eq!(receipts.len(), 4);
     let route = std::env::var("KAREERO_INSPECTION_WRITER_CASE").unwrap();
     let order = std::env::var("KAREERO_INSPECTION_WRITER_ORDER").unwrap();
-    journeys::qualify_writer(&root, &receipts, &route, &order);
+    if matches!(route.as_str(), "draft-file" | "published-file") {
+        if order == "cold" {
+            journeys::cold_later_file(&root, &receipts, &route);
+        } else {
+            journeys::qualify_later_file(&root, &receipts, &route, &order);
+        }
+    } else {
+        journeys::qualify_writer(&root, &receipts, &route, &order);
+    }
     println!("RESERVATION WRITER COMPLETE");
 }

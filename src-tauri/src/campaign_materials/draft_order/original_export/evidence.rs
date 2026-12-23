@@ -639,6 +639,8 @@ impl ExportLedger {
                     self.snapshot.verify_head(&control, &self.store)
                 };
                 exact_names(directory, &[])?;
+                #[cfg(test)]
+                super::super::tests::reservation_file_directory(owner.workspace());
                 let reserved = control.write(
                     directory,
                     RESERVED,

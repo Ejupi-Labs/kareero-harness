@@ -984,11 +984,17 @@ PUBLICATION_COUNTS = (
     "reservationWriterFirstRefusals", "reservationWriterGuardFirstBlocks", "reservationWriterAfterRelease",
     "reservationPeerRefusals", "reservationConfirmed", "reservationColdReads", "reservationEmptyReads",
     "reservationOriginalLockChecks", "reservationUnpublishedRows",
+    "laterSaveCases", "laterSaveWriterActors", "laterSaveColdActors", "laterSaveReservationActors",
+    "laterSavePreparations", "laterSaveDraftBaselines", "laterSavePublishedBaselines",
+    "laterSaveWriterFirstMaterialsRefusals", "laterSaveWriterFirstOwnerRefusals",
+    "laterSaveGuardFirstDraftBlocks", "laterSaveGuardFirstFallbackBlocks", "laterSaveDraftClaims", "laterSavePublishedClaims",
+    "laterSaveAfterRelease", "laterSavePeerRefusals", "laterSaveColdReads", "laterSaveEmptyReads",
+    "laterSaveReservationColdReads", "laterSaveUnpublishedRows", "laterSaveOriginalLockChecks",
 )
 
 
-def verify_retained(home, uid, retained, specimens):
-    require(type(specimens) is set and len(specimens) == 66, "ORDINARY_COUNTS")
+def verify_retained(home, uid, retained, specimens, specimen_count=66):
+    require(type(specimens) is set and len(specimens) == specimen_count, "ORDINARY_COUNTS")
     expected = {SCOPE_PREFIX + scope for scope in retained} | specimens
     for path in home.iterdir():
         require(path.name in expected, "ORDINARY_STATE")
@@ -1033,7 +1039,7 @@ def run(args, report):
     report["case"] = "ORDINARY_PUBLICATION"
     import ordinary_publication
     specimens = ordinary_publication.run(args, identity, namespaces, report)
-    verify_retained(args.home, args.uid, retained, specimens)
+    verify_retained(args.home, args.uid, retained, specimens, specimen_count=74)
     require(installed_image(args.executable, args.digest) == identity, "IMAGE")
     report.update(outcome="PASS", case="COMPLETE", refusal="NONE")
 
@@ -1047,7 +1053,7 @@ def main():
     parser.add_argument("--gid", type=int, required=True)
     parser.add_argument("--digest", required=True)
     args = parser.parse_args()
-    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v6", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
+    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v7", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
               "executableSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
     try:

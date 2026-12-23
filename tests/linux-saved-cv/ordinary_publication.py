@@ -1331,21 +1331,38 @@ class Run:
         for route, writer_first, case, journey in journeys:
             qualify = first_reservation.writer_first if writer_first else first_reservation.guard_first
             qualify(self, case, route, journey)
+        import later_word_save
+        require(all(self.report[key] == 0 for key in later_word_save.COUNTS), "RESERVATION_COUNTS")
+        earlier_journeys = [journey for _, _, _, journey in journeys]
+        for route in ("campaign", "panta"):
+            for writer in ("draft-file", "published-file"):
+                for qualify in (later_word_save.writer_first, later_word_save.guard_first):
+                    self.report["case"] = "PUBLISHED_SAVE"
+                    case, journey = self.published_save(route)
+                    for earlier in earlier_journeys:
+                        observe.distinct_journeys((earlier, journey))
+                    earlier_journeys.append(journey)
+                    self.report["case"] = "INSPECTION"
+                    self.inspection(case, route, journey)
+                    self.report["case"] = "LATER_WORD_SAVE"
+                    qualify(self, case, route, writer, journey)
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
-        total_cases = EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"] + PUBLISHED_SAVE_COUNTS["publishedSaveCases"]
+        total_cases = EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"] + 3 * PUBLISHED_SAVE_COUNTS["publishedSaveCases"]
         require(names == set(self.retained) and len(names) == total_cases, "ORDINARY_COUNTS")
         for name, inventory in self.retained.items():
             require(observe.canonical_uuid(name.removeprefix(PREFIX)), "ORDINARY_COUNTS")
             observe.unchanged(inventory, observe.snapshot(self.args.home / name, self.args.uid, physical=True))
         require(all(self.report[key] == count for key, count in EXPECTED_COUNTS.items()), "ORDINARY_COUNTS")
         require(all(self.report[key] == count for key, count in NATIVE_CHOICE_COUNTS.items()), "ORDINARY_COUNTS")
-        require(all(self.report[key] == count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
-        require(all(self.report[key] == count for key, count in INSPECTION_COUNTS.items()), "INSPECTION_COUNTS")
-        total_actors = EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"] + PUBLISHED_SAVE_COUNTS["publishedSaveActors"] + INSPECTION_COUNTS["inspectionActors"]
+        require(all(self.report[key] == 3 * count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
+        require(all(self.report[key] == 3 * count for key, count in INSPECTION_COUNTS.items()), "INSPECTION_COUNTS")
+        total_actors = EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"] + 3 * (PUBLISHED_SAVE_COUNTS["publishedSaveActors"] + INSPECTION_COUNTS["inspectionActors"])
         require(all(self.report[key] == count for key, count in first_reservation.COUNTS.items()), "RESERVATION_COUNTS")
         total_actors += first_reservation.COUNTS["reservationActors"] + first_reservation.COUNTS["reservationWriterActors"]
+        require(all(self.report[key] == count for key, count in later_word_save.COUNTS.items()), "RESERVATION_COUNTS")
+        total_actors += sum(later_word_save.COUNTS[key] for key in ("laterSaveWriterActors", "laterSaveColdActors", "laterSaveReservationActors"))
         require(len(self.identities) == total_actors and len(self.specimen_identities) == total_cases, "ORDINARY_COUNTS")
         return names
 

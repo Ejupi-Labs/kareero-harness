@@ -13,7 +13,8 @@ PUBLICATION_SCHEMA = "linux-saved-cv-v2"
 NATIVE_CHOICE_SCHEMA = "linux-saved-cv-v3"
 PUBLISHED_SAVE_SCHEMA = "linux-saved-cv-v4"
 INSPECTION_SCHEMA = "linux-saved-cv-v5"
-SCHEMA = "linux-saved-cv-v6"
+RESERVATION_SCHEMA = "linux-saved-cv-v6"
+SCHEMA = "linux-saved-cv-v7"
 PUBLICATION_EXPECTED = {
     "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
     "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
@@ -44,6 +45,17 @@ RESERVATION_EXPECTED = {
     "reservationPeerRefusals": 2, "reservationConfirmed": 2, "reservationColdReads": 4,
     "reservationEmptyReads": 4,
     "reservationOriginalLockChecks": 4, "reservationUnpublishedRows": 2,
+}
+LATER_SAVE_EXPECTED = {
+    "laterSaveCases": 8, "laterSaveWriterActors": 12, "laterSaveColdActors": 24,
+    "laterSaveReservationActors": 28, "laterSavePreparations": 12,
+    "laterSaveDraftBaselines": 2, "laterSavePublishedBaselines": 2,
+    "laterSaveWriterFirstMaterialsRefusals": 2, "laterSaveWriterFirstOwnerRefusals": 2,
+    "laterSaveGuardFirstDraftBlocks": 2, "laterSaveGuardFirstFallbackBlocks": 2,
+    "laterSaveDraftClaims": 6, "laterSavePublishedClaims": 6,
+    "laterSaveAfterRelease": 4, "laterSavePeerRefusals": 4,
+    "laterSaveColdReads": 24, "laterSaveEmptyReads": 8, "laterSaveReservationColdReads": 8,
+    "laterSaveUnpublishedRows": 4, "laterSaveOriginalLockChecks": 8,
 }
 RESERVATION_REFUSALS = {"RESERVATION_ACTOR", "RESERVATION_SEQUENCE", "RESERVATION_RECORDS",
                         "RESERVATION_COUNTS", "RESERVATION_LOCK"}
@@ -77,7 +89,8 @@ PUBLICATION_COUNTS = (*COUNTS, *PUBLICATION_EXPECTED)
 NATIVE_CHOICE_COUNTS = (*PUBLICATION_COUNTS, *NATIVE_CHOICE_EXPECTED)
 PUBLISHED_SAVE_COUNTS = (*NATIVE_CHOICE_COUNTS, *PUBLISHED_SAVE_EXPECTED)
 INSPECTION_COUNTS = (*PUBLISHED_SAVE_COUNTS, *INSPECTION_EXPECTED)
-CURRENT_COUNTS = (*INSPECTION_COUNTS, *RESERVATION_EXPECTED)
+RESERVATION_COUNTS = (*INSPECTION_COUNTS, *RESERVATION_EXPECTED)
+CURRENT_COUNTS = (*RESERVATION_COUNTS, *LATER_SAVE_EXPECTED)
 
 
 def unique_fields(pairs):
@@ -109,14 +122,15 @@ def observed(path: Path, executable):
     if len(data) > 4096:
         raise ValueError("excessive observation report")
     result = json.loads(data, object_pairs_hook=unique_fields)
-    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, INSPECTION_SCHEMA, PUBLISHED_SAVE_SCHEMA, NATIVE_CHOICE_SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
+    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, RESERVATION_SCHEMA, INSPECTION_SCHEMA, PUBLISHED_SAVE_SCHEMA, NATIVE_CHOICE_SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
         raise ValueError("unrecognized observation schema")
     current = result["schema"] == SCHEMA
-    inspection = result["schema"] in (SCHEMA, INSPECTION_SCHEMA)
+    reservation = result["schema"] in (SCHEMA, RESERVATION_SCHEMA)
+    inspection = reservation or result["schema"] == INSPECTION_SCHEMA
     published_save = inspection or result["schema"] == PUBLISHED_SAVE_SCHEMA
     native_choice = published_save or result["schema"] == NATIVE_CHOICE_SCHEMA
     publication = native_choice or result["schema"] == PUBLICATION_SCHEMA
-    counts = CURRENT_COUNTS if current else INSPECTION_COUNTS if inspection else PUBLISHED_SAVE_COUNTS if published_save else NATIVE_CHOICE_COUNTS if native_choice else PUBLICATION_COUNTS if publication else COUNTS
+    counts = CURRENT_COUNTS if current else RESERVATION_COUNTS if reservation else INSPECTION_COUNTS if inspection else PUBLISHED_SAVE_COUNTS if published_save else NATIVE_CHOICE_COUNTS if native_choice else PUBLICATION_COUNTS if publication else COUNTS
     cases = CASE_NAMES | {"ORDINARY_PUBLICATION"} if publication else CASE_NAMES
     refusals = REFUSALS | PUBLICATION_REFUSALS if publication else REFUSALS
     if published_save:
@@ -125,9 +139,11 @@ def observed(path: Path, executable):
     if inspection:
         cases = cases | {"INSPECTION"}
         refusals = refusals | INSPECTION_REFUSALS
-    if current:
+    if reservation:
         cases = cases | {"FIRST_RESERVATION"}
         refusals = refusals | RESERVATION_REFUSALS
+    if current:
+        cases = cases | {"LATER_WORD_SAVE"}
     if (
         set(result) != IDENTITY | set(counts)
         or result["executableSha256"] != executable or executable is None
@@ -149,12 +165,14 @@ def observed(path: Path, executable):
             expected.update(PUBLISHED_SAVE_EXPECTED)
         if inspection:
             expected.update(INSPECTION_EXPECTED)
-        if current:
-            # Writer-first refusal and guard-first commit each need their own
-            # positively settled original for both supported Save routes.
-            expected.update({key: count * 2 for key, count in PUBLISHED_SAVE_EXPECTED.items()})
-            expected.update({key: count * 2 for key, count in INSPECTION_EXPECTED.items()})
+        if reservation:
+            # Each order and writer route needs its own positively settled original.
+            multiple = 6 if current else 2
+            expected.update({key: count * multiple for key, count in PUBLISHED_SAVE_EXPECTED.items()})
+            expected.update({key: count * multiple for key, count in INSPECTION_EXPECTED.items()})
             expected.update(RESERVATION_EXPECTED)
+        if current:
+            expected.update(LATER_SAVE_EXPECTED)
         if (
             result["case"] != "COMPLETE" or result["refusal"] != "NONE"
             or any(result[k] != expected[k] for k in expected)

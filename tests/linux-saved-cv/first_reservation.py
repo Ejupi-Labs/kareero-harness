@@ -42,7 +42,7 @@ def require(condition, category="RESERVATION_RECORDS"):
     observe.require(condition, category)
 
 
-def require_kernel_lock(raw, pid, device, inode, kind, start, end):
+def require_kernel_lock(raw, pid, device, inode, kind, start, end, access='WRITE'):
     owner = []
     for line in raw.splitlines():
         parts = line.split()
@@ -55,7 +55,7 @@ def require_kernel_lock(raw, pid, device, inode, kind, start, end):
             continue
         if same and parts[6:] == [start, end]:
             owner.append(parts[2:5])
-    require(owner == [["ADVISORY", "WRITE", str(pid)]], "RESERVATION_LOCK")
+    require(access in ('READ', 'WRITE') and owner == [["ADVISORY", access, str(pid)]], "RESERVATION_LOCK")
 
 
 class Flock(ctypes.Structure):
@@ -80,7 +80,7 @@ def reserved_owner(path, entry):
         os.close(fd)
 
 
-def require_actor_inode(actor, case, leaf, entry, flock=False):
+def require_actor_inode(actor, case, leaf, entry, flock=False, access='WRITE'):
     """Correlate the paused process's open descriptor with the physical original."""
     actor.attest()
     require(publication.native_identity(case.root / leaf) == (entry.device, entry.inode, *entry.handle),
@@ -102,7 +102,7 @@ def require_actor_inode(actor, case, leaf, entry, flock=False):
         require(len(locks) == 1, "RESERVATION_LOCK")
         device = locks[0].split()[5].split(':')[:2]
         require_kernel_lock(locks[0], actor.process.pid, tuple(int(part, 16) for part in device),
-                            entry.inode, 'FLOCK', '0', 'EOF')
+                            entry.inode, 'FLOCK', '0', 'EOF', access)
     else:
         require(reserved_owner(case.root / leaf, entry) == actor.process.pid, "RESERVATION_LOCK")
 

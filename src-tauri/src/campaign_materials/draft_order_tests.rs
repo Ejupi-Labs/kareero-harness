@@ -4124,6 +4124,7 @@ struct ReservationWriter {
     pause_first: bool,
     before: usize,
     acquired: usize,
+    file_route: Option<&'static str>,
 }
 
 #[cfg(target_os = "linux")]
@@ -4164,6 +4165,7 @@ fn reservation_writer_arm(root: &Path, pause_first: bool) {
             pause_first,
             before: 0,
             acquired: 0,
+            file_route: None,
         });
     });
 }
@@ -4174,6 +4176,39 @@ fn reservation_writer_finish() -> (usize, usize) {
         let writer = writer.borrow_mut().take().unwrap();
         (writer.before, writer.acquired)
     })
+}
+
+// Report the real branch taken by the ordinary Save dispatcher, never the
+// requested route alone. The fallback's nested direct call is one attempt.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_file_route(root: &Path, route: &'static str) {
+    use std::io::Write;
+    RESERVATION_WRITER.with(|writer| {
+        let mut writer = writer.borrow_mut();
+        let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else {
+            return;
+        };
+        if let Some(previous) = writer.file_route {
+            assert_eq!((previous, route), ("published-fallback", "direct-draft"));
+            return;
+        }
+        writer.file_route = Some(route);
+        println!("WRITER ROUTE {route}");
+        std::io::stdout().flush().unwrap();
+    });
+}
+
+// Pause after the real exclusive provenance directory creation, before its
+// first record, so the independent supervisor can attach a watch to it.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_file_directory(root: &Path) {
+    RESERVATION_WRITER.with(|writer| {
+        if writer.borrow().as_ref().is_some_and(|writer| {
+            writer.root == root && writer.file_route == Some("published-owner")
+        }) {
+            reservation_writer_pause("WRITER EVIDENCE DIRECTORY");
+        }
+    });
 }
 
 // Called only by real domain write entry points. No synthetic SQL actor can
