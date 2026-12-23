@@ -457,6 +457,10 @@ pub(crate) struct ReleasedWritingStore {
     result: WritingStoreObservation,
     prior: StoreProof,
     fresh: StoreProof,
+    // Kept private: only a purpose- and input-specific binding may leave the
+    // original protected store. Staged local preparation has no ordinary caller yet.
+    #[cfg_attr(not(test), allow(dead_code, reason = "protected local preparation has no ordinary caller yet"))]
+    identity: OwnerRecord,
 }
 
 impl PendingWritingStore {
@@ -480,6 +484,7 @@ impl PendingWritingStore {
             return Err(Unconfirmed);
         }
         Ok(ReleasedWritingStore {
+            identity: self.identity,
             result: self.result,
             prior: self.proof,
             fresh: fresh.proof,
@@ -488,10 +493,33 @@ impl PendingWritingStore {
 }
 
 impl ReleasedWritingStore {
+    pub(crate) fn current(&self) -> bool {
+        self.prior.current() && self.fresh.current()
+    }
+
     pub(crate) fn outcome(self) -> Result<WritingStoreObservation, Unconfirmed> {
-        (self.prior.current() && self.fresh.current())
-            .then_some(self.result)
-            .ok_or(Unconfirmed)
+        self.current().then_some(self.result).ok_or(Unconfirmed)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code, reason = "protected local preparation has no ordinary caller yet"))]
+    pub(crate) fn observation(&self) -> Result<&WritingStoreObservation, Unconfirmed> {
+        self.current().then_some(&self.result).ok_or(Unconfirmed)
+    }
+
+    /// A fixed-length, domain-specific commitment for one exact preparation.
+    /// The private store-scope digest includes the original applicant and
+    /// physical storage witness. It is never a separate value in a reply.
+    #[cfg_attr(not(test), allow(dead_code, reason = "protected local preparation has no ordinary caller yet"))]
+    pub(crate) fn local_preparation_binding(&self, input: &[u8]) -> Result<String, Unconfirmed> {
+        if !self.current() {
+            return Err(Unconfirmed);
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"kareero-writing-local-letter-preparation-v1");
+        hash.update(self.identity.scope()?);
+        hash.update(Sha256::digest(input));
+        let binding = format!("{:x}", hash.finalize());
+        self.current().then_some(binding).ok_or(Unconfirmed)
     }
 }
 

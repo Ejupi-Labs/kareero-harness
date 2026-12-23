@@ -139,7 +139,7 @@ impl Language {
 }
 
 impl Direction<'_> {
-    fn applicability(self, language: Language) -> Result<Applicability, Error> {
+    pub(crate) fn applicability(self, language: Language) -> Result<Applicability, Error> {
         match self {
             Self::VerifiedEmpty => Ok(Applicability::VerifiedEmpty),
             Self::Withdrawn => Ok(Applicability::Withdrawn),

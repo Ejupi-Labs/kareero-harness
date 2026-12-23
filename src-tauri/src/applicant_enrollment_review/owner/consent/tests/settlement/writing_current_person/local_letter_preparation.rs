@@ -5,7 +5,7 @@ use crate::{
         Unconfirmed,
         anchor::{WritingAccess, with_protected_writing, writing_store::{
             self, DirectionAction, DirectionContent, DirectionIntent, DirectionRevision,
-            WritingStoreRequest, WritingStoreState,
+            WritingStorePoint, WritingStoreRequest, WritingStoreState,
         }},
     },
     campaign_materials::{
@@ -38,7 +38,7 @@ impl Material {
             kind: "project".into(), contribution: "The inventory note records the inspection of two storage shelves.".into(),
             source: "Practice inventory".into(), confirmed_at: "2026-02-01T10:00:00.000Z".into(),
         };
-        let request = Request {
+        let mut request = Request {
             operation_id: Some(Uuid::new_v4()), campaign_id: Some(Uuid::new_v4()), panta_context_id: None,
             assessment_id: Uuid::new_v4(), selection, kind: Kind::Letter, language: "it".into(),
             facts: vec![FactChoice { id: fact.id.clone(), revision: fact.revision.clone(), wording: fact.contribution.clone() }],
@@ -51,6 +51,7 @@ impl Material {
             last_checked_at: None, reference_state: "observed".into(), advertised_type: None, browser_observation: None,
             official_source: Some(OfficialVacancySource { authority: "greenhouse".into(), tenant: "synthetic".into(), posting_id: "4317".into(), verification_id: Uuid::new_v4(), response_sha256: "c".repeat(64), content_sha256: "d".repeat(64), text_sha256: "e".repeat(64) }),
         };
+        request.selection.revision = crate::assessment_store::evidence_revision(&source).unwrap();
         Self { request, source, facts: vec![fact] }
     }
 
@@ -95,8 +96,11 @@ fn writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effec
     let first = save_direction(&config, &root);
     let withdraw = withdraw_intent(&first);
     let confirmed_before = snapshot(&config, &root);
-    let proof = local::with_current(&config, &root, |guard| {
+    let mut unadmitted_work = work.clone();
+    unadmitted_work.request.operation_id = Some(Uuid::new_v4());
+    let (proof, unadmitted) = local::with_current(&config, &root, |guard| {
         let expected = guard.expect(work.inputs())?;
+        let unadmitted = guard.expect(unadmitted_work.inputs())?.intent;
         assert!(matches!(expected.direction, PublicDirection::Applied { .. }));
         assert_ne!(expected.intent, empty.intent);
         assert!(guard.admit(&empty.intent, work.inputs()).is_err());
@@ -106,7 +110,7 @@ fn writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effec
         // Admission winner is still holding the genuine shared directory lock.
         assert!(direction(&config, &root, withdraw.clone()).is_err());
         guard.recheck()?;
-        Ok(proof)
+        Ok((proof, unadmitted))
     }).unwrap();
     assert_eq!(snapshot(&config, &root), confirmed_before);
     let withdrawn = direction(&config, &root, withdraw).unwrap();
@@ -116,6 +120,7 @@ fn writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effec
     fresh_work.request.operation_id = Some(Uuid::new_v4());
     let fresh = local::with_current(&config, &root, |guard| {
         assert!(guard.admit(proof.intent(), work.inputs()).is_err());
+        assert!(guard.admit(&unadmitted, unadmitted_work.inputs()).is_err());
         let expected = guard.expect(fresh_work.inputs())?;
         assert!(matches!(expected.direction, PublicDirection::Withdrawn { .. }));
         guard.admit(&expected.intent, fresh_work.inputs())
@@ -156,14 +161,26 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
         guard.admit(&expected.intent, work.inputs())
     }).unwrap();
     // A genuine original first-use preparation remains provable after a new Save.
-    let _ = save_direction(&config, &root);
+    let current = save_direction(&config, &root);
+    let pending = DirectionIntent {
+        operation: Uuid::new_v4(), expected_base: current.revision,
+        action: DirectionAction::Revise { direction: current.direction, content: DirectionContent { wording: "Keep the wording direct.".into(), languages: vec!["it".into()] } },
+    };
+    let interrupted = with_protected_writing(&config, &root, WritingAccess::Write, |held| {
+        writing_store::prepare(held, WritingStoreRequest::Commit(pending), |point| {
+            if point == WritingStorePoint::IntentDurable { Err(Unconfirmed) } else { Ok(()) }
+        }).map(|_| ())
+    });
+    assert!(interrupted.is_err());
     let before = snapshot(&config, &root);
+    assert!(local::with_current::<()>(&config, &root, |_| panic!("pending direction was presented as current")).is_err());
     local::with_historical(&config, &root, &proof, work.inputs(), |_, status| {
         assert_eq!(status, &PublicDirection::VerifiedEmpty);
         Ok(())
     }).unwrap();
     let mut changed = work.clone();
     changed.source.listing_title.push_str(" elsewhere");
+    changed.request.selection.revision = crate::assessment_store::evidence_revision(&changed.source).unwrap();
     assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed role escaped")).is_err());
     changed = work.clone();
     changed.facts[0].source.push_str(" other source");
@@ -173,13 +190,19 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
     assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed literal escaped")).is_err());
     changed = work.clone();
     changed.source.official_source.as_mut().unwrap().posting_id.push('2');
+    changed.request.selection.revision = crate::assessment_store::evidence_revision(&changed.source).unwrap();
     assert!(local::with_historical::<()>(&config, &root, &proof, changed.inputs(), |_, _| panic!("crossed posting escaped")).is_err());
     let mut value = serde_json::to_value(&proof).unwrap();
     value["letter"]["passages"][0]["segments"][0]["text"] = json!("Unattributed replacement");
     let forged: Proof = serde_json::from_value(value).unwrap();
+    assert!(proof.validate_content(proof.intent(), work.inputs()).is_ok());
+    assert!(forged.validate_content(proof.intent(), work.inputs()).is_err());
     assert!(local::with_historical::<()>(&config, &root, &forged, work.inputs(), |_, _| panic!("changed body escaped")).is_err());
     let mut value = serde_json::to_value(proof.intent()).unwrap();
     value["version"] = json!("v2");
+    assert!(serde_json::from_value::<Intent>(value).is_err());
+    let mut value = serde_json::to_value(proof.intent()).unwrap();
+    value["expected"] = json!("not a native expectation");
     assert!(serde_json::from_value::<Intent>(value).is_err());
     let mut value = serde_json::to_value(&proof).unwrap();
     value.as_object_mut().unwrap().remove("direction");
