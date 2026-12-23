@@ -388,3 +388,20 @@ it.each(surface)('retiring the %s editor during a failed read leaves the next vi
   expect(document.activeElement).toBe(next);
   expect(view.host.innerHTML).toBe(before);
 });
+
+for (const failed of [false, true]) {
+  it.each(surface)('keeps focus on the %s heading when the person waits for a ' +
+    (failed ? 'failed' : 'successful') + ' first read', async entry => {
+    let resume!: () => void;
+    const f = fixture(new Promise<void>(resolve => { resume = resolve; }));
+    if (failed) f.loseCurrentFacts();
+    const view = f.mount();
+    await enter(view, entry, original);
+    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    resume();
+    await flush();
+    expect(button(packet(view), failed ? 'Load packet' : 'Review CV and cover letter')).toBeTruthy();
+    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    expect(view.host.querySelector('[aria-busy=true]')).toBeNull();
+  });
+}
