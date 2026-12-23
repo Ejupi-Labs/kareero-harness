@@ -572,7 +572,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         });
       const entry = place('.listing-entry');
       goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
-      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
+      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry, searchGoal.title);
       vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');

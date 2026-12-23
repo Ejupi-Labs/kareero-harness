@@ -1,3 +1,4 @@
+import { manualPreparationEvidence } from './manual-preparation-evidence';
 import { mountApplicationSend } from './application-send';
 import {
   packetAdapter,
@@ -89,6 +90,7 @@ export function mountApplicationPacket(
     return { l, input };
   }
   function source(s: EvidenceSource) {
+    if (s.manualObservation) return manualPreparationEvidence(doc, s);
     const part = el('section');
     part.append(
       el('h3', s.listingTitle),
@@ -388,14 +390,16 @@ export function mountApplicationPacket(
             }),
           true,
         ),
-        useInSession ? button('Use this version in agent session', () => {
-          if (saved && isPacketOperation(saved.operation, scope)) useInSession(saved);
-        }) : button('Review application', () => {
-          if (!saved) return;
-          closeApplication = mountApplicationSend(host, {...scope,operationId:saved.operation.operationId}, () => {
-            closeApplication?.();closeApplication=null;draw(true);
-          });
-        }),
+        ...(scope.vacancyId.startsWith('manual:') ? [] : [
+          useInSession ? button('Use this version in agent session', () => {
+            if (saved && isPacketOperation(saved.operation, scope)) useInSession(saved);
+          }) : button('Review application', () => {
+            if (!saved) return;
+            closeApplication = mountApplicationSend(host, {...scope,operationId:saved.operation.operationId}, () => {
+              closeApplication?.();closeApplication=null;draw(true);
+            });
+          }),
+        ]),
         button('Revise this version', () =>
           action(async () => {
             const current = await api.context(scope);

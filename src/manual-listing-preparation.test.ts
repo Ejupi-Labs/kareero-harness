@@ -83,7 +83,7 @@ it('reopens a manual packet with local export and no delivery or Agent adoption 
   });
   const mounted = mountApplicationPacket(host, scope, vi.fn(), packetAdapter(native), vi.fn());
   await settle();
-  const version = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Version 1'));
+  const version = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Open version 1'));
   expect(version).toBeDefined();
   version!.click(); await settle();
   expect(host.textContent).toContain(listing.url);

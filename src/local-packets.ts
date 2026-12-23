@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
   validSelection,
+  matchesManualEvidence,
+  type ManualEvidenceExpectation,
   validEvidenceSource,
   type AssessmentScope,
   type Selection,
@@ -156,7 +158,7 @@ function validSaved(v: unknown, scope: AssessmentScope, id: string): v is Saved 
   );
 }
 const mismatch = () => new Error('packet_response_unavailable');
-export function packetAdapter(call: Caller = invoke) {
+export function packetAdapter(call: Caller = invoke, expected?: ManualEvidenceExpectation) {
   function request(command: string, input: unknown) {
     return call(command, { input });
   }
@@ -171,7 +173,7 @@ export function packetAdapter(call: Caller = invoke) {
           (p) =>
             obj(p) &&
             validSelection(p.selection, s) &&
-            validEvidenceSource(p.source, s) &&
+            validEvidenceSource(p.source, s) && matchesManualEvidence(p.source, expected) &&
             p.source.postingIndex === p.selection.postingIndex,
         ) ||
         !Array.isArray(v.facts) ||
@@ -186,7 +188,7 @@ export function packetAdapter(call: Caller = invoke) {
       const v = await request('preview_application_packet', input);
       if (
         !obj(v) ||
-        !reviewed(v.reviewed, input.selection) ||
+        !reviewed(v.reviewed, input.selection) || !matchesManualEvidence(v.reviewed.source, expected) ||
         !Array.isArray(v.questions) ||
         !v.questions.every((q) => typeof q === 'string') ||
         !(v.questions.length ? v.operation === null : isPacketOperation(v.operation, input.selection)) ||
@@ -197,18 +199,18 @@ export function packetAdapter(call: Caller = invoke) {
     },
     async save(op: Operation): Promise<Saved> {
       const v = await request('save_application_packet', op);
-      if (!validSaved(v, op, op.operationId) || v.operation.digest !== op.digest) throw mismatch();
+      if (!validSaved(v, op, op.operationId) || !matchesManualEvidence(v.reviewed.source, expected) || v.operation.digest !== op.digest) throw mismatch();
       return v;
     },
     async check(op: Operation): Promise<Saved | null> {
       const v = await request('check_application_packet_save', op);
       if (v === null) return null;
-      if (!validSaved(v, op, op.operationId) || v.operation.digest !== op.digest) throw mismatch();
+      if (!validSaved(v, op, op.operationId) || !matchesManualEvidence(v.reviewed.source, expected) || v.operation.digest !== op.digest) throw mismatch();
       return v;
     },
     async get(s: AssessmentScope, id: string): Promise<Saved> {
       const v = await request('get_application_packet', { ...s, operationId: id });
-      if (!validSaved(v, s, id)) throw mismatch();
+      if (!validSaved(v, s, id) || !matchesManualEvidence(v.reviewed.source, expected)) throw mismatch();
       return v;
     },
     async export(s: AssessmentScope, id: string): Promise<{ cv: string; letter: string }> {
