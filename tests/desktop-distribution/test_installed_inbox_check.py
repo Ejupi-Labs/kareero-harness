@@ -33,6 +33,39 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         for status in (1, -1, False):
             self.assertIsNone(check.checked_result(self.passed, self.pins, status))
 
+
+    def test_document_visit_is_distinct_from_an_assessment_and_needs_both_word_files(self):
+        route = check.new_receipt(self.pins, documents=True)
+        route.update(outcome='PASS', reason='complete', observations=list(check.DOCUMENT_STEPS),
+                     viewports=[{'width': 960, 'height': 700}] * 2, recordsSha256='b' * 64)
+        self.assertNotEqual(route['schema'], self.passed['schema'])
+        self.assertIsNone(check.checked_result(self.passed, self.pins, 0, documents=True))
+        self.assertIsNone(check.checked_result(route, self.pins, 0))
+        self.assertTrue(check.accepted(check.checked_result(route, self.pins, 0, documents=True)))
+        self.assertIsNone(check.checked_result(route, self.pins, 97, documents=True))
+        for required in ('fact-confirmed', 'first-capture-linked', 'second-capture-linked',
+                         'assessment-saved', 'packet-reviewed', 'packet-saved', 'first-window-closed',
+                         'first-records-verified', 'agent-listing-selected', 'original-assessment-reopened',
+                         'original-packet-reopened', 'word-export-confirmed', 'packet-returned-to-agent',
+                         'original-records-and-word-pair-verified', 'scope-retired'):
+            self.assertEqual(route['observations'].count(required), 1)
+        for index in range(len(route['observations'])):
+            changed = copy.deepcopy(route)
+            del changed['observations'][index]
+            self.assertIsNone(check.checked_result(changed, self.pins, 0, documents=True))
+
+    def test_capture_halt_must_report_a_known_boundary_without_local_data(self):
+        halted = check.new_receipt(self.pins, documents=True)
+        steps = check.DOCUMENT_STEPS
+        halted.update(reason='capture-packet-evidence', observations=list(steps[:steps.index('packet-saved')]),
+                      viewports=[{'width': 960, 'height': 700}])
+        self.assertEqual(check.checked_result(halted, self.pins, 0, documents=True), halted)
+        self.assertFalse(check.accepted(halted))
+        self.assertIsNone(check.checked_result(halted, self.pins, 0))
+        for bad in [dict(halted, reason='synthetic confidential detail'),
+                    dict(halted, recordsSha256='a' * 64), dict(halted, applicant='example')]:
+            self.assertIsNone(check.checked_result(bad, self.pins, 0, documents=True))
+
     def test_public_result_cannot_carry_raw_data_or_an_extra_observation(self):
         for changed in (
             {'observations': list(reversed(check.STEPS))}, {'observations': list(check.STEPS) + ['unexpected']},

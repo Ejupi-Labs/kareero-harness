@@ -42,6 +42,7 @@ def control(name, role="unknown"):
 class DesktopControls(unittest.TestCase):
     def test_only_exact_visible_browser_disclosures_are_fallbacks(self):
         for name in ("From your browser, 2 linked", "Local capture receipt",
+                     "Original listing", "Evidence used in this version",
                      "From your browser, No browser listings linked to this goal."):
             item = control(name)
             with self.subTest(name=name):

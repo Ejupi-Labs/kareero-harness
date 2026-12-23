@@ -1,6 +1,7 @@
 """Synthetic controls for the closed Browser application record and Word pair."""
 
 import sqlite3
+from contextlib import closing
 import unittest
 
 from installed_capture_records import CONTRIBUTION, MOTIVATION, SOURCE, confirm_export, snapshot
@@ -52,7 +53,7 @@ class CaptureControls(unittest.TestCase):
         ])
 
     def change(self, name, query, values=()):
-        with sqlite3.connect(self.root / name) as db:
+        with closing(sqlite3.connect(self.root / name)) as db, db:
             db.execute(query, values)
 
     def initial(self):
