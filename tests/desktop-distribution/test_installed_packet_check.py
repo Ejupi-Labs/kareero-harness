@@ -56,6 +56,8 @@ class InstalledPacketReceiptTests(unittest.TestCase):
     def test_packet_failure_codes_are_explicit_and_never_qualify_a_partial_run(self):
         reasons = (
             "packet-open-control", "packet-open-editor", "packet-motivation",
+            "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
+            "packet-motivation-entry", "packet-motivation-readback",
             "packet-motivation-approval", "packet-fact-selection", "packet-cv-wording",
             "packet-letter-wording", "packet-preview-action", "packet-preview-ready",
             "packet-overview-scan", "packet-overview-heading", "packet-overview-listing",

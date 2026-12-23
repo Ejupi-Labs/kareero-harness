@@ -125,6 +125,47 @@ class Observations(unittest.TestCase):
         self.assertEqual(window.document_marks(rows, VIEW), {
             "cv-contribution", "letter-motivation", "letter-contribution"})
 
+    def test_motivation_entry_distinguishes_the_visible_control_from_retained_text(self):
+        name = "Why are you applying?"
+        driver = object.__new__(window.Window)
+        field = record(name, "entry", states=ENABLED | {"FOCUSED"})
+        driver.client = Mock(return_value=VIEW)
+        driver.active = Mock()
+        driver.snapshot = Mock(return_value=[field])
+        driver.key = Mock()
+        driver.wait = lambda predicate, reason: [field] if predicate([field]) else fail(reason)
+
+        def fail(reason):
+            raise CheckFailure(reason)
+
+        def enter():
+            driver.type(name, window.MOTIVATION, "packet-motivation")
+
+        with patch.object(window, "input_command") as write, patch.object(window.time, "sleep"):
+            field["name"] = ""
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-control$"):
+                enter()
+            field["name"] = name
+            field["states"].remove("FOCUSED")
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-focus$"):
+                enter()
+            field["states"].add("FOCUSED")
+            field["rect"] = (100, 670, 500, 35)
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-clipped$"):
+                enter()
+            field["rect"] = (100, 500, 500, 35)
+            write.assert_not_called()
+            write.side_effect = lambda *args, reason: fail(reason)
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-entry$"):
+                enter()
+            write.side_effect = None
+            field["text"] = "incomplete"
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-readback$"):
+                enter()
+            field["text"] = window.MOTIVATION
+            enter()
+            self.assertEqual(write.call_count, 3)
+
     def test_packet_editor_preserves_the_explicit_actions_and_their_reasons(self):
         driver = object.__new__(window.Window)
         driver.observations = []
