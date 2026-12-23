@@ -526,6 +526,80 @@ class FormReaderTests(unittest.TestCase):
         self.assertEqual(reader.failure_message(RuntimeError('Applicant name and source')), b'reader-fault:unclassified')
         self.assertEqual(reader.failure_message(ValueError('reader-tree-final', 'Applicant name')), b'reader-fault:unclassified')
 
+    def test_only_a_proved_local_parent_difference_can_defer_the_first_empty_read(self):
+        for kind, expected in (("local", "local-parent"), ("missing", "parent-absent"),
+                               ("foreign", "parent-other"), ("application", "parent-other"),
+                               ("defunct", "parent-unavailable"), ("cycle", "parent-unavailable"),
+                               ("pane", "bridge-forward")):
+            with self.subTest(kind=kind):
+                view = embedded_view()
+                alternate = EmbeddedNode('section', 84)
+                view.field.parent = alternate
+                if kind == "missing":
+                    view.field.parent = None
+                if kind == "foreign":
+                    alternate.pid = 89
+                if kind == "application":
+                    alternate.application = 86
+                if kind == "defunct":
+                    alternate.actual_states.add("DEFUNCT")
+                if kind == "cycle":
+                    view.field.parent = view.field
+                if kind == "pane":
+                    view.returned.actual_states.add("FOCUSABLE")
+                with self.assertRaisesRegex(ValueError, "^reader-" + expected + "$"):
+                    read_cached_roots(view.root)
+                if kind == "foreign":
+                    self.assertEqual(alternate.refreshes, 0)
+
+    def test_two_successive_empty_return_reads_match_after_at_most_one_initial_discrepancy(self):
+        valid = choice(states=["VISIBLE", "FOCUSED"])
+        different = {**valid, "states": ["VISIBLE"]}
+        marker = "first-fact-return-empty-reader"
+        def run(sequence, outcome, expected, *, stage=marker, change_window=False):
+            calls = []
+            window = SimpleNamespace(process=SimpleNamespace(pid=123), generation="42", window="main", active=Mock())
+
+            def start(args, **options):
+                index = len(calls)
+                if index:
+                    self.assertTrue(calls[-1].poll.called)
+                self.assertEqual(args[3:], ["123", "42"])
+                item = sequence[index]
+                child = Mock(pid=456 + index)
+                calls.append(child)
+                if change_window:
+                    window.window = "changed"
+                child.wait.return_value = child.poll.return_value = int(isinstance(item, str))
+                options["stdout"].write((("reader-fault:" + item) if isinstance(item, str) else json.dumps([item])).encode())
+                return child
+
+            with reader.form_observation(window, diagnostic=stage), \
+                    patch.object(reader.subprocess, "Popen", side_effect=start), \
+                    patch.object(reader, "group_gone", return_value=True), \
+                    patch.object(reader, "retire", wraps=reader.retire) as retired:
+                if outcome:
+                    with self.assertRaisesRegex(ValueError, "^" + stage + "-" + outcome + "$"):
+                        reader.fresh_snapshot(window, require)
+                else:
+                    self.assertEqual(reader.fresh_snapshot(window, require), reader.decode_rows(json.dumps([valid]).encode()))
+                self.assertEqual(len(calls), expected)
+                self.assertEqual(retired.call_args_list, [call(child) for child in calls])
+                self.assertTrue(all(child.poll.called for child in calls))
+                self.assertGreaterEqual(window.active.call_count, 2 * expected)
+
+        run([valid, valid], None, 2)
+        run(["local-parent", valid, valid], None, 3)
+        run(["local-parent", "local-parent"], "local-parent", 2)
+        run([valid, "local-parent"], "local-parent", 2)
+        run([valid, different], "return-changed", 2)
+        run(["local-parent", valid, {**valid, "text": "later answer"}], "return-changed", 3)
+        run([valid], "identity", 1, change_window=True)
+        for refusal in ("owner", "bridge-forward", "bridge-final", "tree-final", "parent-other", "parent-absent",
+                        "parent-unavailable", "session", "timeout", "transport"):
+            run([refusal], refusal, 1)
+        run(["local-parent"], "local-parent", 1, stage="first-fact-return-answers-reader")
+
     def test_first_fact_diagnostic_context_restores_the_original_reader_scope(self):
         window = SimpleNamespace(_form_observation=False)
         with reader.form_observation(window, diagnostic='first-fact-return-answers-reader'):

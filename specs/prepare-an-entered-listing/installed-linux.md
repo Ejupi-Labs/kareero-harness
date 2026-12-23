@@ -168,6 +168,37 @@ The existing entered-job and captured-job document journeys confirm the fact bef
 
 Extend the existing independent short-lived form observer for these fields, labels, state and readback. The profile contribution and source and the application name, contact, motivation, approval and Include require unique, agreeing exact questions and controls. Read the empty field and checkboxes as actual live states, independently of visible text. The profile's exact reviewed Project heading confirms the chosen type when the native select representation does not expose it directly. Require the existing window/process ownership, fresh tree and parent/label checks, unclipped target and deliberate keyboard input at every activation and typed field. Observe the already checked approval instead of toggling it again. Keep the existing observer retirement and bounded refusal behavior. There is no renderer bridge, profile seed, second fact or retry of Confirm.
 
+### Wait for the first returned application to settle
+
+After **Back to application** with the unconfirmed Project, the instructions
+and original Add action may already be visible while the accessibility
+service is still rebuilding a parent link. Both installed visits stopped
+during the forward parent check even with a freshly rendered application.
+This result alone cannot distinguish a transition from a durable error.
+
+On the first passive observation of this empty return only, take two
+consecutive complete, matching observations from independent, retired
+readers before checking the form. Require the active original window,
+process generation, private session, exact tree, roles, ancestry, labels,
+focus, state, geometry and values. Do not mix observations. Within a
+single bounded deadline, only one initial forward parent discrepancy
+during the change of view may defer observation. Discard its entire
+result. Require the next two complete fresh reads to agree. No retry on
+ownership or transport failure, changed window, unreadable or ambiguous
+evidence, failed retirement, final invalidation or a second discrepancy.
+A refusal must stop the walkthrough before any further input.
+
+Distinguish a changed local parent from the embedded WebKit scroll pane,
+a missing link and an unresolved return handle with fixed categories.
+Check ownership before inspecting any additional handle. Never disclose
+identities, paths, coordinates, labels, values or exception text. Cover
+the actual private observer and both application sources, including a
+lasting mismatch and differing good reads. Keep every subsequent field
+and keyboard check, the single confirmation, explicit unchecked Include,
+review, exports and independent cold readback. The first observation on
+return from **Confirm and save** must still show the unchecked choice
+already focused. Do not wait past an observed focus or value failure.
+
 ### Use the existing two entry directions
 
 For the entered-job qualification, use the existing Direct first visit through the manually linked listing and the existing cold Agent search and inspection, assessment and packet reopen, one export and the same returns. Move the original standalone fact-confirmation phase into the application interaction above. The first closed workspace still contains one exact manual listing and saved assessment, one confirmed Project and receipt, one saved application and no Agent selection. The second visit still has only the authorized saved-vacancy search and inspection, no manual target selection.
