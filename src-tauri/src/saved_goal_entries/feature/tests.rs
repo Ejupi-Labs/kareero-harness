@@ -1161,5 +1161,6 @@ fn a_missing_personal_issuer_retires_only_its_current_verified_opening_child() {
 
 mod personal_opening;
 pub(crate) use personal_opening::{
-    PersonalOpeningEvidence, assert_personal_opening_cycle, write_personal_opening_cycle,
+    PersonalOpeningEvidence, assert_personal_opening_cycle,
+    assert_personal_opening_directory_capacity, write_personal_opening_cycle,
 };
