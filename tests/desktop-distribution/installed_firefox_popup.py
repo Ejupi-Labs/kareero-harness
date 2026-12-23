@@ -15,7 +15,7 @@ from installed_desktop_window import (
     ACCESS_ERRORS, BUTTONS, belongs, descendants_gone, force_group, get_text,
     group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
-from installed_inbox_check import CheckFailure, FIREFOX_STEPS, require
+from installed_inbox_check import CheckFailure, FIREFOX_PENDING_OFFER, FIREFOX_STEPS, require
 
 
 URL = "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"
@@ -897,17 +897,29 @@ def permission_offer(rows, viewport, pid, prior=None):
         return PERMISSION_OFFER_AMBIGUOUS, None
     if prior is not None and native_identity(root) != prior.notification:
         return PERMISSION_OFFER_CHANGED, None
+    def incomplete(condition):
+        # Never turn a dismissal after Allow into a new request observation.
+        if prior is not None:
+            return PERMISSION_PROMPT_UNSETTLED, None
+        return "firefox-permission-offer-" + condition, None
+
     if not (active_states & root["states"]) and not any(active_states & row["states"] for row in scope):
         if prior is not None and all(native_identity(row) in {item[0] for item in prior.evidence}
                                      for row in relevant):
             return PERMISSION_PROMPT_STALE, None
-        return PERMISSION_PROMPT_UNSETTLED, None
-    if not VISIBLE <= root["states"] or any(len(matches) != 1 for matches in required):
-        return PERMISSION_PROMPT_UNSETTLED, None
+        return incomplete("inactive")
+    for group, kind in ((required[:-2], "wording"), (required[-2:], "choice")):
+        if any(len(matches) != 1 for matches in group):
+            return incomplete(kind + "-missing")
+        if any(not VISIBLE <= matches[0]["states"] for matches in group):
+            return incomplete(kind + "-hidden")
     observed = [matches[0] for matches in required]
-    if not all(in_view(row, viewport) for row in observed) or not all(
-            ENABLED <= row["states"] for row in observed[-2:]):
-        return PERMISSION_PROMPT_UNSETTLED, None
+    if not all(in_view(row, viewport) for row in observed):
+        return incomplete("clipped")
+    if not all(ENABLED <= row["states"] for row in observed[-2:]):
+        return incomplete("disabled")
+    if not VISIBLE <= root["states"]:
+        return incomplete("container")
     deny_x, deny_y, deny_width, deny_height = observed[-2]["rect"]
     allow_x, allow_y, allow_width, allow_height = observed[-1]["rect"]
     if (max(deny_x, allow_x) < min(deny_x + deny_width, allow_x + allow_width)
@@ -1508,6 +1520,9 @@ class FirefoxSession:
 
     def require_no_permission_offer(self, raw):
         state, _ = self.observe_permission(raw)
+        if state in FIREFOX_PENDING_OFFER:
+            raise CheckFailure("firefox-permission-before-inactive" if state == "firefox-permission-offer-inactive"
+                               else "firefox-permission-before-incomplete")
         require(state == "absent", PERMISSION_PROMPT_PRESENT if state == "live" else state)
 
     def permission_clear(self, raw):
@@ -1531,6 +1546,7 @@ class FirefoxSession:
                     require(offer == initial, PERMISSION_OFFER_CHANGED)
                     if consecutive:
                         return offer
+                reason = "firefox-permission-offer-unconfirmed"
                 consecutive = True
             else:
                 require(state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)

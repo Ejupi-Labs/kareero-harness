@@ -93,7 +93,17 @@ FIREFOX_STEPS = (
     "firefox-local-delivery-allowed", "firefox-send-focused", "firefox-send-activated",
     "firefox-receipt-confirmed", "firefox-closed",
 )
+# These observations only describe refusals before the native grant is observed.
+FIREFOX_PENDING_OFFER = frozenset({
+    "firefox-permission-before-inactive", "firefox-permission-before-incomplete",
+    "firefox-permission-offer-inactive", "firefox-permission-offer-container",
+    "firefox-permission-offer-wording-missing", "firefox-permission-offer-wording-hidden",
+    "firefox-permission-offer-choice-missing", "firefox-permission-offer-choice-hidden",
+    "firefox-permission-offer-clipped", "firefox-permission-offer-disabled",
+    "firefox-permission-offer-unconfirmed",
+})
 FIREFOX_FAILURES = {
+    *FIREFOX_PENDING_OFFER,
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
     "firefox-file-picker-presentation-owner", "firefox-file-picker-dialog-owner",
@@ -357,6 +367,9 @@ def checked_result(data, pins, status, *, documents=False, firefox_assets=None):
     if not isinstance(steps, list) or steps != list(required[:len(steps)]):
         return None
     if firefox_assets is not None:
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PENDING_OFFER
+                and (not steps or steps[-1] != 'firefox-listing-reviewed')):
+            return None
         track = data['permissionReturn']
         if 'firefox-local-delivery-allowed' in steps:
             if track not in ('retained', 'fresh-read'):
