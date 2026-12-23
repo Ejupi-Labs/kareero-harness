@@ -1,11 +1,11 @@
-use super::{change, Caller, CriteriaError, Entries, GoalStore, Move, Unavailable, Uuid};
+use super::{Caller, CriteriaError, Entries, GoalStore, Move, Unavailable, Uuid, change};
 use crate::{
     goals::CreateGoalInput,
     vacancies::{KeepInput, ListInput, PrepareInput, ReadOutcome, ReviewInput, VacancyError},
     vacancy_service::VacancyService,
 };
 use rusqlite::{Connection, OpenFlags};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 use tauri::ipc::{InvokeResponseBody, IpcResponse};
@@ -44,7 +44,10 @@ fn saved_criteria_cross_processes_before_deliberate_search_and_after_removal() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(fs::read_to_string(root.path().join("completed")).unwrap(), stage);
+        assert_eq!(
+            fs::read_to_string(root.path().join("completed")).unwrap(),
+            stage
+        );
     }
 }
 
@@ -71,13 +74,7 @@ fn read(entries: &Entries, caller: &Caller, entry: Uuid, goal: &str) -> Value {
     exposed(entries.release_criteria(caller, &receipt).unwrap())
 }
 
-fn write(
-    entries: &Entries,
-    caller: &Caller,
-    entry: Uuid,
-    base: &Value,
-    criteria: Value,
-) -> Value {
+fn write(entries: &Entries, caller: &Caller, entry: Uuid, base: &Value, criteria: Value) -> Value {
     let request = Uuid::new_v4();
     let receipt = entries
         .change_criteria(
@@ -107,11 +104,16 @@ fn other_criteria() -> Value {
 }
 
 fn ledger_path(caller: &Caller) -> std::path::PathBuf {
-    caller.profile.join("swiss-listing-access/request-budget.sqlite3")
+    caller
+        .profile
+        .join("swiss-listing-access/request-budget.sqlite3")
 }
 
 fn ledger_digest(caller: &Caller) -> String {
-    format!("{:x}", Sha256::digest(fs::read(ledger_path(caller)).unwrap()))
+    format!(
+        "{:x}",
+        Sha256::digest(fs::read(ledger_path(caller)).unwrap())
+    )
 }
 
 fn count(caller: &Caller) -> i64 {
@@ -121,7 +123,11 @@ fn count(caller: &Caller) -> i64 {
         .unwrap()
 }
 
-fn prepare_from_copy(service: &VacancyService, goal: &str, working: &Value) -> crate::vacancies::VacancyReview {
+fn prepare_from_copy(
+    service: &VacancyService,
+    goal: &str,
+    working: &Value,
+) -> crate::vacancies::VacancyReview {
     // The form sends the same four editable fields as an ordinary search, omitting
     // the saved revision and request ID. This is the native input for that command.
     let mut input = working.clone();
@@ -146,7 +152,10 @@ fn fixture_page() -> Value {
                 listing("unresolved", "ambiguous")]})
 }
 
-fn confirm_fixture(service: &VacancyService, input: ReviewInput) -> Result<ReadOutcome, VacancyError> {
+fn confirm_fixture(
+    service: &VacancyService,
+    input: ReviewInput,
+) -> Result<ReadOutcome, VacancyError> {
     tauri::async_runtime::block_on(service.confirm_fixture(
         input,
         200,
@@ -155,12 +164,14 @@ fn confirm_fixture(service: &VacancyService, input: ReviewInput) -> Result<ReadO
 }
 
 fn assert_confirmed_search(caller: &Caller, review_id: &str) {
-    let db = Connection::open_with_flags(ledger_path(caller), OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
+    let db =
+        Connection::open_with_flags(ledger_path(caller), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let (consent, operation, status, retry_at): (String, Vec<u8>, String, i64) = db
-        .query_row("SELECT consent,operation,state,retry_at FROM attempts", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
+        .query_row(
+            "SELECT consent,operation,state,retry_at FROM attempts",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
         .unwrap();
     assert_eq!(consent, review_id);
     assert_eq!(status, "finished");
@@ -171,7 +182,10 @@ fn assert_confirmed_search(caller: &Caller, review_id: &str) {
 }
 
 fn save(caller: &Caller) -> Value {
-    for (goal, title) in [(FIRST, "Synthetic local bakery goal"), (SECOND, "Synthetic remote operations goal")] {
+    for (goal, title) in [
+        (FIRST, "Synthetic local bakery goal"),
+        (SECOND, "Synthetic remote operations goal"),
+    ] {
         GoalStore::new(&caller.profile)
             .create_goal(CreateGoalInput {
                 id: goal.into(),
@@ -183,11 +197,17 @@ fn save(caller: &Caller) -> Value {
     let entries = Entries::default();
     let first = open(&entries, caller, FIRST);
     let initial = read(&entries, caller, first, FIRST);
-    assert_eq!(initial, json!({"goalId":FIRST,"revision":"initial","requestId":null,"criteria":null}));
+    assert_eq!(
+        initial,
+        json!({"goalId":FIRST,"revision":"initial","requestId":null,"criteria":null})
+    );
     let saved = write(&entries, caller, first, &initial, first_criteria());
     let second = open(&entries, caller, SECOND);
     let initial = read(&entries, caller, second, SECOND);
-    assert_eq!(initial, json!({"goalId":SECOND,"revision":"initial","requestId":null,"criteria":null}));
+    assert_eq!(
+        initial,
+        json!({"goalId":SECOND,"revision":"initial","requestId":null,"criteria":null})
+    );
     let other = write(&entries, caller, second, &initial, other_criteria());
     assert!(!caller.profile.join("swiss-listing-access").exists());
     json!({"entry":first.to_string(),"first":saved,"second":other})
@@ -205,7 +225,12 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
         })
         .unwrap();
     let child = entries
-        .transition(caller, Uuid::parse_str(&parent).unwrap(), Move::OpenSearch, |_, _| Ok(()))
+        .transition(
+            caller,
+            Uuid::parse_str(&parent).unwrap(),
+            Move::OpenSearch,
+            |_, _| Ok(()),
+        )
         .unwrap();
     let entry = Uuid::parse_str(&child).unwrap();
     assert_ne!(json!(entry.to_string()), evidence["entry"]);
@@ -221,8 +246,26 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
     let cancelled = prepare_from_copy(&service, FIRST, &working);
     let initial_budget = ledger_digest(caller);
     assert_eq!(count(caller), 0);
-    assert!(service.dismiss(ReviewInput { goal_id: FIRST.into(), review_id: cancelled.review_id.clone() }).unwrap());
-    assert_eq!(confirm_fixture(&service, ReviewInput { goal_id: FIRST.into(), review_id: cancelled.review_id.clone() }).unwrap_err().code, "stale_review");
+    assert!(
+        service
+            .dismiss(ReviewInput {
+                goal_id: FIRST.into(),
+                review_id: cancelled.review_id.clone()
+            })
+            .unwrap()
+    );
+    assert_eq!(
+        confirm_fixture(
+            &service,
+            ReviewInput {
+                goal_id: FIRST.into(),
+                review_id: cancelled.review_id.clone()
+            }
+        )
+        .unwrap_err()
+        .code,
+        "stale_review"
+    );
     assert_eq!(count(caller), 0);
     assert_eq!(ledger_digest(caller), initial_budget);
 
@@ -231,11 +274,25 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
     assert_eq!(review.operation, "search");
     assert_eq!(review.goal_id, FIRST);
     assert_eq!(review.provider, "Panta");
-    assert_eq!(review.fields.iter().map(|field| (field.name.as_str(), field.value.as_str())).collect::<Vec<_>>(),
-        [("q", "boulanger pâtissier"), ("limit", "5"), ("region", "VD"), ("engagement", "internship")]);
+    assert_eq!(
+        review
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), field.value.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("q", "boulanger pâtissier"),
+            ("limit", "5"),
+            ("region", "VD"),
+            ("engagement", "internship")
+        ]
+    );
     assert_eq!(read(&entries, caller, entry, FIRST), saved);
     assert_eq!(ledger_digest(caller), initial_budget);
-    let confirmation = || ReviewInput { goal_id: FIRST.into(), review_id: review.review_id.clone() };
+    let confirmation = || ReviewInput {
+        goal_id: FIRST.into(),
+        review_id: review.review_id.clone(),
+    };
     let outcome = confirm_fixture(&service, confirmation()).unwrap();
     assert_eq!(outcome.status, "partial");
     assert_eq!(outcome.leads.len(), 1);
@@ -246,16 +303,41 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
     assert_eq!(outcome.unresolved_leads[0].lead.listing_id, "unresolved");
     assert_confirmed_search(caller, &review.review_id);
     let settled_budget = ledger_digest(caller);
-    assert_eq!(confirm_fixture(&service, confirmation()).unwrap_err().code, "stale_review");
-    assert!(service.list(ListInput { goal_id: FIRST.into() }).unwrap().vacancies.is_empty());
-    let kept = service.keep(KeepInput { goal_id: FIRST.into(), read_id: outcome.read_id, listing_id: "matches".into() }).unwrap();
+    assert_eq!(
+        confirm_fixture(&service, confirmation()).unwrap_err().code,
+        "stale_review"
+    );
+    assert!(
+        service
+            .list(ListInput {
+                goal_id: FIRST.into()
+            })
+            .unwrap()
+            .vacancies
+            .is_empty()
+    );
+    let kept = service
+        .keep(KeepInput {
+            goal_id: FIRST.into(),
+            read_id: outcome.read_id,
+            listing_id: "matches".into(),
+        })
+        .unwrap();
     assert_eq!(read(&entries, caller, entry, FIRST), saved);
     working["canton"] = Value::Null;
     let replacement = write(&entries, caller, entry, &saved, working);
     let second = open(&entries, caller, SECOND);
     assert_eq!(read(&entries, caller, second, SECOND), evidence["second"]);
     assert_eq!(evidence["second"]["criteria"], other_criteria());
-    assert_eq!(entries.read_criteria(caller, json!({"entry": second.to_string(), "goalId": FIRST})).err(), Some(CriteriaError::Unavailable));
+    assert_eq!(
+        entries
+            .read_criteria(
+                caller,
+                json!({"entry": second.to_string(), "goalId": FIRST})
+            )
+            .err(),
+        Some(CriteriaError::Unavailable)
+    );
     assert_eq!(ledger_digest(caller), settled_budget);
     evidence["replacement"] = replacement;
     evidence["kept"] = json!(kept);
@@ -266,9 +348,22 @@ fn assert_other_and_kept(caller: &Caller, entries: &Entries, evidence: &Value) {
     let second = open(entries, caller, SECOND);
     assert_eq!(read(entries, caller, second, SECOND), evidence["second"]);
     let service = VacancyService::new(&caller.profile);
-    let kept = service.list(ListInput { goal_id: FIRST.into() }).unwrap().vacancies;
+    let kept = service
+        .list(ListInput {
+            goal_id: FIRST.into(),
+        })
+        .unwrap()
+        .vacancies;
     assert_eq!(json!(kept), json!([evidence["kept"]]));
-    assert!(service.list(ListInput { goal_id: SECOND.into() }).unwrap().vacancies.is_empty());
+    assert!(
+        service
+            .list(ListInput {
+                goal_id: SECOND.into()
+            })
+            .unwrap()
+            .vacancies
+            .is_empty()
+    );
     assert_eq!(count(caller), 1);
     assert_eq!(json!(ledger_digest(caller)), evidence["ledger"]);
 }
@@ -282,7 +377,12 @@ fn visit_goal_in_a_separate_process() {
     let root = std::env::current_dir().unwrap();
     let temporary = std::env::temp_dir().canonicalize().unwrap();
     assert_eq!(root.parent(), Some(temporary.as_path()));
-    assert!(root.file_name().unwrap().to_string_lossy().starts_with(PREFIX));
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(PREFIX)
+    );
     assert_eq!(root.metadata().unwrap().permissions().mode() & 0o777, 0o700);
     Uuid::parse_str(&owner).unwrap();
     assert_eq!(fs::read_to_string(root.join("challenge")).unwrap(), owner);
