@@ -59,3 +59,34 @@ conflicting, stale or incomplete evidence. No fallback to a caption, field
 order or partial text. Report only fixed categories for a failed reader,
 identity, name, state, focus or confirmation. No application text, names,
 paths or accessibility tree in output.
+
+## One visible question per application control
+
+A person filling in an entered job or an application received from the
+browser must be able to identify exactly which answer or choice will
+change. Give each local answer and checkbox a single programmatic label.
+Use a visible HTML label with a unique, explicit control association and
+text of its own. Keep the input outside the caption. The accessible name
+must consist of that question once, independent of the current answer,
+contribution wording in another field, other approvals and redraws.
+Clicking the label must focus its answer or activate its checkbox once.
+Keep the whole question and focus outline in view when they fit. Preserve
+normal Tab and Space, keyboard return after a redraw, draft values and
+the existing deliberate approval rules. Preserve other packet routes.
+
+Check the actual form through the independent reader above. Resolve a
+single current label target by identity, keeping its caption separate
+from the control and live value. A single target may expose the same
+caption through its name and text. Read that caption once. Never drop
+repeated words within real text, merge distinct labels, repair a changed
+name or accept a matching substring. Refuse missing, conflicting, stale,
+duplicate or incomplete evidence. Require the exact accessible name and
+the exact related label independently. A failed observation may distinguish
+which source failed using a closed category without returning its text.
+
+Cover the Include choice, motivation and approval, both wording fields
+and their confirmation. Exercise label click, Tab, Space and editing
+through a redraw, separate conflicting or repeated labels and changes to
+the typed value. Check compact light and dark views with larger text.
+Keep the installed entered-job and captured-job journeys, cold documents
+and separate intentional attachment choice as the acceptance tests.
