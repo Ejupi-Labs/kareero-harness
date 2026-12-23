@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ def result(route):
     receipt = check.new_receipt(route, PINS)
     receipt.update(outcome="PASS", reason="complete",
                    observations=list(check.required_observations(route)),
+                   viewports=[{"width": 960, "height": 700}] * 3,
                    evidence={name: "e" * 64 for name in check.required_evidence(route)})
     return receipt
 
@@ -44,13 +46,17 @@ class RouteReceiptTests(unittest.TestCase):
         changed = copy.deepcopy(receipt)
         changed["observations"][0:2] = reversed(changed["observations"][0:2])
         self.assertIsNone(check.valid_receipt(changed, "existing-fact", PINS, 0))
+        changed = copy.deepcopy(receipt)
+        changed["viewports"][2] = {"width": 300, "height": 200}
+        self.assertIsNone(check.valid_receipt(changed, "existing-fact", PINS, 0))
         self.assertIsNone(check.valid_receipt(receipt, "first-launch", PINS, 0))
         self.assertIsNone(check.valid_receipt(receipt, "existing-fact", PINS, 1))
 
     def test_blank_hold_never_masks_the_other_route(self):
         held = check.new_receipt("first-launch", PINS)
         held.update(outcome="HELD", reason="first-use-unavailable",
-                    observations=list(check.FIRST_USE_HELD), evidence={"absence": "e" * 64})
+                    observations=list(check.FIRST_USE_HELD), viewports=[{"width": 960, "height": 700}],
+                    evidence={"absence": "e" * 64})
         accepted = check.valid_receipt(held, "first-launch", PINS, 0)
         self.assertEqual(accepted, held)
         summary = check.summarize_routes(PINS, {"first-launch": accepted,
@@ -71,6 +77,16 @@ class RouteReceiptTests(unittest.TestCase):
         receipt = result("first-launch")
         receipt["reason"] = "/arbitrary/path"
         self.assertIsNone(check.valid_receipt(receipt, "first-launch", PINS, 0))
+
+    def test_complete_ui_without_carrier_retirement_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "observation"
+            original = result("existing-fact")
+            path.write_text(json.dumps(original))
+            incomplete = check.read_route(path, 97, "existing-fact", PINS)
+            self.assertEqual(incomplete["outcome"], "INCOMPLETE")
+            self.assertEqual(incomplete["reason"], "scope-retirement")
+            self.assertEqual(incomplete["observations"], original["observations"])
 
 
 class NativeRecordTests(unittest.TestCase):
