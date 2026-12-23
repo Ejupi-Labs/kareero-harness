@@ -5,7 +5,6 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import installed_sourced_cv_records as shared
 import installed_panta_cv_records as records
@@ -88,6 +87,86 @@ def pending_row(value, state=0):
             state, shared.compact(value), shared.digest_json(value))
 
 
+def publication_requests(s, item):
+    goal, context = s['goalId'], item['pantaContextId']
+    anchor, observation = item['anchor'], item['observation']
+    result = {}
+    def request(key, kind, value, receipt):
+        identifier = item[key]
+        result[identifier] = (shared.digest_json([kind, value]), receipt)
+        return receipt
+    def review(key, kind, value, extra=None, digest_input=None):
+        digest = shared.digest_json([kind, value['requestId'], value, *(digest_input or [])])
+        return request(key, kind, value, {'version': 1, 'kind': kind, 'status': 'review',
+                       'reviewId': value['requestId'], 'reviewDigest': digest, 'input': value, **(extra or {})})
+    def base(key):
+        return {'version': 1, 'requestId': item[key], 'goalId': goal}
+    def authorize(key, reviewed):
+        return base(key) | {'reviewId': reviewed['reviewId'], 'reviewDigest': reviewed['reviewDigest']}
+    matching = {'criteria': [{'key': 'title', 'label': 'Position', 'mode': 'required',
+                               'rule': {'kind': 'metadata', 'field': 'title', 'accepted': shared.TITLE,
+                                        'values': {'kind': 'choice', 'terms': [shared.TITLE], 'alternativeSeparator': None}}}],
+                'selectedFacts': [], 'unknownEvidence': 'ask', 'coverage': {'headings': ['Requirements'],
+                'obligationMarkers': ['required'], 'contextSentences': [], 'noRequirementsSentences': ['No requirements.']}}
+    cr = review('contextReviewId', 'local_evaluation_review', base('contextReviewId') | {
+        'contextId': context, 'expectedRevision': 0, 'expiresAt': item['contextExpiresAt'], 'matching': matching})
+    authorization = base('contextAuthorizationId') | {'contextId': context, 'expectedRevision': 0,
+                                                         'reviewId': cr['reviewId'], 'reviewDigest': cr['reviewDigest']}
+    request('contextAuthorizationId', 'local_evaluation_context', authorization,
+            {'version': 1, 'kind': 'local_evaluation_context', 'status': 'authorized', 'goalId': goal,
+             'contextId': context, 'revision': 1, 'matching': matching, 'authorizationId': authorization['requestId'],
+             'authorizedAt': NOW, 'reviewId': cr['reviewId'], 'reviewDigest': cr['reviewDigest']})
+    scope = {'kind': 'local', 'contextId': context, 'expectedRevision': 1}
+    ir = review('intakeReviewId', 'panta_intake_review', base('intakeReviewId') | {
+        'scope': scope, 'source': anchor['reference'], 'expiresAt': item['intakeExpiresAt']}, {'anchor': anchor}, [anchor])
+    occurrence = request('intakeId', 'panta_source_occurrence', authorize('intakeId', ir),
+                         {'version': 1, 'kind': 'panta_source_occurrence', 'status': 'unverified', 'sourceKind': 'panta',
+                          'goalId': goal, 'operationId': item['intakeId'], 'scope': scope, 'anchor': anchor,
+                          'reviewId': ir['reviewId'], 'reviewDigest': ir['reviewDigest'], 'authorizedAt': NOW})
+    target = [observation['sourceUrl'], observation['apiUrl'], 'lever', 'fixture', observation['identity']['postingId']]
+    official_digest = shared.digest_json(['panta-official-read-v1', occurrence, *target])
+    official_observation = {'version': 1, 'verificationId': observation['verificationId'], 'identity': observation['identity'],
+                            'sourceUrl': target[0], 'apiUrl': target[1], 'observedAt': NOW,
+                            'responseSha256': observation['responseSha256'], 'contentSha256': observation['contentSha256'],
+                            'textSha256': observation['textSha256'], 'textComplete': True, 'title': shared.TITLE,
+                            'organization': None, 'location': None, 'text': 'Requirements\nNo requirements.',
+                            'headingSpans': [{'start': 0, 'end': 12}]}
+    request('verificationId', 'panta_official_read', base('verificationId') | {'operationId': item['intakeId'],
+            'reviewDigest': official_digest}, {'version': 1, 'kind': 'panta_official_read', 'status': 'verified',
+            'goalId': goal, 'operationId': item['intakeId'], 'verificationId': item['verificationId'],
+            'reviewDigest': official_digest, 'sourceUrl': target[0], 'apiUrl': target[1], 'authority': 'lever',
+            'tenant': 'fixture', 'postingId': target[4], 'observation': official_observation,
+            'applicationUrl': None, 'genericSummary': None, 'genericChannels': None})
+    binding = {'goalId': goal, 'contextId': context, 'contextRevision': 1, 'operationId': item['intakeId'],
+               'verificationId': item['verificationId']}
+    ar = review('assessmentReviewId', 'panta_local_assessment_review', base('assessmentReviewId') | {
+        'operationId': item['intakeId'], 'verificationId': item['verificationId'], 'expiresAt': item['assessmentExpiresAt']},
+        {'binding': binding, 'observation': observation, 'matching': matching}, [binding, matching, observation])
+    finding = {'criterion': 'Position', 'expected': shared.TITLE, 'observed': shared.TITLE,
+               'origin': 'Verified official observation', 'quote': shared.TITLE, 'outcome': 'match',
+               'reason': 'The confirmed evidence satisfies the criterion.', 'followUp': None}
+    decision = {'assessmentId': item['assessmentId'], 'binding': binding, 'observation': observation, 'plan': matching,
+                'status': 'eligible', 'rank': 0, 'findings': [{'key': 'title', 'mode': 'required', 'reason': 'match',
+                'finding': finding, 'citations': [{'kind': 'source_field', 'verificationId': item['verificationId'],
+                'textSha256': observation['textSha256'], 'field': 'title', 'quote': shared.TITLE}]}],
+                'holds': [], 'unresolvedCitations': []}
+    assessed = request('assessmentId', 'panta_local_assessment', authorize('assessmentId', ar), {
+        'version': 1, 'kind': 'panta_local_assessment', 'status': 'assessed', 'reviewId': ar['reviewId'],
+        'reviewDigest': ar['reviewDigest'], 'assessment': decision})
+    assessment_digest = shared.digest_json(assessed)
+    dr = review('adoptionReviewId', 'panta_local_adoption_review', base('adoptionReviewId') | {
+        'assessmentId': item['assessmentId'], 'expiresAt': item['adoptionExpiresAt']},
+        {'assessmentDigest': assessment_digest}, [assessment_digest])
+    eligibility = {'goalId': goal, 'assessmentId': item['assessmentId'], 'vacancySourceIdentity': observation['identity'],
+                   'observationRevision': observation, 'selectedFacts': []}
+    request('adoptionId', 'panta_local_adoption', authorize('adoptionId', dr), {
+        'version': 1, 'kind': 'panta_local_adoption', 'status': 'adopted', 'adoptionId': item['adoptionId'],
+        'goalId': goal, 'assessmentId': item['assessmentId'], 'expiresAt': item['adoptionExpiresAt'],
+        'reviewId': dr['reviewId'], 'reviewDigest': dr['reviewDigest'], 'vacancyId': item['selection']['vacancyId'],
+        'selection': item['selection'], 'eligibility': eligibility})
+    return result, eligibility
+
+
 def chain(s):
     order = shared.fact_order(s['facts'])
     overlay = shared.expected_overlay(s)
@@ -160,6 +239,28 @@ class PantaCvRecordsControls(unittest.TestCase):
                     wrong = dict(reversed(list(wrong.items())))
                     altered = pending_row(wrong)
                 publications.check_pending_record(altered, item, s['goalId'], NOW)
+
+    def test_native_publication_requests_rejoin_the_exact_context_intake_observation_and_adoption(self):
+        s = seed()
+        item = s['chosen']
+        requests, eligibility = publication_requests(s, item)
+        self.assertEqual(publications.check_publication_requests(requests, item, s['goalId'], item['anchor'], NOW), eligibility)
+        for key, path in (('contextReviewId', ('input', 'expiresAt')), ('intakeId', ('scope', 'expectedRevision')),
+                          ('verificationId', ('observation', 'text')), ('assessmentId', ('assessment', 'status')),
+                          ('adoptionId', ('selection', 'vacancyId')), ('adoptionReviewId', ('assessmentDigest',))):
+            with self.subTest(key=key), self.failure():
+                changed = copy.deepcopy(requests)
+                target = changed[item[key]][1]
+                for name in path[:-1]:
+                    target = target[name]
+                target[path[-1]] = 'wrong'
+                publications.check_publication_requests(changed, item, s['goalId'], item['anchor'], NOW)
+        wrong = copy.deepcopy(requests)
+        wrong[item['verificationId']] = ('0' * 64, wrong[item['verificationId']][1])
+        with self.failure():
+            publications.check_publication_requests(wrong, item, s['goalId'], item['anchor'], NOW)
+        with self.failure():
+            publications.check_publication_requests(requests, s['namesake'], s['goalId'], item['anchor'], NOW)
 
     def test_four_revisions_preserve_the_single_a2_edit_before_and_after_final_order_save(self):
         s = seed()
