@@ -116,9 +116,27 @@ FIREFOX_PENDING_OFFER = frozenset({
     "firefox-permission-offer-clipped", "firefox-permission-offer-disabled",
     "firefox-permission-offer-unconfirmed",
 })
-FIREFOX_PREOPEN = frozenset({"firefox-permission-preopen-baseline", "firefox-permission-preopen-action"})
+FIREFOX_FIXTURE_NATIVE = frozenset("firefox-fixture-native-" + detail for detail in (
+    "caption", "context", "permission",
+))
+FIREFOX_PREOPEN_PHASES = ("first", "second", "toolbar", "menu")
+FIREFOX_PREOPEN_DETAILS = (
+    "acquisition", "popup", "context", "permission-fragments", "surface", "action", "baseline",
+    "caption-changed",
+)
+FIREFOX_PREOPEN_CHANGES = (
+    "registration-changed", "object-changed", "traversal-changed",
+    "presence-changed", "presentation-changed",
+)
+FIREFOX_PREOPEN = frozenset(
+    {"firefox-permission-preopen-baseline", "firefox-permission-preopen-action"}
+    | {f"firefox-permission-preopen-{phase}-{detail}"
+       for phase in FIREFOX_PREOPEN_PHASES for detail in FIREFOX_PREOPEN_DETAILS}
+    | {f"firefox-permission-preopen-{phase}-{detail}"
+       for phase in FIREFOX_PREOPEN_PHASES[1:] for detail in FIREFOX_PREOPEN_CHANGES}
+)
 FIREFOX_FAILURES = {
-    *FIREFOX_PENDING_OFFER, *FIREFOX_PREOPEN,
+    *FIREFOX_PENDING_OFFER, *FIREFOX_PREOPEN, *FIREFOX_FIXTURE_NATIVE,
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
     "firefox-file-picker-presentation-owner", "firefox-file-picker-dialog-owner",
@@ -387,6 +405,9 @@ def checked_result(data, pins, status, *, documents=False, firefox_assets=None):
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PREOPEN
                 and (not steps or steps[-1] != 'firefox-fixture-opened')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_FIXTURE_NATIVE
+                and (not steps or steps[-1] != 'firefox-paired-addon-loaded')):
             return None
         track = data['permissionReturn']
         if 'firefox-local-delivery-allowed' in steps:

@@ -15,7 +15,8 @@ from installed_desktop_window import (
     ACCESS_ERRORS, BUTTONS, belongs, descendants_gone, force_group, get_text,
     group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
-from installed_inbox_check import CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_PENDING_OFFER, FIREFOX_STEPS, require
+from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_PENDING_OFFER,
+                                   FIREFOX_PREOPEN, FIREFOX_STEPS, require)
 
 
 URL = "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"
@@ -61,8 +62,6 @@ PERMISSION_LABELS = (PERMISSION_CAPTION, "New permissions:", "New data collectio
                      "• The developer says the extension wants to collect: browsing activity, website content")
 PermissionOffer = namedtuple("PermissionOffer", "context notification evidence target")
 EmptyNotification = namedtuple("EmptyNotification", "identity ancestors states rect interfaces action")
-PREOPEN_BASELINE = "firefox-permission-preopen-baseline"
-PREOPEN_ACTION = "firefox-permission-preopen-action"
 REVIEW_HEADINGS = {TITLE, "Listing details", "Listing excerpt"}
 CHANGED_PREVIEW = {"The page changed. Open the listing you want and read it again.",
                    "This preview is no longer available for sending. Read the listing again before trying."}
@@ -930,6 +929,23 @@ def permission_context(rows, pid):
     return app["registration"], native_identity(app), native_identity(frame), frame["caption"]
 
 
+def native_permission_fragments(chrome):
+    names = (*PERMISSION_LABELS, "Deny", "Allow")
+    descendants = [row for row in chrome if any(role == "notification" for role, _ in row["ancestors"])
+                   and row["name"] in names]
+    visible = [row for row in chrome if "VISIBLE" in row["states"]
+               and (row["name"] in names or row.get("text") in names)]
+    return descendants, visible
+
+
+def disputed_permission_window(chrome, context):
+    frame = next(row for row in chrome if native_identity(row) == context[2])
+    return (any(row["role"] in ("dialog", "file chooser") and
+                {"VISIBLE", "SHOWING", "ACTIVE", "FOCUSED"} & row["states"] for row in chrome)
+            or any(row is not frame and row["role"] == "frame" and
+                   {"ACTIVE", "FOCUSED"} & row["states"] for row in chrome))
+
+
 def permission_offer(rows, viewport, pid, prior=None):
     """Classify one current native notification, retaining no inferred answer."""
     context = permission_context(rows, pid)
@@ -938,22 +954,14 @@ def permission_offer(rows, viewport, pid, prior=None):
     if prior is not None and context != prior.context:
         return PERMISSION_OFFER_CHANGED, None
     chrome = native(rows)
-    if any(row["role"] in ("dialog", "file chooser") and
-           ({"VISIBLE", "SHOWING", "ACTIVE", "FOCUSED"} & row["states"]) for row in chrome):
+    if disputed_permission_window(chrome, context):
         return PERMISSION_OFFER_AMBIGUOUS, None
     frame = next(row for row in chrome if native_identity(row) == context[2])
-    if any(row is not frame and row["role"] == "frame" and
-           ({"ACTIVE", "FOCUSED"} & row["states"]) for row in chrome):
-        return PERMISSION_OFFER_AMBIGUOUS, None
     notifications = [row for row in chrome if row["role"] == "notification"]
-    relevant = [row for row in chrome if any(role == "notification" for role, _ in row["ancestors"])
-                and (row["name"] in PERMISSION_LABELS or row["name"] in ("Deny", "Allow"))]
     # Exact visible permission fragments elsewhere in native chrome can be a
     # competing or incomplete question. They must never establish absence or
     # be combined with the verified notification's own controls.
-    permission_names = (*PERMISSION_LABELS, "Deny", "Allow")
-    visible_fragments = [row for row in chrome if "VISIBLE" in row["states"]
-                         and (row["name"] in permission_names or row.get("text") in permission_names)]
+    relevant, visible_fragments = native_permission_fragments(chrome)
     active_states = {"SHOWING", "ACTIVE", "FOCUSED"}
     active_rows = [row for row in chrome if active_states & row["states"]]
     candidates = [root for root in notifications
@@ -1078,6 +1086,35 @@ def empty_chrome_surface(rows):
     require(action in ("none", "ancestor"), prefix + "empty-action")
     return EmptyNotification(native_identity(notice), notice["ancestors"], frozenset(notice["states"]), rect,
                              notice.get("empty_interfaces"), action)
+
+
+def preopen_reason(phase, detail):
+    reason = f"firefox-permission-preopen-{phase}-{detail}"
+    require(reason in FIREFOX_PREOPEN, "firefox-permission-evidence")
+    return reason
+
+
+def preopen_difference(before, after):
+    """Explain an exact baseline mismatch without accepting any changed field."""
+    if before is None:
+        return "baseline"
+    old_context, old_notice = before
+    new_context, new_notice = after
+    if old_context[3] != new_context[3]:
+        return "caption-changed"
+    if old_context[0] != new_context[0]:
+        return "registration-changed"
+    if (old_notice is None) != (new_notice is None):
+        return "presence-changed"
+    old_identities, new_identities = old_context[1:3], new_context[1:3]
+    if old_notice is not None:
+        old_identities = (*old_identities, old_notice.identity)
+        new_identities = (*new_identities, new_notice.identity)
+    if any(old[1:] != new[1:] for old, new in zip(old_identities, new_identities)):
+        return "object-changed"
+    if any(old[0] != new[0] for old, new in zip(old_identities, new_identities)):
+        return "traversal-changed"
+    return "presentation-changed"
 
 
 def reviewed_popup_identity(root, content):
@@ -1609,16 +1646,46 @@ class FirefoxSession:
         self.type(URL, "firefox-fixture")
         self.key("Return", "firefox-fixture")
 
+        caption_pending = False
+
         def fixture(rows):
+            nonlocal caption_pending
+            caption_pending = False
+            context, caption, viewport = self.native_permission_window(rows)
+            require(context is not None, "firefox-fixture-native-context")
+            self.fixture_permission_surface(rows, viewport)
             if not self.fixture_selected(rows):
                 return False
-            viewport = self.viewport()
             page = within(rows, "document web", TITLE)
-            return (TITLE in visible_values(page, viewport, {"heading"}) and
-                    {EMPLOYER, EXCERPT} <= visible_values(page, viewport, {"paragraph"}))
+            ready = (TITLE in visible_values(page, viewport, {"heading"}) and
+                     {EMPLOYER, EXCERPT} <= visible_values(page, viewport, {"paragraph"}))
+            caption_pending = ready and context[3] != caption
+            return ready and not caption_pending
 
-        self.wait(fixture, "firefox-fixture")
+        try:
+            self.wait(fixture, "firefox-fixture")
+        except CheckFailure as failed:
+            if failed.reason == "firefox-fixture" and caption_pending:
+                raise CheckFailure("firefox-fixture-native-caption") from None
+            raise
         self.mark("firefox-fixture-opened")
+
+    def fixture_permission_surface(self, rows, viewport):
+        reason = "firefox-fixture-native-permission"
+        try:
+            require(popup(rows)[0] is None, reason)
+            state, _ = permission_offer(rows, viewport, self.process.pid)
+            if state == "absent":
+                return
+            # A single anonymous childless surface still needs its direct
+            # interface and action proof in the two preopen observations. No
+            # question or competing content may be carried into that baseline.
+            require(state == "firefox-permission-offer-wording-missing", reason)
+            notifications = [row for row in native(rows) if row["role"] == "notification"]
+            require(len(notifications) == 1 and not any(picker_descendant(row, notifications[0]) for row in rows), reason)
+            require(not any(native_permission_fragments(native(rows))), reason)
+        except CheckFailure:
+            raise CheckFailure(reason) from None
 
     def fixture_selected(self, rows):
         tabs = [row for row in native(rows) if row["role"] == "page tab" and "SELECTED" in row["states"]
@@ -1628,9 +1695,12 @@ class FirefoxSession:
     def open_popup(self, *, permission_deadline=None):
         interrupted = object()
 
-        def wait_action(predicate):
+        def wait_action(predicate, phase):
             if permission_deadline is None:
-                return self.wait(predicate, "firefox-toolbar")
+                try:
+                    return self.wait(predicate, "firefox-toolbar", interrupt_on_missing=True)
+                except FirefoxTreeIncomplete:
+                    raise CheckFailure(preopen_reason(phase, "acquisition")) from None
             remaining = permission_deadline - time.monotonic()
             require(remaining > 0, PERMISSION_POPUP_ABSENT)
             result = self.wait(predicate, "firefox-toolbar", seconds=remaining, interrupt_on_missing=True)
@@ -1638,29 +1708,30 @@ class FirefoxSession:
             return result
 
         def toolbar(rows):
-            require(self.fixture_selected(rows), "firefox-toolbar")
-            if permission_deadline is not None and (self.observe_permission(rows)[0] not in ("absent", PERMISSION_PROMPT_STALE)
-                                                    or popup(rows)[0] is not None):
-                return interrupted
             if permission_deadline is None:
-                require(self.preopen_notification == self.preopen_native_surface(rows), PREOPEN_BASELINE)
+                self.require_preopen_baseline(rows, "toolbar")
+            else:
+                require(self.fixture_selected(rows), "firefox-toolbar")
+                if (self.observe_permission(rows)[0] not in ("absent", PERMISSION_PROMPT_STALE)
+                        or popup(rows)[0] is not None):
+                    return interrupted
             require(popup(rows)[0] is None, "firefox-toolbar")
             bar = within(native(rows), "tool bar", "Navigation")
             return control(bar, "Extensions", BUTTON_ROLES, self.viewport(), "firefox-toolbar")
 
-        target = wait_action(toolbar)
+        target = wait_action(toolbar, "toolbar")
         if target is interrupted:
             # No input has been issued. Observe the reappearance in the grant loop.
             return False
         self.click(target, "firefox-toolbar")
 
         def entry(rows):
-            require(self.fixture_selected(rows), "firefox-toolbar")
             if permission_deadline is not None:
+                require(self.fixture_selected(rows), "firefox-toolbar")
                 self.permission_clear(rows)
                 require(popup(rows)[0] is None, PERMISSION_CONFLICT)
             else:
-                require(self.preopen_notification == self.preopen_native_surface(rows), PREOPEN_BASELINE)
+                self.require_preopen_baseline(rows, "menu")
             menu = native(rows)
             viewport = self.viewport()
             if "Extensions" not in visible_values(menu, viewport, {"heading", "label", "section"}):
@@ -1670,7 +1741,7 @@ class FirefoxSession:
             return control(menu, addon_name, BUTTON_ROLES, viewport, "firefox-toolbar")
 
         try:
-            target = wait_action(entry)
+            target = wait_action(entry, "menu")
         except FirefoxTreeIncomplete:
             # The toolbar was already activated. Do not retry it or select the add-on.
             raise CheckFailure(PERMISSION_EVIDENCE) from None
@@ -1709,41 +1780,66 @@ class FirefoxSession:
             return current
         return "absent", None
 
-    def current_permission(self, rows):
-        if not rows:
-            return PERMISSION_EVIDENCE, None
-        require(self.fixture_selected(rows), "firefox-fixture")
+    def native_permission_window(self, rows):
         target = self.active()
         original = self.owned_windows()
         require(len(original) == 1 and original[0][0] == target, "firefox-window-identity")
         viewport = self.viewport()
         require(self.active() == target and self.owned_windows() == original, "firefox-window-identity")
-        context = permission_context(rows, self.process.pid)
-        if context is not None and context[3] != original[0][4]:
+        return permission_context(rows, self.process.pid), original[0][4], viewport
+
+    def current_permission(self, rows):
+        if not rows:
+            return PERMISSION_EVIDENCE, None
+        require(self.fixture_selected(rows), "firefox-fixture")
+        context, caption, viewport = self.native_permission_window(rows)
+        if context is not None and context[3] != caption:
             return PERMISSION_OFFER_CHANGED, None
         if self.permission_context is not None and context != self.permission_context:
             return PERMISSION_OFFER_CHANGED, None
         return permission_offer(rows, viewport, self.process.pid, self.permission_prior)
 
-    def preopen_native_surface(self, rows):
-        require(rows and popup(rows)[0] is None, PREOPEN_BASELINE)
+    def preopen_native_surface(self, rows, phase):
+        require(not self.permission_request_started and self.permission_prior is None and self.permission_context is None,
+                preopen_reason(phase, "baseline"))
+        require(rows, preopen_reason(phase, "acquisition"))
+        try:
+            require(popup(rows)[0] is None, preopen_reason(phase, "popup"))
+        except CheckFailure:
+            raise CheckFailure(preopen_reason(phase, "popup")) from None
+        require(self.fixture_selected(rows), preopen_reason(phase, "context"))
         state, _ = self.current_permission(rows)
+        context = permission_context(rows, self.process.pid)
+        require(context is not None, preopen_reason(phase, "context"))
+        require(state != PERMISSION_OFFER_CHANGED, preopen_reason(phase, "caption-changed"))
         try:
             proof = before_native_permission(rows, state)
         except CheckFailure as failed:
-            reason = PREOPEN_ACTION if failed.reason == "firefox-permission-before-empty-action" else PREOPEN_BASELINE
-            raise CheckFailure(reason) from None
-        context = permission_context(rows, self.process.pid)
-        require(context is not None, PREOPEN_BASELINE)
+            chrome = native(rows)
+            if failed.reason == "firefox-permission-before-empty-action":
+                detail = "action"
+            elif any(native_permission_fragments(chrome)):
+                detail = "permission-fragments"
+            elif disputed_permission_window(chrome, context):
+                detail = "context"
+            else:
+                detail = "surface"
+            raise CheckFailure(preopen_reason(phase, detail)) from None
         return context, proof
 
     def capture_empty_notification_baseline(self):
         """Observe the original native surface twice before opening the extension."""
-        require(not self.permission_request_started and self.preopen_notification is None, PREOPEN_BASELINE)
-        first = self.preopen_native_surface(self.permission_snapshot())
-        second = self.preopen_native_surface(self.permission_snapshot())
-        require(first == second, PREOPEN_BASELINE)
+        require(not self.permission_request_started and self.preopen_notification is None, preopen_reason("first", "baseline"))
+        first = self.preopen_native_surface(self.permission_snapshot(), "first")
+        second = self.preopen_native_surface(self.permission_snapshot(), "second")
+        if first != second:
+            raise CheckFailure(preopen_reason("second", preopen_difference(first, second)))
         self.preopen_notification = second
+
+    def require_preopen_baseline(self, rows, phase):
+        current = self.preopen_native_surface(rows, phase)
+        if self.preopen_notification != current:
+            raise CheckFailure(preopen_reason(phase, preopen_difference(self.preopen_notification, current)))
 
     def require_no_permission_offer(self, raw):
         require(not self.permission_request_started, PERMISSION_OFFER_CHANGED)
