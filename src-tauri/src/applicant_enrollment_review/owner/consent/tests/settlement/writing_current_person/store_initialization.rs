@@ -11,7 +11,9 @@ use crate::{
             },
         },
     },
-    applicant_enrollment_review::owner::writing::ProtectedWritingCompletion,
+    applicant_enrollment_review::owner::{
+        Request as NamedReviewRequest, writing::ProtectedWritingCompletion,
+    },
     saved_goal_entries::{
         ApplicantAuthority, ApplicantPurpose, ApplicantSelection, SavedGoalFeature,
         assert_personal_opening_directory_capacity, write_personal_opening_cycle,
@@ -329,12 +331,12 @@ fn begin_named_window_for_writing(
     owner: &ApplicantSetupReviews,
     location: &Path,
     config: &Path,
-) -> (Request, ApplicantReviewPresentation) {
+) -> (NamedReviewRequest, ApplicantReviewPresentation) {
     let ReviewStatus::Generation { generation } = owner.review(ReviewAction::ReadGeneration, None)
     else {
         panic!("review generation");
     };
-    let request = Request {
+    let request = NamedReviewRequest {
         predecessor: generation,
         request_id: Uuid::new_v4(),
     };
