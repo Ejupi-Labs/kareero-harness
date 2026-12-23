@@ -60,9 +60,7 @@ impl RetainedEvidence {
             .open(path)?;
         let identity = EvidenceIdentity::read(&file)?;
         let mut bytes = Vec::new();
-        (&mut file)
-            .take(MAX_EVIDENCE + 1)
-            .read_to_end(&mut bytes)?;
+        (&mut file).take(MAX_EVIDENCE + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 != identity.length || EvidenceIdentity::read(&file)? != identity {
             return Err(io::Error::other("restart evidence changed during reading"));
         }
@@ -221,11 +219,13 @@ fn run_child(name: &str) {
             && stdout
                 .lines()
                 .filter(|line| *line == passed_test.as_str())
-                .count() == 1
+                .count()
+                == 1
             && stdout
                 .lines()
                 .filter(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
-                .count() == 1,
+                .count()
+                == 1,
         "the separate child {name} did not complete exactly once"
     );
 }

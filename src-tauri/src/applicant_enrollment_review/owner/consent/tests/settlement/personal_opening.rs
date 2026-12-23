@@ -40,7 +40,10 @@ fn first_selected_person_saves_and_recovers_opening_assessments_under_both_goals
     };
     let before = original_enrollment();
     assert_personal_opening_cycle(&location, &config, &writing, selected);
-    assert!(original_enrollment() == before, "original enrollment changed");
+    assert!(
+        original_enrollment() == before,
+        "original enrollment changed"
+    );
     assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
     assert!(fs::read(&old_item).unwrap() == b"synthetic existing saved item");
     eprintln!("KAREERO_ACCOUNT_CHECK two-goals originals=4");
