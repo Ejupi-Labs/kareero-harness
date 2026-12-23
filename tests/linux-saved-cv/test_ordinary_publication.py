@@ -1,0 +1,61 @@
+"""Fabricated activity, witness and retirement refusal controls."""
+
+import unittest
+from unittest.mock import patch
+
+import observe
+import ordinary_publication as publication
+
+
+class ActivityRefusals(unittest.TestCase):
+    def test_ready_pause_and_retirement_require_exact_sequence(self):
+        state = publication.Activity(["before-preparation", "after-preparation"])
+        state.accept(publication.READY)
+        state.accept(publication.PAUSED + "before-preparation")
+        with self.assertRaises(observe.Refusal):
+            state.accept(publication.PAUSED + "before-preparation")
+        with self.assertRaises(observe.Refusal):
+            state.finish("CONFIRMED", True)
+        state.accept(publication.PAUSED + "after-preparation")
+        state.accept(publication.CONFIRMED)
+        with self.assertRaises(observe.Refusal):
+            state.finish("CONFIRMED", False)
+        state.finish("CONFIRMED", True)
+        with self.assertRaises(observe.Refusal):
+            state.accept(publication.CONFIRMED)
+
+    def test_wrong_order_or_unexpected_extra_endpoint_refuses(self):
+        for wrong in (publication.PAUSED + "after-preparation", publication.CONFIRMED, publication.READY, "other"):
+            state = publication.Activity(["before-preparation"])
+            state.accept(publication.READY)
+            with self.assertRaises(observe.Refusal):
+                state.accept(wrong)
+
+    def test_move_requires_matching_cookie_and_watched_original(self):
+        sibling = b".kareero-cv-synthetic.pending"
+        directory = publication.IN_ISDIR
+        created = (4, publication.IN_CREATE | directory, 0, sibling)
+        departure = (4, publication.IN_MOVED_FROM | directory, 31, sibling)
+        arrival = (4, publication.IN_MOVED_TO | directory, 31, publication.FINAL.encode())
+        self_move = (5, publication.IN_MOVE_SELF, 0, b"")
+        publication.require_created([created], 4, sibling)
+        publication.require_move([departure, arrival, self_move], 4, 5, sibling)
+        for events in ([departure, arrival], [departure, arrival, self_move, self_move],
+                       [departure, (4, arrival[1], 30, arrival[3]), self_move],
+                       [departure, arrival, (6, self_move[1], 0, b"")], [arrival, departure, self_move]):
+            with self.assertRaises(observe.Refusal):
+                publication.require_move(events, 4, 5, sibling)
+        with self.assertRaises(observe.Refusal):
+            publication.require_created([created, created], 4, sibling)
+
+    def test_marker_and_root_identity_are_required(self):
+        with patch.object(observe, "read_private", return_value=b"61234\n"):
+            publication.require_marker(61234)
+        for wrong in (b"61234", b"61235\n", b"61234\n\n", b"061234\n"):
+            with patch.object(observe, "read_private", return_value=wrong):
+                with self.assertRaises(observe.Refusal):
+                    publication.require_marker(61234)
+
+
+if __name__ == "__main__":
+    unittest.main()
