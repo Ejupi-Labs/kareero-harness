@@ -153,6 +153,12 @@ it.each(['earlier', 'active'] as const)('opens the exact %s saved Campaign membe
   expect(data.call).toHaveBeenCalledWith(compare, { input: { reference: data.reference, material: { operation: data.review.operation, document: data.review.document } } });
   const words = [...data.host.querySelectorAll<HTMLElement>('[data-saved-cv-paragraph]')];
   expect(words.map(node => node.textContent)).toEqual(data.matched.paragraphs.map(p => p.text));
+  expect(data.host.textContent).not.toContain('does not show their contents');
+  expect(data.host.textContent).toContain('Compare saved text');
+  for (const paragraph of words) {
+    expect(paragraph.nextElementSibling?.matches('p.saved-cv-attribution')).toBe(true);
+    expect(paragraph.nextElementSibling?.textContent?.trim()).toBeTruthy();
+  }
   expect(data.host.textContent).toContain('Earlier stock notes'); expect(data.host.textContent).toContain('Earlier stock count');
   expect(data.host.textContent).toContain(data.review.draft.facts[1].revision);
   expect(data.host.textContent).toContain(id(408)); expect(data.host.textContent).toContain('Page layout');
@@ -164,6 +170,29 @@ it.each(['earlier', 'active'] as const)('opens the exact %s saved Campaign membe
 it.each(['reviewed', 'panta'] as const)('does not expose the passive reader on %s packets', async variant => {
   const data = mount(undefined, variant); await flush(); press(action(data.host, 'Open review')); await flush();
   expect(readers(data.host)).toHaveLength(0); expect(data.call.mock.calls.some(([name]) => name === read)).toBe(false);
+});
+
+it.each(['read', 'compare'] as const)('ends the pending %s message on departure and allows a fresh deliberate read', async stage => {
+  const wait = deferred(); let attempts = 0;
+  const data = mount(command => command === (stage === 'read' ? read : compare) && ++attempts === 1 ? wait.response : undefined);
+  await flush(); press(action(data.host, 'View saved packet')); await flush();
+  const opener = readers(data.host)[1];
+  press(opener); await flush();
+  if (stage === 'compare') press(action(data.host, 'Compare saved text'));
+  const currentStatus = () => data.host.querySelector('[data-saved-packet-cv-reader] .feedback')!.textContent;
+  expect(currentStatus()).toMatch(/Checking|Comparing/);
+  const back = action(data.host, 'Back to packet')!;
+  back.focus();
+  expect(currentStatus()).not.toMatch(/Checking|Comparing/);
+  const canceled = currentStatus();
+  expect(canceled).toContain(stage === 'read' ? 'Read saved CV' : 'Compare saved text');
+  wait.deliver(stage === 'read' ? data.confirmed : data.matched); await flush();
+  expect(document.activeElement).toBe(back);
+  expect(currentStatus()).toBe(canceled);
+  expect(data.host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
+  press(stage === 'read' ? opener : action(data.host, 'Compare saved text')); await flush();
+  expect(attempts).toBe(2);
+  expect(currentStatus()).toContain(stage === 'read' ? 'Original saved CV confirmed' : 'Text matches');
 });
 
 it('keeps the affected saved member visible on an unavailable read and allows a deliberate retry', async () => {
