@@ -7,16 +7,24 @@ use crate::{
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fs, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 use tauri::ipc::{InvokeResponseBody, IpcResponse};
 
 const FIRST: &str = "5be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";
 const SECOND: &str = "8be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";
 const STAGE: &str = "KAREERO_CRITERIA_RESTART_FIXTURE_STAGE";
+const OWNER: &str = "KAREERO_CRITERIA_RESTART_FIXTURE_OWNER";
+const PREFIX: &str = "saved-search-visit-";
 
 #[test]
 fn saved_criteria_cross_processes_before_deliberate_search_and_after_removal() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix(PREFIX)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let owner = Uuid::new_v4().to_string();
+    fs::write(root.path().join("challenge"), &owner).unwrap();
     let module = module_path!().split_once("::").unwrap().1;
     for stage in ["save", "reopen_and_confirm", "remove", "reopen_removed"] {
         let output = Command::new(std::env::current_exe().unwrap())
@@ -26,6 +34,7 @@ fn saved_criteria_cross_processes_before_deliberate_search_and_after_removal() {
                 &format!("{module}::visit_goal_in_a_separate_process"),
             ])
             .env(STAGE, stage)
+            .env(OWNER, &owner)
             .current_dir(root.path())
             .output()
             .unwrap();
@@ -35,6 +44,7 @@ fn saved_criteria_cross_processes_before_deliberate_search_and_after_removal() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        assert_eq!(fs::read_to_string(root.path().join("completed")).unwrap(), stage);
     }
 }
 
@@ -266,20 +276,30 @@ fn assert_other_and_kept(caller: &Caller, entries: &Entries, evidence: &Value) {
 #[test]
 #[ignore = "started by the native saved-criteria restart test"]
 fn visit_goal_in_a_separate_process() {
-    let stage = std::env::var(STAGE).expect("test-owned stage");
+    let (Ok(stage), Ok(owner)) = (std::env::var(STAGE), std::env::var(OWNER)) else {
+        return;
+    };
     let root = std::env::current_dir().unwrap();
+    let temporary = std::env::temp_dir().canonicalize().unwrap();
+    assert_eq!(root.parent(), Some(temporary.as_path()));
+    assert!(root.file_name().unwrap().to_string_lossy().starts_with(PREFIX));
+    assert_eq!(root.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    Uuid::parse_str(&owner).unwrap();
+    assert_eq!(fs::read_to_string(root.join("challenge")).unwrap(), owner);
     let caller = Caller {
         window: "main".into(),
         profile: root.join("profile"),
     };
     // Test-owned receipts live beside, outside the actual application profile.
     let witness = root.join("observations.json");
-    if stage == "save" {
-        fs::write(witness, serde_json::to_vec(&save(&caller)).unwrap()).unwrap();
-        return;
-    }
-    let mut evidence: Value = serde_json::from_slice(&fs::read(&witness).unwrap()).unwrap();
+    let mut evidence: Value = if stage == "save" {
+        assert!(!witness.exists());
+        save(&caller)
+    } else {
+        serde_json::from_slice(&fs::read(&witness).unwrap()).unwrap()
+    };
     match stage.as_str() {
+        "save" => (),
         "reopen_and_confirm" => reopen_and_confirm(&caller, &mut evidence),
         "remove" => {
             let entries = Entries::default();
@@ -299,4 +319,5 @@ fn visit_goal_in_a_separate_process() {
         _ => panic!("unknown restart stage"),
     }
     fs::write(witness, serde_json::to_vec(&evidence).unwrap()).unwrap();
+    fs::write(root.join("completed"), stage).unwrap();
 }
