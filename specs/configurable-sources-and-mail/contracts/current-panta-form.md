@@ -9,6 +9,8 @@ A person filling a Panta search may return to saved jobs, inspect a different go
 3. Identify temporary work in the form. Make it clear that only **Saved criteria** keeps a set after quitting. Offer a deliberate way to clear today's form without deleting saved criteria. Preserve the existing confirmation before replacing different values from saved criteria. Reading, cancelling, forgetting a saved set or a late result must not refill or erase current edits. Keep labels and selected option captions accurate. **Review search** stays primary.
 4. Retiring a view retires its events, prepared replacements, pending responses and unconfirmed reviews. Detached controls cannot update a returned form. Restoring fields does not restore an operation, result, continuation, grant, budget or authority. Keep submitted query and follow-up evidence tied to the original confirmed request, never subsequent edits.
 
+Both entries keep the active goal visible in the ordinary search, comparison and Review. Use the actual goal title and a stable distinguishing reference when titles coincide. Keep the identity outside editable and submitted values. In the compact Agent window use the same keyboard reveal behavior for an input and its visible label as the direct form.
+
 ## Boundaries and checks
 
 Use only the four editable values and goal identity. No browser storage, user-profile writes, history, automatic Agent input, proposed term lookup, provider preparation, request, model, email or budget change is caused by retaining, restoring or clearing them. Keep current validation and deliberate Review and Confirm. Preserve the existing saved-criteria protocol and source boundaries.
