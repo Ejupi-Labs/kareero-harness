@@ -59,7 +59,8 @@ function paragraphView(doc: Document, original: ConfirmedPacketCv, result: Extra
   const content = doc.createElement('div'), list = doc.createElement('ol');
   content.className = 'saved-cv-text';
   for (const paragraph of result.paragraphs) {
-    const item = doc.createElement('li'), words = doc.createElement('p'), caption = doc.createElement('small');
+    const item = doc.createElement('li'), words = doc.createElement('p'), caption = doc.createElement('p');
+    caption.className = 'saved-cv-attribution';
     const source = paragraph.source;
     let label: string;
     if (source.kind === 'fact') {
@@ -104,9 +105,17 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   panel.append(heading, identity, back, status, originalDetails, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
-  function retire() {
+  function retire(leaving = false) {
     if (!pending) return;
-    clearTimeout(pending.timer); pending = undefined;
+    const { action, timer } = pending;
+    clearTimeout(timer); pending = undefined;
+    if (leaving || !current()) return;
+    // End the wait at the interaction itself. Never focus or announce over
+    // the reader, or replace a status they are currently selecting.
+    const selection = doc.getSelection();
+    if (selection && !selection.isCollapsed && selection.containsNode(status, true)) return;
+    status.textContent = action === compare ? 'To compare, choose Compare saved text.' :
+      action === opener ? 'To retry, choose Read saved CV.' : 'Choose Read saved CV again.';
   }
   // Retire when a later deliberate interaction takes over. A repeated press
   // on the pending action cannot start another read, even after key repeat.
@@ -133,9 +142,9 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   function begin(action: HTMLButtonElement, message: string, expire: () => void) {
     if (!current() || pending) return;
     action.focus({ preventScroll: true });
-    status.textContent = message;
     const owns = options.checkpoint();
     if (!owns) return;
+    status.textContent = message;
     const request: Pending = { action, owns };
     pending = request;
     request.timer = setTimeout(() => { if (finish(request)) expire(); }, options.deadlineMs ?? 10_000);
@@ -202,7 +211,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   return {
     opener, reference, panel, startRead,
     dispose() {
-      retire(); owner.abort(); panel.remove(); opener.setAttribute('aria-expanded', 'false');
+      retire(true); owner.abort(); panel.remove(); opener.setAttribute('aria-expanded', 'false');
     },
     focusBack() {
       if (!opener.isConnected) return;

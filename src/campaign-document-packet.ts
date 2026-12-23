@@ -330,7 +330,11 @@ export function createCampaignPacket(options: Options) {
         list.append(item);
       }
       card.append(list);
-      const note = doc.createElement('p'); note.textContent = 'This view identifies the exact files. It does not show their contents or verify their claims.'; card.append(note);
+      const note = doc.createElement('p');
+      note.textContent = canReadSavedCv(review) && review.binding.members.some(member => member.role === 'cv')
+        ? 'To see the original Word paragraphs, choose Read saved CV, then Compare saved text. This comparison does not verify claims or send files.'
+        : 'This view identifies the exact files. It does not show their contents or verify their claims.';
+      card.append(note);
       if (blocked) {
         const warning = doc.createElement('p');
         warning.textContent = 'This packet could not be verified. Refresh documents and reviews.';

@@ -175,6 +175,13 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 [data-saved-cv-paragraph] { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
 [data-saved-cv-paragraph="title"] { font-weight: 600; }
 .saved-cv-text small { color: var(--muted); }
+.saved-cv-attribution {
+  margin: .25rem 0 0;
+  color: var(--muted);
+  font-size: .9375em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 .saved-cv-supporting-details {
   margin-block-start: 1.15rem;
   padding-block-start: .75rem;
