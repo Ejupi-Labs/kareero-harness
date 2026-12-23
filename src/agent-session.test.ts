@@ -1738,7 +1738,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     expect(kind === 'browser' ? view.forGoal.mock.calls.length : view.native.mock.calls.length).toBe(before);
   });
 
-  it.each(['own reveal', 'scroll away and back', 'wheel', 'later focus', 'copy'] as const)(
+  it.each(['own reveal', 'delayed collapsed selection', 'text selection', 'scroll away and back', 'wheel', 'later focus', 'copy'] as const)(
     'honors %s when a tall Browser editor returns through a held source read', async movement => {
       const view = await opened();
       const read = deferred();
@@ -1747,22 +1747,26 @@ describe('inspecting local saved vacancies from the current session', () => {
         host.append(leave); leave.focus(); return { dispose() {} };
       });
       const scroller = document.documentElement;
+      const viewport = document.defaultView!;
       const formerScroller = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+      const formerTop = Object.getOwnPropertyDescriptor(viewport, 'scrollY');
+      const formerHeight = Object.getOwnPropertyDescriptor(viewport, 'innerHeight');
       const oldTop = scroller.scrollTop;
       Object.defineProperty(document, 'scrollingElement', { value: scroller, configurable: true });
-      const move = (top: number) => { scroller.scrollTop = top; vi.stubGlobal('scrollY', top); };
-      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options: ScrollToOptions | number | undefined, y?: number) => {
+      Object.defineProperty(viewport, 'scrollY', { configurable: true, get: () => scroller.scrollTop });
+      Object.defineProperty(viewport, 'innerHeight', { configurable: true, value: 480 });
+      const move = (top: number) => { scroller.scrollTop = top; };
+      const scroll = vi.spyOn(viewport, 'scrollTo').mockImplementation((options: ScrollToOptions | number | undefined, y?: number) => {
         const top = typeof options === 'number' ? y : options?.top;
         if (top !== undefined) move(top);
       });
-      vi.stubGlobal('innerHeight', 480);
       move(0);
       const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         if (this.closest('[hidden]')) return new DOMRect();
         const key = this.dataset.agentFocus;
         const top = this.matches('.agent-detail-heading') ? 490 : key === 'back-saved-results' ? 600 :
           key?.startsWith('browser-packet-') ? 650 : this.textContent === 'Back to listing' ? 1450 : 490;
-        return new DOMRect(20, top - window.scrollY, 500, this.matches('.agent-detail-heading') ? 220 : 48);
+        return new DOMRect(20, top - viewport.scrollY, 500, this.matches('.agent-detail-heading') ? 220 : 48);
       });
       try {
         view.button('View browser listing').click(); await flush();
@@ -1775,25 +1779,37 @@ describe('inspecting local saved vacancies from the current session', () => {
         const waiting = view.button('Back to saved results');
         expect(document.activeElement).toBe(waiting);
         // The layout's already completed reveal may report its scroll in a later turn.
-        const baseline = window.scrollY;
-        window.dispatchEvent(new Event('scroll'));
+        const baseline = viewport.scrollY;
+        expect(baseline).toBe(scroller.scrollTop);
+        viewport.dispatchEvent(new Event('scroll'));
         if (movement === 'scroll away and back') {
-          move(baseline + 35); window.dispatchEvent(new Event('scroll'));
-          move(baseline); window.dispatchEvent(new Event('scroll'));
-        } else if (movement === 'wheel') window.dispatchEvent(new Event('wheel'));
+          move(baseline + 35); viewport.dispatchEvent(new Event('scroll'));
+          move(baseline); viewport.dispatchEvent(new Event('scroll'));
+        } else if (movement === 'wheel') viewport.dispatchEvent(new Event('wheel'));
+        else if (movement === 'delayed collapsed selection' || movement === 'text selection') {
+          const text = waiting.closest('.agent-detail-heading')!.querySelector('h3')!.firstChild!;
+          const selection = document.getSelection()!;
+          if (movement === 'delayed collapsed selection') selection.collapse(text, 0);
+          else selection.setBaseAndExtent(text, 0, text, 5);
+          document.dispatchEvent(new Event('selectionchange'));
+        }
         else if (movement === 'later focus') view.root.querySelector<HTMLElement>('#agent-saved-terms')!.focus();
         else if (movement === 'copy') waiting.dispatchEvent(new Event('copy', { bubbles: true }));
         read.resolve([listing]); await flush();
-        expect(document.activeElement).toBe(movement === 'own reveal' ? prepare : movement === 'later focus'
+        expect(document.activeElement).toBe(movement === 'own reveal' || movement === 'delayed collapsed selection' ? prepare : movement === 'later focus'
           ? view.root.querySelector('#agent-saved-terms') : waiting);
         expect(view.button('Prepare or reopen CV and letter')).toBe(prepare);
         expect(view.native).not.toHaveBeenCalled();
       } finally {
         geometry.mockRestore(); scroll.mockRestore(); install.mockRestore();
+        document.getSelection()?.removeAllRanges();
         scroller.scrollTop = oldTop;
         if (formerScroller) Object.defineProperty(document, 'scrollingElement', formerScroller);
         else Reflect.deleteProperty(document, 'scrollingElement');
-        vi.unstubAllGlobals();
+        if (formerTop) Object.defineProperty(viewport, 'scrollY', formerTop);
+        else Reflect.deleteProperty(viewport, 'scrollY');
+        if (formerHeight) Object.defineProperty(viewport, 'innerHeight', formerHeight);
+        else Reflect.deleteProperty(viewport, 'innerHeight');
       }
     });
 

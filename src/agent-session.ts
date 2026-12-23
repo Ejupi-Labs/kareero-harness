@@ -1609,7 +1609,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const scrollTop = scroller?.scrollTop, scrollLeft = scroller?.scrollLeft;
       const selectedText = () => {
         const range = doc.getSelection();
-        return [range?.anchorNode, range?.anchorOffset, range?.focusNode, range?.focusOffset];
+        return range && !range.isCollapsed
+          ? [range.anchorNode, range.anchorOffset, range.focusNode, range.focusOffset] : null;
       };
       const initialSelection = selectedText();
       const controller = new AbortController();
@@ -1622,10 +1623,16 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (!heldRetryEvents.has(event) && !(heldSearchKeys.size && isListingEnterModifier(event))) interrupt();
       }, options);
       doc.addEventListener('selectionchange', () => {
-        if (selectedText().some((part, index) => part !== initialSelection[index])) interrupt();
+        const now = selectedText();
+        // Native focus of the transient Back can relocate a collapsed DOM
+        // caret. A text selection being made, changed or collapsed is reading.
+        if (now === null && initialSelection === null) return;
+        if (now === null || initialSelection === null || now.some((part, index) => part !== initialSelection[index])) interrupt();
       }, options);
       const scrollChanged = (event: Event) => {
-        if ((event.target !== viewport && event.target !== doc && event.target !== scroller) ||
+        const rootScroll = event.target === event.currentTarget || event.target === viewport ||
+          event.target === doc || event.target === scroller;
+        if (!rootScroll ||
             viewport.scrollY !== top || viewport.scrollX !== left ||
             scroller?.scrollTop !== scrollTop || scroller?.scrollLeft !== scrollLeft) interrupt();
       };
