@@ -55,6 +55,33 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             del broken['observations'][index]
             self.assertIsNone(check.checked_result(broken, self.pins, 0, **options))
 
+    def test_first_fact_reader_failures_require_the_exact_unconfirmed_draft_prefix(self):
+        from installed_form_reader import FIRST_FACT_READER_FAILURES
+        options = dict(first_fact_attachments=True)
+        route = check.new_receipt(self.pins, **options)
+        _, steps, _ = check.contract(False, False, **options)
+        at = steps.index('fact-draft-entered') + 1
+        for reason in sorted(FIRST_FACT_READER_FAILURES):
+            with self.subTest(reason=reason):
+                valid = {**route, 'reason': reason, 'observations': list(steps[:at]),
+                         'viewports': [{'width': 960, 'height': 700}]}
+                result = check.checked_result(valid, self.pins, 0, **options)
+                self.assertEqual(result, valid)
+                self.assertFalse(check.accepted(result))
+                for end in (at - 1, at + 1, steps.index('assessment-saved') + 1):
+                    wrong = {**valid, 'observations': list(steps[:end])}
+                    self.assertIsNone(check.checked_result(wrong, self.pins, 0, **options))
+                self.assertIsNone(check.checked_result({**valid, 'recordsSha256': 'b' * 64}, self.pins, 0, **options))
+                self.assertIsNone(check.checked_result(valid, self.pins, 97, **options))
+                for mode in ({}, {'documents': True}, {'attachments': True}):
+                    older = check.new_receipt(self.pins, **mode)
+                    _, old_steps, _ = check.contract(mode.get('documents', False), mode.get('attachments', False))
+                    older.update(reason=reason, observations=list(old_steps[:old_steps.index('first-window') + 1]),
+                                 viewports=valid['viewports'])
+                    self.assertIsNone(check.checked_result(older, self.pins, 0, **mode))
+                retirement = {**valid, 'reason': 'capture-packet-form-reader-retirement'}
+                self.assertFalse(check.accepted(check.checked_result(retirement, self.pins, 0, **options)))
+
     def test_document_visit_is_distinct_from_an_assessment_and_needs_both_word_files(self):
         route = check.new_receipt(self.pins, documents=True)
         route.update(outcome='PASS', reason='complete', observations=list(check.DOCUMENT_STEPS),
