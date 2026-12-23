@@ -162,6 +162,20 @@ class DesktopControls(unittest.TestCase):
                 self.assertEqual(driver.key.call_count, 1)
                 driver.process.wait.assert_called_once_with(timeout=18)
 
+    def test_qualified_close_refuses_changed_image_before_the_single_command(self):
+        driver = object.__new__(window.Window)
+        driver.process = Mock(pid=4242)
+        driver.image = Mock()
+        driver.image.read_bytes.return_value = b'changed'
+        driver.digest = window.sha(b'original')
+        driver.active, driver.key = Mock(), Mock()
+        driver.closed = False
+        with self.assertRaisesRegex(CheckFailure, '^window-close-image$'):
+            driver.close(qualified=True)
+        driver.active.assert_called_once_with()
+        driver.key.assert_not_called()
+        driver.process.wait.assert_not_called()
+
     def test_closed_desktop_requires_a_new_launch(self):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as work:

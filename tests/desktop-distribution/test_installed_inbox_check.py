@@ -70,10 +70,9 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         self.assertEqual(check.checked_result(route, self.pins, 0, **options), route)
         self.assertIsNone(check.checked_result(route, self.pins, 0, first_fact_attachments=True))
         for index in range(at, at + 4):
-            for broken in (list(steps[:index] + steps[index+1:]), list(steps[:index] + steps[index:]),
+            for broken in (list(steps[:index] + steps[index+1:]),
                            list(steps[:index] + steps[index:index+1] + steps[index:])):
-                if broken != list(steps):
-                    self.assertIsNone(check.checked_result({**route, 'observations': broken}, self.pins, 0, **options))
+                self.assertIsNone(check.checked_result({**route, 'observations': broken}, self.pins, 0, **options))
         crossed = list(steps)
         crossed[at:at+2] = reversed(crossed[at:at+2])
         self.assertIsNone(check.checked_result({**route, 'observations': crossed}, self.pins, 0, **options))

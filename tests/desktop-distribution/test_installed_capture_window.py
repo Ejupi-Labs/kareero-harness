@@ -275,6 +275,7 @@ class CapturedAttachmentControls(unittest.TestCase):
     def test_handback_checks_focus_before_navigation_and_reads_the_original_pair_again(self):
         second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
         driver, mark = Mock(), Mock()
+        driver.snapshot.return_value = []
         with patch.multiple(capture, packet_identity=Mock(), packet_time=Mock(return_value=ORIGINAL.packet_time),
                             read_attachment_pair=Mock()):
             capture.return_to_saved_pair(driver, FIRST, second, ORIGINAL, FILES, mark)
@@ -295,6 +296,11 @@ class CapturedAttachmentControls(unittest.TestCase):
             driver.key.assert_not_called()
             driver.click.assert_not_called()
             mark.assert_not_called()
+            driver.focused_in_view.side_effect = None
+            capture.packet_time.return_value = "another saved time"
+            with self.assertRaisesRegex(CheckFailure, "attachment-handback-version"):
+                capture.return_to_saved_pair(driver, FIRST, second, ORIGINAL, FILES, mark)
+            driver.click.assert_not_called()
 
     def test_requires_the_connections_action_in_the_document_review(self):
         from unittest.mock import Mock
