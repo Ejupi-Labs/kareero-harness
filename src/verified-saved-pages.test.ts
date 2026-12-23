@@ -108,6 +108,7 @@ const corruptions: [string, (value: Projection) => void][] = [
   ['wrong page dimension', value => { value.pages[0].width = 2; }],
   ['wrong raster dimensions despite equal metadata', value => { value.pages[0].width = 2; value.readback.attempt.pages.pages[0].width = 2; }],
   ['wrong image bytes', value => { value.pages[0].imageData = `data:image/png;base64,${png.slice(0, -8)}AAAAAA==`; }],
+  ['wrong native image digest', value => { value.pages[0].key.imageDigest = value.readback.attempt.pages.pages[0].key.imageDigest = digest('0'); }],
   ['wrong page text', value => { value.pages[0].text = 'Changed words'; value.text.orderedText = value.pages.map(p => p.text).join('\n'); }],
   ['wrong ordered text', value => { value.text.orderedText = value.pages.map(p => p.text).reverse().join('\n'); }],
   ['wrong ordered text digest', value => { value.text.evidence.orderedTextDigest = value.readback.attempt.textEvidence.orderedTextDigest = digest('0'); }],
@@ -161,4 +162,19 @@ it('fails closed when the provider is unavailable on open or during subsequent r
   read.mockRejectedValueOnce(new Error('Unavailable'));
   expect(await source.service.check(query)).toMatchObject({ outcome: 'unconfirmed' });
   expect(await source.service.readText(binding, projection.text.evidence)).toBeNull();
+});
+
+it('cannot deliver a delayed valid read once another observation has rejected the source', async () => {
+  const { binding, projection, query } = specimen();
+  const read = vi.fn(async () => structuredClone(projection));
+  const source = (await verifiedSavedPages(binding, read))!;
+  let release!: (value: Projection) => void;
+  read.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  const pending = source.service.readPage(binding, projection.readback.attempt.position);
+  const changed = structuredClone(projection);
+  changed.currentDraft.review.draft.paragraphs[0].text = 'Changed';
+  read.mockResolvedValueOnce(changed);
+  expect(await source.service.check(query)).toMatchObject({ outcome: 'unconfirmed' });
+  release(projection);
+  expect(await pending).toBeNull();
 });
