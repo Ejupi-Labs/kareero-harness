@@ -96,8 +96,8 @@ def evaluate(readings, previous=None):
     require(not any(pids.values()), 'resource-limit')
     current, peak = integer(readings['memory.current']), integer(readings['memory.peak'])
     tasks = integer(readings['pids.current'])
+    require(max(current, peak) < MEMORY_MAX and tasks < TASKS_MAX, 'resource-limit')
     require(0 < current <= peak and tasks > 0)
-    require(peak < MEMORY_MAX and tasks < TASKS_MAX, 'resource-limit')
     return totals
 
 
