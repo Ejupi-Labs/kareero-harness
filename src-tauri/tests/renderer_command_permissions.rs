@@ -56,7 +56,9 @@ fn command_inventory(mut body: &str) -> Option<(BTreeSet<&str>, BTreeSet<&str>)>
         let path = path.trim();
         for part in path.split("::") {
             if !part.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                || !part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             {
                 return None;
             }
@@ -112,12 +114,24 @@ fn handler_conditions_belong_to_one_command_and_never_hide_the_next() {
 #[test]
 fn only_the_optional_linux_cv_commands_receive_their_own_main_window_permissions() {
     let expected = [
-        ("allow-check-saved-campaign-cv-inspection", "check_saved_campaign_cv_inspection"),
-        ("allow-setup-saved-campaign-cv-inspection", "setup_saved_campaign_cv_inspection"),
-        ("allow-move-saved-materials-entry", "move_saved_materials_entry"),
+        (
+            "allow-check-saved-campaign-cv-inspection",
+            "check_saved_campaign_cv_inspection",
+        ),
+        (
+            "allow-setup-saved-campaign-cv-inspection",
+            "setup_saved_campaign_cv_inspection",
+        ),
+        (
+            "allow-move-saved-materials-entry",
+            "move_saved_materials_entry",
+        ),
     ];
     let (_, optional) = main_command_inventory();
-    assert_eq!(optional, expected.map(|(_, command)| command).into_iter().collect());
+    assert_eq!(
+        optional,
+        expected.map(|(_, command)| command).into_iter().collect()
+    );
     for (permission, command) in expected {
         assert_local_presentation_command(permission, command);
     }
