@@ -18,6 +18,7 @@ import sys
 import time
 
 from installed_packet_question import CONTRIBUTION_DETAILS
+from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -114,7 +115,20 @@ ATTACHMENT_FAILURES = DOCUMENT_FAILURES | {
 }
 
 
-def contract(documents, attachments):
+FIRST_FACT_ATTACHMENT_SCHEMA = 'installed-browser-first-fact-attachments-v1'
+FIRST_FACT_PREPARE = (*PREPARE_STEPS[1:5], 'agent-listing-selected', 'packet-opened',
+                      *FIRST_FACT_VISIT, *PREPARE_STEPS[6:])
+FIRST_FACT_REOPEN = ('other-goal-empty', 'goal-reopened', 'direct-original-packet-reopened',
+                     'word-export-confirmed', 'direct-packet-returned', 'agent-listing-retained',
+                     'original-assessment-reopened', 'original-packet-reopened', 'packet-returned-to-agent')
+FIRST_FACT_ATTACHMENT_STEPS = (*STEPS[:6], *FIRST_FACT_PREPARE, 'first-window-closed', 'first-records-verified',
+    'second-window', *FIRST_FACT_REOPEN, 'second-window-closed', 'original-records-and-word-pair-verified',
+    'third-window', *ATTACHMENT_VISIT, 'third-window-closed', 'original-selection-and-files-verified', 'scope-retired')
+
+
+def contract(documents, attachments, first_fact_attachments=False):
+    if first_fact_attachments:
+        return FIRST_FACT_ATTACHMENT_SCHEMA, FIRST_FACT_ATTACHMENT_STEPS, ATTACHMENT_FAILURES | FIRST_FACT_FAILURES
     if attachments:
         return ATTACHMENT_SCHEMA, ATTACHMENT_STEPS, ATTACHMENT_FAILURES
     if documents:
@@ -308,14 +322,14 @@ def read_private_result(home):
         return read_json(data)
 
 
-def new_receipt(pins, *, documents=False, attachments=False):
-    schema, _, _ = contract(documents, attachments)
+def new_receipt(pins, *, documents=False, attachments=False, first_fact_attachments=False):
+    schema, _, _ = contract(documents, attachments, first_fact_attachments)
     return {'schema': schema, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
             'observations': [], 'viewports': [], 'recordsSha256': None}
 
 
-def checked_result(data, pins, status, *, documents=False, attachments=False):
-    schema, required, failures = contract(documents, attachments)
+def checked_result(data, pins, status, *, documents=False, attachments=False, first_fact_attachments=False):
+    schema, required, failures = contract(documents, attachments, first_fact_attachments)
     if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(new_receipt(pins))
             or set(pins) != set(PIN_LENGTHS) or data['package'] != pins
             or not all(exact_hex(pins[k], length) for k, length in PIN_LENGTHS.items()) or data['schema'] != schema):
@@ -328,7 +342,7 @@ def checked_result(data, pins, status, *, documents=False, attachments=False):
     if not all(isinstance(v, dict) and set(v) == {'width', 'height'} and all(type(n) is int for n in v.values())
                and 600 <= v['width'] <= 1280 and 480 <= v['height'] <= 800 for v in views):
         return None
-    if (documents or attachments) and any(v != {'width': 960, 'height': 700} for v in views):
+    if (documents or attachments or first_fact_attachments) and any(v != {'width': 960, 'height': 700} for v in views):
         return None
     if 'first-records-verified' in steps:
         if not exact_hex(digest, 64):
@@ -360,17 +374,18 @@ def native_reason(error, fallback):
     return reason if isinstance(reason, str) and reason in FAILURES else fallback
 
 
-def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False):
+def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False, first_fact_attachments=False):
     from installed_capture_records import confirm_export, snapshot
     from installed_capture_window import prepare, reopen
     from installed_inbox_receipts import A, B, VerificationError
 
     observed = receipt['observations']
+    options = {'first_fact': True} if first_fact_attachments else {}
     try:
         with desktop.launch() as first_window:
             receipt['viewports'].append(first_window.viewport)
             observed.append('first-window')
-            first, second, assessment, packet = prepare(first_window, receiver, observed.append)
+            first, second, assessment, packet = prepare(first_window, receiver, observed.append, **options)
             require(first.posting == A and second.posting == B, 'native-admission')
             checks = tuple(receiver.checks)
             require([item.operation_id for item in checks] == [first.operation_id, first.operation_id,
@@ -378,7 +393,7 @@ def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False)
             first_window.close()
         observed.append('first-window-closed')
         saved = snapshot(workspace, first, second, checks=checks,
-                         assessment_saved_at=assessment, packet_saved_at=packet)
+                         assessment_saved_at=assessment, packet_saved_at=packet, **options)
         verify_observed_snapshot(saved, second, assessment)
         require(saved.packet_version == 1 and saved.packet_time == packet, 'packet-time-mismatch')
         receipt['recordsSha256'] = saved.retained_digest
@@ -387,17 +402,17 @@ def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False)
         with desktop.launch() as second_window:
             receipt['viewports'].append(second_window.viewport)
             observed.append('second-window')
-            seen, reopened = reopen(second_window, first, second, assessment, packet, observed.append)
+            seen, reopened = reopen(second_window, first, second, assessment, packet, observed.append, **options)
             require(seen == assessment and reopened == packet, 'visible-saved-time-mismatch')
             second_window.close()
         require(len(desktop.past_processes) == 2, 'window-identity')
         observed.append('second-window-closed')
         require(tuple(receiver.checks) == checks, 'receiver-exchange-ledger-mismatch')
         confirm_export(workspace, first, second, saved, checks=checks,
-                       assessment_saved_at=seen, packet_saved_at=reopened)
+                       assessment_saved_at=seen, packet_saved_at=reopened, **options)
         observed.append('original-records-and-word-pair-verified')
 
-        if attachments:
+        if attachments or first_fact_attachments:
             from installed_capture_records import confirm_selection, verified_exports
             from installed_capture_window import review_attachments
 
@@ -411,11 +426,11 @@ def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False)
             observed.append('third-window-closed')
             require(tuple(receiver.checks) == checks, 'receiver-exchange-ledger-mismatch')
             confirm_selection(workspace, first, second, saved, files, checks=checks, export_identity=identity,
-                              assessment_saved_at=seen, packet_saved_at=reopened)
+                              assessment_saved_at=seen, packet_saved_at=reopened, **options)
             observed.append('original-selection-and-files-verified')
     except VerificationError as failed:
         reason = failed.args[0] if len(failed.args) == 1 else None
-        if not isinstance(reason, str) or reason not in contract(True, attachments)[2]:
+        if not isinstance(reason, str) or reason not in contract(True, attachments, first_fact_attachments)[2]:
             reason = native_reason(failed, 'capture-native-state-unconfirmed')
         raise CheckFailure(reason) from None
 
@@ -451,9 +466,11 @@ def prove_route(args, pins, receipt):
         raise CheckFailure(native_reason(failed, 'native-support')) from None
     observed.append('support-without-inbox')
 
-    if args.documents or args.attachments:
+    first_fact_attachments = getattr(args, "first_fact_attachments", False)
+    if args.documents or args.attachments or first_fact_attachments:
         with Desktop(launcher, pins['desktopSha256']) as desktop:
-            prove_documents(desktop, receiver, workspace, receipt, attachments=args.attachments)
+            prove_documents(desktop, receiver, workspace, receipt, attachments=args.attachments,
+                            first_fact_attachments=first_fact_attachments)
         observed.append('scope-retired')
         receipt.update(outcome='PASS', reason='complete')
         return
@@ -506,6 +523,7 @@ def main():
     route = parser.add_mutually_exclusive_group()
     route.add_argument('--documents', action='store_true')
     route.add_argument('--attachments', action='store_true')
+    route.add_argument('--first-fact-attachments', action='store_true')
     sub = parser.add_subparsers(dest='action', required=True)
     run = sub.add_parser('run')
     run.add_argument('archive', type=Path)
@@ -515,7 +533,7 @@ def main():
     report.add_argument('result', type=Path)
     report.add_argument('status', type=int)
     args = parser.parse_args()
-    options = dict(documents=args.documents, attachments=args.attachments)
+    options = dict(documents=args.documents, attachments=args.attachments, first_fact_attachments=args.first_fact_attachments)
     _, _, failures = contract(**options)
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):

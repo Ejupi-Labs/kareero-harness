@@ -208,8 +208,8 @@ jobs:
             # Preserve a cleanly retired packet failure while exercising the
             # independent Browser account. Indeterminate cleanup stops here.
             entered=0
-            bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" || entered=$?
+            bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact || entered=$?
             case "$entered" in 0|42) ;; *) exit "$entered" ;; esac
-            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" attachments
+            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact-attachments
             exit "$entered"
           fi
