@@ -587,3 +587,41 @@ it('keeps pre-dispatch refusal unavailable and treats issued unavailable, invali
   owner.close(); late.resolve(saved(null, goal.id, id(8), id(10)));
   await expect(issued).rejects.toBe('unknown');
 });
+
+it('returns to the same unsent Direct form and clears only today’s values deliberately', async () => {
+  const data = fixture(); data.records.set(goal.id, saved());
+  const view = mount(data); await view.open();
+  view.click('Saved criteria'); await flush(); view.click('Fill form'); await flush();
+  expect(view.values()).toEqual(first);
+  const working: VacancyBrief = { terms: '  laboratory assistant  ', canton: 'ZH', location: 'remote_ch_eligible', internshipOnly: true };
+  view.enter(working);
+  for (const control of [view.controls().canton, view.controls().location]) control.dispatchEvent(new Event('change', { bubbles: true }));
+  const old = view.controls();
+  const reads = commands(data, 'read_panta_search_criteria').length;
+  view.click('Keep working locally'); await flush();
+  expect(old.terms.isConnected).toBe(false);
+  view.click('Open Panta search'); await flush();
+  expect(view.values()).toEqual(working);
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(reads);
+  const captions = () => [...view.root.querySelectorAll<HTMLElement>('.selected-filter')].filter(e => !e.hidden).map(e => e.textContent);
+  expect(captions()).toEqual(['Zürich', 'Remote from Switzerland']);
+  old.terms.value = 'stale'; old.canton.value = 'VD'; old.location.value = 'physical_ch'; old.internship.checked = false;
+  for (const control of Object.values(old)) {
+    control.dispatchEvent(new Event('input', { bubbles: true }));
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  expect(view.values()).toEqual(working); expect(captions()).toEqual(['Zürich', 'Remote from Switzerland']);
+  view.click('Saved criteria'); await flush(); view.click('Fill form'); view.click('Cancel');
+  expect(view.values()).toEqual(working);
+  view.click('Fill form');
+  expect(view.values()).toEqual(working);
+  view.click('Cancel');
+  expect(data.records.get(goal.id)).toEqual(saved());
+  view.click('Clear current form'); await flush();
+  expect(view.values()).toEqual(blank);
+  expect(captions()).toEqual([]);
+  expect(document.activeElement).toBe(view.controls().terms);
+  expect(data.records.get(goal.id)).toEqual(saved());
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+  expect(providerOperations(data)).toEqual([]);
+});
