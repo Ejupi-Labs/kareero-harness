@@ -4302,6 +4302,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
     ...(source === 'Campaign' ? { campaignId: context.campaignId } : { sourceKind: 'panta_local', contextId: context.pantaContextId,
       vacancyId: context.selection.vacancyId, selection: context.selection, eligibility: earlier.draft.eligibility }) };
   const state = { binding: proof as unknown, view: current as DraftView | null, candidate: candidate as unknown,
+    waitForInspection: undefined as Promise<unknown> | undefined,
     text: matchingText(earlier, proof.binding) as unknown, afterRead: undefined as (() => void) | undefined,
     waitForDraft: undefined as Promise<unknown> | undefined, waitForBinding: undefined as Promise<unknown> | undefined,
     waitForRefresh: undefined as Promise<unknown> | undefined,
@@ -4337,7 +4338,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
       return state.waitForDraft ?? structuredClone(state.view);
     }
     if (name === 'manage_goal_packet_candidate') return structuredClone(state.candidate);
-    if (state.setup && name === 'check_saved_campaign_cv_inspection') return { state: 'setup_available', binding: proof.binding };
+    if (state.setup && name === 'check_saved_campaign_cv_inspection') return state.waitForInspection ?? { state: 'setup_available', binding: proof.binding };
     if (state.setup && name === 'setup_saved_campaign_cv_inspection') {
       if (input.action === 'prepare') return { state: 'prepared', binding: proof.binding, workspace: 'Synthetic local workspace', confirmationId: fixtureId(972) };
       if (input.action === 'cancel') return { state: 'cancelled', confirmationId: input.confirmationId };
@@ -4427,7 +4428,12 @@ it.each(['older file', 'other vacancy', 'missing draft', 'unsupported Word', 'he
     if (problem === 'other vacancy') state.candidate = { ...state.candidate as object, vacancyId: fixtureId(874) };
     if (problem === 'missing draft') state.view = null;
     if (problem === 'unsupported Word') state.text = { state: 'unavailable', reason: 'unsupported_document' };
-    if (problem === 'head changed') state.afterRead = () => { state.view = null; };
+    if (problem === 'head changed') state.afterRead = () => {
+      const newer = draftFixture(view.context, view.publication.identity, 4, [...view.current.head.order].reverse(), view.current.head);
+      newer.binding.scope.publication = structuredClone(view.publication);
+      newer.review.draft.eligibility.observationRevision = structuredClone(view.publication);
+      state.view = newer;
+    };
     if (problem === 'file changed') state.afterRead = () => { state.binding = null; };
     await click(button(host, compareToday)); await flush();
     expect(host.querySelector('[data-compared-section], [data-cv-focus="heading"]')).toBeNull();
@@ -4481,6 +4487,67 @@ it.each(['cancel', 'different review', 'later input', 'later scroll'] as const)(
       expect(host.querySelector('[data-compared-section]')).toBeTruthy();
     }
   });
+
+it('preserves selected progress in a current draft comparison until the person releases it', async () => {
+  const view = historyDraftJourney('Campaign');
+  await view.inspectEarlier();
+  const pending = delayed(); view.state.waitForDraft = pending.response;
+  await click(button(view.host, compareToday));
+  const progress = view.host.querySelector<HTMLElement>('[data-draft-comparison] [role=status]')!;
+  const text = progress.firstChild!, selection = document.getSelection()!;
+  selection.setBaseAndExtent(text, 12, text, 2);
+  document.dispatchEvent(new Event('selectionchange'));
+  pending.deliver(view.current); await flush(); await flush();
+  expect(progress.isConnected).toBe(true);
+  expect(selection.anchorNode).toBe(text);
+  expect(selection.anchorOffset).toBe(12);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await flush();
+  expect(button(view.host, compareToday)).toBeTruthy();
+  expect(view.host.querySelector('[data-draft-comparison]')).toBeNull();
+});
+
+it.each(['Cancel comparison', openCurrentDraft, 'Compare saved text'])(
+  'keeps a press started on %s from becoming a fresh action after a current draft comparison settles', async label => {
+    const view = historyDraftJourney('Panta');
+    await view.inspectEarlier();
+    const pending = delayed(); view.state.waitForDraft = pending.response;
+    await click(button(view.host, compareToday));
+    const action = button(view.host, label)!;
+    press(action, 'pointerdown');
+    pending.deliver(view.current); await flush(); await flush();
+    press(action, 'pointerup'); await flush();
+    const beforeClick = view.call.mock.calls.length;
+    action.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    await flush(); await flush();
+    expect(view.call.mock.calls).toHaveLength(beforeClick);
+    expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+    expect(button(view.host, compareToday)).toBeTruthy();
+  });
+
+it('preserves the pending inspection result through a current draft comparison attempt', async () => {
+  const view = historyDraftJourney('Campaign');
+  window.__KAREERO_CV_INSPECTION_RECORDS__ = true;
+  view.state.setup = true;
+  await view.inspectEarlier();
+  const pending = delayed(); view.state.waitForInspection = pending.response;
+  const check = button(view.host, 'Check inspection record')!;
+  await click(check);
+  const progress = view.host.querySelector<HTMLElement>('[data-saved-cv-inspection-result]')!;
+  const text = progress.firstChild!, selection = document.getSelection()!;
+  selection.setBaseAndExtent(text, 12, text, 2);
+  document.dispatchEvent(new Event('selectionchange'));
+  pending.deliver({ state: 'setup_available', binding: view.proof.binding }); await flush();
+  const before = view.call.mock.calls.length;
+  await click(button(view.host, compareToday));
+  expect(view.call.mock.calls).toHaveLength(before);
+  expect(selection.anchorNode).toBe(text);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flush();
+  expect(check.getAttribute('aria-disabled')).not.toBe('true');
+  expect(button(view.host, 'Set up inspection records')).toBeTruthy();
+  await click(button(view.host, compareToday)); await flush();
+  expect(view.host.querySelector('[data-compared-section]')).toBeTruthy();
+});
 
 it('keeps inspection consent intact while declining a current draft comparison', async () => {
   const view = historyDraftJourney('Campaign');
