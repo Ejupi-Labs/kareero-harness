@@ -39,7 +39,7 @@ def canonical_fields(value, fields):
     return {key: value[key] for key in fields}
 
 
-def certificates(inventory, read, workspace):
+def certificates(inventory, read, workspace, *, expected_operations=3):
     origin_raw = read(publication.SETTLED)
     origin = records.decode(origin_raw, records.MAX_MATERIAL_RECORD)
     require(origin['workspace'] == workspace and origin['phase']['phase'] == 'origin_settled')
@@ -47,7 +47,7 @@ def certificates(inventory, read, workspace):
     control = records.witness(inventory[publication.MATERIALS], True)
     require(origin['control'] == control and origin['witness'] == records.witness(inventory[publication.SETTLED]))
     operations = observe.direct(inventory, publication.MATERIALS) - set(observe.ORIGIN)
-    require(len(operations) == 3 and all(observe.canonical_uuid(op) for op in operations))
+    require(len(operations) == expected_operations and all(observe.canonical_uuid(op) for op in operations))
     pending = {}
     for operation in operations:
         directory = publication.MATERIALS + '/' + operation
@@ -87,7 +87,7 @@ def certificates(inventory, read, workspace):
         operation, head, outcome = pending.pop(head)
         require(operation not in result)
         result[operation] = outcome
-    require(not pending and len(result) == 3)
+    require(not pending and len(result) == expected_operations)
     return result
 
 
@@ -107,8 +107,8 @@ def docx_words(content, expected):
         require(all(entry.compress_type == zipfile.ZIP_STORED and 0 < entry.file_size <= 512 * 1024 for entry in entries))
         root = ET.fromstring(archive.read('word/document.xml'))
     body = root.find(namespace + 'body')
-    require(root.tag == namespace + 'document' and body is not None and len(body) == 6)
-    require([item.tag for item in body] == [namespace + 'p'] * 5 + [namespace + 'sectPr'])
+    require(root.tag == namespace + 'document' and body is not None and len(body) == len(expected) + 1)
+    require([item.tag for item in body] == [namespace + 'p'] * len(expected) + [namespace + 'sectPr'])
     for index, (paragraph, words) in enumerate(zip(body, expected)):
         require([node.tag for node in paragraph] == [namespace + 'pPr', namespace + 'r'])
         style = paragraph.find(namespace + 'pPr/' + namespace + 'pStyle')

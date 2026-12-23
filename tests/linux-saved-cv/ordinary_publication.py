@@ -853,7 +853,7 @@ def require_inspection_events(events, control_watch, workspace_watch):
     require(events == pair + [creation] + pair, "INSPECTION_SEQUENCE")
 
 
-def verify_inspection(case, before, current, previous_chain, previous_terminal, binding_digest):
+def verify_inspection(case, before, current, previous_chain, previous_terminal, binding_digest, *, ledger_path=None):
     require(set(current) == set(before) | {INSPECTION_CHILD, INSPECTION_PROVISION, INSPECTION_LEDGER}, "INSPECTION_RECORDS")
     for leaf, entry in before.items():
         actual = current[leaf]
@@ -890,7 +890,7 @@ def verify_inspection(case, before, current, previous_chain, previous_terminal, 
     raw = case.read(INSPECTION_PROVISION, 8192)
     require(raw == records.canonical({"version": 1, "generation": generation,
                                      "ledger": pair(INSPECTION_LEDGER), "provision": pair(INSPECTION_PROVISION)}), "INSPECTION_RECORDS")
-    with observe.reader(case.root / INSPECTION_LEDGER, 0x4b434943) as db:
+    with observe.reader(case.root / INSPECTION_LEDGER if ledger_path is None else ledger_path, 0x4b434943) as db:
         require(db.execute("PRAGMA user_version").fetchone() == (1,), "INSPECTION_RECORDS")
         require(observe.rows(db, "SELECT singleton,generation,reservations,first_operation FROM inspection_profile", 1) == [(1,generation,0,None)], "INSPECTION_RECORDS")
         require(not observe.rows(db, "SELECT * FROM inspection_reservations", 0), "INSPECTION_RECORDS")
