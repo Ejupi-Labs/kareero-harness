@@ -96,7 +96,17 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   const status = doc.createElement('p');
   const list = doc.createElement('ul');
   const more = action('More eligible assessments', () => void load(cursor));
-  const refresh = action(options.target ? 'Check selected assessment' : 'Refresh assessments', () => void read());
+  const refresh = action(options.target ? 'Check selected assessment' : 'Refresh assessments', () => {
+    if (!options.target && !busy) {
+      const active = doc.activeElement;
+      // A full refresh will replace the previous list. Preserve a connected
+      // focus anchor before that read, but never reclaim a later reader.
+      if (active instanceof HTMLButtonElement && list.contains(active) && live(active) && reading.checkpoint()()) {
+        refresh.focus({ preventScroll: true });
+      }
+    }
+    void read();
+  });
   section.append(heading, status, list, more, refresh, action(options.target ? 'Back to candidates' : 'Back to agent session', options.onBack));
   let packet: ReturnType<typeof createNativeCampaignPacket> | null = null;
   let delivery: ReturnType<MountDelivery> | null = null;
