@@ -124,6 +124,11 @@ class ArchiveControls(unittest.TestCase):
         broken_cross.mkdir()
         with self.assertRaisesRegex(RuntimeError, "modes"):
             reader.cross_refusals(normal, broken, broken_cross, REVISION, TREE, self.blobs, self.inspection_blobs)
+        altered, _ = self.fixture("altered", True, lambda m, r, modes: m.update({"INSTALL.txt": b"wrong instructions"}))
+        altered_cross = self.root / "altered-cross"
+        altered_cross.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "Cross-check extracted unexpected instructions"):
+            reader.cross_refusals(normal, altered, altered_cross, REVISION, TREE, self.blobs, self.inspection_blobs)
         mock_cross = self.root / "mock-cross"
         mock_cross.mkdir()
         with patch.object(ordinary, "checked_archive", side_effect=RuntimeError("Archive instructions differ elsewhere")):
