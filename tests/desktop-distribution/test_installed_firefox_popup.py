@@ -230,6 +230,54 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(press.call_args_list[2].args[-1], 'Return')
                 session.wait_for_dismissal.assert_called_once()
 
+    def test_pending_listed_candidate_is_retained_until_the_same_window_owns_both_focuses(self):
+        session = self.bound_session(object())
+        session.picker_owner = firefox.FirefoxSession.picker_owner.__get__(session)
+        candidate = [*PICKER_ROW[:4], OTHER_TITLE]
+        main, target = int(MAIN, 16), int(PICKER, 16)
+        properties = PICKER_PROPERTIES.replace(FILE_TITLE, OTHER_TITLE)
+        for crossing in ((main, main), (main, target), (target, main)):
+            with self.subTest(crossing=crossing):
+                session.owned_windows = Mock(side_effect=[[MAIN_ROW, candidate]] * 3)
+                session.x_focus = Mock(side_effect=[crossing, (target, target), (target, target)])
+                with patch.object(firefox, 'input_command', side_effect=[properties, str(PID)]) as read, \
+                     patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox.time, 'sleep'):
+                    self.assertEqual(session.wait_for_picker(), PICKER)
+                self.assertEqual([call.args[:2] for call in read.call_args_list], [('xprop', '-id'), ('xdotool', 'getwindowpid')])
+
+    def test_replacements_disappearance_and_changed_pending_titles_emit_no_input(self):
+        a = [*PICKER_ROW[:4], OTHER_TITLE]
+        b = ['0x01000003', *PICKER_ROW[1:4], OTHER_TITLE]
+        changed = [*PICKER_ROW[:4], 'Different native title']
+        main, target = int(MAIN, 16), int(PICKER, 16)
+        for inventories, focuses, category in (
+                ([[MAIN_ROW, a], [MAIN_ROW, b]], [(main, main)], 'presentation-owner'),
+                ([[MAIN_ROW, a], [MAIN_ROW], [MAIN_ROW, a]], [(main, main)], 'presentation-owner'),
+                ([[MAIN_ROW, a], [MAIN_ROW, changed]], [(main, main)], 'caption-changed'),
+                ([[MAIN_ROW], [MAIN_ROW, a], [MAIN_ROW, b]], [(main, target), (main, target)], 'presentation-owner'),
+                ([[MAIN_ROW], [MAIN_ROW, a], [MAIN_ROW, changed]], [(main, target), (main, target)], 'caption-changed')):
+            with self.subTest(inventories=inventories):
+                session = self.bound_session(object())
+                session.picker_owner = firefox.FirefoxSession.picker_owner.__get__(session)
+                session.owned_windows = Mock(side_effect=inventories)
+                session.x_focus = Mock(side_effect=focuses)
+                with patch.object(firefox, 'input_command') as press, patch.object(firefox.time, 'monotonic', return_value=0), \
+                     patch.object(firefox.time, 'sleep'), self.failure('firefox-file-picker-' + category):
+                    session.load_file()
+                press.assert_not_called()
+
+    def test_first_untitled_active_observation_cannot_be_promoted_to_the_new_arbitrary_title(self):
+        registration = object()
+        session = self.bound_session(registration)
+        untitled = (PICKER, ('', ''), MAIN_ROW[4])
+        titled = (PICKER, (OTHER_TITLE,) * 4, MAIN_ROW[4])
+        session.picker_owner = Mock(side_effect=[untitled, titled, titled])
+        with patch.object(firefox, 'firefox_tree', return_value=bound_picker(registration)), \
+             patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox, 'input_command') as press, \
+             self.failure('firefox-file-picker-caption-missing'):
+            session.load_file()
+        press.assert_not_called()
+
     def test_new_caption_case_refuses_missing_agreement_wrong_initial_focus_or_changed_registration_before_any_key(self):
         registration = object()
         for change, category in (("missing-x", "caption-missing"), ("missing-window", "caption-missing"),
