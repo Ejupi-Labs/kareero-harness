@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager, closing
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import copy
 import hashlib
 import io
@@ -120,7 +120,9 @@ def ordered_operation(value):
 
 def ordered_fact(value):
     value = fields(value, ('id', 'kind', 'contribution', 'source', 'revision', 'confirmedAt'))
-    require(valid_id(value['id']) and valid_id(value['revision']))
+    # These are fresh first confirmations. Native uses the same request ID
+    # for the new fact and its initial revision.
+    require(valid_id(value['id']) and value['revision'] == value['id'], 'sourced-cv-facts')
     instant(value['confirmedAt'])
     return value
 
@@ -128,7 +130,7 @@ def ordered_fact(value):
 def ordered_selection(value):
     value = fields(value, ('goalId', 'vacancyId', 'postingIndex', 'revision'))
     require(valid_id(value['goalId']) and valid_hash(value['vacancyId']) and valid_hash(value['revision'])
-            and value['postingIndex'] is None)
+            and type(value['postingIndex']) is int and value['postingIndex'] == 0)
     return value
 
 
@@ -410,6 +412,41 @@ def check_goals_and_facts(files, seed):
                     fact['confirmedAt'], hashlib.sha256(framed).digest()), 'sourced-cv-facts')
 
 
+def check_saved_publication(saved, item, goal_id, listing, vacancy):
+    """Rejoin the sole saved official posting to its typed EvidenceSource digest."""
+    reason = 'sourced-cv-publication'
+    observation = ordered_observation(item['observation'])
+    selection = ordered_selection(item['selection'])
+    require(selection['vacancyId'] == vacancy and selection['goalId'] == goal_id, reason)
+    identity = observation['identity']
+    official = {**identity, **{key: observation[key] for key in ('verificationId', 'responseSha256', 'contentSha256', 'textSha256')}}
+    try:
+        at = datetime.fromtimestamp(observation['observedAt'], timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    except (ValueError, OverflowError, OSError):
+        raise RecordsFailure(reason) from None
+    reference = {'postingId': identity['postingId'], 'sourceId': identity['tenant'], 'sourceName': identity['authority'],
+                 'sourceKind': 'official', 'sourceUrl': observation['sourceUrl'], 'openKey': None,
+                 'linkStatus': 'verified', 'availability': 'open', 'freshness': None, 'observedOpenAt': at,
+                 'verifiedOpenAt': at, 'lastSeenAt': at, 'publishedAt': None, 'active': None, 'sourceEnabled': None}
+    lead = saved['lead']
+    require(saved['goalId'] == goal_id and saved['vacancyId'] == vacancy and saved['provider'] == 'official_campaign'
+            and saved['officialSource'] == official and saved['state'] == 'observed'
+            and saved['observedAt'] == saved['lastCheckedAt'] == at and saved['lastCheckErrorCode'] is None
+            and saved['previousObservation'] is None and lead['listingId'] == listing and lead['title'] == TITLE
+            and lead['jobUrl'] == observation['sourceUrl'] and lead['sources'] == [reference]
+            and lead['employer'] == observation['organization'] and lead['locationText'] == observation['location']
+            and lead['employmentType'] is None, reason)
+    # assessment_store::choice constructs EvidenceSource, then evidence_revision
+    # hashes its typed serde serialization. Keep the Rust field order, including
+    # the complete sole Source and OfficialVacancySource, in this independent input.
+    evidence = {'goalId': goal_id, 'goalTitle': GOAL, 'vacancyId': vacancy, 'listingId': listing,
+                'listingTitle': TITLE, 'provider': 'official_campaign', 'postingIndex': 0, 'source': reference,
+                'observedAt': at, 'lastCheckedAt': at, 'referenceState': 'observed', 'advertisedType': None,
+                'officialSource': official}
+    require(digest_json(evidence) == selection['revision'], reason)
+    return evidence
+
+
 def check_publications(files, seed):
     with cold_db(files['campaigns.sqlite3']) as db:
         header(db, 1263752014, (1, 2, 3))
@@ -437,6 +474,7 @@ def check_publications(files, seed):
             assessment = request(item['assessmentId'])
             reviewed = request(item['assessmentReviewId'])
             adoption = request(item['adoptionId'])
+            ordered_selection(adoption['selection'])
             adoption_review = request(item['adoptionReviewId'])
             assessment_scope, adoption_scope = reviewed['assessmentOnly'], adoption['adoptAssessmentOnly']
             require(assessment['assessmentOnlyReviewId'] == item['assessmentReviewId']
@@ -475,10 +513,7 @@ def check_publications(files, seed):
             vacancy = sha(framed)
             match = [row for row in actual if row[:4] == (seed['goalId'], 'official_campaign', listing, vacancy)]
             require(len(match) == 1 and item['selection']['vacancyId'] == vacancy, 'sourced-cv-publication')
-            saved = decode(match[0][4])
-            official = {**observation['identity'], **{key: observation[key] for key in ('verificationId', 'responseSha256', 'contentSha256', 'textSha256')}}
-            require(saved['goalId'] == seed['goalId'] and saved['vacancyId'] == vacancy
-                    and saved['officialSource'] == official and saved['lead']['title'] == TITLE, 'sourced-cv-publication')
+            check_saved_publication(decode(match[0][4]), item, seed['goalId'], listing, vacancy)
         for table in ('vacancy_assessments', 'browser_assessments'):
             if rows(db, "SELECT name FROM sqlite_schema WHERE type='table' AND name=?", 1, (table,)):
                 empty(db, table)
@@ -530,7 +565,9 @@ def baseline_material(row, seed, eligibility, kind, expected_operation):
     observation = chosen['observation']
     official = {**observation['identity'], **{key: observation[key] for key in ('verificationId', 'responseSha256', 'contentSha256', 'textSha256')}}
     require(source['goalId'] == seed['goalId'] and source['goalTitle'] == GOAL and source['listingTitle'] == TITLE
-            and source['vacancyId'] == chosen['selection']['vacancyId'] and source['officialSource'] == official,
+            and source['vacancyId'] == chosen['selection']['vacancyId'] and source['officialSource'] == official
+            and type(source['postingIndex']) is int and source['postingIndex'] == 0
+            and digest_json(source) == chosen['selection']['revision'],
             'sourced-cv-material')
     return draft
 
