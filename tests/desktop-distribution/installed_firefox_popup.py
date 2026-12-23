@@ -15,7 +15,7 @@ from installed_desktop_window import (
     ACCESS_ERRORS, BUTTONS, belongs, descendants_gone, force_group, get_text,
     group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
-from installed_inbox_check import CheckFailure, FIREFOX_PENDING_OFFER, FIREFOX_STEPS, require
+from installed_inbox_check import CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_PENDING_OFFER, FIREFOX_STEPS, require
 
 
 URL = "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"
@@ -366,26 +366,42 @@ def chooser_tree(pid, browser_caption, *, debugger=False):
     return records
 
 
-def empty_native_notification(node):
-    """Prove emptiness without treating a failed optional interface as empty."""
+def empty_native_diagnostic(node):
+    """Prove the direct native interfaces, returning only a fixed refusal."""
+    prefix = "firefox-permission-before-empty-"
     try:
-        if node.name != "" or node.description != "" or node.childCount != 0:
-            return False
+        if node.name != "":
+            return prefix + "name"
+        if node.description != "":
+            return prefix + "description"
+        if node.childCount != 0:
+            return prefix + "child-count"
         interfaces = node.get_interfaces()
         if not isinstance(interfaces, (tuple, list)) or not all(isinstance(item, str) for item in interfaces):
-            return False
+            return prefix + "interface-inventory"
         names = {item.rsplit(".", 1)[-1] for item in interfaces}
-        if "Accessible" not in names or names & {"EditableText", "Selection", "Value"}:
-            return False
+        if "Accessible" not in names:
+            return prefix + "interface-inventory"
+        if names & {"EditableText", "Selection", "Value"}:
+            return prefix + "interactive-interface"
         if "Action" in names and node.queryAction().nActions != 0:
-            return False
+            return prefix + "action"
         if "Text" in names:
             content = node.queryText()
-            if content.characterCount != 0 or content.getText(0, 0) != "":
-                return False
-        return node.childCount == 0
+            if content.characterCount != 0:
+                return prefix + "text-count"
+            if content.getText(0, 0) != "":
+                return prefix + "text-value"
+        if node.childCount != 0:
+            return prefix + "child-count-changed"
+        return None
     except ACCESS_ERRORS:
-        return False
+        return prefix + "read"
+
+
+def empty_native_notification(node):
+    """Prove emptiness without treating a failed optional interface as empty."""
+    return empty_native_diagnostic(node) is None
 
 
 def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False):
@@ -465,7 +481,10 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
         parents = (*ancestors, (role, name))
         subtree = children(node)
         if notification_branch and role == "notification" and not subtree:
-            row["empty_native"] = empty_native_notification(node)
+            diagnostic = empty_native_diagnostic(node)
+            row["empty_native"] = diagnostic is None
+            if diagnostic is not None:
+                row["empty_native_reason"] = diagnostic
         for index, child in enumerate(subtree):
             walk(child, parents, (*path, index))
         if node.childCount != len(subtree):
@@ -962,7 +981,9 @@ def before_permission(rows, state):
         return None
     if state == "live":
         raise CheckFailure(PERMISSION_PROMPT_PRESENT)
-    require(state in FIREFOX_PENDING_OFFER, state)
+    if state not in FIREFOX_PENDING_OFFER:
+        reason = state if state in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED, PERMISSION_EVIDENCE) else PERMISSION_EVIDENCE
+        raise CheckFailure(reason)
     if state == "firefox-permission-offer-inactive":
         raise CheckFailure("firefox-permission-before-inactive")
     if state.startswith("firefox-permission-offer-choice-"):
@@ -980,21 +1001,37 @@ def before_permission(rows, state):
     if any(row["name"] in ("Deny", "Allow") for row in nested):
         raise CheckFailure("firefox-permission-before-partial-choices")
     require(not nested, "firefox-permission-before-other-content")
-    reason = "firefox-permission-before-empty-unconfirmed"
-    require(notice.get("empty_native") is True and VISIBLE <= notice["states"]
-            and not notice["states"] & {"ACTIVE", "FOCUSED", "FOCUSABLE", "SELECTED", "EDITABLE"}
-            and notice["rect"] is not None and not notice["name"] and not notice["text"]
-            and not notice["description"], reason)
+    diagnostic = notice.get("empty_native_reason")
+    reason = diagnostic if isinstance(diagnostic, str) and diagnostic in FIREFOX_EMPTY_NATIVE_REASONS else "firefox-permission-before-empty-unconfirmed"
+    require(notice.get("empty_native") is True and diagnostic is None, reason)
+    prefix = "firefox-permission-before-"
+    require(VISIBLE <= notice["states"], prefix + "empty-visibility")
+    require(not notice["states"] & {"ACTIVE", "FOCUSED", "FOCUSABLE", "SELECTED", "EDITABLE"}, prefix + "empty-focus")
+    require(notice["rect"] is not None, prefix + "empty-geometry")
+    require(not notice["name"], prefix + "empty-presentation-name")
+    require(not notice["text"], prefix + "empty-presentation-text")
+    require(not notice["description"], prefix + "empty-presentation-description")
 
     root, content = popup(rows)
-    require(root is not None and VISIBLE <= root["states"] and root.get("owner") and root.get("native_path")
-            and root.get("path") and root["rect"] is not None and all(picker_descendant(row, root) for row in content)
-            and reviewed_listing(content) and not previous_delivery(content)
-            and len(named(content, "Allow local delivery", BUTTONS)) == 1
-            and not named(content, "Send to Kareero", BUTTONS), reason)
+    require(root is not None, prefix + "popup-missing")
+    require(VISIBLE <= root["states"], prefix + "popup-visibility")
+    require(root.get("owner") and root.get("native_path") and root.get("path"), prefix + "popup-identity")
+    require(root["rect"] is not None, prefix + "popup-geometry")
+    require(all(picker_descendant(row, root) for row in content), prefix + "popup-identity")
+    try:
+        reviewed = reviewed_listing(content)
+    except CheckFailure as failed:
+        if failed.reason != "firefox-listing-mismatch":
+            raise
+        raise CheckFailure(prefix + "popup-source") from None
+    require(reviewed, prefix + "popup-reviewed")
+    require(not previous_delivery(content), prefix + "popup-history")
+    require(len(named(content, "Allow local delivery", BUTTONS)) == 1, prefix + "popup-allow-choice")
+    require(not named(content, "Send to Kareero", BUTTONS), prefix + "popup-send-choice")
     fields = {text for row in content for text in (row["name"], row["text"]) if text}
     stamps = [text for text in fields if STAMP.fullmatch(text)]
-    require(TITLE in fields and len(stamps) == 1, reason)
+    require(TITLE in fields, prefix + "popup-title")
+    require(len(stamps) == 1, prefix + "popup-timestamp")
     return (native_identity(notice), notice["ancestors"], frozenset(notice["states"]), notice["rect"],
             native_identity(root), root["ancestors"], root["rect"], stamps[0])
 

@@ -93,8 +93,20 @@ FIREFOX_STEPS = (
     "firefox-local-delivery-allowed", "firefox-send-focused", "firefox-send-activated",
     "firefox-receipt-confirmed", "firefox-closed",
 )
+# Only fixed private-observer classifications may cross the receipt boundary.
+FIREFOX_EMPTY_NATIVE_REASONS = frozenset("firefox-permission-before-empty-" + detail for detail in (
+    "name", "description", "child-count", "child-count-changed", "interface-inventory",
+    "interactive-interface", "action", "text-count", "text-value", "read",
+))
+FIREFOX_EMPTY_PRESENTATION_REASONS = frozenset("firefox-permission-before-" + detail for detail in (
+    "empty-visibility", "empty-focus", "empty-geometry", "empty-presentation-name",
+    "empty-presentation-text", "empty-presentation-description",
+    "popup-missing", "popup-visibility", "popup-identity", "popup-geometry", "popup-reviewed",
+    "popup-source", "popup-history", "popup-allow-choice", "popup-send-choice", "popup-title", "popup-timestamp",
+))
 # These observations only describe refusals before the native grant is observed.
 FIREFOX_PENDING_OFFER = frozenset({
+    *FIREFOX_EMPTY_NATIVE_REASONS, *FIREFOX_EMPTY_PRESENTATION_REASONS,
     "firefox-permission-before-inactive", "firefox-permission-before-incomplete",
     "firefox-permission-before-empty-unconfirmed", "firefox-permission-before-other-content",
     "firefox-permission-before-partial-wording", "firefox-permission-before-partial-choices",
