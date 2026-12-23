@@ -453,6 +453,49 @@ Selecting **Set up inspection records** only prepares and displays the native lo
 
 Use the existing receipt ownership and generation checks before dispatch and at reply, pending reader, pointer, held-key, focus, selection and scroll protections. Repeated Return cannot turn a Check into setup, nor a prepare into confirmation. Retain the latest person's reading and focus, suppress retired feedback, keep controls and complete outline visible when they fit and announce one attributable outcome. Preserve the native owner and physical checks independently of these presentation guards.
 
+### Keep the original goal while reading its saved documents
+
+In the optional Linux build, the direct goal, its material History and
+the person's active Agent document review must be able to check the same
+saved version. Keep the saved goal's original identity and use the existing
+entry lifecycle. The name, path or latest selected goal is never a substitute
+for the original entry. Keep ordinary viewing, Save and Compare available
+when the additional owner is unavailable.
+
+Use one separate local-main permission and a closed navigation command
+`move_saved_materials_entry` accepting exactly one `input` with the current
+entry handle and one step. Issue a new handle on every accepted move after
+checking the same original goal and live caller. Do not issue an applicant
+credential, change the saved goal or write inspection state. Only the
+optional build registers this command or requests these moves.
+
+- A Direct inline packet retains its active goal. `open_history` transfers
+  Direct or the person's Agent document review to that goal's material
+  History, including a handoff from a letter. `return_to_goal` returns
+  only that History to the same Direct goal with a fresh handle.
+- `open_documents` transfers an active person-operated Agent session to
+  its document review. `open_discovery` moves that same kind of session
+  to online discovery without inspection access. Its nested document packet
+  uses `open_documents` for the duration of the review and
+  `return_to_discovery` for that origin only. Preserve the exact Agent
+  parent for normal return, email handoff and suspension. Exit the packet
+  before returning to discovery. Settings and unrelated tools have no
+  inspection access. When leaving History for Settings abandon the child
+  and return through its owning goal as for verified opening history.
+- Only Direct, material History and the active person's document review
+  qualify for an inspection command. A new move invalidates every earlier
+  confirmation. Never give a suspended or generic away-from-Agent entry
+  inspection access. Keep the existing leave, stale response, document
+  replacement and teardown protections. Other entry features and ordinary
+  releases keep their existing scope.
+
+Exercise real mounted Direct and Agent transfers with retained navigation,
+including cold History, nested packet, Back, rejected or delayed moves,
+Settings, focus return and teardown. Check the same transitions natively
+against a saved goal and original session. Prove refusal of stale handles,
+unrelated origins, invalid steps, replayed consent and changed callers.
+Keep installed main-window and actual announcement checks open until run.
+
 ### Later first render admission
 
 The above setup and read authority do not issue an admission or conversion grant. Before ordinary Start can reserve the original actual Materials file, the production owner must prove that every relevant old and current writer participates in the same ordering protocol and that this held original file remains current across the first durable reservation. The controlled FirstInspectionAuthority, a cooperative directory lock alone and enrolled-applicant preparation cannot establish this. Qualify against the actual earlier writer and current writer or withhold Start. Continue the existing atomic attempt, fixed Retry predecessor, component, artifact, page, decision and late-publication contracts only after separate written and installed acceptance. No legacy issuance or migration is introduced here.
