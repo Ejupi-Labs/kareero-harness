@@ -21,12 +21,12 @@ def operation(number):
 
 def fact(number, source):
     return {'id': uid(number), 'kind': 'employment', 'contribution': records.CONTRIBUTION,
-            'source': source, 'revision': uid(number + 10), 'confirmedAt': '2026-04-20T08:30:00Z'}
+            'source': source, 'revision': uid(number), 'confirmedAt': '2026-04-20T08:30:00Z'}
 
 
 def seed():
     facts = [fact(1, records.SOURCES[0]), fact(2, records.SOURCES[1])]
-    selection = {'goalId': uid(30), 'vacancyId': 'a' * 64, 'postingIndex': None, 'revision': 'b' * 64}
+    selection = {'goalId': uid(30), 'vacancyId': 'a' * 64, 'postingIndex': 0, 'revision': 'b' * 64}
     publication = {'identity': {'authority': 'greenhouse', 'tenant': 'synthetic', 'postingId': '42'},
                    'verificationId': uid(31), 'sourceUrl': 'https://boards.greenhouse.io/synthetic/jobs/42',
                    'apiUrl': 'https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42',
@@ -36,6 +36,39 @@ def seed():
     binding = {'scope': {'context': {'campaignId': uid(32), 'assessmentId': uid(33), 'selection': selection},
                          'publication': publication}, 'draftId': uid(34)}
     return {'goalId': uid(30), 'binding': binding, 'root': operation(40), 'facts': facts}
+
+
+def official_publication(posting):
+    s = seed()
+    item = {'selection': copy.deepcopy(s['binding']['scope']['context']['selection']),
+            'observation': copy.deepcopy(s['binding']['scope']['publication']),
+            'campaignId': uid(32), 'assessmentId': uid(33)}
+    item['observation']['identity']['postingId'] = posting
+    item['observation']['sourceUrl'] = f'https://boards.greenhouse.io/synthetic/jobs/{posting}'
+    item['observation']['apiUrl'] = f'https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/{posting}'
+    observation = item['observation']
+    at = '2026-04-20T08:30:00Z'
+    observation['observedAt'] = 1776673800
+    listing = records.digest_json(['greenhouse', 'synthetic', posting])
+    vacancy = records.sha(b''.join(len(field.encode()).to_bytes(8, 'big') + field.encode()
+                                   for field in (s['goalId'], 'official_campaign', listing)))
+    item['selection']['vacancyId'] = vacancy
+    reference = {'postingId': posting, 'sourceId': 'synthetic', 'sourceName': 'greenhouse', 'sourceKind': 'official',
+                 'sourceUrl': observation['sourceUrl'], 'openKey': None, 'linkStatus': 'verified', 'availability': 'open',
+                 'freshness': None, 'observedOpenAt': at, 'verifiedOpenAt': at, 'lastSeenAt': at, 'publishedAt': None,
+                 'active': None, 'sourceEnabled': None}
+    official = {**observation['identity'], **{key: observation[key] for key in ('verificationId', 'responseSha256', 'contentSha256', 'textSha256')}}
+    saved = {'goalId': s['goalId'], 'vacancyId': vacancy, 'provider': 'official_campaign',
+             'lead': {'listingId': listing, 'title': records.TITLE, 'employer': None, 'locationText': None,
+                      'employmentType': None, 'jobUrl': observation['sourceUrl'], 'sources': [reference]},
+             'observedAt': at, 'lastCheckedAt': at, 'state': 'observed', 'lastCheckErrorCode': None,
+             'previousObservation': None, 'officialSource': official}
+    evidence = {'goalId': s['goalId'], 'goalTitle': records.GOAL, 'vacancyId': vacancy, 'listingId': listing,
+                'listingTitle': records.TITLE, 'provider': 'official_campaign', 'postingIndex': 0, 'source': reference,
+                'observedAt': at, 'lastCheckedAt': at, 'referenceState': 'observed', 'advertisedType': None,
+                'officialSource': official}
+    item['selection']['revision'] = records.digest_json(evidence)
+    return s, item, saved, evidence, listing, vacancy
 
 
 def revision(s, number, parent, ordinal, order, overlay=None):
@@ -58,6 +91,64 @@ def word_receipt(s, parent, child, content):
 class SourcedCvRecordsControls(unittest.TestCase):
     def failure(self):
         return self.assertRaises(records.RecordsFailure)
+
+    def test_only_the_integer_zero_selects_the_sole_official_source(self):
+        value = seed()['binding']['scope']['context']['selection']
+        self.assertEqual(records.ordered_selection(value), value)
+        for invalid in (None, False, True, 1, -1, '0', 0.0):
+            with self.subTest(index=invalid), self.failure():
+                records.ordered_selection(value | {'postingIndex': invalid})
+            s = seed()
+            s['binding']['scope']['context']['selection']['postingIndex'] = invalid
+            with self.failure():
+                records.ordered_binding(s['binding'])
+
+    def test_each_official_publication_rejoins_its_native_saved_source_and_selection_digest(self):
+        for posting in ('42', '43'):
+            s, item, saved, evidence, listing, vacancy = official_publication(posting)
+            self.assertEqual(records.check_saved_publication(saved, item, s['goalId'], listing, vacancy), evidence)
+            for change in ('provider', 'listingId', 'jobUrl', 'postingId', 'sourceUrl', 'sourceKind', 'extra source'):
+                wrong = copy.deepcopy(saved)
+                if change == 'provider': wrong['provider'] = 'Panta'
+                elif change == 'listingId': wrong['lead']['listingId'] = '0' * 64
+                elif change == 'jobUrl': wrong['lead']['jobUrl'] += '?other=1'
+                elif change == 'extra source': wrong['lead']['sources'].append(copy.deepcopy(wrong['lead']['sources'][0]))
+                else: wrong['lead']['sources'][0][change] = 'other'
+                with self.subTest(posting=posting, change=change), self.failure():
+                    records.check_saved_publication(wrong, item, s['goalId'], listing, vacancy)
+            wrong_item = copy.deepcopy(item)
+            wrong_item['selection']['revision'] = '0' * 64
+            with self.failure():
+                records.check_saved_publication(saved, wrong_item, s['goalId'], listing, vacancy)
+
+    def test_both_baseline_materials_bind_the_raw_typed_source_digest(self):
+        s, item, _, evidence, _, _ = official_publication('42')
+        s['chosen'] = item
+        for kind, number in (('cv', 40), ('letter', 41)):
+            op = operation(number)
+            eligible = {'synthetic': True}
+            request = {'operationId': op['operationId'], 'campaignId': item['campaignId'], 'assessmentId': item['assessmentId'],
+                       'selection': item['selection'], 'kind': kind, 'language': 'en',
+                       'facts': records.expected_choices(s['facts']), 'narrative': None}
+            material = {'request': request, 'eligibility': eligible, 'source': evidence, 'facts': s['facts'],
+                        'paragraphs': records.expected_paragraphs(s['facts'])}
+
+            def row(value):
+                return (op['operationId'], s['goalId'], op['reviewDigest'], None, None, records.compact(value))
+
+            self.assertEqual(records.baseline_material(row(material), s, eligible, kind, op), material)
+            for changed in (dict(reversed(list(evidence.items()))), evidence | {'postingIndex': False},
+                            evidence | {'source': evidence['source'] | {'sourceUrl': evidence['source']['sourceUrl'] + '?other=1'}}):
+                with self.subTest(kind=kind), self.failure():
+                    records.baseline_material(row(material | {'source': changed}), s, eligible, kind, op)
+
+    def test_first_confirmation_has_one_native_identity_per_distinct_fact(self):
+        a, b = seed()['facts']
+        self.assertEqual(records.ordered_fact(a), a)
+        self.assertEqual(records.ordered_fact(b), b)
+        self.assertNotEqual(a['id'], b['id'])
+        with self.failure():
+            records.ordered_fact(a | {'revision': b['id']})
 
     def test_native_records_require_compact_typed_field_order_and_no_duplicate_keys(self):
         expected = {'request': {'target': 'A2', 'proposed': 'A reviewed paragraph'}, 'outcome': 'committed'}
