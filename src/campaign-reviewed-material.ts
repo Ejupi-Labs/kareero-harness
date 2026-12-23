@@ -1317,6 +1317,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     letterEditor = mountCampaignLetterEditor(root, {
       original: review, editable, goalTitle: options.goalTitle,
       revision, makeRequestId: options.makeId ?? newGoalId, appStatus: options.appStatus,
+      writingPreferences: editable && context.campaignId && !context.pantaContextId && options.onWritingCareerProfile
+        ? options.writingPreferences : undefined,
       file: options.letterFile?.(original),
       recovery: options.letterRecovery?.(original.operation),
       save: options.saveLetterDraft && (input => options.saveLetterDraft!(structuredClone(context), original.operation, input)),

@@ -1,8 +1,10 @@
+import { campaignLetterDirection } from './campaign-letter-direction';
 import { letterFilePanel } from './campaign-letter-file-panel';
 import type { LetterFileService } from './campaign-letter-file';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import type { LetterRecovery } from './campaign-letter-recovery';
 import type { MaterialReview } from './campaign-reviewed-material';
+import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { changedLetterSlots, emptyLetterWording, letterSlots as slots, letterSlotLimit, validLetterText,
   type LetterDraftInput, type LetterDraftOutcome, type LetterRevision, type LetterSlot as Slot, type LetterWording, type SaveLetterWording } from './campaign-letter-draft';
 type Selection = {
@@ -23,6 +25,7 @@ type Options = {
   recovery?: LetterRecovery;
   file?: LetterFileService;
   appStatus?: HTMLElement;
+  writingPreferences?: WritingPreferenceAdapter;
   onBack: () => void;
   onHistory?: () => void;
 };
@@ -36,6 +39,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   pane.className = 'profile';
   const selectionEvents = new AbortController();
   let endFeedback: HTMLElement | undefined;
+  let direction: ReturnType<typeof campaignLetterDirection> | undefined;
   const text = (tag: 'h1' | 'h2' | 'h3' | 'p' | 'small', wording: string, literal = false) => {
     const node = doc.createElement(tag);
     node.textContent = wording;
@@ -132,6 +136,10 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     const names = Object.keys(slots) as Slot[];
     const limits = text('p', `Enter up to ${letterSlotLimit.toLocaleString('en')} characters in each field. Your wording stays separate from the retained sources.`);
     wording.append(wordingTitle, text('p', 'Author · You'), limits, status);
+    if (options.writingPreferences && (request.language === 'it' || request.language === 'fr-CH')) {
+      direction = campaignLetterDirection(doc, options.writingPreferences, request.language);
+      wording.append(direction.panel);
+    }
     for (const slot of names) {
       const label = doc.createElement('label');
       label.className = 'field';
@@ -551,5 +559,5 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   if (endFeedback) pane.append(endFeedback);
   host.replaceChildren(pane);
   title.focus();
-  return { dispose() { options.file?.dispose(); selectionEvents.abort(); pane.remove(); } };
+  return { dispose() { direction?.dispose(); options.file?.dispose(); selectionEvents.abort(); pane.remove(); } };
 }
