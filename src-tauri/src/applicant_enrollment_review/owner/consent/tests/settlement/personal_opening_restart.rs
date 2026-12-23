@@ -14,6 +14,29 @@ use std::{
 const EVIDENCE: &str = "personal-opening-restart-evidence.json";
 const MAX_EVIDENCE: u64 = 1024 * 1024;
 
+#[test]
+fn same_byte_evidence_replacement_is_not_the_retained_original() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(EVIDENCE);
+    let bytes = b"synthetic restart evidence";
+    let write = || {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+    };
+    write();
+    let original = RetainedEvidence::open(&path).unwrap();
+    assert!(original.matches_named_original(&path));
+    fs::rename(&path, temp.path().join("parked-original")).unwrap();
+    write();
+    assert!(fs::read(&path).unwrap() == bytes);
+    assert!(!original.matches_named_original(&path));
+}
+
 struct RestartCase {
     root: PathBuf,
     profile: PathBuf,
