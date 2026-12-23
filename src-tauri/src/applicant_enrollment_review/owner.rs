@@ -440,6 +440,27 @@ mod tests {
     }
 
     #[test]
+    fn named_writing_review_accepts_only_the_named_review_fields() {
+        let input = serde_json::json!({
+            "action": "review_named_new_for_writing",
+            "request": {"predecessor": Uuid::new_v4(), "requestId": Uuid::new_v4()},
+            "displayName": "Synthetic applicant",
+        });
+        assert!(serde_json::from_value::<ReviewAction>(input.clone()).is_ok());
+        for field in ["workspace", "profile", "applicantId", "permission", "writingPrepared"] {
+            let mut foreign = input.clone();
+            foreign[field] = serde_json::json!(true);
+            assert!(serde_json::from_value::<ReviewAction>(foreign).is_err());
+            let mut foreign_request = input.clone();
+            foreign_request["request"][field] = serde_json::json!(true);
+            assert!(serde_json::from_value::<ReviewAction>(foreign_request).is_err());
+        }
+        let mut missing = input;
+        missing.as_object_mut().unwrap().remove("displayName");
+        assert!(serde_json::from_value::<ReviewAction>(missing).is_err());
+    }
+
+    #[test]
     fn named_review_validates_the_label_before_retiring_the_current_view() {
         let reviews = ApplicantSetupReviews::default();
         let mut current = reviews.0.lock().unwrap();

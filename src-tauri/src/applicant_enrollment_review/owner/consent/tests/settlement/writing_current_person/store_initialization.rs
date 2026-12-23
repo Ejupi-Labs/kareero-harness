@@ -325,12 +325,38 @@ impl<'a> Candidate<'a> {
     }
 }
 
+fn begin_named_window_for_writing(
+    owner: &ApplicantSetupReviews,
+    location: &Path,
+    config: &Path,
+) -> (Request, ApplicantReviewPresentation) {
+    let ReviewStatus::Generation { generation } = owner.review(ReviewAction::ReadGeneration, None)
+    else {
+        panic!("review generation");
+    };
+    let request = Request {
+        predecessor: generation,
+        request_id: Uuid::new_v4(),
+    };
+    let ReviewStatus::NamedProposal { presentation } = owner.review_for_window(
+        ReviewAction::ReviewNamedNewForWriting {
+            request,
+            display_name: "Synthetic applicant".into(),
+        },
+        Some(location),
+        Some(config),
+    ) else {
+        panic!("eligible original named Review with empty writing setup");
+    };
+    (request, presentation)
+}
+
 fn fresh_original_at(
     location: &Path,
     config: &Path,
 ) -> (EnrollmentReceipt, WritingStoreInitialization) {
     let owner = ApplicantSetupReviews::default();
-    let (_, proposal) = begin_named_window(&owner, location, config);
+    let (_, proposal) = begin_named_window_for_writing(&owner, location, config);
     let (receipt, permit) = owner
         .confirm_named_for_writing_store(config, location, proposal.review_id)
         .expect("a positively settled fresh applicant must enter this store fixture");
@@ -1164,7 +1190,21 @@ fn explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive()
         return;
     };
     let owner = ApplicantSetupReviews::default();
-    let (_, proposal) = begin_named_window(&owner, &location, &config);
+    let (request, proposal) = begin_named_window_for_writing(&owner, &location, &config);
+    let before = snapshot(&config, &location);
+    assert!(matches!(
+        owner.confirm_named(&config, &location, proposal.review_id),
+        NamedEnrollmentResult::Held
+    ));
+    assert_eq!(owner.review_for_window(ReviewAction::ReviewNamedNew {
+        request,
+        display_name: proposal.display_name.clone(),
+    }, Some(&location), Some(&config)), ReviewStatus::Unavailable);
+    assert_eq!(owner.review_for_window(ReviewAction::ReviewNamedNewForWriting {
+        request,
+        display_name: proposal.display_name.clone(),
+    }, Some(&location), Some(&config)), ReviewStatus::NamedProposal { presentation: proposal.clone() });
+    assert_eq!(snapshot(&config, &location), before);
     let (result, writing) =
         owner.confirm_named_with_writing(&config, &location, proposal.review_id);
     let NamedEnrollmentResult::Confirmed {
@@ -1185,6 +1225,7 @@ fn explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive()
         matches!(replay, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
     );
     assert_eq!(writing, None);
+    assert!(matches!(owner.confirm_named(&config, &location, proposal.review_id), NamedEnrollmentResult::Held));
     assert!(
         matches!(owner.check_named(&config, &location, proposal.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
     );
@@ -1201,7 +1242,7 @@ fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
         return;
     };
     let owner = ApplicantSetupReviews::default();
-    let (request, cancelled) = begin_named_window(&owner, &location, &config);
+    let (request, cancelled) = begin_named_window_for_writing(&owner, &location, &config);
     assert_eq!(
         owner.review(ReviewAction::Withdraw { request }, None),
         ReviewStatus::Withdrawn
@@ -1211,7 +1252,20 @@ fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
     assert!(matches!(result, NamedEnrollmentResult::Held));
     assert_eq!(writing, None);
     assert!(!config.exists());
-    let (_, original) = begin_named_window(&owner, &location, &config);
+    let (request, original) = begin_named_window(&owner, &location, &config);
+    let before = snapshot(&config, &location);
+    let (mixed, writing) = owner.confirm_named_with_writing(&config, &location, original.review_id);
+    assert!(matches!(mixed, NamedEnrollmentResult::Held));
+    assert_eq!(writing, None);
+    assert_eq!(owner.review_for_window(ReviewAction::ReviewNamedNewForWriting {
+        request,
+        display_name: original.display_name.clone(),
+    }, Some(&location), Some(&config)), ReviewStatus::Unavailable);
+    assert_eq!(owner.review_for_window(ReviewAction::ReviewNamedNew {
+        request,
+        display_name: original.display_name.clone(),
+    }, Some(&location), Some(&config)), ReviewStatus::NamedProposal { presentation: original.clone() });
+    assert_eq!(snapshot(&config, &location), before);
     let NamedEnrollmentResult::Confirmed {
         receipt,
         restart_verified: true,
@@ -1225,10 +1279,10 @@ fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
     let before = snapshot(&config, &location);
     let (replay, writing) =
         owner.confirm_named_with_writing(&config, &location, original.review_id);
-    assert!(
-        matches!(replay, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
-    );
+    assert!(matches!(replay, NamedEnrollmentResult::Held));
     assert_eq!(writing, None);
+    assert!(matches!(owner.confirm_named(&config, &location, original.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+    assert!(matches!(owner.check_named(&config, &location, original.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
     assert_passively_unavailable(&Candidate::new(&config, &location));
     assert_eq!(snapshot(&config, &location), before);
 }
@@ -1239,7 +1293,7 @@ fn competing_check_and_withdrawal_between_holds_never_prepare_writing() {
         return;
     };
     let owner = ApplicantSetupReviews::default();
-    let (request, proposal) = begin_named_window(&owner, &location, &config);
+    let (request, proposal) = begin_named_window_for_writing(&owner, &location, &config);
     let (result, writing) =
         owner.confirm_named_with_writing_observed(&config, &location, proposal.review_id, || {
             let before = snapshot(&config, &location);
@@ -1284,7 +1338,7 @@ fn writing_failure_preserves_fresh_enrollment_and_never_licenses_a_retry() {
         return;
     };
     let owner = ApplicantSetupReviews::default();
-    let (_, proposal) = begin_named_window(&owner, &location, &config);
+    let (_, proposal) = begin_named_window_for_writing(&owner, &location, &config);
     let mut lock = None;
     let (result, writing) =
         owner.confirm_named_with_writing_observed(&config, &location, proposal.review_id, || {
