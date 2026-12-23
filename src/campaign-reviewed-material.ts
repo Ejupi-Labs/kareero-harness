@@ -2143,8 +2143,9 @@ export function createCampaignReviewedMaterial(options: Options) {
       showReview(result.value,{status:'nonmember'},ownsFocus.unchanged() ? 'review-heading' : 'preserve');
     } else if (result.outcome === 'stale') {
       awaitingReview = null; awaitingLocal = null;
-      say('The writing direction or selected evidence changed. Check a fresh local letter choice.');
-      render(undefined,false,'preserve');
+      const returnToCheck = ownsFocus.unchanged();
+      say('The writing direction or selected evidence changed. Check the direction again. If a source changed, choose Refresh saved drafts to see the current facts.');
+      render(returnToCheck ? 'check-local-letter' : undefined, false, returnToCheck ? undefined : 'preserve');
     } else {
       say('The local letter is not confirmed. Check or retry this exact review ' + input.operationId + '.');
       render(ownsFocus.unchanged() ? 'check-review' : undefined,false,ownsFocus.unchanged() ? 'reveal' : 'preserve');
