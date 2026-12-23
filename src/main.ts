@@ -312,7 +312,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         </div>
       </div>
       <div class="goal-shortlist"></div>
-      ${options.verifiedOpenings ? `<div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>` : ''}
+      ${options.verifiedOpenings || view.entry ? `<div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>` : ''}
       <div class="goal-panta"></div>
       <div class="actions form-actions">
         ${button('Previously verified openings', 'verified-openings', { secondary: true })}
@@ -409,7 +409,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'verified-openings') {
       const page = route;
       if (!verifiedOpenings) {
-        const reader = options.verifiedOpenings?.(page.goal, 'direct') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke);
+        const reader = options.verifiedOpenings?.(page.goal, 'direct') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke, false, true);
         const back = () => {
           if (route !== page) return;
           page.from.entry = page.child?.returnToParent();
@@ -841,7 +841,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       render();
     }
     if (tool.kind === 'verified-openings') return mountVerifiedOpenings(content, from.goal,
-      options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke), 'Back to agent session', () => back(), pendingAssessments(from.goal), verifiedEntryKey);
+      options.verifiedOpenings?.(from.goal, 'agent') ?? nativeVerifiedOpenings(page.child, options.retainedInvoke, false, true), 'Back to agent session', () => back(), pendingAssessments(from.goal), verifiedEntryKey);
     if (tool.kind === 'online-discovery') return mountOnlineDiscovery(content, {
       goal: from.goal, service: onlineDiscovery, makeId, back,
       profile: options.profileAdapter, readShortlist: options.readCampaignShortlist,
@@ -1147,7 +1147,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) break;
         const goal = from.goal;
         const history = target.dataset.action === 'verified-opening-history';
-        if (history && !options.verifiedOpenings) break;
+        if (history && !options.verifiedOpenings && !from.entry) break;
         leaveCurrentGoal(() => {
           epoch++;
           route = { kind: 'verified-openings', from: rememberOpenSources(from), goal,
