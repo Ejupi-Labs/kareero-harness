@@ -369,6 +369,24 @@ describe('continuing from a saved Browser application to the ordinary email form
     expect(access.unexpected).toEqual([]);
     expect(external.fetch).not.toHaveBeenCalled();
   });
+  it('refuses a changed pair after a newly verified return to the same words', async () => {
+    const { access, read } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'goal');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    const changed = structuredClone(files);
+    changed[0].sha256 = 'f'.repeat(64);
+    read.mockResolvedValueOnce({ packet: version2, attachments: changed });
+    await press(button(view.panel(), 'Review Word attachments'));
+    expect(view.panel().textContent).toContain('Kareero could not confirm these Word attachments.');
+    expect(view.panel().textContent).not.toContain(changed[0].sha256);
+    expect(buttons(view.panel(), 'Continue to Gmail in Agent')).toHaveLength(0);
+    expect(access.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(access.requestsBy('export_application_packet')).toEqual([]);
+  });
   it.each(['get_packet_context', 'get_application_packet'] as const)('does not claim the handback after new reading intent during %s', async held => {
     const { access, onPacketRead } = withAttachments();
     const view = mount(access);
