@@ -539,19 +539,33 @@ async fn eligible_shortlist_keeps_verified_current_posting_when_original_history
     let original = read(12);
     let eligible = original["eligible"].as_array().unwrap();
     assert_eq!(eligible.len(), 2);
-    assert_eq!(eligible[0]["sourceUrl"], "https://boards.greenhouse.io/synthetic/jobs/1");
+    assert_eq!(
+        eligible[0]["sourceUrl"],
+        "https://boards.greenhouse.io/synthetic/jobs/1"
+    );
     assert_eq!(eligible[0]["organization"], "Synthetic Bakery");
-    assert_eq!(eligible[1]["sourceUrl"], "https://boards.greenhouse.io/synthetic/jobs/2");
+    assert_eq!(
+        eligible[1]["sourceUrl"],
+        "https://boards.greenhouse.io/synthetic/jobs/2"
+    );
     assert!(eligible[1].get("organization").is_none());
-    assert!(eligible.iter().all(|row| row.get("currentPosting").is_none()));
+    assert!(
+        eligible
+            .iter()
+            .all(|row| row.get("currentPosting").is_none())
+    );
 
     // History requires the original producer admission. Eligibility independently
     // verifies the current saved official observation against this assessment.
     let db = open(root, false).unwrap().unwrap();
-    assert_eq!(db.execute(
-        "UPDATE requests SET digest='damaged' WHERE id LIKE 'campaign-publication-producer:%'",
-        [],
-    ).unwrap(), 3);
+    assert_eq!(
+        db.execute(
+            "UPDATE requests SET digest='damaged' WHERE id LIKE 'campaign-publication-producer:%'",
+            [],
+        )
+        .unwrap(),
+        3
+    );
     drop(db);
     let before = std::fs::read(root.join(FILE)).unwrap();
     let current = read(12);
@@ -563,9 +577,12 @@ async fn eligible_shortlist_keeps_verified_current_posting_when_original_history
         assert_eq!(row["title"], old["title"]);
         assert_eq!(row["rank"], old["rank"]);
         assert_eq!(row["findings"], old["findings"]);
-        assert_eq!(row["currentPosting"], json!({
-            "sourceUrl": old["sourceUrl"], "organization": old["organization"]
-        }));
+        assert_eq!(
+            row["currentPosting"],
+            json!({
+                "sourceUrl": old["sourceUrl"], "organization": old["organization"]
+            })
+        );
         assert!(row.get("organization").is_none() && row.get("sourceUrl").is_none());
     }
     let other = current["otherDecisions"].as_array().unwrap();
@@ -574,7 +591,13 @@ async fn eligible_shortlist_keeps_verified_current_posting_when_original_history
     assert!(other[0].get("currentPosting").is_none());
     let expired = read(21);
     assert_eq!(expired["eligible"], json!([]));
-    assert!(expired["otherDecisions"].as_array().unwrap().iter().all(|row| row.get("currentPosting").is_none()));
+    assert!(
+        expired["otherDecisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("currentPosting").is_none())
+    );
     assert_eq!(read(12), current);
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
 }
@@ -584,10 +607,15 @@ async fn current_shortlist_context_refuses_a_crossed_official_source() {
     let profile = tempfile::tempdir().unwrap();
     let root = profile.path();
     let goal = Uuid::new_v4();
-    GoalStore::new(root).create_goal(crate::goals::CreateGoalInput {
-        id: goal.to_string(), title: "Synthetic search".into(), aim: None,
-    }).unwrap();
-    let adoption = crate::campaign::draft_order_fixture::current_campaign(root, goal, "87242").await;
+    GoalStore::new(root)
+        .create_goal(crate::goals::CreateGoalInput {
+            id: goal.to_string(),
+            title: "Synthetic search".into(),
+            aim: None,
+        })
+        .unwrap();
+    let adoption =
+        crate::campaign::draft_order_fixture::current_campaign(root, goal, "87242").await;
     let crate::campaign_document_packet::Scope::Campaign(campaign) = adoption.scope else {
         panic!("expected Campaign scope");
     };
@@ -607,7 +635,10 @@ async fn current_shortlist_context_refuses_a_crossed_official_source() {
     let view = serde_json::to_value(list(root, goal, now()).unwrap()).unwrap();
     // A public source label must not treat a structurally matching but crossed
     // URL as the verified publication for a human-facing current row.
-    assert_eq!(view["eligible"][0]["assessmentId"], json!(adoption.assessment));
+    assert_eq!(
+        view["eligible"][0]["assessmentId"],
+        json!(adoption.assessment)
+    );
     assert!(view["eligible"][0].get("currentPosting").is_none());
     assert!(view["eligible"][0].get("sourceUrl").is_none());
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
