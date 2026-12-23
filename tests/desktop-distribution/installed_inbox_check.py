@@ -96,6 +96,9 @@ FIREFOX_STEPS = (
 FIREFOX_FAILURES = {
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
+    "firefox-file-picker-presentation-owner", "firefox-file-picker-dialog-owner",
+    "firefox-file-picker-location-owner", "firefox-file-picker-readback-owner",
+    "firefox-file-picker-dismissal-owner",
     "firefox-file-picker-accessible", "firefox-file-picker-shape", "firefox-file-picker-focus",
     "firefox-file-picker-location", "firefox-file-picker-readback",
     "firefox-file-picker-dismissal", "firefox-fixture", "firefox-toolbar", "firefox-unread",

@@ -637,8 +637,15 @@ class FirefoxSession:
         candidate = picker_window_row(rows, self.window)
         main = int(self.window, 16)
         if candidate is None:
-            require(allow_pending and expected is None and self.x_focus(PICKER_OWNER) == (main, main), PICKER_OWNER)
-            return None
+            require(allow_pending and expected is None, PICKER_OWNER)
+            crossing = self.x_focus(PICKER_OWNER)
+            if crossing == (main, main):
+                return None
+            # The dialog can be mapped between wmctrl and either X focus
+            # query. Identify it independently before crediting that change.
+            # This observation never authorizes input or replaces a lost XID.
+            candidate = picker_window_row(self.owned_windows(PICKER_OWNER), self.window)
+            require(candidate is not None and set(crossing) <= {main, int(candidate[0], 16)}, PICKER_OWNER)
         target = candidate[0]
         require(expected is None or expected == target, PICKER_OWNER)
         xid = int(target, 16)
@@ -714,38 +721,48 @@ class FirefoxSession:
         raise CheckFailure(PICKER_DISMISSAL)
 
     def load_file(self):
-        target = self.wait_for_picker()
-        deadline = time.monotonic() + 15
-        identity = None
-        while time.monotonic() < deadline:
-            chooser, _ = self.observe_picker(target, identity)
-            if chooser:
-                if identity is None:
-                    identity = picker_identity(chooser)
-                else:
-                    require_picker(chooser, identity)
-                if chooser[2] is not None:
-                    break
-            time.sleep(0.12)
-        else:
-            raise CheckFailure(PICKER_FOCUS if identity is not None else PICKER_ACCESSIBLE)
-        input_command("xdotool", "key", "--clearmodifiers", "ctrl+l", reason=PICKER_LOCATION)
+        stage = "presentation"
+        try:
+            target = self.wait_for_picker()
+            stage = "dialog"
+            deadline = time.monotonic() + 15
+            identity = None
+            while time.monotonic() < deadline:
+                chooser, _ = self.observe_picker(target, identity)
+                if chooser:
+                    if identity is None:
+                        identity = picker_identity(chooser)
+                    else:
+                        require_picker(chooser, identity)
+                    if chooser[2] is not None:
+                        break
+                time.sleep(0.12)
+            else:
+                raise CheckFailure(PICKER_FOCUS if identity is not None else PICKER_ACCESSIBLE)
+            stage = "location"
+            input_command("xdotool", "key", "--clearmodifiers", "ctrl+l", reason=PICKER_LOCATION)
 
-        self.wait_for_location(target, identity)
-        chooser, viewport = self.observe_picker(target, identity)
-        require_picker(chooser, identity)
-        require(chooser[2] is not None, PICKER_FOCUS)
-        require(picker_location(chooser, viewport) is not None, PICKER_LOCATION)
-        input_command("xdotool", "type", "--clearmodifiers", "--delay", "6", "--", str(self.xpi), reason=PICKER_LOCATION)
+            self.wait_for_location(target, identity)
+            chooser, viewport = self.observe_picker(target, identity)
+            require_picker(chooser, identity)
+            require(chooser[2] is not None, PICKER_FOCUS)
+            require(picker_location(chooser, viewport) is not None, PICKER_LOCATION)
+            input_command("xdotool", "type", "--clearmodifiers", "--delay", "6", "--", str(self.xpi), reason=PICKER_LOCATION)
 
-        self.wait_for_location(target, identity, str(self.xpi))
-        chooser, viewport = self.observe_picker(target, identity)
-        require_picker(chooser, identity)
-        require(chooser[2] is not None, PICKER_FOCUS)
-        location = picker_location(chooser, viewport)
-        require(location is not None and location.get("raw_text") == str(self.xpi), PICKER_READBACK)
-        input_command("xdotool", "key", "--clearmodifiers", "Return", reason=PICKER_READBACK)
-        self.wait_for_dismissal(target)
+            stage = "readback"
+            self.wait_for_location(target, identity, str(self.xpi))
+            chooser, viewport = self.observe_picker(target, identity)
+            require_picker(chooser, identity)
+            require(chooser[2] is not None, PICKER_FOCUS)
+            location = picker_location(chooser, viewport)
+            require(location is not None and location.get("raw_text") == str(self.xpi), PICKER_READBACK)
+            input_command("xdotool", "key", "--clearmodifiers", "Return", reason=PICKER_READBACK)
+            stage = "dismissal"
+            self.wait_for_dismissal(target)
+        except CheckFailure as failed:
+            if failed.reason == PICKER_OWNER:
+                raise CheckFailure("firefox-file-picker-" + stage + "-owner") from None
+            raise
 
     def navigate_fixture(self):
         self.activate()
