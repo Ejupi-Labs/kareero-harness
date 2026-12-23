@@ -52,6 +52,26 @@ grant period for active editing. A new stage may be necessary to supply the
 second source close to its active visit. Never renew a grant to read an original
 in History and never use a fixture to recover a missing original.
 
+## Preserve the original window and its keyboard path
+
+After creating the workspace, open a normal installed window. The desktop
+exposes an application above its frame. Checking a focused control against a
+slice that drops the frame's parent creates a broken path, even on an
+otherwise valid tree. Preserve the verified owner chain for all focus,
+label, reading and form comparisons. Keep controls strictly inside the
+single visible Kareero frame owned by the original process. The application
+is structural only. Reject a missing, repeated, foreign, cyclic or changed
+owner, a competing window or focus outside the current frame. No guessing
+from a caption, ignoring a broken parent or substituting another control.
+
+Exercise the real window reader's projected tree with an application, a
+frame and nested focused controls. Verify the goal action and its labelled
+title, plus missing and conflicting parents, outside focus and a second
+window. Keep the existing foreground and original X input checks before
+every key. Distinguish readiness, tree scope and keyboard ownership
+failures with fixed, non-identifying refusal reasons. Repeat the ordinary
+installed visit through the first goal, facts, Word file and cold return.
+
 ## The first installed Campaign journey
 
 1. In a normal installed launch, open the exact saved goal and locate the chosen
