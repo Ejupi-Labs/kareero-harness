@@ -534,12 +534,16 @@ pub(crate) enum MaterialsStep {
     ReturnToDiscovery,
 }
 
-#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct MaterialsMoveInput {
-    entry: String,
-    step: MaterialsStep,
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+fn materials_step(body: &tauri::ipc::InvokeBody) -> Result<(Uuid, MaterialsStep), Unavailable> {
+    let tauri::ipc::InvokeBody::Json(payload) = body else {return Err(Unavailable);};
+    let request = payload.as_object().filter(|map|map.len()==1).ok_or(Unavailable)?;
+    let input = request.get("input").and_then(|v|v.as_object()).filter(|map|map.len()==2).ok_or(Unavailable)?;
+    let entry = input.get("entry").and_then(|v|v.as_str()).filter(|s|s.len()==36).ok_or(Unavailable)?;
+    let id = Uuid::parse_str(entry).map_err(|_|Unavailable)?;
+    if id.get_version_num()!=4 || id.get_variant()!=uuid::Variant::RFC4122 || entry!=id.to_string() { return Err(Unavailable); }
+    let step = input.get("step").filter(|v|v.is_string()).ok_or(Unavailable)?;
+    Ok((id, MaterialsStep::deserialize(step).map_err(|_|Unavailable)?))
 }
 
 #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
@@ -547,17 +551,12 @@ pub(crate) struct MaterialsMoveInput {
 pub(crate) async fn move_saved_materials_entry(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: MaterialsMoveInput,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<String, Unavailable> {
     let caller = Caller::from_window(&window)?;
-    let handle = Uuid::parse_str(&input.entry).map_err(|_| Unavailable)?;
-    if input.entry != handle.to_string() {
-        return Err(Unavailable);
-    }
+    let (handle,step) = materials_step(request.body())?;
     let entries = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        entries.move_materials(&caller, handle, input.step)
-    })
-    .await
-    .map_err(|_| Unavailable)?
+    tauri::async_runtime::spawn_blocking(move || entries.move_materials(&caller, handle, step))
+        .await
+        .map_err(|_| Unavailable)?
 }

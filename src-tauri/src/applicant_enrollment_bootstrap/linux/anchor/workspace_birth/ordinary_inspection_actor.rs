@@ -8,7 +8,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read, Write},
-    path::PathBuf,
+    path::Path,
     sync::Arc,
 };
 use uuid::Uuid;
@@ -32,7 +32,7 @@ fn pause(point: &str, binding: Option<&Value>) {
 }
 
 fn request(
-    root: &PathBuf,
+    root: &Path,
     entries: &Arc<Entries>,
     offers: &Arc<Offers>,
     setup: bool,
@@ -40,7 +40,7 @@ fn request(
     expected: &str,
 ) -> Value {
     let reply = tauri::async_runtime::block_on(inspect_request(
-        root.clone(),
+        root.to_path_buf(),
         "main",
         entries,
         offers,
