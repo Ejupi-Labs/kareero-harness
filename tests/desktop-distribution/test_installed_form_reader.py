@@ -6,9 +6,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-import installed_desktop_window as captured
+from test_installed_desktop_window import load_window as captured_window
 import installed_form_reader as reader
-import installed_packet_window as entered
+from test_installed_packet_window import load_window as entered_window
 import installed_packet_question as question
 
 
@@ -123,7 +123,7 @@ class FormReaderTests(unittest.TestCase):
             self.assertTrue(ready([target]))
             return [target]
 
-        for driver, prefix in ((entered, "packet"), (captured, "capture-packet")):
+        for driver, prefix in ((entered_window(), "packet"), (captured_window(), "capture-packet")):
             with self.subTest(driver=driver.__name__):
                 window = Mock()
                 window.client.return_value = (0, 0, 480, 300)
