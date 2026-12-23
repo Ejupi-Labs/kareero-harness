@@ -459,3 +459,36 @@ there is no input in any of these cases. Keep every eligibility condition,
 the bounded observation of the original request, both native choices and
 the single deliberate Send unchanged. Recheck with the paired browser
 and desktop in a new disposable profile.
+
+## Recognize the original empty text container
+
+Firefox's [Linux accessibility bridge](https://github.com/mozilla-firefox/firefox/blob/main/accessible/atk/AccessibleWrap.cpp)
+exports EditableText together with Text and Hypertext on text roles.
+Inspect actual state and contents without attempting an edit. On the
+original anonymous notification only, accept this combination when all
+three interfaces are present, there is no Selection or Value interface,
+no editable, active, selected, focused or focusable state, no text,
+text selection, link, action or child and every observation succeeds.
+A lone EditableText, a failed read, a nonzero count or an inconsistent
+surface prevents input. Keep the two complete observations, the current
+reviewed popup checks and the exact native ownership rules above.
+
+After the single verified Allow click Firefox may return that very same
+container to its original empty state. Distinguish this case from an
+offer that remains visible or unresolved. Only after observing the full
+offer on that exact original container and completing the verified click,
+compare two fresh complete observations with the pre-request native
+identity, ancestry, state, geometry and empty surface. Require the original
+process, registration, frame, selected fixture and active window. Require
+no descendant, other notification, competing chooser, residual wording
+or choices. Any change or missing proof prevents this classification.
+During the request itself an empty presentation never satisfies the offer.
+
+The restored empty surface proves only that no choice is currently
+displayed. It cannot grant access. Keep the existing continuous absence
+interval for the one permitted popup reopen, independently verify the
+extension's explicit answer and follow the existing retained or fresh
+listing review and destination checks before a deliberate Send. Exercise
+changed and unreadable second observations, missing prior evidence, a
+remnant with content, a visible offer and refusal. Verify no extra input
+and no private text in failures. Repeat the real paired browser journey.
