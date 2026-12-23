@@ -32,6 +32,8 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   panel.setAttribute('aria-labelledby', title.id);
   trigger.setAttribute('aria-controls', panel.id); trigger.setAttribute('aria-expanded', 'false');
   const status = el('p', '', 'vacancy-notice'); status.setAttribute('role', 'status');
+  let currentMessage: HTMLSpanElement | null = null;
+  const earlierMessages = new Map<HTMLSpanElement, [HTMLSpanElement, HTMLBRElement]>();
   const answer = el('div');
   title.dataset.focusIdentity = '';
   answer.append(title, status);
@@ -54,12 +56,42 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   const active = (sequence: number) => alive && !panel.hidden && token === sequence;
   const ownsFocus = () => panel.contains(doc.activeElement);
   const formatLocation = (value: VacancyBrief['location']) => value === null ? 'Any Swiss location' : pantaLocations[value];
-  function report(message: string) { if (status.textContent !== message) status.textContent = message; }
+  function isSelected(node: Node) {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let i = 0; i < selection.rangeCount; i++) {
+      if (selection.getRangeAt(i).intersectsNode(node)) return true;
+    }
+    return false;
+  }
+  function releaseEarlierMessages() {
+    for (const [message, [note, line]] of earlierMessages) {
+      if (!panel.hidden && isSelected(message)) continue;
+      message.remove(); note.remove(); line.remove(); earlierMessages.delete(message);
+    }
+  }
+  function report(message: string) {
+    releaseEarlierMessages();
+    if ((currentMessage?.textContent ?? '') === message) return;
+    if (currentMessage && !panel.hidden && isSelected(currentMessage)) {
+      // Retain the actual selected text node until reading or copying ends.
+      // The same live region announces only the new, current answer.
+      currentMessage.setAttribute('aria-hidden', 'true');
+      const note = el('span', ' (Earlier message kept for copying.)'); note.setAttribute('aria-hidden', 'true');
+      const line = el('br'); line.setAttribute('aria-hidden', 'true');
+      currentMessage.after(note, line);
+      earlierMessages.set(currentMessage, [note, line]); currentMessage = null;
+    }
+    if (!message) { currentMessage?.remove(); currentMessage = null; return; }
+    if (!currentMessage) { currentMessage = el('span'); status.append(currentMessage); }
+    currentMessage.textContent = message;
+  }
   function focusChanged() { answerVisit?.abort(); }
   function edited() { version++; answerVisit?.abort(); describeWorking(); }
   form.addEventListener('input', edited);
   form.addEventListener('change', edited);
   doc.addEventListener('focusin', focusChanged, true);
+  doc.addEventListener('selectionchange', releaseEarlierMessages);
 
   function facts(criteria: VacancyBrief) {
     const list = el('dl', undefined, 'vacancy-facts');
@@ -300,6 +332,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   }
   return { trigger, panel, dispose() {
     alive = false; close(false); form.removeEventListener('input', edited); form.removeEventListener('change', edited);
-    doc.removeEventListener('focusin', focusChanged, true); reading.dispose();
+    doc.removeEventListener('focusin', focusChanged, true);
+    doc.removeEventListener('selectionchange', releaseEarlierMessages); reading.dispose();
   } };
 }
