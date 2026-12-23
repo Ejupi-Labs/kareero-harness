@@ -635,9 +635,19 @@ it.each(['current row', 'later Back', 'inactive window', 'selected text'] as con
       expect(document.getSelection()!.toString()).toBe(label);
       expect(original.isConnected).toBe(true);
       expect(original.getAttribute('aria-disabled')).toBe('true');
+      expect(refresh.getAttribute('aria-disabled')).toBeNull();
       document.getSelection()!.removeAllRanges();
       document.dispatchEvent(new Event('selectionchange'));
       await wait();
+      expect(original.isConnected).toBe(true);
+      expect(focus).not.toHaveBeenCalled();
+      original.click();
+      expect(actions).toEqual(['list', 'list']);
+      refresh.click();
+      expect(document.activeElement).toBe(refresh);
+      expect(actions).toEqual(['list', 'list', 'list']);
+      focus.mockClear();
+      finish(result); await wait();
     }
     expect(focus).not.toHaveBeenCalled();
     if (decision === 'current row') expect(document.activeElement).toBe(refresh);
