@@ -126,12 +126,12 @@ def observed_option(tree, row, expected):
     return row['text'] == expected or reported == {expected}
 
 
-def nearest_item(tree, row):
+def nearest_item(tree, row, reason='campaign-publication'):
     index = index_nodes(tree)
     for key in ancestors(index, row):
         if index[key]['role'] == 'list item':
             return index[key]
-    raise WindowFailure('campaign-publication')
+    raise WindowFailure(reason)
 
 
 def paragraph_groups(tree, owner, expected):
@@ -265,7 +265,7 @@ class Journey:
             time.sleep(.06)
         raise WindowFailure(reason)
 
-    def activate(self, name, reason='campaign-control', *, selector=None, reverse=False):
+    def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None):
         selector = selector or (lambda tree: named_buttons(tree, name))
         expected = self.focus(selector, reason, reverse)
         tree, view = self.snapshot()
@@ -273,6 +273,8 @@ class Journey:
         focused = focus_leaf(tree)
         require(focused is not None and chosen['id'] == expected['id'] == focused['id'] and in_view(chosen, view)
                 and AVAILABLE <= chosen['states'], reason)
+        if witness is not None:
+            require(witness(tree, chosen, view), reason)
         self.key('Return')
 
     def text(self, label, value, roles=ENTRIES):
@@ -409,32 +411,64 @@ def read_profile_source(journey, words, source, caption):
     journey.scan(groups, reason)
 
 
-def publication_control(tree, action, context, *, shortlist=False):
-    choices = named_buttons(tree, action)
-    if not choices:
-        return []
-    owner = nearest_item(tree, choices[0])
+def publication_caption(tree, choice, context, *, shortlist=False):
+    reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
+    owner = nearest_item(tree, choice, reason)
     rows = children(tree, owner)
-    reason = 'campaign-publication'
+    index = index_nodes(tree)
+    require({'VISIBLE', 'SHOWING'} <= owner['states'] and 'EDITABLE' not in owner['states'], reason)
     if shortlist:
         leaf_projection(tree, ROLE, reason, {'heading'}, within=rows)
-    if values(owner) != {context}:
-        leaf_projection(tree, context, reason, within=rows)
+        caption = leaf_projection(tree, context, reason, {'paragraph', 'section-text', 'static', 'text'}, within=rows)
+    else:
+        siblings = [row for row in tree if row['parent'] == owner['parent'] and row['role'] == 'list item']
+        require(siblings == [owner], reason)
+        # The description must identify the separate read-only paragraph in the
+        # selected row. A label assembled from the whole list item is insufficient.
+        related = choice.get('description_ids', ())
+        require(choice.get('description') == context and len(related) == 1 and related[0] in index, reason)
+        caption = index[related[0]]
+        require(caption in rows and caption['role'] in {'paragraph', 'section-text'} and
+                values(caption) == {context}, reason)
+        require(not any(row['role'] in BUTTON_ROLES or 'EDITABLE' in row['states'] for row in children(tree, caption)), reason)
+        leaf = leaf_projection(tree, context, reason, {'paragraph', 'section-text', 'static', 'text'}, within=rows)
+        require(leaf['id'] == caption['id'] or caption['id'] in ancestors(index, leaf), reason)
+    require(caption['id'] not in ancestors(index, choice) and tree.index(caption) < tree.index(choice), reason)
+    require({'VISIBLE', 'SHOWING'} <= caption['states'] and 'EDITABLE' not in caption['states'] and
+            all('VISIBLE' in index[key]['states'] and 'EDITABLE' not in index[key]['states']
+                for key in ancestors(index, caption) if index[key]['role'] not in STRUCTURAL), reason)
+    return caption
+
+
+def publication_control(tree, action, context, *, shortlist=False):
+    reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
+    choices = [row for row in tree if row['role'] in BUTTON_ROLES and row['name'] == action and 'VISIBLE' in row['states']]
+    require(len(choices) <= 1, reason)
+    if choices:
+        publication_caption(tree, choices[0], context, shortlist=shortlist)
     return choices
 
 
 def choose_publication(journey, scope):
-    reason = 'campaign-publication'
-    require(scope['publication']['sourceUrl'] == SOURCE_URL and scope['publication']['title'] == ROLE, reason)
-    journey.read('Campaign shortlist', roles={'heading'}, reason=reason)
-    shortlist = lambda tree: publication_control(tree, 'Prepare application', f'{GOAL} · Employer unknown · {SOURCE_URL}', shortlist=True)
-    journey.activate('Prepare application', reason, selector=shortlist)
-    journey.read('Current eligible assessment.', reason=reason)
-    picker = lambda tree: publication_control(tree, 'Review documents for this vacancy', f'{ROLE} · greenhouse / synthetic / 42')
-    journey.activate('Review documents for this vacancy', reason, selector=picker)
-    journey.read('Prepare documents', roles={'heading'}, reason=reason)
+    shortlist_context = f'{GOAL} · Employer unknown · {SOURCE_URL}'
+    shortlist_action = 'Prepare application'
+    require(scope['publication']['sourceUrl'] == SOURCE_URL and scope['publication']['title'] == ROLE, 'campaign-shortlist-identity')
+    journey.read('Campaign shortlist', roles={'heading'}, reason='campaign-shortlist-ready')
+    shortlist = lambda tree: publication_control(tree, shortlist_action, shortlist_context, shortlist=True)
+    journey.wait(lambda tree, view: shortlist(tree), 'campaign-shortlist-identity')
+    journey.activate(shortlist_action, 'campaign-shortlist-activation', selector=shortlist,
+                     witness=lambda tree, choice, view: in_view(publication_caption(tree, choice, shortlist_context, shortlist=True), view))
+    journey.read('Campaign document packet', roles={'heading'}, reason='campaign-picker-ready')
+    journey.read('Current eligible assessment.', reason='campaign-picker-ready')
+    picker_context = f'{ROLE} · greenhouse / synthetic / 42'
+    picker_action = 'Review documents for this vacancy'
+    picker = lambda tree: publication_control(tree, picker_action, picker_context)
+    journey.wait(lambda tree, view: picker(tree), 'campaign-picker-identity')
+    journey.activate(picker_action, 'campaign-picker-activation', selector=picker,
+                     witness=lambda tree, choice, view: in_view(publication_caption(tree, choice, picker_context), view))
+    journey.read('Prepare documents', roles={'heading'}, reason='campaign-picker-activation')
     journey.mark('campaign-publication-selected')
-    journey.activate('Prepare a document from confirmed facts', reason)
+    journey.activate('Prepare a document from confirmed facts', 'campaign-draft')
 
 
 def review_material(journey, inputs):

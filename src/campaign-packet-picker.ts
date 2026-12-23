@@ -4,7 +4,8 @@ import type { LetterHistoryAnchor } from './campaign-reviewed-material';
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import { captureDocumentScroll } from './document-recovery-feedback';
-import { observeReviewText } from './review-text-interaction';
+import { watchPacketReading } from './campaign-packet-reading';
+import { focusWorkspaceControl } from './workspace-focus';
 import type { OpenCareerProfile } from './campaign-cv-wording-editor';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
 
@@ -79,13 +80,16 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     control.className = 'button button-secondary';
     control.textContent = label;
     control.addEventListener('click', () => {
-      if (!disposed && control.getAttribute('aria-disabled') !== 'true') click();
+      if (live(control) && !control.disabled && control.getAttribute('aria-disabled') !== 'true') click();
+    });
+    control.addEventListener('keydown', event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
     });
     return control;
   };
   const section = doc.createElement('section');
-  section.className = 'detail';
-  const textInteraction = observeReviewText(section);
+  section.className = 'detail campaign-packet-picker';
+  const reading = watchPacketReading(section);
   const heading = doc.createElement('h1');
   heading.textContent = 'Campaign document packet';
   heading.tabIndex = -1;
@@ -99,13 +103,32 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   let cursor: string | null = null;
   let busy = false;
   let disposed = false;
+  const retired = new WeakSet<HTMLButtonElement>();
   const seen = new Set<string>();
   const cursors = new Set<string>();
+  const current = () => !disposed && section.isConnected && host.contains(section);
+  const live = (control: HTMLButtonElement) => current() && section.contains(control) && !retired.has(control) &&
+    !control.closest('[hidden], [inert], [aria-hidden="true"]');
+  function captionRow(assessmentId: string, value: string) {
+    const line = doc.createElement('li');
+    line.className = 'campaign-publication-row';
+    line.dataset.focusContext = '';
+    const caption = doc.createElement('p');
+    caption.className = 'campaign-publication-caption';
+    caption.id = 'campaign-publication-' + assessmentId;
+    caption.textContent = value;
+    caption.dataset.focusIdentity = '';
+    line.append(caption);
+    return { line, caption };
+  }
+  function describe(control: HTMLButtonElement, caption: HTMLElement) {
+    control.setAttribute('aria-describedby', caption.id);
+  }
   function draw(message: string) {
     status.textContent = message;
     more.hidden = cursor === null;
     for (const control of [refresh, more, ...list.querySelectorAll('button')]) {
-      if (busy) control.setAttribute('aria-disabled', 'true');
+      if (busy || retired.has(control)) control.setAttribute('aria-disabled', 'true');
       else control.removeAttribute('aria-disabled');
     }
     options.announce(message);
@@ -135,18 +158,18 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
           || !officialIdentity(observation.identity) || !isGoalId(observation.verificationId)
           || ![observation.responseSha256, observation.contentSha256, observation.textSha256].every(digest)) throw new Error();
       const reply = await lookupPanta(row);
-      if (disposed) return;
+      if (!current()) return;
       const identity = reply.officialIdentity;
-      const line = doc.createElement('li');
-      line.append(doc.createTextNode([reply.title, reply.organization,
-        `Panta · ${identity.authority} / ${identity.tenant} / ${identity.postingId}`].filter(Boolean).join(' · ')));
+      const { line, caption } = captionRow(assessmentId, [reply.title, reply.organization,
+        `Panta · ${identity.authority} / ${identity.tenant} / ${identity.postingId}`].filter(Boolean).join(' · '));
       const open = action('Review documents for this vacancy', () => void adopt(reply, open));
+      describe(open, caption);
       line.append(open);
       list.append(line);
       busy = false;
       draw('Current saved Panta vacancy.');
     } catch {
-      if (disposed) return;
+      if (!current()) return;
       busy = false;
       draw('This saved Panta vacancy cannot be confirmed for editing. Return to the shortlist to check again or open its earlier review in Document review history.');
     }
@@ -159,62 +182,79 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     try {
       if (row.goalId !== options.goalId || ![row.goalId, row.campaignId, row.assessmentId].every(isGoalId)) throw new Error();
       const reply = await call('manage_goal_packet_candidate', { input: { version: 1, action: 'get', ...row } });
-      if (disposed) return;
+      if (!current()) return;
       if (!object(reply) || reply.version !== 1 || !sameRow(reply, row) || !text(reply.title, 2000)
           || (reply.organization !== null && !text(reply.organization, 2000)) || !officialIdentity(reply.officialIdentity)) throw new Error();
       const identity = reply.officialIdentity;
-      const line = doc.createElement('li');
-      line.append(doc.createTextNode([reply.title, reply.organization, [identity.authority, identity.tenant, identity.postingId].join(' / ')].filter(Boolean).join(' · ')));
+      const { line, caption } = captionRow(row.assessmentId, [reply.title, reply.organization,
+        [identity.authority, identity.tenant, identity.postingId].join(' / ')].filter(Boolean).join(' · '));
       if (reply.status === 'candidate' && candidate(reply)) {
         const open = action('Review documents for this vacancy', () => void adopt(reply, open));
+        describe(open, caption);
         line.append(open);
         list.append(line);
         busy = false; draw('Current eligible assessment.');
       } else if (reply.status === 'adoption_required' && reply.candidateDigest === null) {
-        const review = action('Review adoption of this vacancy', () => void startAdoptionReview(row, identity, review));
+        const review = action('Review adoption of this vacancy', () => void startAdoptionReview(row, identity, review, caption));
+        describe(review, caption);
         line.append(review); list.append(line);
         busy = false; draw('This assessment authorized evaluation only. Adoption requires a separate approval.');
       } else { throw new Error(); }
     } catch {
-      if (disposed) return;
+      if (!current()) return;
       busy = false; draw('This assessment is unavailable or no longer eligible for this goal.');
     }
   }
-  function adoptionUnavailable(message: string) {
-    list.replaceChildren();
+  function adoptionUnavailable(message: string, control: HTMLButtonElement, ownsView: boolean) {
+    retired.add(control);
+    if (ownsView) list.replaceChildren();
     busy = false;
     draw(message);
-    refresh.focus();
+    if (ownsView) focusWorkspaceControl(refresh);
   }
 
-  async function startAdoptionReview(row: PacketRow, identity: PublicationIdentity, control: HTMLButtonElement) {
-    if (busy || disposed) return;
+  async function startAdoptionReview(row: PacketRow, identity: PublicationIdentity, control: HTMLButtonElement, caption: HTMLElement) {
+    if (busy || !live(control)) return;
+    const owns = reading.checkpoint();
     busy = true;
     draw('Preparing the local adoption review…');
     try {
       const reviewed = await reviewAdoption(call, row, identity);
-      if (disposed) return;
-      const approve = action('Approve adoption', () => void confirmAdoption(row, reviewed));
+      if (!live(control)) return;
+      if (!owns()) {
+        busy = false;
+        draw('Choose Review adoption again when you are ready to review the selected assessment.');
+        return;
+      }
+      const approve = action('Approve adoption', () => void confirmAdoption(row, reviewed, approve));
+      describe(approve, caption);
+      retired.add(control);
       control.replaceWith(approve);
       busy = false;
       draw('Adopt this assessed vacancy for document preparation until ' + new Date(reviewed.expiresAt * 1000).toUTCString() + '.');
-      approve.focus();
+      focusWorkspaceControl(approve, caption.parentElement);
     } catch {
-      if (!disposed) adoptionUnavailable('The adoption review is unavailable. Check the selected assessment again.');
+      if (live(control)) adoptionUnavailable('The adoption review is unavailable. Check the selected assessment again.', control, owns());
     }
   }
 
-  async function confirmAdoption(row: PacketRow, reviewed: Awaited<ReturnType<typeof reviewAdoption>>) {
-    if (busy || disposed) return;
+  async function confirmAdoption(row: PacketRow, reviewed: Awaited<ReturnType<typeof reviewAdoption>>, control: HTMLButtonElement) {
+    if (busy || !live(control)) return;
+    const owns = reading.checkpoint();
     busy = true;
     draw('Recording adoption…');
     try {
       await approveAdoption(call, row, reviewed);
-      if (disposed) return;
+      if (!live(control)) return;
+      if (!owns()) {
+        adoptionUnavailable('Adoption was recorded. Check the selected assessment to reopen its current state.', control, false);
+        return;
+      }
       busy = false;
+      retired.add(control);
       await loadSelected(row);
     } catch {
-      if (!disposed) adoptionUnavailable('Adoption could not be confirmed. Check the selected assessment to reopen its current state.');
+      if (live(control)) adoptionUnavailable('Adoption could not be confirmed. Check the selected assessment to reopen its current state.', control, owns());
     }
   }
 
@@ -224,7 +264,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     draw('Reading eligible assessments…');
     try {
       const reply = await call('manage_goal_packet_candidate', { input: { version: 1, action: 'list', goalId: options.goalId, before } });
-      if (disposed) return;
+      if (!current()) return;
       if (!object(reply) || reply.version !== 1 || reply.status !== 'candidates' || reply.goalId !== options.goalId
           || !Array.isArray(reply.candidates) || reply.candidates.length > 20 || !reply.candidates.every(candidate)
           || (reply.nextBefore !== null && (!isGoalId(reply.nextBefore) || (before !== null && cursors.has(reply.nextBefore))))) throw new Error();
@@ -246,20 +286,18 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
       draw(seen.size > 0 ? 'Choose an assessed vacancy to review its documents.'
         : cursor ? 'No eligible assessments on this page.' : 'No eligible assessments for this goal.');
     } catch {
-      if (disposed) return;
+      if (!current()) return;
       busy = false;
       draw('Could not read the eligible assessments.');
     }
   }
   async function adopt(item: Candidate, control: HTMLButtonElement) {
-    if (busy) return;
+    if (busy || !live(control)) return;
     const retained = options.target && 'contextId' in options.target ? options.target : undefined;
     const panta = item.sourceKind === 'panta_local';
-    const initialFocus = doc.activeElement;
-    const laterTextInteraction = textInteraction.checkpoint();
+    const owns = reading.checkpoint();
     busy = true;
     draw('Checking the selected assessment…');
-    const scroll = captureDocumentScroll(doc);
     let selected: PacketContext | null = null;
     let activePanta: PantaPacketRow | undefined;
     try {
@@ -274,19 +312,23 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
         if (!activePanta || !sameRetainedPanta(reply, activePanta)) selected = null;
       }
     } catch { /* No correlated selection was received. */ }
-    if (disposed) return;
+    if (!live(control)) return;
     busy = false;
-    const ownsView = !panta || (doc.hasFocus() && doc.activeElement === initialFocus && scroll.unchanged() && !laterTextInteraction());
+    const ownsView = owns();
     const laterScroll = ownsView ? undefined : captureDocumentScroll(doc);
     if (!selected) {
-      if (options.target && ownsView) list.replaceChildren();
+      if (options.target) {
+        retired.add(control);
+        if (ownsView) list.replaceChildren();
+      }
       draw('Could not confirm this assessment. Check its current eligibility before choosing again.');
       if (ownsView) (options.target ? refresh : control).focus();
       laterScroll?.restore();
       return;
     }
     if (!ownsView) {
-      draw('Current saved Panta vacancy. Choose it again to review its documents.');
+      draw(panta ? 'Current saved Panta vacancy. Choose it again to review its documents.'
+        : 'Current eligible assessment. Choose it again to review its documents.');
       laterScroll?.restore();
       return;
     }
@@ -307,11 +349,14 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
         });
       } : undefined,
       onBack: () => {
-        packet?.dispose();
+        if (disposed || !packet || !host.isConnected || host.contains(section)) return;
+        const ownedFocus = doc.hasFocus() && host.contains(doc.activeElement);
+        packet.dispose();
         packet = null;
         host.replaceChildren(section);
-        draw('Choose an assessed vacancy to review its documents.');
-        control.focus();
+        draw(options.target ? panta ? 'Current saved Panta vacancy.' : 'Current eligible assessment.'
+          : 'Choose an assessed vacancy to review its documents.');
+        if (ownedFocus && live(control)) focusWorkspaceControl(control, control.closest<HTMLElement>('[data-focus-context]'));
       },
     });
     host.replaceChildren();
@@ -320,5 +365,5 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   host.replaceChildren(section);
   heading.focus();
   void read();
-  return { dispose() { disposed = true; textInteraction.dispose(); delivery?.dispose(); packet?.dispose(); host.replaceChildren(); } };
+  return { dispose() { disposed = true; reading.dispose(); delivery?.dispose(); packet?.dispose(); host.replaceChildren(); } };
 }

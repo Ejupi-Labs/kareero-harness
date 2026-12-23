@@ -33,6 +33,8 @@ REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-i
     'application-retirement', 'window-manager-retirement', 'accessibility-unavailable',
     'campaign-window', 'campaign-readiness', 'campaign-tree', 'campaign-keyboard',
     'campaign-focus', 'campaign-control', 'campaign-input', 'campaign-publication',
+    'campaign-shortlist-ready', 'campaign-shortlist-identity', 'campaign-shortlist-activation',
+    'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation',
     'campaign-draft', 'campaign-file', 'campaign-comparison', 'campaign-setup', 'campaign-history'})
 STATES = ('FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'EDITABLE')
 BUTTON_ROLES = ('push button', 'button')
@@ -373,12 +375,12 @@ def accessible_rows(owner, *, today=False, interactive=False):
         names = STATES + ('CHECKED', 'SELECTED', 'DEFUNCT') if interactive else STATES
         return {flag for flag in names if state.contains(getattr(at, 'STATE_' + flag))}
 
-    def labels(node):
+    def related(node, relation_type):
         if not interactive:
             return ()
         targets = []
         for relation in node.getRelationSet():
-            if relation.getRelationType() != at.RELATION_LABELLED_BY:
+            if relation.getRelationType() != relation_type:
                 continue
             count = relation.getNTargets()
             require(0 < count <= 12, reason)
@@ -444,7 +446,8 @@ def accessible_rows(owner, *, today=False, interactive=False):
                    role=reading_role(role, child_count), native_role=role, child_count=child_count,
                    name=name, text=text, description=description, states=states(node), rect=bounds)
         if interactive:
-            row['label_ids'] = labels(node)
+            row['label_ids'] = related(node, at.RELATION_LABELLED_BY)
+            row['description_ids'] = related(node, at.RELATION_DESCRIBED_BY)
             if role == 'combo box':
                 row['selection'] = selected_names(node)
         records.append(row)
@@ -470,7 +473,9 @@ def accessible_rows(owner, *, today=False, interactive=False):
             if interactive:
                 require('DEFUNCT' not in row['states'] and states(node) == row['states']
                         and (node.name or '') == row['name'] and read_text(node) == row['text']
-                        and labels(node) == row['label_ids'], reason)
+                        and (node.description or '') == row['description']
+                        and related(node, at.RELATION_LABELLED_BY) == row['label_ids']
+                        and related(node, at.RELATION_DESCRIBED_BY) == row['description_ids'], reason)
                 if 'selection' in row:
                     require(selected_names(node) == row['selection'], reason)
         require(roots() == initial_roots, reason)
