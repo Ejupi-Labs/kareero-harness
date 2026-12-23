@@ -19,6 +19,7 @@ from typing import NamedTuple
 import uuid
 
 from case_results import CASES, require_parent_result
+from native_scope import native_handle
 
 
 SCOPE_ROOT = Path("/kareero-cv-scope")
@@ -211,6 +212,7 @@ class Entry(NamedTuple):
     links: int
     size: int
     sha256: str
+    handle: tuple | None = None
 
 
 def regular(path, uid, limit, expected_mode=0o600):
@@ -247,7 +249,7 @@ def file_digest(path, uid, limit):
     return meta, result.hexdigest()
 
 
-def snapshot(root, uid):
+def snapshot(root, uid, physical=False):
     """Read only bounded private fixture leaves, including inode and byte identity."""
     inventory = {}
     total = 0
@@ -259,9 +261,18 @@ def snapshot(root, uid):
         directory = stat.S_ISDIR(meta.st_mode)
         require(meta.st_uid == uid and not stat.S_ISLNK(meta.st_mode), "DISK")
         mode = stat.S_IMODE(meta.st_mode)
+        native = None
+        if physical:
+            descriptor = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                device, inode, kind, handle = native_handle(descriptor)
+                require((device, inode) == (meta.st_dev, meta.st_ino), "DISK")
+                native = kind, handle
+            finally:
+                os.close(descriptor)
         if directory:
             require(mode == 0o700, "DISK")
-            inventory[key] = Entry(True, meta.st_dev, meta.st_ino, mode, meta.st_nlink, 0, "")
+            inventory[key] = Entry(True, meta.st_dev, meta.st_ino, mode, meta.st_nlink, 0, "", native)
             for child in sorted(path.iterdir()):
                 require(len(child.name) <= 128 and child.name not in (".", ".."), "DISK")
                 visit(child, key + "/" + child.name if key else child.name, depth + 1)
@@ -271,7 +282,7 @@ def snapshot(root, uid):
             opened, sha = file_digest(path, uid, MAX_INVENTORY_BYTES - total)
             require((opened.st_dev, opened.st_ino) == (meta.st_dev, meta.st_ino), "DISK")
             total += meta.st_size
-            inventory[key] = Entry(False, meta.st_dev, meta.st_ino, mode, meta.st_nlink, meta.st_size, sha)
+            inventory[key] = Entry(False, meta.st_dev, meta.st_ino, mode, meta.st_nlink, meta.st_size, sha, native)
 
     visit(root, "", 0)
     return inventory
@@ -288,7 +299,8 @@ def witness_matches(witness, entry):
     require((witness["device"], witness["inode"]) == (entry.device, entry.inode)
             and type(witness["handle_type"]) is int and isinstance(witness["handle"], list)
             and 0 < len(witness["handle"]) <= 128
-            and all(type(value) is int and 0 <= value <= 255 for value in witness["handle"]), "DISK")
+            and all(type(value) is int and 0 <= value <= 255 for value in witness["handle"])
+            and entry.handle == (witness["handle_type"], bytes(witness["handle"])), "DISK")
 
 
 def frames(raw, count):
@@ -812,7 +824,7 @@ class ParentObservation:
         else:
             require(self.actor_identities[event.actor] == actual_identity, "ACTOR")
         root = self.root(scope)
-        current = snapshot(root, self.uid)
+        current = snapshot(root, self.uid, physical=True)
         if phase == "start":
             self.start(event, root, current)
         else:
@@ -884,11 +896,11 @@ class ParentObservation:
         require(scope_names(self.home) == self.initial_scopes | set(self.activity.scopes.values()), "COUNTS")
         require(set(self.before) == self.interrupted and self.interrupted.isdisjoint(self.activity.completed), "INCOMPLETE")
         for group, scope in self.activity.scopes.items():
-            current = snapshot(self.root(scope), self.uid)
+            current = snapshot(self.root(scope), self.uid, physical=True)
             unchanged(self.final[group], current)
             if self.case == "campaign_and_panta_retain_each_original_across_new_processes":
                 self.journeys[group] = journey(self.root(scope), current, self.uid, ("campaign", "panta")[group])
-                unchanged(current, snapshot(self.root(scope), self.uid))
+                unchanged(current, snapshot(self.root(scope), self.uid, physical=True))
         if self.case == "campaign_and_panta_retain_each_original_across_new_processes":
             distinct_journeys(list(self.journeys.values()))
         elif self.case == "earlier_files_and_an_exclusive_create_winner_do_not_become_originals":
@@ -968,7 +980,7 @@ def run(args, report):
             retained[scope] = observed.final[group]
     require(scope_names(args.home) == set(retained), "COUNTS")
     for scope, inventory in retained.items():
-        unchanged(inventory, snapshot(args.home / (SCOPE_PREFIX + scope), args.uid))
+        unchanged(inventory, snapshot(args.home / (SCOPE_PREFIX + scope), args.uid, physical=True))
     require((report["parents"], report["actors"], report["coldReads"], report["successfulWorkspaces"],
              report["controlledClaims"], report["ordinaryClaims"], report["interruptionWorkspaces"])
             == (8, 107, 51, 2, 6, 2, 12), "COUNTS")
