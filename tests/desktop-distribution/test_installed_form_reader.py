@@ -1,6 +1,7 @@
 """Bound the private observer and authorize form actions only on matching live fields."""
 
 import json
+import subprocess
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -56,6 +57,22 @@ class FormReaderTests(unittest.TestCase):
             self.assertEqual(reader.fresh_snapshot(window, require)[0]["name"], row["name"])
         self.assertEqual(window.active.call_count, 2)
         self.assertEqual(child.wait.call_count, 1)
+
+    def test_reader_timeout_terminates_and_reaps_the_child_without_using_output(self):
+        window = Mock()
+        window.process.pid = 123
+        window.generation = "42"
+        child = Mock(pid=456)
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired("reader", 8), -9]
+        with patch.object(reader.subprocess, "Popen", return_value=child), \
+                patch.object(reader.os, "killpg") as kill, \
+                patch.object(reader, "group_gone", return_value=True):
+            with self.assertRaisesRegex(ValueError, "form-reader-unavailable"):
+                reader.fresh_snapshot(window, require)
+        kill.assert_called_once_with(child.pid, reader.signal.SIGKILL)
+        self.assertEqual(child.wait.call_count, 2)
+        self.assertEqual(window.active.call_count, 2)
 
     def test_offscreen_contribution_is_reached_before_visibility_is_required(self):
         window = Mock()

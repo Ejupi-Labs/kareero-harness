@@ -68,6 +68,12 @@ FAILURES = {
     "packet-export-action", "packet-export-scan", "packet-export-confirmation",
     "packet-export-cv", "packet-export-letter",
 }
+FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"})
+FAILURES.update(prefix + "-" + detail
+    for prefix in ('packet-fact', 'packet-motivation', 'packet-motivation-approval', 'packet-cv-wording', 'packet-letter-wording')
+    for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
+                   "already-selected", "key", "entry", "readback"))
+
 
 
 class CheckFailure(Exception):
@@ -236,6 +242,7 @@ def summary_exit(result):
     if accepted(result):
         return 0
     if (result is not None and result["outcome"] == "FAIL" and result["reason"].startswith("packet-")
+            and result["reason"] != "packet-form-reader-retirement"
             and "assessment-returned" in result["observations"]):
         return 42
     return 1

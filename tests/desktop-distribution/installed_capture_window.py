@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from installed_form_reader import form_observation
 import re
 import time
 
@@ -43,6 +44,12 @@ REASONS = {
     "capture-packet-documents", "capture-packet-evidence", "capture-packet-save", "capture-packet-time",
     "capture-packet-history", "capture-packet-export", "capture-agent-selection", "capture-agent-return",
 }
+REASONS.update({"capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement"})
+REASONS.update(prefix + "-" + detail
+    for prefix in ('capture-fact', 'capture-packet-motivation', 'capture-packet-approval', 'capture-packet-wording')
+    for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
+                   "already-selected", "key", "entry", "readback"))
+
 
 
 ATTACHMENT_STEPS = (
@@ -161,14 +168,15 @@ def prepare_packet(window, first: Receipt, second: Receipt, mark):
     packet_identity(window, second, first, "Application packet")
     mark("packet-opened")
 
-    window.observe("Why are you applying?", reason="capture-packet-motivation-question")
-    window.toggle("Include " + CONTRIBUTION, "capture-packet-fact")
-    window.type("Why are you applying?", MOTIVATION, "capture-packet-motivation")
-    window.toggle("I approve this motivation for the letter", "capture-packet-approval")
-    for label in ("CV wording", "Cover letter wording"):
-        field = window.focus(label, ENTRIES, "capture-packet-wording")
-        require(field["text"] == CONTRIBUTION, "capture-packet-wording")
-    window.toggle("I confirm my revised wording matches this fact", "capture-packet-approval")
+    with form_observation(window):
+        window.observe("Why are you applying?", reason="capture-packet-motivation-question")
+        window.toggle("Include " + CONTRIBUTION, "capture-packet-fact")
+        window.type("Why are you applying?", MOTIVATION, "capture-packet-motivation")
+        window.toggle("I approve this motivation for the letter", "capture-packet-approval")
+        for label in ("CV wording", "Cover letter wording"):
+            field = window.focus(label, ENTRIES, "capture-packet-wording")
+            require(field["text"] == CONTRIBUTION, "capture-packet-wording")
+        window.toggle("I confirm my revised wording matches this fact", "capture-packet-approval")
     mark("packet-wording-approved")
 
     window.click("Review CV and cover letter", "capture-packet-preview")

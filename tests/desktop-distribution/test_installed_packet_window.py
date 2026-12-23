@@ -51,7 +51,7 @@ ENABLED = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
 
 def record(name, role="paragraph", rect=(10, 10, 500, 35), states=ENABLED, text=""):
     return {"name": name, "role": role, "rect": rect,
-            "states": set(states), "text": text, "description": "", "selected": ()}
+            "states": set(states), "labelled_by": name, "text": text, "description": "", "selected": ()}
 
 
 class Observations(unittest.TestCase):
@@ -161,7 +161,7 @@ class Observations(unittest.TestCase):
 
         with patch.object(window, "input_command") as write, patch.object(window.time, "sleep"):
             field["name"] = ""
-            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-name$"):
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-relation$"):
                 enter()
             field["name"] = name
             field["states"].remove("FOCUSED")
@@ -187,7 +187,7 @@ class Observations(unittest.TestCase):
     def test_select_one_visible_fact_with_space_and_confirm_the_same_control(self):
         name = "Include " + window.CONTRIBUTION
         driver = object.__new__(window.Window)
-        field = record(name, "check box", states=ENABLED | {"FOCUSED"})
+        field = record(name, "check box", states=ENABLED | {"FOCUSED", "FOCUSABLE"})
         rows = [field]
         driver.client = Mock(return_value=VIEW)
         driver.snapshot = Mock(return_value=rows)
@@ -204,11 +204,12 @@ class Observations(unittest.TestCase):
         driver.wait = wait
         with patch.object(window.time, "sleep"):
             field["name"] = "Include another fact"
-            with self.assertRaisesRegex(CheckFailure, "^packet-fact-control$"):
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-relation$"):
                 select()
             field["name"] = name
+            driver.key.reset_mock()
             rows.append(dict(field))
-            with self.assertRaisesRegex(CheckFailure, "^packet-fact-control$"):
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-duplicate$"):
                 select()
             rows.pop()
             field["rect"] = (100, 689, 16, 16)

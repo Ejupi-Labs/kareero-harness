@@ -36,7 +36,7 @@ VIEW = (0, 0, 960, 700)
 
 
 def control(name, role="unknown"):
-    return {"role": role, "name": name, "text": "", "rect": (25, 30, 200, 30), "states": set(ENABLED)}
+    return {"role": role, "name": name, "labelled_by": name, "text": "", "rect": (25, 30, 200, 30), "states": set(ENABLED)}
 
 
 class DesktopControls(unittest.TestCase):
@@ -99,8 +99,9 @@ class DesktopControls(unittest.TestCase):
 
         driver.wait = wait
         reason = "capture-packet-fact"
-        with self.assertRaisesRegex(CheckFailure, "capture-fact-control"):
+        with self.assertRaisesRegex(CheckFailure, "capture-fact-name"):
             driver.toggle("Include a different fact", reason)
+        driver.key.reset_mock()
         item["rect"] = (20, 690, 15, 16)
         with self.assertRaisesRegex(CheckFailure, "capture-fact-clipped"):
             driver.toggle(name, reason)

@@ -75,6 +75,12 @@ DOCUMENT_FAILURES = FAILURES | {
     "capture-packet-documents", "capture-packet-evidence", "capture-packet-save", "capture-packet-time",
     "capture-packet-history", "capture-packet-export", "capture-agent-selection", "capture-agent-return",
 }
+DOCUMENT_FAILURES.update({"capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement"})
+DOCUMENT_FAILURES.update(prefix + "-" + detail
+    for prefix in ('capture-fact', 'capture-packet-motivation', 'capture-packet-approval', 'capture-packet-wording')
+    for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
+                   "already-selected", "key", "entry", "readback"))
+
 DOCUMENT_FAILURES.update({
     'profile-cardinality-mismatch', 'profile-fact-mismatch', 'profile-receipt-mismatch',
     'packet-cardinality-mismatch', 'packet-version-or-identity-mismatch', 'packet-time-mismatch',

@@ -15,41 +15,71 @@ def form_name(node, role, roles):
     return node.name or ""
 
 
+def field_candidates(rows, name):
+    return [row for row in rows if name in (row["name"], row.get("labelled_by"))
+            and ({"FOCUSABLE", "FOCUSED", "EDITABLE"} & row["states"] or row["role"] == "check box")]
+
+
+def field_choices(rows, name, roles):
+    required = {"VISIBLE", "SENSITIVE", "ENABLED"}
+    if roles == ("entry", "text"):
+        required |= {"EDITABLE"}
+    return [node for node in rows if node["role"] in roles and node["name"] == name
+            and node.get("labelled_by") == name and required <= node["states"]
+            and {"FOCUSABLE", "FOCUSED"} & node["states"]]
+
+
 def answers(rows, roles):
-    return [node for node in rows if node["role"] in roles and node["name"] == QUESTION
-            and node.get("labelled_by", "") in ("", QUESTION)
-            and REQUIRED <= node["states"] and {"FOCUSABLE", "FOCUSED"} & node["states"]]
+    return field_choices(rows, QUESTION, roles)
+
+
+def field_reason(reason):
+    if reason == "packet-fact-selection":
+        return "packet-fact"
+    if reason == "capture-packet-fact":
+        return "capture-fact"
+    if reason in ("packet-motivation", "capture-packet-motivation", "packet-motivation-approval",
+                  "capture-packet-approval", "packet-cv-wording", "packet-letter-wording", "capture-packet-wording"):
+        return reason
+    return None
 
 
 def reach_answer(window, roles, reason, require):
-    # Start at the fact the applicant selected. Follow the actual keyboard
-    # path back through Approval. No tab count or position authorizes typing.
-    deadline = time.monotonic() + 15
-    named = editable = matched = wrong_role = conflict = other_focus = False
+    return reach_field(window, QUESTION, roles, reason, require, return_from_fact=True)
+
+
+def reach_field(window, name, roles, reason, require, return_from_fact=False):
+    # Follow the keyboard from the current real focus. A target may be absent
+    # or offscreen until ordinary Tab navigation reaches it.
+    deadline = time.monotonic() + 28
+    named = matched = wrong_role = conflict = other_focus = False
     reverse = False
     for attempt in range(25):
         rows = window.snapshot()
-        if attempt == 0:
+        if attempt == 0 and return_from_fact:
             reverse = any(row["role"] == "check box" and row["name"].startswith("Include ")
+                          and row.get("labelled_by") == row["name"]
                           and {"FOCUSED", "CHECKED"} <= row["states"] for row in rows)
-        choices = answers(rows, roles)
-        require(len(choices) <= 1, reason + "-duplicate")
+        require(len(field_candidates(rows, name)) <= 1, reason + "-duplicate")
+        choices = field_choices(rows, name, roles)
         if choices and "FOCUSED" in choices[0]["states"]:
-            return window.focused_in_view(QUESTION, roles, reason + "-clipped")
+            require(sum("FOCUSED" in row["states"] and "FOCUSABLE" in row["states"] for row in rows) == 1,
+                    reason + "-focus")
+            return window.focused_in_view(name, roles, reason + "-clipped")
         matched |= bool(choices)
         for row in rows:
-            name, label = row["name"], row.get("labelled_by", "")
+            actual, label = row["name"], row.get("labelled_by", "")
             if row["role"] in roles:
-                named |= name == QUESTION
-                editable |= REQUIRED <= row["states"]
-                other_focus |= name != QUESTION and REQUIRED | {"FOCUSED"} <= row["states"]
-                conflict |= QUESTION in (name, label) and bool(label and name and label != name)
-            elif name == QUESTION and {"FOCUSABLE", "FOCUSED", "EDITABLE"} & row["states"]:
+                named |= actual == name
+                other_focus |= actual != name and {"FOCUSED", "FOCUSABLE"} <= row["states"]
+                conflict |= name in (actual, label) and (actual != label) and bool(
+                    {"FOCUSED", "FOCUSABLE", "EDITABLE"} & row["states"] or row["role"] == "check box")
+            elif name == actual and {"FOCUSABLE", "FOCUSED", "EDITABLE"} & row["states"]:
                 wrong_role = True
-        if attempt == (4 if reverse else 24) or time.monotonic() >= deadline:
+        if conflict or wrong_role or attempt == (4 if reverse else 24) or time.monotonic() >= deadline:
             break
         window.key("shift+Tab" if reverse else "Tab", reason + "-focus")
         time.sleep(0.15)
     detail = ("relation" if conflict else "role" if wrong_role else "focus" if matched else
-              "name" if other_focus else "state" if named else "name" if editable else "control")
+              "name" if other_focus else "state" if named else "control")
     require(False, reason + "-" + detail)

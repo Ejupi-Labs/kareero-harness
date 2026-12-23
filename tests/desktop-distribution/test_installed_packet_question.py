@@ -15,7 +15,7 @@ def field(name="Why are you applying?", focused=False):
     states = {"VISIBLE", "ENABLED", "SENSITIVE", "EDITABLE", "FOCUSABLE"}
     if focused:
         states.add("FOCUSED")
-    return {"role": "text", "states": states, "name": name, "text": ""}
+    return {"role": "text", "states": states, "name": name, "labelled_by": name, "text": ""}
 
 
 class QuestionTests(unittest.TestCase):

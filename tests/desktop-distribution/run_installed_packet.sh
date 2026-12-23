@@ -88,7 +88,7 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    for source in installed_packet_question.py installed_packet_check.py installed_packet_window.py installed_packet_records.py linux_package_smoke.py linux_installed.py; do
+    for source in installed_form_reader.py installed_packet_question.py installed_packet_check.py installed_packet_window.py installed_packet_records.py linux_package_smoke.py linux_installed.py; do
         sudo -n install -m 0440 -g "$account" "$driver/$source" "$stage/$source"
     done
     sudo -n install -m 0440 -g "$account" "$archive" "$stage/$(basename "$archive")"

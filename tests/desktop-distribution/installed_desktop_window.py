@@ -8,7 +8,8 @@ import re
 import signal
 import subprocess
 import time
-from installed_packet_question import QUESTION, answers, form_name, reach_answer
+from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, form_name, reach_answer, reach_field
+from installed_form_reader import fresh_snapshot
 
 import pyatspi
 from gi.repository import GLib
@@ -386,6 +387,8 @@ class Window:
     def snapshot(self):
         self.active()
         self.descendants.update(owned_descendants(self.process.pid))
+        if getattr(self, "_form_observation", False):
+            return fresh_snapshot(self, require, "capture-packet-form-reader")
         tree = accessibility(self.process.pid)
         self.active()
         return tree
@@ -411,36 +414,44 @@ class Window:
         require(in_view(node, self.client()), reason)
 
     def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
-        if roles == ENTRIES and name == QUESTION and reason == "capture-packet-motivation":
-            return reach_answer(self, roles, reason, require)
-        fact = reason == "capture-packet-fact"
-        self.expect(name, roles, "capture-fact-control" if fact else reason)
-        if fact:
-            reason = "capture-fact-focus"
+        form = field_reason(reason)
+        if form:
+            if name == QUESTION and roles == ENTRIES:
+                return reach_answer(self, roles, form, require)
+            return reach_field(self, name, roles, form, require)
+        self.expect(name, roles, reason)
         deadline = time.monotonic() + 28
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
             selected = controls(self.snapshot(), name, roles)
             require(len(selected) <= 1, reason)
             if selected and "FOCUSED" in selected[0]["states"]:
-                # Allow the label and focus ring to scroll into view without
-                # moving on to another command or pressing the key twice.
-                return self.focused_in_view(name, roles, "capture-fact-clipped" if fact else reason)
+                return self.focused_in_view(name, roles, reason)
             self.key("Tab", reason)
             time.sleep(0.06)
         raise CheckFailure(reason)
 
-    def focused_in_view(self, name, roles, reason, checked=False):
+    def focused_in_view(self, name, roles, reason, checked=False, value=None):
+        form = any(reason.startswith(prefix) for prefix in ("packet-fact-", "capture-fact-", "packet-motivation-",
+                    "capture-packet-motivation-", "capture-packet-approval-", "packet-cv-wording-",
+                    "packet-letter-wording-", "capture-packet-wording-"))
+        def choices(rows):
+            return field_choices(rows, name, roles) if form else controls(rows, name, roles)
+
         def ready(rows):
-            choices = controls(rows, name, roles)
-            if len(choices) != 1:
+            selected = choices(rows)
+            if len(selected) != 1:
                 return False
-            node = choices[0]
+            node = selected[0]
             return ("FOCUSED" in node["states"] and (not checked or "CHECKED" in node["states"])
+                    and (value is None or node["text"] == normalize(value))
+                    and (not form or (len(field_candidates(rows, name)) == 1
+                         and sum("FOCUSED" in row["states"] and "FOCUSABLE" in row["states"] for row in rows) == 1))
                     and in_view(node, self.client()))
 
-        rows = self.wait(ready, reason, seconds=2)
-        return unique_control(rows, name, roles, reason)
+        rows = self.wait(ready, reason, seconds=4 if form else 2)
+        require(ready(rows), reason)
+        return choices(rows)[0]
 
     def click(self, name, reason="control-unavailable", roles=BUTTONS):
         self.focus(name, roles, reason)
@@ -455,23 +466,26 @@ class Window:
 
     def type(self, name, value, reason="control-unavailable"):
         self.focus(name, ENTRIES, reason)
-        motivation = reason == "capture-packet-motivation"
-        entry = reason + "-entry" if motivation else reason
+        form = field_reason(reason)
+        entry = form + "-entry" if form else reason
         self.key("ctrl+a", entry)
+        if form:
+            self.focused_in_view(name, ENTRIES, entry)
         self.active()
         input_command("xdotool", "type", "--clearmodifiers", "--delay", "8", value, reason=entry)
-        self.wait(lambda rows: any("FOCUSED" in node["states"] and node["text"] == normalize(value)
-                                   for node in controls(rows, name, ENTRIES)),
-                  reason + "-readback" if motivation else reason)
+        if form:
+            self.focused_in_view(name, ENTRIES, form + "-readback", value=value)
+        else:
+            self.wait(lambda rows: any("FOCUSED" in node["states"] and node["text"] == normalize(value)
+                                       for node in controls(rows, name, ENTRIES)), reason)
 
     def toggle(self, name, reason):
         node = self.focus(name, CHECKBOXES, reason)
-        if reason == "capture-packet-fact":
-            # A new application starts with no fact selected. Require one
-            # keyboard activation and the same visible, still-focused choice.
-            require("CHECKED" not in node["states"], "capture-fact-already-selected")
-            self.key("space", "capture-fact-key")
-            self.focused_in_view(name, CHECKBOXES, "capture-fact-readback", checked=True)
+        form = field_reason(reason)
+        if form:
+            require("CHECKED" not in node["states"], form + "-already-selected")
+            self.key("space", form + "-key")
+            self.focused_in_view(name, CHECKBOXES, form + "-readback", checked=True)
             return
         if "CHECKED" not in node["states"]:
             self.key("space", reason)
