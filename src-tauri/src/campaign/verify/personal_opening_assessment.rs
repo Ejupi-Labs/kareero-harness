@@ -250,13 +250,13 @@ enum Prepared {
     Facts {
         owner: Owner,
         ticket: Uuid,
-        source: PinnedAssessmentSource,
+        source: Box<PinnedAssessmentSource>,
         offered: OfferedFacts,
     },
     Review {
         owner: Owner,
         ticket: Uuid,
-        review: LiveReview,
+        review: Box<LiveReview>,
     },
     Retired {
         owner: Owner,
@@ -318,7 +318,7 @@ fn prepare(held: &HeldSavedGoal<'_>, request: Personal) -> Result<Prepared> {
             Ok(Prepared::Facts {
                 owner,
                 ticket,
-                source,
+                source: Box::new(source),
                 offered,
             })
         }
@@ -368,7 +368,7 @@ fn prepare(held: &HeldSavedGoal<'_>, request: Personal) -> Result<Prepared> {
             Ok(Prepared::Review {
                 owner,
                 ticket,
-                review: LiveReview {
+                review: Box::new(LiveReview {
                     original: AssessInput {
                         review,
                         review_digest,
@@ -377,7 +377,7 @@ fn prepare(held: &HeldSavedGoal<'_>, request: Personal) -> Result<Prepared> {
                     facts,
                     original_facts,
                     source,
-                },
+                }),
             })
         }
         Personal::Retire { original } => {
@@ -487,7 +487,7 @@ fn release(held: &HeldSavedGoal<'_>, prepared: Prepared, attempted: &Cell<bool>)
                 {
                     return Err(Error::StaleEvidence);
                 }
-                visit.review = Some(review);
+                visit.review = Some(*review);
                 Ok(())
             })?;
             Ok(response)
