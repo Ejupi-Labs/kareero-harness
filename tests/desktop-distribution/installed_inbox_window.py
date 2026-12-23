@@ -288,9 +288,10 @@ def reopen_saved_assessment(window, first: Receipt, second: Receipt, expected_ti
     window.click("Back to agent session", "return-focus")
     window.return_focus("Open listing assessment")
     confirm_agent_reference(window, first, second, "agent-reference-return")
+    return when
 
 
-def prepare(window, receiver: Receiver) -> tuple[Receipt, Receipt]:
+def prepare(window, receiver: Receiver) -> tuple[Receipt, Receipt, str]:
     create_goal(window, GOAL)
     create_goal(window, OTHER_GOAL)
     first = deliver_and_link(window, receiver, A)
@@ -300,13 +301,13 @@ def prepare(window, receiver: Receiver) -> tuple[Receipt, Receipt]:
     agent_open(window)
     select_for_agent(window, first, second)
     reopen_saved_assessment(window, first, second, when)
-    return first, second
+    return first, second, when
 
 
-def reopen(window, first: Receipt, second: Receipt) -> None:
+def reopen(window, first: Receipt, second: Receipt) -> str:
     later_goal_empty(window)
     earlier_goal(window)
     agent_open(window)
     # The retained session must already identify the chosen browser receipt.
     # Do not search, select another result or submit an assessment on this visit.
-    reopen_saved_assessment(window, first, second)
+    return reopen_saved_assessment(window, first, second)
