@@ -1028,22 +1028,36 @@ pub(super) fn cold_later_file(root: &Path, receipts: &[ExportReceipt], route: &s
 
 /// Exercise only the actual Save entry points, keeping draft preparation and
 /// each deliberate Save separated at observable native boundaries.
-pub(super) fn qualify_later_file(root: &Path, receipts: &[ExportReceipt], route: &str, order: &str) {
+pub(super) fn qualify_later_file(
+    root: &Path,
+    receipts: &[ExportReceipt],
+    route: &str,
+    order: &str,
+) {
     use super::{reservation_writer_arm, reservation_writer_finish, reservation_writer_pause};
     use std::io::Write;
     assert!(matches!(route, "draft-file" | "published-file"));
     assert!(matches!(order, "baseline" | "writer-first" | "guard-first"));
     checked(root, &receipts[0]);
     let current = later_head(root, &receipts[0]);
-    let next = next_revision(root, &current, current.head.order.iter().rev().cloned().collect(), None);
+    let next = next_revision(
+        root,
+        &current,
+        current.head.order.iter().rev().cloned().collect(),
+        None,
+    );
     let reviews = Reviews::default();
     let input = export(&next);
     let prepare = || {
         let check = check_file(root, input.clone()).unwrap();
         assert!(check.document.is_none() && check.origin.is_none());
         let presented = present_file(&reviews, root, input.clone()).unwrap();
-        assert!(presented.binding == next.binding && presented.revision == next.head.operation
-            && presented.review.draft == next.review.draft && presented.review.document.is_none());
+        assert!(
+            presented.binding == next.binding
+                && presented.revision == next.head.operation
+                && presented.review.draft == next.review.draft
+                && presented.review.document.is_none()
+        );
     };
     prepare();
     let operation = input.revision.operation_id;
@@ -1051,17 +1065,23 @@ pub(super) fn qualify_later_file(root: &Path, receipts: &[ExportReceipt], route:
     reservation_writer_pause(&format!("WRITER PREPARED {operation} {input_digest}"));
     let material = root.join(super::super::super::FILE);
     let before = fs::read(&material).unwrap();
-    let action = || if route == "published-file" {
-        save_file_with_published_owner(&reviews, root, input.clone())
-    } else {
-        save_file(&reviews, root, input.clone())
+    let action = || {
+        if route == "published-file" {
+            save_file_with_published_owner(&reviews, root, input.clone())
+        } else {
+            save_file(&reviews, root, input.clone())
+        }
     };
     reservation_writer_arm(root, order == "writer-first");
     let mut result = action();
     let boundaries = reservation_writer_finish();
     // The published winner borrows an already qualified marker handle.
     // The ordinary path opens the store and checks the schema before the claim.
-    let completed = if route == "published-file" { (1, 1) } else { (3, 2) };
+    let completed = if route == "published-file" {
+        (1, 1)
+    } else {
+        (3, 2)
+    };
     if order == "guard-first" {
         // A held owner leaves the published dispatcher on the ordinary fallback.
         assert!(matches!(&result, Err(Error::StoreUnavailable)) && boundaries == (2, 0));
@@ -1079,10 +1099,16 @@ pub(super) fn qualify_later_file(root: &Path, receipts: &[ExportReceipt], route:
     }
     let saved = result.expect("the actual later Word Save must complete");
     assert_receipt(&input, &next, &saved);
-    assert_ne!(saved.document.file_version_id, receipts[0].document.file_version_id);
+    assert_ne!(
+        saved.document.file_version_id,
+        receipts[0].document.file_version_id
+    );
     assert_ne!(fs::read(&material).unwrap(), before);
     checked(root, &saved);
     checked(root, &receipts[0]);
-    println!("WRITER SAVED {}", sha256(&serde_json::to_vec(&saved).unwrap()));
+    println!(
+        "WRITER SAVED {}",
+        sha256(&serde_json::to_vec(&saved).unwrap())
+    );
     std::io::stdout().flush().unwrap();
 }
