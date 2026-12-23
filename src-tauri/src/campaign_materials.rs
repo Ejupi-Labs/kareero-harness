@@ -30,6 +30,8 @@ pub(crate) mod letter_draft;
 pub(crate) mod local_letter;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod local_letter_preparation;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod prepared_letter;
 // The dedicated Cover letter entry will expose this after native verification.
 #[allow(dead_code)]
 pub(crate) mod local_letter_disclosure;
@@ -176,6 +178,9 @@ pub(crate) struct Review {
     pub document: Option<StoredDocument>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub letter_file_custody: Option<standalone_letter::LetterFileCustody>,
+    #[cfg(all(test, target_os = "linux"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_letter: Option<Box<prepared_letter::Projection>>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -724,6 +729,8 @@ fn review_state(operation: Operation, stored: Stored, document: Option<StoredDoc
         },
         document,
         letter_file_custody: None,
+        #[cfg(all(test, target_os = "linux"))]
+        local_letter: None,
     }
 }
 
