@@ -55,6 +55,26 @@ CASES["writing-return"] = (WRITING + "writing_command::restart::"
                            "lost_writing_reply_recovers_the_original_source_after_writer_exit")
 CHECKS.update({name: "KAREERO_WRITING_CHECK " + name for name in (*SETUP, *COEXISTENCE, *COMMANDS)})
 CHECKS["writing-return"] = "KAREERO_WRITING_CHECK fresh-reader confirmed=1 sources=1"
+LETTER_CUSTODY = (
+    "writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects",
+    "writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body",
+)
+LETTER_MATERIAL = (
+    "the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_session",
+    "a_changed_direction_precedes_the_material_operation_and_does_not_claim_a_result",
+)
+LOCAL_LETTER_CASES = (*LETTER_CUSTODY, *LETTER_MATERIAL)
+CASES.update({name: WRITING + "local_letter_preparation::" + name for name in LETTER_CUSTODY})
+CASES.update({name: "campaign_materials::prepared_letter::tests::" + name for name in LETTER_MATERIAL})
+# These tests emit fixture entry markers, not completion messages. Publish the
+# sanitized completion only after the external proof accepts the exact test.
+CHECKS.update({name: "KAREERO_LOCAL_LETTER_CHECK " + name for name in LOCAL_LETTER_CASES})
+LETTER_OWNER_ENTRY = (
+    "WRITING_CURRENT_PERSON_FIXTURE_ENTERED",
+    "STORE_WRITING_FIXTURE_ENTERED",
+    "LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED",
+)
+LETTER_CUSTODY_ENTRY = "LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
 APPLICATION = "com.ejupilabs.kareero"
@@ -103,6 +123,23 @@ def check_observations(lines):
     require(Counter(line for line in lines if "transient=" in line) == Counter(expected))
 
 
+def check_local_letter_entry(case, lines, result):
+    selector = CASES[case]
+    header = f"---- {selector} stdout ----"
+    require(lines.count(header) == 1)
+    start = lines.index(header)
+    finish = lines.index(result)
+    require(lines.index(f"test {selector} ... ok") < start < finish)
+    expected = (*LETTER_OWNER_ENTRY, LETTER_CUSTODY_ENTRY) if case in LETTER_CUSTODY else LETTER_OWNER_ENTRY
+    known = (*LETTER_OWNER_ENTRY, LETTER_CUSTODY_ENTRY, "WRITING_COMMAND_FIXTURE_ENTERED")
+    # Match the entire marker line, in emitted order, once, in the selected
+    # test's captured output. An appended line or a different fixture cannot
+    # rescue a successful libtest result from an early return.
+    observations = [(index, line) for index, line in enumerate(lines) if line.startswith(known)]
+    require(tuple(line for _, line in observations) == expected)
+    require(all(start < index < finish for index, _ in observations))
+
+
 def check_output(case, output):
     lines = output.splitlines()
     require(lines.count("running 1 test") == 1)
@@ -110,8 +147,13 @@ def check_output(case, output):
     results = [line for line in lines if line.startswith("test result:")]
     require(len(results) == 1 and results[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
-    signals = [line for line in lines if line.startswith(("KAREERO_ACCOUNT_CHECK ", "KAREERO_WRITING_CHECK "))]
-    require(signals == [CHECKS[case]])
+    signals = [line for line in lines if line.startswith(("KAREERO_ACCOUNT_CHECK ", "KAREERO_WRITING_CHECK ",
+                                                          "KAREERO_LOCAL_LETTER_CHECK "))]
+    if case in LOCAL_LETTER_CASES:
+        require(not signals)
+        check_local_letter_entry(case, lines, results[0])
+    else:
+        require(signals == [CHECKS[case]])
     if case in COMMANDS or case in SETUP or case in COEXISTENCE:
         require(lines.count("WRITING_CURRENT_PERSON_FIXTURE_ENTERED") == 1)
     if case in COMMANDS or case in COEXISTENCE:
