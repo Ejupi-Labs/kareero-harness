@@ -1247,7 +1247,7 @@ describe('deliberate local Campaign letter preparation', () => {
     const request = { ...context, operationId: operation.operationId, kind: 'letter' as const, language: 'it',
       facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
     const original = localValue(request) as MaterialReview;
-    const revision = { id: id(90), ordinal: 1, original: original.operation, wording: { opening: 'My opening', motivation: '', closing: '' } } as import('./campaign-letter-draft').LetterRevision;
+    const revision: import('./campaign-letter-draft').LetterRevision = { id: id(90), ordinal: 1, original: original.operation, parent: null, author: 'local_person', savedAt: '2026-12-01T10:00:00Z', before: { opening: '', motivation: '', closing: '' }, wording: { opening: 'My opening', motivation: '', closing: '' }, changedSlots: ['opening'] };
     const anchor = { original: original.operation };
     const file = { input: { anchor, revisionId: revision.id }, contents: { title, revision,
       facts: request.facts, narrative: null, localLetter: original.localLetter }, filename: 'Cover letter.docx',

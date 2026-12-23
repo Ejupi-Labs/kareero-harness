@@ -97,8 +97,8 @@ export function appendLocalLetterBody(area: HTMLElement, projection: LocalLetter
     const paragraph = doc.createElement('p'); paragraph.className = 'local-letter-passage'; paragraph.textContent = segment.text;
     const source = doc.createElement('small');
     source.textContent = segment.kind === 'generated' ? 'Local composition' :
-      segment.kind === 'fact' ? 'Confirmed fact · ' + segment.source + ' · Revision ' + segment.revision :
-      'Selected narrative · Version ' + segment.fileVersionId;
+      segment.kind === 'fact' ? 'Confirmed fact · ' + segment.source + ' · Fact ' + segment.id + ' · Revision ' + segment.revision :
+      'Selected narrative · Version ' + segment.fileVersionId + ' · SHA-256 ' + segment.contentDigest;
     area.append(paragraph, source);
   }
 }

@@ -1,3 +1,4 @@
+import { appendLocalLetterBody } from './campaign-local-letter';
 import { letterSlots, type LetterRevision, type LetterSlot } from './campaign-letter-draft';
 import type { FileSave, LetterFileService, ReviewedLetterFile } from './campaign-letter-file';
 
@@ -59,13 +60,16 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
       if (revision.wording[slot]) group(letterSlots[slot] + ' · You', revision.wording[slot]);
     };
     groupSlot('opening'); groupSlot('motivation');
-    if (narrative) {
-      group('Literal source excerpt', narrative.excerpt);
-      body.append(heading('p', 'Source version ' + narrative.fileVersionId + ' · SHA-256 ' + narrative.contentDigest));
-    }
-    for (const fact of facts) {
-      group('Confirmed fact', fact.wording);
-      body.append(heading('p', 'Fact ' + fact.id + ' · Revision ' + fact.revision));
+    if (file.contents.localLetter) appendLocalLetterBody(body, file.contents.localLetter);
+    else {
+      if (narrative) {
+        group('Literal source excerpt', narrative.excerpt);
+        body.append(heading('p', 'Source version ' + narrative.fileVersionId + ' · SHA-256 ' + narrative.contentDigest));
+      }
+      for (const fact of facts) {
+        group('Confirmed fact', fact.wording);
+        body.append(heading('p', 'Fact ' + fact.id + ' · Revision ' + fact.revision));
+      }
     }
     groupSlot('closing');
     body.append(heading('p', file.filename + ' · ' + file.byteLength + ' bytes · SHA-256 ' + file.contentDigest));

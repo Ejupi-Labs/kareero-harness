@@ -45,7 +45,9 @@ export type MaterialReview = {
   draft: { request: MaterialRequest; eligibility: PacketReceipt['binding']['eligibility']; source: PacketReceipt['binding']['source']; facts: Fact[]; paragraphs: Paragraph[]; authoredWording?: AuthoredWording; sectionMembership?: SectionMembership };
 };
 export type UnavailableSectionReview = Pick<MaterialReview, 'operation' | 'contentDigest'> & { root: MaterialOperation };
-export type HistoryItem = { review: MaterialReview } | { unavailable: UnavailableSectionReview };
+export type UnavailableLocalLetterReview = Pick<MaterialReview, 'operation' | 'contentDigest'> & { kind: 'local_letter' };
+export type UnavailableReview = UnavailableSectionReview | UnavailableLocalLetterReview;
+export type HistoryItem = { review: MaterialReview } | { unavailable: UnavailableReview };
 export type HistoryPage = Available<{ items: HistoryItem[]; nextBefore: string | null }>;
 export type MaterialService = {
   facts(): Promise<Available<Fact[]>>;
@@ -406,6 +408,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   let writingVisitGeneration = 0;
   let letterTicket = 0, letterBusy = false;
   const knownLetterFiles = new Map<string, MaterialReview>();
+  const heldLocalLetters = new Map<string, UnavailableLocalLetterReview>();
   const recordedLetterReviews = new Map<string, MaterialReview>();
   let letterFeedback: { operation: MaterialOperation; message: string; history: boolean; fileUnconfirmed: boolean } | null = null;
   let retainedSaveCheck: { operation: MaterialOperation; reading: boolean; message: string } | null = null;
@@ -1085,7 +1088,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       if (options.cvDrafts && review.draft.request.kind === 'cv' && !savedDraft && !passiveReview && !cvHeld && reviewMembership === 'nonmember') {
         area.append(button('Take over editing', 'take-over-cv', () => void openDraft(review!), draftBusy || loading || busy || checking));
       }
-      if (options.readLetter && review.draft.request.kind === 'letter' && !review.localLetter) {
+      if (options.readLetter && review.draft.request.kind === 'letter') {
         const selectedReview = review;
         const edit = button('Edit letter', 'edit-letter', () => void openLetter(selectedReview), letterBusy || loading || busy || checking || !!pending);
         const feedback = doc.createElement('p');
@@ -1161,6 +1164,13 @@ export function createCampaignReviewedMaterial(options: Options) {
       openReview.setAttribute('aria-label', `Open ${label}`);
       if (!letter) row.classList.add('saved-cv-choice');
       row.append(doc.createTextNode(label + ' '), openReview);
+      history.append(row);
+    }
+    for (const held of heldLocalLetters.values()) {
+      const row = doc.createElement('p'); row.className = 'supporting';
+      row.textContent = `Local cover letter unavailable · Review ${held.operation.operationId} `;
+      if (options.onLetterHistory) row.append(button('Check this review', `open-${held.operation.operationId}`, () =>
+        options.onLetterHistory?.({ original: structuredClone(held.operation), file: null }), busy || checking || !!pending || loading));
       history.append(row);
     }
     const paging = doc.createElement('div'); paging.className = 'actions supporting';
@@ -1570,7 +1580,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       },
     });
   }
-  type ReviewPage = Available<{ reviews: MaterialReview[]; nextBefore: string | null; held?: string[] }>;
+  type ReviewPage = Available<{ reviews: MaterialReview[]; nextBefore: string | null; held?: string[]; heldLocal?: UnavailableLocalLetterReview[] }>;
   async function savedReviews(before: string | null): Promise<ReviewPage> {
     if (service.catalogue) {
       // The adapter validates every raw position, including the cursor, before this projection.
@@ -1579,7 +1589,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       const { items, nextBefore } = page.value;
       return { outcome: 'available', value: {
         reviews: items.flatMap(item => 'review' in item ? [item.review] : []), nextBefore,
-        held: items.flatMap(item => 'unavailable' in item ? [item.unavailable.operation.operationId] : []),
+        held: items.flatMap(item => 'unavailable' in item && 'root' in item.unavailable ? [item.unavailable.operation.operationId] : []),
+        heldLocal: items.flatMap(item => 'unavailable' in item && 'kind' in item.unavailable ? [item.unavailable] : []),
       } };
     }
     const page = await service.list(context.selection.goalId, before);
@@ -1594,7 +1605,13 @@ export function createCampaignReviewedMaterial(options: Options) {
 
   function applyReviews(page: Extract<ReviewPage, { outcome: 'available' }>['value'], append: boolean) {
     const next = append ? [...reviews] : [];
-    if (!append) heldFiles.clear();
+    if (!append) { heldFiles.clear(); heldLocalLetters.clear(); }
+    for (const held of page.heldLocal ?? []) {
+      const id = held.operation.operationId;
+      heldLocalLetters.set(id, held);
+      if (review?.operation.operationId === id) { review = null; clearLocalSources(); }
+      for (const [key, known] of knownLetterFiles) if (known.operation.operationId === id) knownLetterFiles.delete(key);
+    }
     for (const id of page.held ?? []) receipts?.hold(id);
     for (const row of page.reviews) {
       const id = row?.operation?.operationId;

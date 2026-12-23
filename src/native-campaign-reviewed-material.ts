@@ -101,6 +101,12 @@ async function readCatalogue(call: Call, input: ListInput): Promise<HistoryPage>
       const current = item.operation.operationId;
       if ((previous !== null && current >= previous) || (id !== undefined && current !== id)) return unavailable;
       previous = current;
+      if (item.state === 'local_letter_unavailable') {
+        if (id !== undefined || !exactKeys(item, ['state', 'goalId', 'operation', 'contentDigest']) ||
+            item.goalId !== goalId || typeof item.contentDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(item.contentDigest)) return unavailable;
+        items.push({ unavailable: { kind: 'local_letter', operation: item.operation, contentDigest: item.contentDigest } });
+        continue;
+      }
       if (item.state === 'section_unavailable') {
         const identity = unavailableSection(item, goalId);
         if (id !== undefined || !identity) return unavailable;

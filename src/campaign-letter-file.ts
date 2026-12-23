@@ -1,10 +1,11 @@
+import type { LocalLetterProjection } from './campaign-local-letter';
 import { sameValue } from './campaign-cv-draft';
 import { validLetterId, validLetterRevision, type LetterRevision } from './campaign-letter-draft';
 import type { MaterialReview, MaterialOperation, MaterialRequest } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
 import type { Invoke } from './local-goals';
 
-type Contents = { title: string; revision: LetterRevision; facts: MaterialRequest['facts']; narrative: MaterialRequest['narrative'] };
+type Contents = { title: string; revision: LetterRevision; facts: MaterialRequest['facts']; narrative: MaterialRequest['narrative']; localLetter?: LocalLetterProjection };
 export type ReviewedLetterFile = {
   input: { anchor: object; revisionId: string }; contents: Contents;
   filename: string; byteLength: number; contentDigest: string; reviewDigest: string;
@@ -80,7 +81,8 @@ export function createLetterFileService(call: Invoke, anchor: object, original: 
       if (!object(answer) || !object(answer.file)) return null;
       const file = answer.file;
       if (!sameValue(file.input, input) || !sameValue(file.contents, { title: original.draft.source.listingTitle, revision,
-          facts: original.draft.request.facts, narrative: original.draft.request.narrative }) ||
+          facts: original.draft.request.facts, narrative: original.draft.request.narrative,
+          ...(original.localLetter ? { localLetter: original.localLetter } : {}) }) ||
           file.filename !== 'Cover letter.docx' || typeof file.byteLength !== 'number' || !Number.isSafeInteger(file.byteLength) ||
           file.byteLength < 1 || file.byteLength > 512 * 1024 || !digest(file.contentDigest) || !digest(file.reviewDigest)) return null;
       const reviewed = file as unknown as ReviewedLetterFile;
