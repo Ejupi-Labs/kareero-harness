@@ -75,3 +75,9 @@
 - [ ] T003C.4c Verify a dedicated Linux main-only capability and registration in an isolated candidate. Exercise exact v1 Rust and TypeScript requests, retirement and both recovery orders.
 - [ ] T004K Connect the startup adapter to Settings and the original Campaign letter. Keep actual edits, source choices, language and opener intact. Explain the current local effect accurately.
 - [ ] T004L Perform the [ordinary walkthrough](quickstart.md#carry-my-own-words-between-settings-and-an-open-letter) and satisfy T003C.4, T004C and T004F before promotion. Preserve enrollment and history without giving a letter, model or other feature new authority.
+
+## Qualify the isolated command
+
+- [ ] T004L.1 Require a real writing setup and a lost-response source recovery in a new process. Add failing controls for absent execution, missing completion or lost recovery evidence.
+- [ ] T004L.2 Run the active fresh-confirmation, command, coexistence and capacity cases in the same disposable hosted Linux job. Keep existing two-goal and original-applicant checks intact.
+- [ ] T004L.3 Review exact results independently before staged capability checks. Leave ordinary exposure, installed UX and downstream letter effects separate.

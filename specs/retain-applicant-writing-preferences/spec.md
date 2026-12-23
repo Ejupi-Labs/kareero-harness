@@ -92,3 +92,9 @@ In Settings or **Cover letter preparation** for a Campaign vacancy I can open my
 A confirmed profile and a usable preference history are separate. Distinguish a verified empty store, an unconfirmed change, a withdrawn direction, an unavailable profile and missing or disputed storage. Never infer first use from absence. Opening the pane reads the current state without creating or changing a direction. A change still awaiting confirmation cannot be replaced with a second change.
 
 At this stage say **Saved for this applicant across goals. Kareero does not apply this direction to letters yet.** Do not promise automatic edits. Applying a preference during generation, comparing an exception and learning from examples require separate evidence.
+
+## Prove the direction under the original applicant
+
+The person who saves a direction must be able to read and check the same change after the application has closed. Verify the first applicant's real named proposal and confirmation, with a specific disclosure before confirmation. A review of an applicant alone cannot authorize empty writing storage. Neither mismatched confirmation can consume the original proposal. Replaying a successful confirmation or opening an older profile cannot initialize writing again.
+
+Prove the local applicant, storage and versioned command together before enabling any new window permission. A passing default suite without actual account entry is insufficient. A successful internal command check alone gives no installed application or letter-generation credit.
