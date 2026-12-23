@@ -94,17 +94,18 @@ ulimit -f 65536
 ulimit -n 512
 ulimit -u 128
 exec </dev/null
-scope_phase FIXED_EXECUTABLE
-# Accept only fixed, stock runtime tools reached through verified /usr aliases.
-for executable in /usr/sbin/chroot /usr/bin/setpriv /usr/bin/env /usr/bin/python3; do
-  target=$(realpath -e -- "$executable")
-  [[ $target == /usr/* && -f $target && -x $target && $(stat -c %u -- "$target") == 0 ]]
-  mode=$(stat -c %a -- "$target")
-  [[ $mode =~ ^[0-7]{3,4}$ ]]
-  (( (8#$mode & 0022) == 0 ))
-done
+# Verify the distribution's actual applet paths while still in the trusted
+# initial process. Only these programs receive the synthetic account.
+scope_phase FIXED_CHROOT
+root_tool=$(runtime_program / chroot)
+scope_phase FIXED_SETPRIV
+drop_tool=$(runtime_program / setpriv)
+scope_phase FIXED_ENV
+[[ $(runtime_program / env) == /usr/bin/env ]]
+scope_phase FIXED_PYTHON
+[[ $(runtime_program / python3) == /usr/bin/python3 ]]
 scope_phase PRIVILEGE_DROP
-exec /usr/sbin/chroot "$jail" /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
+exec "$root_tool" "$jail" "$drop_tool" --reuid "$uid" --regid "$gid" --clear-groups \
   --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
   /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 HOME=/kareero-cv-scope/home TMPDIR=/tmp \
   /usr/bin/python3 -ISB /kareero-cv-scope/helpers/account_bootstrap.py native "$uid" "$gid" "$digest" \

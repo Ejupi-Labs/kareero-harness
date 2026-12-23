@@ -179,7 +179,7 @@ case "$status" in
       # Only the fixed root-owned stage atoms may appear in public outcomes.
       root_phase=$(sudo -n /usr/bin/cat "$scope/root-phase")
       case "$root_phase" in
-        NAMESPACE_ENTRY|STAGED_SCOPE|RUNTIME_LAYOUT|MOUNT_RUNTIME|MOUNT_PROC|MOUNT_PRIVATE|DEVICE_SETUP|ACCOUNT_SETUP|LIMIT_SETUP|FIXED_EXECUTABLE)
+        NAMESPACE_ENTRY|STAGED_SCOPE|RUNTIME_LAYOUT|MOUNT_RUNTIME|MOUNT_PROC|MOUNT_PRIVATE|DEVICE_SETUP|ACCOUNT_SETUP|LIMIT_SETUP|FIXED_CHROOT|FIXED_SETPRIV|FIXED_ENV|FIXED_PYTHON)
           phase=$root_phase ;;
         PRIVILEGE_DROP)
           # Never publish child output, account paths or arguments. A launcher

@@ -24,3 +24,47 @@ host_init_from_status() {
   [[ $records == 1 ]] || return 1
   printf '%s\n' "${pids[0]}"
 }
+
+# Called by the UID 0 namespace init before dropping to the ordinary user.
+# Keep the selected program name for multicall binaries. A symlink via the
+# host's alternatives directory would be missing inside the private root.
+runtime_program() {
+  local root=$1 name=$2 path selected= target link directory mode depth
+  local -a locations=(bin)
+  case "$name" in
+    chroot|setpriv) locations+=(sbin) ;;
+    python3|env) ;;
+    *) return 1 ;;
+  esac
+  root=$(realpath -e -- "$root/usr") || return 1
+  for directory in "${locations[@]}"; do
+    path=$root/$directory/$name
+    [[ -e $path || -L $path ]] || continue
+    target=$path
+    for ((depth=0; depth<12; ++depth)); do
+      directory=$(realpath -e -- "${target%/*}") || return 1
+      [[ $directory == "$root"/* ]] || return 1
+      target=$directory/${target##*/}
+      while :; do
+        mode=$(stat -c '%a' -- "$directory") || return 1
+        [[ -d $directory && $(stat -c '%u' -- "$directory") == "$EUID" && $mode =~ ^[0-7]{3,4}$ ]] || return 1
+        (( (8#$mode & 0022) == 0 )) || return 1
+        [[ $directory != "$root" ]] || break
+        directory=${directory%/*}
+      done
+      [[ -L $target ]] || break
+      link=$(readlink -- "$target") || return 1
+      [[ $link == /* ]] || link=${target%/*}/$link
+      target=$(realpath -ms -- "$link") || return 1
+      [[ $target == "$root"/* ]] || return 1
+    done
+    [[ ! -L $target && -f $target && -x $target && $target -ef $path ]] || return 1
+    [[ $(stat -c '%u' -- "$target") == "$EUID" ]] || return 1
+    mode=$(stat -c '%a' -- "$target") || return 1
+    [[ $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) || return 1
+    [[ -z $selected || $selected -ef $path ]] || return 1
+    if [[ -z $selected ]]; then selected=$path; fi
+  done
+  [[ -n $selected ]] || return 1
+  printf '%s\n' "$selected"
+}
