@@ -478,7 +478,7 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
         return setupMessage(answer);
       });
   }
-  return { block, close() { retired = true; waiting?.abort(); waiting = undefined; confirmationId = undefined; block.remove(); } };
+  return { block, pending: () => !!waiting || busy(), close() { retired = true; waiting?.abort(); waiting = undefined; confirmationId = undefined; block.remove(); } };
 }
 
 // The disclosure stays in the source view. Back uses the same keyboard
@@ -531,6 +531,32 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   if (readSnapshot) draftBlock.append(changes);
   draftBlock.append(draftFeedback);
   let readingChanges: AbortController | undefined;
+
+  // A press that began as Cancel must never become Compare. An action
+  // pressed while unavailable stays unavailable through its release.
+  for (const control of [changes, draft, compare]) {
+    const capture = () => {
+      const reading = readingChanges;
+      const expanded = changeResult.isConnected;
+      const enabled = control.getAttribute('aria-disabled') !== 'true';
+      return () => enabled && readingChanges === reading && changeResult.isConnected === expanded;
+    };
+    let pointerPress: (() => boolean) | undefined, spacePress: (() => boolean) | undefined;
+    control.addEventListener('pointerdown', event => { if (event.button === 0) pointerPress = capture(); });
+    control.addEventListener('pointercancel', () => { pointerPress = undefined; });
+    control.addEventListener('click', event => {
+      if (event.detail > 0 && pointerPress && !pointerPress()) event.preventDefault();
+      pointerPress = undefined;
+    }, true);
+    control.addEventListener('keydown', event => {
+      if (event.key === ' ' && !event.repeat) spacePress = capture();
+    });
+    control.addEventListener('keyup', event => {
+      if (event.key !== ' ') return;
+      if (spacePress && !spacePress()) event.preventDefault();
+      spacePress = undefined;
+    });
+  }
 
   function lockChanges(waiting: boolean) {
     for (const control of [draft, compare]) {
@@ -595,7 +621,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
       revealSavedCvControl(changes);
       return;
     }
-    if (!canOpenCurrentDraft() || !selection.draftReady()) {
+    if (inspectionRecordControl?.pending() || !canOpenCurrentDraft() || !selection.draftReady()) {
       draftFeedback.setAttribute('role', 'status');
       draftFeedback.textContent = 'Another check or setup is active. Finish that decision or wait for the read, then compare again.';
       return;
@@ -619,7 +645,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     const waiting = () => active() && reading.waiting() === true && canOpenCurrentDraft();
     try {
       const result = await compareDraftWithFile(selection, readSnapshot, waiting, request.signal);
-      const held = active() && reading.waitForRelease(changeSummary, active);
+      const held = active() && reading.waitForRelease();
       if (held) await held.released;
       if (!active()) return;
       const handoff = !held && waiting();
@@ -660,7 +686,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
         !selection.currentDraftBinding()) return;
     // The file result already receives focus. Announce draft feedback only after a separate choice.
     draftFeedback.setAttribute('role', 'status');
-    if (!canOpenCurrentDraft() || !selection.draftReady()) {
+    if (inspectionRecordControl?.pending() || !canOpenCurrentDraft() || !selection.draftReady()) {
       draftFeedback.textContent = 'The current CV draft could not be opened while another check or setup is active. Finish that decision or wait for the read, then choose again.';
       return;
     }
