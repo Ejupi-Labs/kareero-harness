@@ -55,7 +55,9 @@ class InstalledPacketReceiptTests(unittest.TestCase):
 
     def test_only_a_retired_validated_visit_can_preserve_a_failure_and_continue(self):
         partial = check.new_receipt(self.pins)
-        partial.update(observations=list(check.STEPS[:2]), reason="packet-motivation-question")
+        first = check.STEPS.index("assessment-returned") + 1
+        partial.update(observations=list(check.STEPS[:first]), reason="packet-motivation-question",
+                       viewports=[{"width": 960, "height": 700}])
         self.assertEqual(check.summary_exit(check.checked_result(partial, self.pins, 0)), 42)
         self.assertEqual(check.summary_exit(check.checked_result(self.passed, self.pins, 0)), 0)
         for unresolved in (check.checked_result(partial, self.pins, 97),

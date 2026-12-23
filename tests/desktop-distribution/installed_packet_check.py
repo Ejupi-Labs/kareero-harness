@@ -50,7 +50,7 @@ FAILURES = {
     "packet-open-moved", "packet-open-unverified", "packet-open-loading",
     "packet-open-pending", "packet-open-unreadable", "packet-open-reload",
     "packet-open-control", "packet-open-editor", "packet-motivation", "packet-motivation-approval",
-    "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
+    "packet-motivation-question", "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
     "packet-motivation-entry", "packet-motivation-readback",
     "packet-fact-selection", "packet-fact-control", "packet-fact-focus", "packet-fact-clipped",
     "packet-fact-key", "packet-fact-readback", "packet-cv-wording", "packet-letter-wording",
@@ -228,6 +228,17 @@ def accepted(result):
     return result is not None and result["outcome"] == "PASS"
 
 
+def summary_exit(result):
+    # A validated report requires the service, process tree, account and
+    # temporary stage to have retired. Never continue from a carrier error.
+    if accepted(result):
+        return 0
+    if (result is not None and result["outcome"] == "FAIL" and result["reason"].startswith("packet-")
+            and "assessment-returned" in result["observations"]):
+        return 42
+    return 1
+
+
 def prove_route(args, pins, receipt):
     from installed_packet_records import snapshot, confirm_export
     from installed_packet_window import Desktop
@@ -303,7 +314,7 @@ def main():
         except (ValueError, KeyError, TypeError, OSError, AssertionError, RuntimeError):
             pass
         print(json.dumps(result or {"outcome": "INCOMPLETE", "reason": "carrier-incomplete"}, sort_keys=True))
-        return 0 if accepted(result) else 1
+        return summary_exit(result)
     if args.action == "recover":
         try:
             result = checked_result(read_private_result(registered_home()), pins, 0)

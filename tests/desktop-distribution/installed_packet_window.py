@@ -207,6 +207,11 @@ def assignment_action(label, result):
 def controls(tree, name, roles):
     found = [node for node in tree if matches(node["name"], name) and node["role"] in roles
              and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]]
+    if roles == ENTRIES and name == "Why are you applying?":
+        # A visible caption can itself have the text role. Only the editable
+        # answer can receive input. Two such answers are still ambiguous.
+        return [node for node in found if "EDITABLE" in node["states"]
+                and {"FOCUSABLE", "FOCUSED"} & node["states"]]
     if roles == DISCLOSURES:
         # WebKit can expose a native summary as an unnamed role. Only these
         # exact summaries are eligible. Tab must still reach a unique, visible
@@ -779,6 +784,7 @@ class Window:
             if failed.reason != "packet-open-editor":
                 raise
             raise CheckFailure(opening_failure(self.snapshot())) from None
+        self.observe("Why are you applying?", reason="packet-motivation-question")
         self.type("Why are you applying?", MOTIVATION, "packet-motivation")
         self.toggle("I approve this motivation for the letter", "packet-motivation-approval")
         self.toggle("Include " + CONTRIBUTION, "packet-fact-selection")
