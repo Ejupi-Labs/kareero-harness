@@ -247,11 +247,6 @@ impl Presentations {
             .map(|v| v.generation))
     }
 
-    #[cfg(all(test, target_os = "linux"))]
-    pub(crate) fn retire(&self, window: &str, review: Uuid) -> Result<(), Error> {
-        self.retire_for_page(window, self.page()?, review)
-    }
-
     pub(crate) fn retire_for_page(
         &self,
         window: &str,
@@ -282,31 +277,6 @@ impl Presentations {
             retire_review(&mut current, review);
         }
         Ok(())
-    }
-
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "legacy source-only presentation entry remains available"
-        )
-    )]
-    pub(crate) fn review(
-        &self,
-        root: &Path,
-        window: &str,
-        expected_view: Option<Uuid>,
-        review: Option<Uuid>,
-        input: ReviewInput,
-    ) -> Result<ReviewResult, Error> {
-        self.review_with_access(
-            root,
-            window,
-            expected_view,
-            review,
-            input,
-            OriginalAccess::plain(),
-        )
     }
 
     pub(crate) fn review_with_access(
