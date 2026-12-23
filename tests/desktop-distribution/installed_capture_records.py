@@ -1,8 +1,11 @@
 """Read closed installed Browser application records and verify the restarted Word pair."""
 
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
+import re
 import sqlite3
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -10,7 +13,8 @@ from installed_inbox_receipts import (A, B, CRITERION, GOAL, OTHER_GOAL, SEARCH,
                                       absent, canonical, cold_db, decode, empty, empty_optional_store, encoded,
                                       header, instant, operation_id, private_directory, require, retained_assessment,
                                       retained_goals, retained_inbox, rows, sha, vacancy_summary)
-from installed_packet_records import (CheckFailure, EFFECT_STORES, MAX_STORE, _read_file, _verify_exports)
+from installed_packet_records import (CheckFailure, EFFECT_STORES, MAX_STORE, MAX_WORD, _read_file,
+                                      _verify_exports, _word_paragraphs)
 
 
 CONTRIBUTION = 'I catalogued four sample trays.'
@@ -79,7 +83,8 @@ def _packet(root, goal, second, revision, source, fact):
     return operation, version, saved_at, cv, letter, sha(raw.encode())
 
 
-def _agent(root, goal, first, second, reopened):
+def _agent(root, goal, first, second, reopened, selected_packet=None, packet_time=None):
+    count = 3 if selected_packet is not None else 2
     with cold_db(root, 'goal-agent.sqlite3', optional=not reopened) as db:
         if db is None:
             return
@@ -98,33 +103,43 @@ def _agent(root, goal, first, second, reopened):
             empty(db, 'requests')
             return
         sessions = rows(db, 'SELECT goal_id,revision,state FROM sessions', 1)
-        requests = rows(db, 'SELECT id,goal_id,digest FROM requests', 2)
-    require(len(sessions) == 1 and len(requests) == 2, 'agent-invocation-cardinality-mismatch')
+        requests = rows(db, 'SELECT id,goal_id,digest FROM requests', count)
+    require(len(sessions) == 1 and len(requests) == count, 'agent-invocation-cardinality-mismatch')
     owner, number, raw = sessions[0]
-    require(owner == goal and number == 2, 'agent-session-mismatch')
+    require(owner == goal and number == count, 'agent-session-mismatch')
     state = decode(raw)
     events = state['events']
-    require(type(events) is list and len(events) == 2, 'agent-event-mismatch')
+    require(type(events) is list and len(events) == count, 'agent-event-mismatch')
     details = (('vacancies_searched', 'The search covered saved vacancies for this goal.'),
                ('vacancy_selected', 'Kareero joined a saved vacancy and its source to this goal.'))
-    require(len({event['id'] for event in events}) == 2, 'agent-event-mismatch')
+    if selected_packet is not None:
+        details += (('packet_selected', 'Kareero bound the exact saved packet version.'),)
+    require(len({event['id'] for event in events}) == count, 'agent-event-mismatch')
     for event, (kind, detail) in zip(events, details):
         require(operation_id(event['id']) and event == {'id': event['id'], 'kind': kind, 'detail': detail,
                                                        'createdAt': event['createdAt']}, 'agent-event-mismatch')
         instant(event['createdAt'])
-    require(instant(events[0]['createdAt']) <= instant(events[1]['createdAt']), 'agent-event-time-mismatch')
+    require(all(instant(before['createdAt']) <= instant(after['createdAt'])
+                for before, after in zip(events, events[1:])), 'agent-event-time-mismatch')
+    if selected_packet is not None:
+        require(instant(events[-1]['createdAt']) >= instant(packet_time), 'agent-event-time-mismatch')
     vacancies = state['vacancies']
     require(type(vacancies) is list and len(vacancies) == 2 and vacancy_summary(first) in vacancies and
             vacancy_summary(second) in vacancies, 'agent-search-mismatch')
     expected = {'goalId': goal, 'revision': number,
                 'context': {'note': '', 'selectedVacancyId': second.vacancy_id, 'selectedVacancy': vacancy_summary(second)},
-                'plan': [], 'events': events, 'vacancies': vacancies, 'assessment': None, 'packet': None,
+                'plan': [], 'events': events, 'vacancies': vacancies, 'assessment': None, 'packet': selected_packet,
                 'applications': [], 'batches': [], 'turns': []}
     if 'companionApplications' in state:
         expected['companionApplications'] = []
     require(state == expected, 'agent-selection-or-effect-mismatch')
+    if selected_packet is not None:
+        require(type(state['packet']['version']) is int, 'agent-selection-or-effect-mismatch')
     actions = ({'kind': 'search_saved_vacancies', 'terms': SEARCH},
                {'kind': 'record_vacancy_search', 'vacancyId': second.vacancy_id})
+    if selected_packet is not None:
+        actions += ({'kind': 'use_reviewed_packet', 'vacancyId': second.vacancy_id,
+                     'packetOperationId': selected_packet['operationId']},)
     matched = set()
     for request, request_goal, digest in requests:
         require(operation_id(request) and request_goal == goal, 'agent-request-record-invalid')
@@ -132,7 +147,8 @@ def _agent(root, goal, first, second, reopened):
             value = {'goalId': goal, 'requestId': request, 'expectedRevision': revision, 'action': action}
             if digest == bytes.fromhex(sha(encoded(['update', value]))):
                 matched.add(revision)
-    require(matched == {0, 1} and len({request[0] for request in requests}) == 2, 'agent-request-digest-mismatch')
+    require(matched == set(range(count)) and len({request[0] for request in requests}) == count,
+            'agent-request-digest-mismatch')
 
 
 def _effects(root):
@@ -149,7 +165,7 @@ def _record_files(root):
     return tuple(_read_file(root / name, MAX_STORE, 'native-state')[1] for name in RECORD_STORES)
 
 
-def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reopened):
+def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reopened, *, selected=False):
     private_directory(root)
     identities = (first.operation_id, first.exchange_id, first.receipt_id,
                   second.operation_id, second.exchange_id, second.receipt_id)
@@ -170,7 +186,11 @@ def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reo
     require(instant(packet_time) >= instant(assessment_time), 'document-before-assessment')
     require((assessment_saved_at is None or instant(assessment_saved_at) == instant(assessment_time)) and
             (packet_saved_at is None or instant(packet_saved_at) == instant(packet_time)), 'visible-saved-time-mismatch')
-    _agent(root, goal, first, second, reopened)
+    selected_packet = None
+    if selected:
+        selected_packet = {'vacancyId': second.vacancy_id, 'operationId': packet_operation, 'version': version,
+                           'facts': [{'id': fact['id'], 'revision': fact['revision']}], 'draft': None}
+    _agent(root, goal, first, second, reopened, selected_packet, packet_time)
     _effects(root)
     require(files == _record_files(root), 'store-changed-during-read')
     digest = sha(canonical([files, goals, operations, listings, assessment_digest, fact, packet_digest]))
@@ -196,6 +216,57 @@ def confirm_export(data, first, second, original, *, checks=(), assessment_saved
         current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True)
         require(isinstance(original, CapturePacketSnapshot) and current == original, 'capture-record-drift')
         _verify_exports(root, original)
+    except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
+            OverflowError, zipfile.BadZipFile, ET.ParseError):
+        raise VerificationError('capture-or-word-pair-unconfirmed') from None
+
+
+def export_receipts(data, original):
+    """Return the ordered sizes and fingerprints of the verified original Word exports."""
+    try:
+        root = Path(data)
+        private_directory(root)
+        require(isinstance(original, CapturePacketSnapshot), 'capture-record-drift')
+        parent = root / 'application-exports'
+        private_directory(parent)
+        sessions = list(islice(parent.iterdir(), 2))
+        require(len(sessions) == 1 and re.fullmatch(r'packet-[A-Za-z0-9_-]+', sessions[0].name), 'export-state')
+        session = sessions[0]
+        private_directory(session)
+        version = session / 'Version 1'
+        require(list(islice(session.iterdir(), 2)) == [version], 'export-state')
+        private_directory(version)
+        require({item.name for item in islice(version.iterdir(), 3)} == {'CV.docx', 'Cover letter.docx'}, 'export-state')
+        receipts, records = [], []
+        # Inspect the exact bounded bytes whose fingerprints are returned.
+        with tempfile.TemporaryDirectory() as temporary:
+            for name, paragraphs in (('CV.docx', original.cv), ('Cover letter.docx', original.letter)):
+                raw, record = _read_file(version / name, MAX_WORD, 'export-state')
+                copy = Path(temporary) / name
+                copy.touch(mode=0o600, exist_ok=False)
+                copy.write_bytes(raw)
+                require(_word_paragraphs(copy) == paragraphs, 'export-content')
+                receipts.append((name, len(raw), record[-1]))
+                records.append(record)
+        private_directory(version)
+        require([_read_file(version / name, MAX_WORD, 'export-state')[1] for name, _, _ in receipts] == records,
+                'export-state')
+        return tuple(receipts)
+    except (CheckFailure, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError,
+            zipfile.BadZipFile, ET.ParseError):
+        raise VerificationError('capture-or-word-pair-unconfirmed') from None
+
+
+def confirm_selection(data, first, second, original, expected_files, *, checks=(), assessment_saved_at=None,
+                      packet_saved_at=None):
+    """Verify one explicit choice of the saved packet and the unchanged original exports after exit."""
+    try:
+        root = Path(data)
+        current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, selected=True)
+        require(isinstance(original, CapturePacketSnapshot) and current == original, 'capture-record-drift')
+        actual_files = export_receipts(root, original)
+        require(type(expected_files) is tuple and actual_files == expected_files and
+                all(type(file) is tuple and type(file[1]) is int for file in expected_files), 'export-receipts-changed')
     except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
             OverflowError, zipfile.BadZipFile, ET.ParseError):
         raise VerificationError('capture-or-word-pair-unconfirmed') from None
