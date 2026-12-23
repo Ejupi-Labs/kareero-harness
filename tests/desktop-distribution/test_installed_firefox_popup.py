@@ -100,6 +100,31 @@ def picker_rows(name="", role="file chooser", field_name="Location:", raw="/veri
     return [root, field]
 
 
+def nested_picker(*, location=False, raw="/verified/listing.xpi"):
+    app = (("application", "Firefox"),)
+    outer_parents = (*app, ("file chooser", FILE_TITLE))
+    inner_parents = (*outer_parents, ("panel", ""))
+    fields = (*inner_parents, ("file chooser", "Browse local files"))
+    outer = dict(row(FILE_TITLE, "file chooser", ancestors=app, rect=(-5, -24, 410, 629)),
+                 path=(1, 1), native_path="/synthetic/outer")
+    outer["states"].add("ACTIVE")
+    inner = dict(row("Browse local files", "file chooser", ancestors=inner_parents, rect=(12, 12, 376, 560)),
+                 path=(1, 1, 0, 0), native_path="/synthetic/inner")
+    table = dict(row("Files", "table", ancestors=fields, focused=not location, rect=(20, 90, 350, 440)),
+                 path=(1, 1, 0, 0, 1), native_path="/synthetic/table")
+    hidden = [dict(row("", "text", ancestors=outer_parents, visible=False), path=(1, 1, number),
+                   native_path=f"/synthetic/hidden{number}") for number in (1, 2)]
+    for field in hidden:
+        field["states"].update(("FOCUSABLE", "EDITABLE"))
+    result = [outer, inner, table, *hidden]
+    if location:
+        field = dict(row("", "text", ancestors=fields, focused=True, rect=(20, 40, 350, 30)),
+                     path=(1, 1, 0, 0, 0), native_path="/synthetic/location", raw_text=raw, labelled_by="")
+        field["states"].add("EDITABLE")
+        result.append(field)
+    return result
+
+
 class FirefoxPopupControls(unittest.TestCase):
     def failure(self, reason):
         return self.assertRaisesRegex(CheckFailure, "^" + reason + "$")
@@ -205,6 +230,90 @@ class FirefoxPopupControls(unittest.TestCase):
         duplicate["states"] = duplicate["states"] - {"FOCUSED"}
         self.assertIsNone(firefox.picker_location(firefox.accessible_picker([*stable, duplicate], (FILE_TITLE,), VIEW), VIEW))
         self.assertEqual(firefox.picker_location(firefox.accessible_picker(stable, (FILE_TITLE,), VIEW), VIEW), stable[1])
+
+    def test_one_active_gtk_chooser_contains_an_inactive_browsing_widget(self):
+        before = nested_picker()
+        initial = firefox.accessible_picker(before, (FILE_TITLE,), VIEW)
+        self.assertIsNotNone(initial)
+        self.assertIsNone(firefox.picker_location(initial, VIEW))
+        pinned = firefox.picker_identity(initial)
+        after = nested_picker(location=True)
+        current = firefox.accessible_picker(after, (FILE_TITLE,), VIEW, pinned)
+        self.assertEqual(firefox.picker_location(current, VIEW), after[-1])
+        self.assertEqual(firefox.picker_identity(current), pinned)
+        self.assertTrue({"ACTIVE", "EDITABLE"} <= set(firefox.STATES))
+        # A visible inner descriptive name is not a competing window title.
+        self.assertEqual(firefox.picker_identity(firefox.accessible_picker(after, (), VIEW, pinned)), pinned)
+        with self.failure("firefox-file-picker-accessible"):
+            firefox.accessible_picker(after, ("Open File",), VIEW, pinned)
+
+    def test_nested_chooser_rejects_disconnected_or_competing_windows_and_web_content(self):
+        for change in ("sibling", "disconnected", "active-inner", "inactive-outer", "third", "dialog", "web", "same-native-path"):
+            rows = nested_picker(location=True)
+            if change == "sibling":
+                rows[1]["path"] = (1, 2)
+            elif change == "disconnected":
+                rows[1]["ancestors"] = (("application", "Elsewhere"),)
+            elif change == "active-inner":
+                rows[1]["states"].add("ACTIVE")
+            elif change == "inactive-outer":
+                rows[0]["states"].remove("ACTIVE")
+            elif change in ("third", "dialog"):
+                rows.append(dict(rows[1], path=(1, 1, 3), native_path="/synthetic/extra",
+                                 role="dialog" if change == "dialog" else "file chooser"))
+            elif change == "web":
+                rows.append(dict(row("", "document web", ancestors=rows[1]["ancestors"], visible=False), path=(1, 1, 7)))
+            else:
+                rows[1]["native_path"] = rows[0]["native_path"]
+            with self.subTest(change=change), self.failure("firefox-file-picker-shape"):
+                firefox.accessible_picker(rows, (FILE_TITLE,), VIEW)
+
+    def test_nested_chooser_focus_and_location_are_strictly_inside_the_inner_widget(self):
+        rows = nested_picker(location=True)
+        rows[3]["states"].add("FOCUSED")
+        with self.failure("firefox-file-picker-focus"):
+            firefox.accessible_picker(rows, (FILE_TITLE,), VIEW)
+        rows[-1]["states"].remove("FOCUSED")
+        with self.failure("firefox-file-picker-focus"):
+            firefox.accessible_picker(rows, (FILE_TITLE,), VIEW)
+        for change in ("noneditable", "nonfocusable", "search", "clipped", "disabled"):
+            rows = nested_picker(location=True)
+            field = rows[-1]
+            if change == "noneditable":
+                field["states"].remove("EDITABLE")
+            elif change == "nonfocusable":
+                field["states"].remove("FOCUSABLE")
+            elif change == "search":
+                field["name"] = "Search"
+            elif change == "clipped":
+                field["rect"] = (20, 590, 350, 30)
+            else:
+                field["states"].remove("ENABLED")
+            with self.subTest(change=change):
+                self.assertIsNone(firefox.picker_location(firefox.accessible_picker(rows, (FILE_TITLE,), VIEW), VIEW))
+
+    def test_nested_chooser_chain_cannot_disappear_or_change_at_either_input(self):
+        initial = firefox.accessible_picker(nested_picker(), (FILE_TITLE,), VIEW)
+        current = firefox.accessible_picker(nested_picker(location=True), (FILE_TITLE,), VIEW)
+        pinned = firefox.picker_identity(initial)
+        for replacement in ([nested_picker()[0]], picker_rows(FILE_TITLE), []):
+            with self.failure("firefox-file-picker-shape"):
+                firefox.accessible_picker(replacement, (FILE_TITLE,), VIEW, pinned)
+        changed = nested_picker(location=True)
+        changed[1]["native_path"] = "/synthetic/replaced"
+        with self.failure("firefox-file-picker-shape"):
+            firefox.accessible_picker(changed, (FILE_TITLE,), VIEW, pinned)
+        wrong = firefox.accessible_picker(picker_rows(FILE_TITLE), (FILE_TITLE,), VIEW)
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.wait_for_picker = Mock(return_value=PICKER)
+        session.wait_for_location = Mock()
+        session.wait_for_dismissal = Mock()
+        for observations, issued in (([initial, wrong], ["key"]), ([initial, current, wrong], ["key", "type"])):
+            session.observe_picker = Mock(side_effect=[(choice, VIEW) for choice in observations])
+            with patch.object(firefox, "input_command") as input_call:
+                with self.failure("firefox-file-picker-shape"):
+                    session.load_file()
+            self.assertEqual([call.args[1] for call in input_call.call_args_list], issued)
 
     def test_readback_is_complete_raw_text_and_never_uses_normalized_text(self):
         node = Mock()
