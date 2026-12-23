@@ -593,6 +593,40 @@ describe('finishing a public Browser application after the save acknowledgement 
   const originalOperation = finishedOriginal.operation;
   const checkRequest = { input: originalOperation };
 
+  it.each(entries)('reveals the entire fact label and both wording fields on a compact %s visit', async entry => {
+    const peer = publicApplicationPeer();
+    installPeer(peer);
+    const view = mount(peer);
+    await openPublicApplication(view, entry);
+    const panel = view.panel();
+    const contribution = facts[0].contribution;
+    const include = checkbox(panel, 'Include ' + contribution);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const bottom = window.visualViewport?.height ?? window.innerHeight;
+    async function reach(control: HTMLElement) {
+      const label = control.closest('label')!;
+      // The control itself is just visible. The question wraps below the fold.
+      vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 25, 16, 16));
+      vi.spyOn(label, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, bottom - 44, 310, 110));
+      scroll.mockClear();
+      control.focus();
+      await settle();
+      expect(document.activeElement).toBe(control);
+      expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 76, behavior: 'instant' });
+    }
+    await reach(include);
+    include.click();
+    expect(document.activeElement).toBe(include);
+    expect(include.checked).toBe(true);
+    const group = factFields(panel, contribution);
+    for (const name of ['CV wording', 'Cover letter wording']) {
+      const control = field(group, name);
+      await reach(control);
+      expect(control.value).toBe(contribution);
+    }
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+  });
+
   async function reviewPublic(peer: ReturnType<typeof publicApplicationPeer>, entry: Entry = 'Direct') {
     const view = mount(peer);
     const back = await openPublicApplication(view, entry);

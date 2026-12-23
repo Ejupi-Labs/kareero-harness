@@ -83,6 +83,40 @@ class DesktopControls(unittest.TestCase):
         driver.click(name)
         driver.key.assert_called_once_with("Return", "control-unavailable")
 
+    def test_require_the_named_fact_in_view_and_checked_after_one_key(self):
+        driver = object.__new__(window.Window)
+        name = "Include a confirmed fact"
+        item = control(name, "check box")
+        item["states"].add("FOCUSED")
+        rows = [item]
+        driver.client = Mock(return_value=VIEW)
+        driver.snapshot = Mock(return_value=rows)
+        driver.key = Mock()
+
+        def wait(predicate, reason, seconds=15):
+            require(predicate(rows), reason)
+            return rows
+
+        driver.wait = wait
+        reason = "capture-packet-fact"
+        with self.assertRaisesRegex(CheckFailure, "capture-fact-control"):
+            driver.toggle("Include a different fact", reason)
+        item["rect"] = (20, 690, 15, 16)
+        with self.assertRaisesRegex(CheckFailure, "capture-fact-clipped"):
+            driver.toggle(name, reason)
+        driver.key.assert_not_called()
+        item["rect"] = (20, 650, 15, 16)
+        with self.assertRaisesRegex(CheckFailure, "capture-fact-readback"):
+            driver.toggle(name, reason)
+        driver.key.assert_called_once_with("space", "capture-fact-key")
+        driver.key.reset_mock()
+        driver.key.side_effect = lambda *_: item["states"].add("CHECKED")
+        driver.toggle(name, reason)
+        driver.key.assert_called_once_with("space", "capture-fact-key")
+        with self.assertRaisesRegex(CheckFailure, "capture-fact-already-selected"):
+            driver.toggle(name, reason)
+        self.assertEqual(driver.key.call_count, 1)
+
     def test_active_window_must_belong_to_the_original_process_generation(self):
         driver = object.__new__(window.Window)
         driver.process = Mock(pid=99999)
