@@ -149,6 +149,10 @@ When I first open Kareero, I can start with one goal title or check for a listin
 
 On an enlarged screen I can scroll and move through the same decisions in the same order. Keep the existing requirements for selected text, truthful states, passive reading and complete focused explanations.
 
+## Reach the next task from a saved goal
+
+I can go directly from a confirmed goal to the agent session, its local saved-vacancy search or my document history. I can return to the same button and still find the source groups I left open. The [goal entry contract](contracts/desktop-interaction.md#continue-from-the-goal-heading) covers a long goal and independently loading sources.
+
 ## US5 · Carry the saved listing through preparation and return (P1)
 
 I can resume the goal I chose after a Browser inbox visit, find the exact job without scrolling through the whole goal, inspect it and deliberately prepare its application. I can return to the same result or reopen the same saved goal after reading its document review history.

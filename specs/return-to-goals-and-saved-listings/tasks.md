@@ -124,6 +124,13 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 
 - [ ] Compare the passive empty view and short saved goal before any focus movement. Implement the [compact decision layout](contracts/desktop-interaction.md#empty-compact-view-before-interaction) and repeat [the first-window checks](quickstart.md#inspect-the-blank-start-before-moving-focus). Verify both themes, enlarged layouts, title-only creation, the original help and the independent installed handoff.
 
+## Reach the session or document history directly
+
+- [ ] Independently review the [goal heading contract](contracts/desktop-interaction.md#continue-from-the-goal-heading) and agree on the first-action order before changing the view.
+- [ ] Reproduce the distant actions, missing direct search and lost expanded groups in mounted goal journeys. Cover both Enter keys, composition, read delays, held input and returning from each route.
+- [ ] Adapt the ready goal layout, route and one-time session focus. Preserve the ordinary agent entry, local search authority and state on exit. Verify native invocation counts and current guard behavior.
+- [ ] Compare the [running workspace](quickstart.md#continue-without-scrolling-past-every-listing) independently, including visual and installed checks. Keep incomplete sensory and integration checks open.
+
 ## Carry the saved listing through preparation and return
 
 - [ ] T028 Independently approve the combined [contract](contracts/carry-a-saved-listing-to-preparation.md). Reconcile both existing route deltas and the current application candidate before code integration. FR-012, SC-008.
