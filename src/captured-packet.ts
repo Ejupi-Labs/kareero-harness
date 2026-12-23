@@ -132,6 +132,36 @@ export function validateCapturedPreview(context: PacketContext, preview: Preview
     throw unavailable();
 }
 
+// The writer omits blank lines and trims Unicode white space. Keep the two
+// ordered sets of approved contributions distinct even when a fact is used
+// in only one document. The native store checks the full saved bytes.
+function confirmReviewedWords(reviewed: Reviewed): void {
+  const { draft, documents, facts } = reviewed;
+  const strip = (text: string) => text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+  const lines = (text: string) => text.split('\n').map(strip).filter(Boolean);
+  if (!draft.narrativeApproved || !strip(draft.narrative) || !draft.facts.length) throw unavailable();
+  const cv: string[] = [], letter: string[] = [];
+  for (const [index, pick] of draft.facts.entries()) {
+    const original = strip(facts[index].contribution);
+    const words = [strip(pick.cv), strip(pick.letter)].filter(Boolean);
+    if (!words.length || (!pick.wordingApproved && words.some(text => text !== original))) throw unavailable();
+    cv.push(...lines(pick.cv));
+    letter.push(...lines(pick.letter));
+  }
+  function includesInOrder(side: 'cv' | 'letter', expected: string[]) {
+    let next = 0;
+    for (const paragraph of documents[side]) {
+      if (paragraph.style !== 'body') continue;
+      for (const line of lines(paragraph.text)) {
+        if (line === expected[next]) next++;
+      }
+    }
+    return next === expected.length;
+  }
+  if (!cv.length || !letter.length || !includesInOrder('cv', cv) ||
+      !includesInOrder('letter', [...lines(draft.narrative), ...letter])) throw unavailable();
+}
+
 // A native receipt binds the frozen draft to one admitted operation. It does
 // not establish the newest version or authorize a new application. In
 // particular, do not manufacture current facts or a history from this reply.
@@ -145,6 +175,7 @@ export function validateRecoveredCapture(
   validatePosting({ source, selection: draft.selection }, scope);
   confirmEntry(scope, source.browserObservation!, entry);
   factsMatch(undefined, value.reviewed);
+  confirmReviewedWords(value.reviewed);
 }
 
 export function validateCapturedVersion(
@@ -155,6 +186,7 @@ export function validateCapturedVersion(
       !savedTime(value.savedAt) || value.version !== value.reviewed.draft.baseVersion + 1) throw unavailable();
   evidenceMatches(posting, { source: value.reviewed.source, selection: value.reviewed.draft.selection });
   factsMatch(context, value.reviewed);
+  confirmReviewedWords(value.reviewed);
   const row: HistoryItem = { version: value.version, operationId: value.operation.operationId, savedAt: value.savedAt };
   if (context.history.some((item) =>
     (item.version === row.version || item.operationId === row.operationId) && !sameRow(item, row))) throw unavailable();

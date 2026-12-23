@@ -316,7 +316,9 @@ export function mountApplicationPacket(
     for (const f of context.facts) {
       const pick = draft.facts.find((p) => p.id === f.id);
       const chooser = tick('Include ' + f.contribution, !!pick, (on) => {
-        if (localListing && (!alive || busy || !host.contains(panel))) return;
+        // A live checkbox has already changed before its change event.
+        // Keep the draft in sync. The active read observes this edit too.
+        if (localListing && (!alive || !host.contains(panel))) return;
         const current = localListing ? draft.facts.find((p) => p.id === f.id) : pick;
         if (localListing && on === !!current) return;
         if (on && !current)
@@ -523,7 +525,16 @@ export function mountApplicationPacket(
     });
   }
   function revise(words: PacketDraft) {
+    const original = captured ? saved : null;
     void action('revise', loadContext, current => {
+      if (original) {
+        const row = current.history.find(item => item.operationId === original.operation.operationId);
+        if (!row) {
+          announce('This saved version is missing from the latest history. You can still export the recovered copy.');
+          return;
+        }
+        validateCapturedVersion(current, original, { row });
+      }
       context = current;
       notice = '';
       correct(words);
