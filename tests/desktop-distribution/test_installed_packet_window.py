@@ -69,6 +69,7 @@ class Observations(unittest.TestCase):
             ("Your place was kept. Choose the action again to continue.", "packet-open-moved"),
             ("The listing or saved versions could not be verified. Load the packet again or go back.",
              "packet-open-unverified"),
+            ("Loading application packet…", "packet-open-loading"),
             ("Loading the listing and saved versions…", "packet-open-loading"),
             ("Check this save", "packet-open-pending"),
             ("Read save status again", "packet-open-unreadable"),
