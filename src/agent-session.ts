@@ -1557,7 +1557,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
   function listingApplicationHistory(inspection: ListingInspection, listing: BrowserListing, container: HTMLElement) {
     const historyPanel = el('div', undefined, 'actions');
-    const choices = el('div', undefined, 'agent-listing-applications');
+    const choices = el('div', undefined, 'actions agent-listing-applications');
+    choices.setAttribute('role', 'group');
+    choices.setAttribute('aria-label', 'Accepted applications for this listing');
     const open = button('Application history for this listing', 'listing-application-history', () => void enter(open));
     historyPanel.append(open);
     let expanded = false;
@@ -1626,7 +1628,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       open.hidden = !items.length;
       if (items.length && !historyPanel.isConnected) container.append(historyPanel, choices);
       else if (!items.length) { historyPanel.remove(); choices.remove(); }
-      open.setAttribute('aria-expanded', String(expanded));
+      if (items.length > 1 || expanded) open.setAttribute('aria-expanded', String(expanded));
+      else open.removeAttribute('aria-expanded');
       open.setAttribute('aria-label', 'Application history for this listing' + (items.length ? ' · ' + items.length + ' accepted' : ''));
       choices.hidden = !expanded || !items.length;
       const displayed = expanded ? items : [];
