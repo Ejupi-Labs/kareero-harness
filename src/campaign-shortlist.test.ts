@@ -90,6 +90,66 @@ function rankedTitles(host: HTMLElement) {
 
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); clearMocks(); });
 
+it('prepares the selected namesake beside its own source and returns to the same button', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const campaignId = 'c0bf9964-8aa4-4420-9214-ac84005d8ca5';
+  const eligible = ['306ea06d-57f1-4f2e-b6e8-a678d0381512', '1d2b8303-6090-4b9e-b37e-3c417a67d67f']
+    .map((assessmentId, i) => ({ ...baker, assessmentId, campaignId, organization: i ? null : 'North Mill',
+      sourceUrl: 'https://boards.greenhouse.io/bakery/jobs/' + (1234 + i) }));
+  const history = { goalTitle: 'Part-time baking', open: vi.fn() };
+  const prepare = vi.fn();
+  const view = mountCampaignShortlist(host, bakeryId, async () => ({ goalId: bakeryId, eligible, otherDecisions: [] }),
+    (panel, target, back) => {
+      prepare(target);
+      const close = document.createElement('button');
+      close.addEventListener('click', back);
+      panel.append(close);
+      close.focus();
+      return { dispose() {} };
+    }, false, history);
+  await loadView();
+  const rows = [...host.querySelectorAll('ol.shortlist-postings > li')];
+  expect(rows).toHaveLength(2);
+  const choices = rows.map((row, i) => {
+    const [prepare, previous] = row.querySelectorAll('button');
+    expect(prepare.textContent).toBe('Prepare application');
+    expect(prepare.classList.contains('button-primary')).toBe(true);
+    expect(previous.textContent).toBe('Application history');
+    const caption = document.getElementById(prepare.getAttribute('aria-describedby')!);
+    expect(caption?.closest('li')).toBe(row);
+    expect(caption?.textContent).toBe([history.goalTitle, eligible[i].organization ?? 'Employer unknown', eligible[i].sourceUrl].join(' · '));
+    expect(caption!.compareDocumentPosition(prepare) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(previous.compareDocumentPosition(row.querySelector('summary')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    return prepare;
+  });
+  choices[1].focus(); choices[1].click();
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({ goalId: bakeryId, campaignId, assessmentId: eligible[1].assessmentId });
+  expect(history.open).not.toHaveBeenCalled();
+  host.querySelector('button')!.click();
+  expect(document.activeElement).toBe(choices[1]);
+  view.dispose();
+});
+
+it('keeps the public posting readable without a History opener and does not promote other decisions', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const posting = { ...baker, campaignId: operationsId, assessmentId: '306ea06d-57f1-4f2e-b6e8-a678d0381512',
+    sourceUrl: 'https://boards.greenhouse.io/bakery/jobs/1048' };
+  const otherDecisions = (['adoption_review', 'skipped', 'historical', 'needs_review'] as const)
+    .map(disposition => ({ ...posting, disposition }));
+  const view = mountCampaignShortlist(host, bakeryId, async () => ({ goalId: bakeryId, eligible: [posting], otherDecisions }),
+    () => ({ dispose() {} }));
+  await loadView();
+  const buttons = host.querySelectorAll('.shortlist-postings > li button');
+  expect([...buttons].map(button => button.textContent)).toEqual(['Prepare application', 'Review adoption']);
+  expect(document.getElementById(buttons[0].getAttribute('aria-describedby')!)?.textContent)
+    .toBe('Employer unknown · ' + posting.sourceUrl);
+  expect(buttons[1].classList.contains('button-primary')).toBe(false);
+  view.dispose();
+});
+
 it('reopens the ranked bakery and operations views with requirements, rationale and gaps', async () => {
   const saved = JSON.stringify(records);
   const read = vi.fn(async (goalId: string): Promise<CampaignShortlist> => JSON.parse(saved)[goalId]);
@@ -501,7 +561,7 @@ it.each([{ goalId: bakeryId, name: 'bakery' }, { goalId: operationsId, name: 'op
   const f = priorHistoryFixture(goalId);
   const app = await f.mount();
   expect(f.historyAction(0).getAttribute('aria-label')).toContain(f.reference(0).goalTitle);
-  expect(f.historyAction(0).nextElementSibling?.textContent).toBe('Prepare application');
+  expect(f.historyAction(0).previousElementSibling?.textContent).toBe('Prepare application');
   for (const index of [0, 1]) {
     const row = f.historyAction(index).closest('li')!;
     expect(row.textContent).toContain(f.rows[index].sourceUrl);
