@@ -40,6 +40,7 @@ VIEW = (0, 0, 400, 600)
 POPUP = (("frame", "Mozilla Firefox"), ("document web", firefox.POPUP))
 NOTIFICATION = (("frame", "Mozilla Firefox"), ("notification", ""))
 STAMP = "2026-04-20T08:31:45.123Z"
+DESTINATION = "To Browser inbox on this device. No application will be sent."
 
 
 def row(name, role="paragraph", *, text="", description="", ancestors=POPUP, visible=True,
@@ -67,6 +68,15 @@ def prompt():
         ("• The developer says the extension wants to collect: browsing activity, website content", "list item"),
         ("Deny", "button"), ("Allow", "button"),
     )]
+
+
+def decision():
+    paragraph = row("", text="To \ufffc on this device. \ufffc", rect=(10, 100, 350, 50))
+    parents = (*POPUP, ("paragraph", ""))
+    return [row("Send to Kareero", "button", focused=True, description=DESTINATION, rect=(10, 200, 350, 44)),
+            row("Local delivery is allowed.", rect=(10, 160, 350, 25)), paragraph,
+            row("", "static", ancestors=parents, text="Browser inbox", rect=(30, 104, 100, 20)),
+            row("No application will be sent.", "section", ancestors=parents, rect=(10, 128, 350, 20))]
 
 
 class FirefoxPopupControls(unittest.TestCase):
@@ -133,6 +143,7 @@ class FirefoxPopupControls(unittest.TestCase):
 
         def grant(stamp):
             session.mark("firefox-native-grant-observed")
+            session.permission_return = "retained"
             return stamp
 
         session.grant = Mock(side_effect=grant)
@@ -140,11 +151,79 @@ class FirefoxPopupControls(unittest.TestCase):
         session.key = Mock()
         session.snapshot = Mock(return_value=[])
         root = row(firefox.POPUP, "document web", rect=VIEW)
-        send = row("Send to Kareero", "button", focused=True,
-                   description="To Browser inbox on this device. No application will be sent.")
-        rows = [send, row("No application will be sent.", "section"), row("Local delivery is allowed.")]
-        session.popup_rows = Mock(return_value=(root, rows))
+        session.popup_rows = Mock(return_value=(root, decision()))
         return session
+
+    def grant_session(self, returned):
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.observations.extend(firefox.FIREFOX_STEPS[:5])
+        root = row(firefox.POPUP, "document web", rect=VIEW)
+        original = [row("Allow local delivery", "button"), *preview()]
+        session.snapshot = Mock(side_effect=[original, returned] + [returned] * 30)
+        session.popup_rows = Mock(side_effect=lambda rows: (root, rows))
+        session.focus, session.key, session.click = Mock(), Mock(), Mock()
+        session.wait = Mock(return_value=prompt()[-1])
+        session.review = Mock(return_value=STAMP)
+        session.read = Mock(return_value="2026-04-20T08:31:47.123Z")
+        return session
+
+    def test_retained_grant_requires_the_decision_before_rescrolling(self):
+        session = self.grant_session([*preview(), *decision()])
+        self.assertEqual(session.grant(STAMP), STAMP)
+        self.assertEqual(session.permission_return, "retained")
+        session.review.assert_called_once_with()
+        session.read.assert_not_called()
+        for index in (0, 2, 3, 4):
+            returned = decision()
+            returned[index]["rect"] = (10, 590, 100, 25)
+            session = self.grant_session([*preview(), *returned])
+            with patch.object(firefox.time, "monotonic", side_effect=[0, 0, 17]), \
+                 patch.object(firefox.time, "sleep"):
+                with self.failure("firefox-destination"):
+                    session.grant(STAMP)
+            session.review.assert_not_called()
+            session.read.assert_not_called()
+            self.assertIsNone(session.permission_return)
+
+    def test_recreated_unread_popup_requires_one_explicit_fresh_read(self):
+        unread = [row("Read this listing", "button"), row("Local delivery is allowed.")]
+        session = self.grant_session(unread)
+        self.assertEqual(session.grant(STAMP), session.read.return_value)
+        self.assertEqual(session.permission_return, "fresh-read")
+        session.read.assert_called_once_with()
+        session.review.assert_not_called()
+        session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+
+    def test_destination_requires_visible_address_and_warning_beside_send(self):
+        for index in (2, 3, 4):
+            session = self.send_session()
+            session.wait = Mock(return_value=True)
+            root, content = session.popup_rows.return_value
+            content[index]["states"].discard("SHOWING")
+            with self.failure("firefox-destination"):
+                session.send_once()
+            session.key.assert_not_called()
+        for text in ("Another inbox", "Browser inbox elsewhere"):
+            session = self.send_session()
+            session.wait = Mock(return_value=True)
+            session.popup_rows.return_value[1][3]["text"] = text
+            with self.failure("firefox-destination"):
+                session.send_once()
+            session.key.assert_not_called()
+        session = self.send_session()
+        session.wait = Mock(return_value=True)
+        session.popup_rows.return_value[1].append(row("Saving upgrades the inbox. Older Kareero can’t open it."))
+        with self.failure("firefox-destination"):
+            session.send_once()
+        session.key.assert_not_called()
+
+    def test_focused_send_outline_must_fit_the_popup(self):
+        session = self.send_session()
+        session.wait = Mock(return_value=True)
+        session.popup_rows.return_value[1][0]["rect"] = (10, 555, 350, 44)
+        with self.failure("firefox-destination"):
+            session.send_once()
+        session.key.assert_not_called()
 
     def test_uncertain_reply_records_the_send_and_never_activates_again(self):
         session = self.send_session()

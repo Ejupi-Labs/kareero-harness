@@ -19,7 +19,7 @@ class FirefoxReceiptTests(unittest.TestCase):
         self.result.update(outcome='PASS', reason='complete',
                            observations=list(check.FIREFOX_VISIT),
                            viewports=[{'width': 960, 'height': 700} for _ in range(4)],
-                           recordsSha256='b' * 64)
+                           recordsSha256='b' * 64, permissionReturn='retained')
 
     def verify(self, receipt):
         return check.checked_result(receipt, self.pins, 0, firefox_assets=self.browser)
@@ -68,6 +68,22 @@ class FirefoxReceiptTests(unittest.TestCase):
         self.assertFalse(check.accepted(self.result))
         self.result['reason'] = 'unbounded reason'
         self.assertIsNone(self.verify(self.result))
+
+    def test_permission_return_is_bounded_and_only_follows_the_observed_grant(self):
+        self.assertEqual(self.verify({**self.result, 'permissionReturn': 'fresh-read'}),
+                         {**self.result, 'permissionReturn': 'fresh-read'})
+        for track in (None, '', 'granted-again', True, ['retained'], {'raw': 'text'}):
+            self.assertIsNone(self.verify({**self.result, 'permissionReturn': track}))
+        missing = dict(self.result)
+        del missing['permissionReturn']
+        self.assertIsNone(self.verify(missing))
+        native = self.result['observations'].index('firefox-native-grant-observed')
+        self.result.update(outcome='FAIL', reason='firefox-destination',
+                           observations=self.result['observations'][:native + 1],
+                           viewports=self.result['viewports'][:2], recordsSha256=None)
+        self.assertIsNone(self.verify(self.result))
+        self.result['permissionReturn'] = None
+        self.assertEqual(self.verify(self.result), self.result)
 
 
 class FirefoxTransferTests(unittest.TestCase):
