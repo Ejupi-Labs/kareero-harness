@@ -1,6 +1,6 @@
 pub(crate) mod contract;
 // First inspection authority is issued only to the controlled native writers in tests.
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]
 pub(crate) mod native_custody;
 pub(crate) mod plain_content;
 pub(crate) mod saved_file;

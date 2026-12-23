@@ -86,15 +86,17 @@ mod vacancy_store;
 
 // The native ordering tests exercise the same state engine as the isolated
 // inspection target, with the real profile custody and Materials writers.
+#[cfg(any(all(test, unix), all(target_os = "linux", feature = "cv-inspection-workspace")))]
+use saved_cv_inspection::contract;
 #[cfg(all(test, unix))]
-use saved_cv_inspection::{contract, plain_content};
+use saved_cv_inspection::plain_content;
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/tests/fault_controls.rs"]
 mod fault_controls;
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/ordered_content.rs"]
 mod ordered_content;
-#[cfg(all(test, unix))]
+#[cfg(any(all(test, unix), all(target_os = "linux", feature = "cv-inspection-workspace")))]
 #[path = "saved_cv_inspection/state.rs"]
 mod state;
 

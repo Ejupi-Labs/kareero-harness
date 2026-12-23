@@ -15,7 +15,7 @@ static DOCUMENT_LOCK: Mutex<()> = Mutex::new(());
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 static PACKET_LOCK: Mutex<()> = Mutex::new(());
 static MATERIALS_LOCK: Mutex<()> = Mutex::new(());
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]
 static INSPECTION_CUSTODY_LOCK: Mutex<()> = Mutex::new(());
 
 // History already holds an original read. Never queue behind a packet user
@@ -322,6 +322,39 @@ pub(crate) fn connect_new_materials(
         .try_lock()
         .map_err(|_| VacancyError::store())?;
     connect_bound(root, leaf, true, true, guard, Some(original))
+}
+
+/// Initialize only the custody inode already created exclusively by the live setup owner.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn connect_new_inspection_custody(
+    root: &Path,
+    leaf: &'static str,
+    original: &std::fs::File,
+) -> Result<BoundDatabase, VacancyError> {
+    let guard = INSPECTION_CUSTODY_LOCK
+        .try_lock()
+        .map_err(|_| VacancyError::store())?;
+    let bound = connect_bound(root, leaf, true, true, guard, Some(original))?;
+    bound.db.pragma_update(None, "trusted_schema", "OFF")?;
+    bound.recheck()?;
+    Ok(bound)
+}
+
+/// The ordinary inspection reader may only open an existing initialized custody ledger.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn open_inspection_custody_read(
+    root: &Path,
+    leaf: &'static str,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    let guard = INSPECTION_CUSTODY_LOCK
+        .try_lock()
+        .map_err(|_| VacancyError::store())?;
+    let bound = open_guarded(root, leaf, false, false, guard)?;
+    if let Some(bound) = &bound {
+        bound.db.pragma_update(None, "trusted_schema", "OFF")?;
+        bound.recheck()?;
+    }
+    Ok(bound)
 }
 
 fn connect_bound(
