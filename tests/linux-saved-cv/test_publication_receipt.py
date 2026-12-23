@@ -31,10 +31,16 @@ class PublicationReceiptTests(unittest.TestCase):
             "ordinaryActors": 122, "ordinaryColdReads": 59, "ordinaryInterruptions": 42,
             "ordinaryColdConfirmed": 9, "ordinaryMoves": 21, "ordinarySyncBoundaries": 269,
         }
-        self.complete = {**self.publication, "schema": "linux-saved-cv-v3",
+        self.choice = {**self.publication, "schema": "linux-saved-cv-v3",
                          "nativeChoiceCases": 3, "nativeChoiceActors": 4, "nativePreparations": 3,
                          "nativeDeclines": 1, "nativeCompetitionRefusals": 1,
                          "nativePublications": 1, "nativeColdConfirmed": 1}
+        self.complete = {**self.choice, "schema": "linux-saved-cv-v4",
+                         "publishedSaveCases": 2, "publishedSaveActors": 8,
+                         "publishedSavePreparations": 2, "publishedSavePublications": 2,
+                         "publishedSavePublicationColdReads": 2, "publishedSaveIssues": 2,
+                         "publishedSaveColdReads": 2, "publishedSaveQualifiedClaims": 6,
+                         "publishedSaveOrdinaryClaims": 2}
 
     def publish(self, observed, status=0):
         self.path.write_text(json.dumps(observed))
@@ -54,6 +60,9 @@ class PublicationReceiptTests(unittest.TestCase):
         status, result = self.publish(self.publication)
         self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
         self.assertEqual(receipt.observed(self.path, "e" * 64), self.publication)
+        status, result = self.publish(self.choice)
+        self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
+        self.assertEqual(receipt.observed(self.path, "e" * 64), self.choice)
 
     def test_wrong_count_missing_evidence_and_unclean_exit_never_pass(self):
         for key, value in self.complete.items():
@@ -77,6 +86,10 @@ class PublicationReceiptTests(unittest.TestCase):
         status, result = self.publish(dict(failed, refusal="/private/detail"), status=1)
         self.assertEqual((status, result["refusal"]), (1, "REPORT"))
         self.assertNotIn("/private", str(result))
+        failed = dict(self.complete, outcome="INCOMPLETE", case="PUBLISHED_SAVE", refusal="PUBLISHED_SAVE_RECORDS",
+                      publishedSaveIssues=1, publishedSaveColdReads=0)
+        status, result = self.publish(failed, status=1)
+        self.assertEqual((status, result["refusal"], result["publishedSaveIssues"]), (1, "PUBLISHED_SAVE_RECORDS", 1))
 
 
 class RetainedWorkspacesTests(unittest.TestCase):
@@ -87,7 +100,7 @@ class RetainedWorkspacesTests(unittest.TestCase):
         self.scope = str(uuid.uuid4())
         self.original = self.home / (observe.SCOPE_PREFIX + self.scope)
         self.original.mkdir(mode=0o700)
-        self.specimens = {".kareero-catalogue-" + str(uuid.uuid4()) for _ in range(62)}
+        self.specimens = {".kareero-catalogue-" + str(uuid.uuid4()) for _ in range(64)}
         for leaf in self.specimens:
             (self.home / leaf).mkdir(mode=0o700)
 
