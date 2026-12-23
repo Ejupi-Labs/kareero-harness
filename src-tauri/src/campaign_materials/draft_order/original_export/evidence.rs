@@ -574,8 +574,12 @@ impl ExportLedger {
             let writable = purpose == ExportUse::NewSave && owner.writable() && {
                 // SAFETY: the live directory is pinned and "." is a native literal.
                 unsafe {
-                    libc::faccessat(control.directory.as_raw_fd(), c".".as_ptr(),
-                                    libc::W_OK | libc::X_OK, libc::AT_EACCESS) == 0
+                    libc::faccessat(
+                        control.directory.as_raw_fd(),
+                        c".".as_ptr(),
+                        libc::W_OK | libc::X_OK,
+                        libc::AT_EACCESS,
+                    ) == 0
                 }
             };
             if !purpose.admitted(snapshot.completed.len(), writable) {

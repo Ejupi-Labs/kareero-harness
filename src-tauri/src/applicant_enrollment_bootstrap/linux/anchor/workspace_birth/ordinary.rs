@@ -1445,7 +1445,11 @@ fn operate_existing<T>(
         writable,
         &current,
     );
-    let purpose = if writable { ExportUse::NewSave } else { ExportUse::Existing };
+    let purpose = if writable {
+        ExportUse::NewSave
+    } else {
+        ExportUse::Existing
+    };
     original_export::check_ordinary_origin(&owner, purpose)?;
     let outcome = action(&owner);
     owner.recheck()?;
