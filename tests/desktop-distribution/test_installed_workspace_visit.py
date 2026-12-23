@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -66,6 +67,48 @@ class Receipts(unittest.TestCase):
         self.assertNotEqual(visit.source_digest({'a': b'ab'}), visit.source_digest({'aa': b'b'}))
         self.assertEqual(visit.source_digest({'a': b'a', 'b': b'b'}),
                          visit.source_digest({'b': b'b', 'a': b'a'}))
+
+
+class PrivateCarrier(unittest.TestCase):
+    def test_only_the_bounded_private_pipe_supplies_the_child_receipt(self):
+        case = visit.CASES[0]
+        result = visit.desktop_result(PINS, case)
+        with tempfile.TemporaryDirectory() as runtime:
+            with tempfile.TemporaryDirectory(prefix='kareero-first-visit-', dir=runtime) as private:
+                pipe = Path(private) / 'result'
+                os.mkfifo(pipe, 0o600)
+                descriptor = os.open(pipe, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+                try:
+                    process = Mock()
+                    process.poll.return_value = 0
+                    process.wait.return_value = 0
+                    visit.write_pipe(pipe, Path(runtime), result)
+                    self.assertEqual(visit.receive_pipe(descriptor, process, time.monotonic() + 1), (result, 0))
+                    for raw in (b'diagnostic\n' + json.dumps(result).encode() + b'\n',
+                                json.dumps(result).encode() + b'\nextra',
+                                json.dumps(result).encode(), b''):
+                        if raw:
+                            os.write(descriptor, raw)
+                        with self.subTest(raw=raw[:12]), self.assertRaises((ValueError, RuntimeError)):
+                            visit.receive_pipe(descriptor, process, time.monotonic() + 1)
+                    oversized = {**result, 'extra': 'a' * visit.MAX_OUTPUT}
+                    with self.assertRaises(RuntimeError):
+                        visit.write_pipe(pipe, Path(runtime), oversized)
+                finally:
+                    os.close(descriptor)
+
+    def test_result_pipe_must_be_private_and_below_the_session_runtime(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            with tempfile.TemporaryDirectory(prefix='kareero-first-visit-', dir=runtime) as private:
+                pipe = Path(private) / 'result'
+                pipe.write_text('substitute')
+                with self.assertRaises(RuntimeError):
+                    visit.write_pipe(pipe, Path(runtime), {})
+                pipe.unlink()
+                os.mkfifo(pipe, 0o600)
+                pipe.chmod(0o644)
+                with self.assertRaises(RuntimeError):
+                    visit.write_pipe(pipe, Path(runtime), {})
 
 
 class PhysicalInputs(unittest.TestCase):
