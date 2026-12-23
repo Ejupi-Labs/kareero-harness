@@ -78,7 +78,8 @@ def confirmed_rows():
 
 
 def comparison_rows():
-    rows = confirmed_rows()
+    confirmed = confirmed_rows()
+    rows = confirmed[:3]
     rows[2] = node((0, 2), history.action_label('Back to file check', VERSION), 'push button')
     rows += [node((0, 4), 'Text matches · 5 paragraphs. Page layout and CV approval require separate checks.'),
              node((0, 5), '', 'list')]
@@ -89,10 +90,14 @@ def comparison_rows():
     rows.extend(pair_rows((0, 6), 'Text sources', [
         ('Profile fact 1', FACTS[1]['id']), ('Fact revision', FACTS[1]['revision']),
         ('Profile fact 2', FACTS[0]['id']), ('Fact revision', FACTS[0]['revision'])]))
+    rows.extend(dict(row, address=(0, 7, *row['address'][2:])) for row in confirmed[3:])
     return rows
 
 
 class PantaCvControls(unittest.TestCase):
+    def failure(self, category):
+        return self.assertRaisesRegex(CheckFailure, '^panta-cv-compare-' + category + '$')
+
     def test_exact_agent_candidate_excludes_namesake_and_checks_both_rows(self):
         title = lambda chosen: TITLE + ' · Publication lever / fixture / ' + chosen
         other = node((0, 0), title(NAMESAKE), 'push button', focused=True)
@@ -140,7 +145,8 @@ class PantaCvControls(unittest.TestCase):
                 history.inspected_file(rows, SEED, VERSION, SIZE, CONFIRMED)
 
     def test_saved_text_requires_order_and_distinct_source_identity(self):
-        self.assertIn('paragraph-5', history.comparison_details(comparison_rows(), SEED, VERSION))
+        _, groups = history.comparison_details(comparison_rows(), SEED, VERSION)
+        self.assertIn('paragraph-5', groups)
         for address, replacement in [((0, 5, 2, 0), REVISED), ((0, 5, 4, 0), ORIGINAL),
                                      ((0, 5, 2, 1), 'Profile fact 2'), ((0, 6, 1, 1, 1), FACTS[0]['id'])]:
             rows = comparison_rows()
@@ -149,6 +155,157 @@ class PantaCvControls(unittest.TestCase):
                 history.comparison_details(rows, SEED, VERSION)
         with self.assertRaises(CheckFailure):
             history.comparison_details(comparison_rows() + [node((0, 5, 5), '', 'list item')], SEED, VERSION)
+
+    def test_native_caption_as_paragraph_and_text_child_keep_five_distinct_passages(self):
+        rows = comparison_rows()
+        for index in range(5):
+            words = next(row for row in rows if row['address'] == (0, 5, index, 0))
+            attribution = next(row for row in rows if row['address'] == (0, 5, index, 1))
+            attribution['role'] = 'paragraph'
+            words['name'] = ''
+            if index % 2:
+                # An exact child may be the only textual projection.
+                text = words.pop('text')
+                words['text'] = ''
+            else:
+                text = words['text']
+            rows.insert(rows.index(words) + 1, node(words['address'] + (0,), text, 'static'))
+            rows.insert(rows.index(attribution) + 1, node(attribution['address'] + (0,), attribution['text'], 'text'))
+        _, groups = history.comparison_details(rows, SEED, VERSION)
+        self.assertEqual(len([key for key in groups if key.startswith('paragraph-')]), 5)
+        self.assertEqual([groups['paragraph-' + str(index)][0]['text'] for index in (2, 3, 4)], [ORIGINAL] * 3)
+        self.assertEqual([groups['paragraph-' + str(index)][1]['text'] for index in (2, 3, 4, 5)],
+                         ['Profile fact 1', 'Profile fact 1', 'Profile fact 2', 'Profile fact 2'])
+
+    def test_each_occurrence_refuses_duplicate_conflicting_mixed_and_editable_projections(self):
+        for change, category in (('duplicate-words', 'paragraph'), ('duplicate-caption', 'attribution'),
+                                 ('actual-repeat', 'paragraph'), ('mixed-word-node', 'paragraph'),
+                                 ('same-ancestor', 'attribution'), ('extra-text', 'paragraph'),
+                                 ('missing-words', 'paragraph'), ('missing-caption', 'attribution'),
+                                 ('swapped', 'attribution'), ('editable', 'paragraph')):
+            rows = comparison_rows()
+            words = next(row for row in rows if row['address'] == (0, 5, 1, 0))
+            caption = next(row for row in rows if row['address'] == (0, 5, 1, 1))
+            if change == 'duplicate-words':
+                rows.insert(rows.index(caption), node((0, 5, 1, 0, 1), ORIGINAL, 'static'))
+                rows.insert(rows.index(words) + 1, node((0, 5, 1, 0, 0), ORIGINAL, 'static'))
+                # Equal descendants in different branches are two occurrences.
+            elif change == 'duplicate-caption':
+                rows.insert(rows.index(caption) + 1, node((0, 5, 1, 2), caption['text']))
+            elif change == 'actual-repeat':
+                words.update(name=ORIGINAL + ' ' + ORIGINAL, text=ORIGINAL + ' ' + ORIGINAL)
+            elif change == 'mixed-word-node':
+                words['text'] += ' ' + caption['text']
+            elif change == 'same-ancestor':
+                caption['address'] = words['address'] + (0,)
+            elif change == 'extra-text':
+                rows.insert(rows.index(caption), node((0, 5, 1, 0, 0), 'Unexpected words', 'static'))
+            elif change == 'missing-words':
+                rows.remove(words)
+            elif change == 'missing-caption':
+                rows.remove(caption)
+            elif change == 'swapped':
+                words['address'], caption['address'] = caption['address'], words['address']
+                first, second = rows.index(words), rows.index(caption)
+                rows[first], rows[second] = caption, words
+            else:
+                words['states'].add('EDITABLE')
+            with self.subTest(change=change), self.failure(category):
+                history.comparison_details(rows, SEED, VERSION)
+
+    def test_comparison_list_must_be_unique_between_result_and_source_details(self):
+        unrelated = [node((0, 8), '', 'list'), node((0, 8, 0), '', 'list item'),
+                     node((0, 8, 0, 0), TITLE), node((0, 8, 0, 1), 'Opportunity')]
+        history.comparison_details(comparison_rows() + unrelated, SEED, VERSION)
+        for change in ('unrelated-list', 'missing-item', 'nested-item', 'duplicate-path', 'out-of-order'):
+            rows = comparison_rows()
+            root = next(row for row in rows if row['address'] == (0, 5))
+            entries = [row for row in rows if row['role'] == 'list item']
+            if change == 'unrelated-list':
+                rows.insert(rows.index(root), node((0, 4, 1), '', 'list'))
+            elif change == 'missing-item':
+                rows = [row for row in rows if row['address'][:3] != entries[2]['address']]
+            elif change == 'nested-item':
+                rows.insert(rows.index(entries[0]) + 1, node(entries[0]['address'] + (3,), '', 'list item'))
+            elif change == 'duplicate-path':
+                rows.insert(rows.index(entries[0]), dict(entries[0]))
+            else:
+                heading = next(row for row in rows if row['name'] == 'Text sources')
+                rows.remove(heading)
+                rows.insert(rows.index(root), heading)
+            with self.subTest(change=change), self.failure('list'):
+                history.comparison_details(rows, SEED, VERSION)
+
+    def test_comparison_source_details_and_match_status_cannot_be_substituted(self):
+        for name, replacement, category in ((history.MATCHES, 'Saved text differs', 'status'),
+                                            (FACTS[1]['id'], FACTS[0]['id'], 'sources'),
+                                            (FACTS[0]['revision'], FACTS[1]['revision'], 'sources')):
+            rows = comparison_rows()
+            row = next(item for item in rows if item['name'] == name)
+            row.update(name=replacement, text=replacement)
+            with self.subTest(name=name), self.failure(category):
+                history.comparison_details(rows, SEED, VERSION)
+        rows = comparison_rows()
+        heading = next(row for row in rows if row['name'] == 'Confirmed file details')
+        rows.insert(rows.index(heading), node((0, 6, 2), 'Profile fact 3', 'description term'))
+        with self.failure('sources'):
+            history.comparison_details(rows, SEED, VERSION)
+
+    def test_comparison_sweep_cannot_combine_different_owned_lists_or_incomplete_views(self):
+        starting = comparison_rows()
+        clipped = copy.deepcopy(starting)
+        next(row for row in clipped if row['address'] == (0, 5, 4, 1))['states'].discard('SHOWING')
+        changed = copy.deepcopy(starting)
+        for row in changed:
+            if row['address'][:2] == (0, 5):
+                row['address'] = (0, 5, 7, *row['address'][2:])
+        wrapper = next(row for row in changed if row['address'] == (0, 5, 7))
+        changed.insert(changed.index(wrapper), node((0, 5), '', 'section'))
+        history.comparison_details(changed, SEED, VERSION)
+        window = Mock()
+        window.wait.side_effect = lambda match, reason: starting if match(starting) else cv.require(False, reason)
+
+        def scan(collect, done, reason):
+            collect(clipped, None)
+            if not done():
+                collect(changed, None)
+        window.scan.side_effect = scan
+        with self.failure('list'):
+            history.read_comparison(window, SEED, VERSION)
+
+        def scan_clipped(collect, done, reason):
+            collect(clipped, None)
+            self.assertFalse(done())
+            raise CheckFailure(reason)
+        window.scan.side_effect = scan_clipped
+        with self.failure('visible'):
+            history.read_comparison(window, SEED, VERSION)
+
+        def scan_complete(collect, done, reason):
+            collect(clipped, None)
+            self.assertFalse(done())
+            collect(starting, None)
+            self.assertTrue(done())
+        window.scan.side_effect = scan_complete
+        history.read_comparison(window, SEED, VERSION)
+
+    def test_comparison_activation_and_native_status_are_distinct_refusals(self):
+        window, mark = Mock(), Mock()
+        with patch.object(cv, 'activate', side_effect=[None, CheckFailure('panta-cv-compare-activation')]), \
+             patch.object(cv, 'read_groups', side_effect=lambda window, details, reason: details(confirmed_rows())), \
+             self.failure('activation'):
+            history.inspect_and_compare(window, SEED, VERSION, SIZE, 'agent', mark)
+        mark.assert_called_once_with('agent-file-inspected')
+        rows = comparison_rows()
+        next(row for row in rows if row['name'] == history.MATCHES).update(name='Saved text differs', text='Saved text differs')
+
+        def wait(predicate, reason):
+            self.assertFalse(predicate(rows))
+            raise CheckFailure(reason)
+        window.wait.side_effect = wait
+        with self.failure('status'):
+            history.read_comparison(window, SEED, VERSION)
+        window.scan.assert_not_called()
 
     def test_history_row_binds_file_review_and_publication_together(self):
         label = f'CV variant · {TITLE} · File recorded · CV variant.docx · File version {VERSION} · Source lever / fixture / {CHOSEN} · Review ID {REVIEW}'
