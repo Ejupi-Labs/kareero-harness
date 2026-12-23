@@ -248,9 +248,10 @@ class Journey:
         self.owned_keyboard()
         command('xdotool', 'key', '--clearmodifiers', key, reason='campaign-input')
 
-    def focus(self, selector, reason, reverse=False):
+    def focus(self, selector, reason, reverse=False, *, verified=False):
         deadline = time.monotonic() + 40
-        self.wait(lambda tree, view: bool(selector(tree)), reason)
+        if not verified:
+            self.wait(lambda tree, view: bool(selector(tree)), reason)
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
             tree, view = self.snapshot()
@@ -265,9 +266,9 @@ class Journey:
             time.sleep(.06)
         raise WindowFailure(reason)
 
-    def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None):
+    def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None, verified=False):
         selector = selector or (lambda tree: named_buttons(tree, name))
-        expected = self.focus(selector, reason, reverse)
+        expected = self.focus(selector, reason, reverse, verified=True) if verified else self.focus(selector, reason, reverse)
         tree, view = self.snapshot()
         chosen = unique(selector(tree), reason)
         focused = focus_leaf(tree)
@@ -411,6 +412,24 @@ def read_profile_source(journey, words, source, caption):
     journey.scan(groups, reason)
 
 
+def publication_context(tree, owner, choice, caption, *, shortlist=False):
+    reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
+    index = index_nodes(tree)
+    heading = leaf_projection(tree, 'Campaign shortlist' if shortlist else 'Campaign document packet', reason, {'heading'})
+    evidence = [owner, choice, caption, heading]
+    if not shortlist:
+        evidence.append(leaf_projection(tree, 'Current eligible assessment.', reason))
+    paths = [ancestors(index, item) for item in evidence]
+    common = next((key for key in paths[0] if all(key in path for path in paths[1:])), None)
+    require(common is not None and index[common]['role'] not in STRUCTURAL, reason)
+    # The current view must contain both separate branches. No visible child
+    # can lend its identity through an invisible or editable intermediate.
+    for item, path in zip(evidence, paths):
+        require(all('VISIBLE' in index[key]['states'] and 'EDITABLE' not in index[key]['states']
+                    for key in [item['id'], *path[:path.index(common) + 1]]), reason)
+    return evidence, common
+
+
 def publication_caption(tree, choice, context, *, shortlist=False):
     reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
     owner = nearest_item(tree, choice, reason)
@@ -437,6 +456,7 @@ def publication_caption(tree, choice, context, *, shortlist=False):
     require({'VISIBLE', 'SHOWING'} <= caption['states'] and 'EDITABLE' not in caption['states'] and
             all('VISIBLE' in index[key]['states'] and 'EDITABLE' not in index[key]['states']
                 for key in ancestors(index, caption) if index[key]['role'] not in STRUCTURAL), reason)
+    publication_context(tree, owner, choice, caption, shortlist=shortlist)
     return caption
 
 
@@ -449,23 +469,48 @@ def publication_control(tree, action, context, *, shortlist=False):
     return choices
 
 
+def activate_publication(journey, action, context, *, shortlist=False):
+    identity = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
+    activation = 'campaign-shortlist-activation' if shortlist else 'campaign-picker-activation'
+
+    def binding(tree, choice):
+        owner = nearest_item(tree, choice, identity)
+        caption = publication_caption(tree, choice, context, shortlist=shortlist)
+        evidence, common = publication_context(tree, owner, choice, caption, shortlist=shortlist)
+        index = index_nodes(tree)
+        return common, tuple(tuple((index[key]['id'], index[key]['parent'], index[key]['actual_parent'],
+                                    index[key]['position'], index[key]['role'])
+                                   for key in [node['id'], *ancestors(index, node)]) for node in evidence)
+
+    def observe(tree, view):
+        choices = publication_control(tree, action, context, shortlist=shortlist)
+        if choices:
+            return binding(tree, choices[0])
+
+    original = journey.wait(observe, identity)
+
+    def pinned(tree):
+        try:
+            choices = publication_control(tree, action, context, shortlist=shortlist)
+            require(len(choices) == 1 and binding(tree, choices[0]) == original, activation)
+        except WindowFailure as error:
+            if error.reason == identity:
+                raise WindowFailure(activation) from None
+            raise
+        return choices
+
+    journey.activate(action, activation, selector=pinned, verified=True,
+                     witness=lambda tree, choice, view: in_view(publication_caption(tree, choice, context, shortlist=shortlist), view))
+
+
 def choose_publication(journey, scope):
     shortlist_context = f'{GOAL} · Employer unknown · {SOURCE_URL}'
-    shortlist_action = 'Prepare application'
     require(scope['publication']['sourceUrl'] == SOURCE_URL and scope['publication']['title'] == ROLE, 'campaign-shortlist-identity')
     journey.read('Campaign shortlist', roles={'heading'}, reason='campaign-shortlist-ready')
-    shortlist = lambda tree: publication_control(tree, shortlist_action, shortlist_context, shortlist=True)
-    journey.wait(lambda tree, view: shortlist(tree), 'campaign-shortlist-identity')
-    journey.activate(shortlist_action, 'campaign-shortlist-activation', selector=shortlist,
-                     witness=lambda tree, choice, view: in_view(publication_caption(tree, choice, shortlist_context, shortlist=True), view))
+    activate_publication(journey, 'Prepare application', shortlist_context, shortlist=True)
     journey.read('Campaign document packet', roles={'heading'}, reason='campaign-picker-ready')
     journey.read('Current eligible assessment.', reason='campaign-picker-ready')
-    picker_context = f'{ROLE} · greenhouse / synthetic / 42'
-    picker_action = 'Review documents for this vacancy'
-    picker = lambda tree: publication_control(tree, picker_action, picker_context)
-    journey.wait(lambda tree, view: picker(tree), 'campaign-picker-identity')
-    journey.activate(picker_action, 'campaign-picker-activation', selector=picker,
-                     witness=lambda tree, choice, view: in_view(publication_caption(tree, choice, picker_context), view))
+    activate_publication(journey, 'Review documents for this vacancy', f'{ROLE} · greenhouse / synthetic / 42')
     journey.read('Prepare documents', roles={'heading'}, reason='campaign-picker-activation')
     journey.mark('campaign-publication-selected')
     journey.activate('Prepare a document from confirmed facts', 'campaign-draft')
