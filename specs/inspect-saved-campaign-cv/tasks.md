@@ -109,3 +109,8 @@ T002–T005 can be authored in parallel from the written contract after T001, us
 - [ ] Prove exclusive creation of the actual Materials database under the held native workspace. Keep existing-only checks independent of new creation.
 - [ ] Follow the deliberate CV Save through the ordinary marker and import to a sealed association. Reopen through receipt and History. Check lost acknowledgement without retry or retroactive recognition.
 - [ ] Compare all observed writes, including cold refusals and older ordinary cases. Keep controlled native and actual account results separate. Obtain independent qualification before ordinary integration.
+
+### Prepare first use for installed qualification
+
+- [ ] T007D.1 Make the [optional Linux qualification archive](contracts/choose-the-first-installed-workspace.md). Cover the diagnostic, build selection, first-use instructions, source verification, ordinary variant compatibility and rollback. FR-009 and SC-005.
+- [ ] T007D.2 Independently verify the exact package on a disposable installed Linux account before the actual first launch. Recheck the default package. Keep ordinary activation, speech and the real desktop workflow in T007D.
