@@ -58,8 +58,12 @@ fn assert_unavailable(reply: Value) {
     let reason = reply["reason"].as_str().unwrap();
     assert!(matches!(
         reason,
-        "reference_unavailable" | "packet_unconfirmed" | "unsupported_original"
-            | "review_unconfirmed" | "file_unconfirmed" | "unsupported_document"
+        "reference_unavailable"
+            | "packet_unconfirmed"
+            | "unsupported_original"
+            | "review_unconfirmed"
+            | "file_unconfirmed"
+            | "unsupported_document"
             | "workspace_unavailable"
     ));
     assert_eq!(reply, unavailable(reason));
@@ -127,7 +131,10 @@ impl Fixture {
             .list_goal(root, self.goal, None, Some(review.operation.operation_id))
             .unwrap();
         assert_eq!(retained.reviews.len(), 1);
-        assert!(matches!(retained.reviews[0].state, crate::campaign_materials::State::Saved));
+        assert!(matches!(
+            retained.reviews[0].state,
+            crate::campaign_materials::State::Saved
+        ));
         json!(retained.reviews[0])
     }
 
@@ -145,7 +152,10 @@ impl Fixture {
             "source": paragraph.provenance,
             "equivalent": false
         })).collect();
-        assert_eq!(paragraphs.iter().filter(|p| p["text"] == REPEATED).count(), 3);
+        assert_eq!(
+            paragraphs.iter().filter(|p| p["text"] == REPEATED).count(),
+            3
+        );
         assert_eq!(
             compare(root, &compare_input(&reference, &expected)),
             json!({"state":"matches","reference":reference,"review":expected,"paragraphs":paragraphs})
@@ -170,16 +180,30 @@ impl Fixture {
 async fn fixture(root: &Path, current_catalogue: bool) -> Fixture {
     if current_catalogue {
         let other = draft_order_fixture::current_campaign(root, goal(root), "41").await;
-        selected(root, &reviewed_synthetic_cv(root, &other, &Reviews::default()));
+        selected(
+            root,
+            &reviewed_synthetic_cv(root, &other, &Reviews::default()),
+        );
     }
     let goal_id = goal(root);
     let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
-    let Scope::Campaign(campaign_id) = adoption.scope else { panic!("expected Campaign"); };
-    let narrative = import(root, "Narrative.txt", REPEATED.as_bytes().to_vec(), "narrative");
-    let mut request = material(&adoption, Kind::Cv, vec![
-        fact(root, REPEATED),
-        fact(root, &format!("{REPEATED}\nPrepared the second crate.")),
-    ]);
+    let Scope::Campaign(campaign_id) = adoption.scope else {
+        panic!("expected Campaign");
+    };
+    let narrative = import(
+        root,
+        "Narrative.txt",
+        REPEATED.as_bytes().to_vec(),
+        "narrative",
+    );
+    let mut request = material(
+        &adoption,
+        Kind::Cv,
+        vec![
+            fact(root, REPEATED),
+            fact(root, &format!("{REPEATED}\nPrepared the second crate.")),
+        ],
+    );
     request.narrative = Some(NarrativeChoice {
         file_version_id: narrative.file_version_id,
         content_digest: narrative.content_digest,
@@ -200,7 +224,12 @@ async fn fixture(root: &Path, current_catalogue: bool) -> Fixture {
     assert_eq!(bytes, original_bytes(root, &second_doc));
 
     let provided = import(root, DOCUMENT_NAME, bytes, "document");
-    let pdf = import(root, "Other.pdf", b"%PDF-1.7\nSynthetic other".to_vec(), "document");
+    let pdf = import(
+        root,
+        "Other.pdf",
+        b"%PDF-1.7\nSynthetic other".to_vec(),
+        "document",
+    );
     let mut members = vec![
         member(&first_doc, packet::Role::Cv),
         member(&second_doc, packet::Role::Cv),
@@ -208,19 +237,50 @@ async fn fixture(root: &Path, current_catalogue: bool) -> Fixture {
         member(&pdf, packet::Role::Other),
     ];
     let packets = packet::Reviews::default();
-    let reviewed = packets.review(root, campaign_id, adoption.assessment,
-        &adoption.selection, &members).unwrap();
+    let reviewed = packets
+        .review(
+            root,
+            campaign_id,
+            adoption.assessment,
+            &adoption.selection,
+            &members,
+        )
+        .unwrap();
     let original = packets.save(root, &reviewed.operation).unwrap();
     members.swap(0, 1);
-    let reviewed = packets.review(root, campaign_id, adoption.assessment,
-        &adoption.selection, &members).unwrap();
+    let reviewed = packets
+        .review(
+            root,
+            campaign_id,
+            adoption.assessment,
+            &adoption.selection,
+            &members,
+        )
+        .unwrap();
     let later_packet = packets.save(root, &reviewed.operation).unwrap();
     assert_ne!(original.operation, later_packet.operation);
     let catalogue = campaign_materials::storage_schema::recognize(
-        &Connection::open(root.join(campaign_materials::FILE)).unwrap()).unwrap();
-    assert_eq!(catalogue, if current_catalogue { Catalogue::CvDraft } else { Catalogue::Legacy });
-    Fixture { goal: goal_id, campaign: campaign_id, first, second, first_doc, second_doc,
-        packet: original, later_packet }
+        &Connection::open(root.join(campaign_materials::FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        catalogue,
+        if current_catalogue {
+            Catalogue::CvDraft
+        } else {
+            Catalogue::Legacy
+        }
+    );
+    Fixture {
+        goal: goal_id,
+        campaign: campaign_id,
+        first,
+        second,
+        first_doc,
+        second_doc,
+        packet: original,
+        later_packet,
+    }
 }
 
 #[test]
@@ -259,7 +319,10 @@ fn references_pin_full_packet_scope_member_and_original_material() {
         let second = fixture.saved_review(root, &fixture.second);
         let before = files(root);
         let mut bad = exact.clone();
-        bad["packet"]["binding"]["members"].as_array_mut().unwrap().swap(0, 1);
+        bad["packet"]["binding"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 1);
         assert_eq!(identify(root, &bad), unavailable("packet_unconfirmed"));
         let mut bad = exact.clone();
         bad["packet"]["binding"]["eligibility"]["observationRevision"]["sourceUrl"] =
@@ -278,9 +341,18 @@ fn references_pin_full_packet_scope_member_and_original_material() {
             ("/packet/state", json!("reviewed")),
             ("/packet/binding/assessmentId", json!(Uuid::new_v4())),
             ("/packet/binding/selection/revision", json!("e".repeat(64))),
-            ("/packet/binding/members/0/fileVersionId", json!(fixture.second_doc.file_version_id)),
-            ("/packet/binding/members/0/filename", json!("Different.docx")),
-            ("/packet/binding/members/0/contentDigest", json!("f".repeat(64))),
+            (
+                "/packet/binding/members/0/fileVersionId",
+                json!(fixture.second_doc.file_version_id),
+            ),
+            (
+                "/packet/binding/members/0/filename",
+                json!("Different.docx"),
+            ),
+            (
+                "/packet/binding/members/0/contentDigest",
+                json!("f".repeat(64)),
+            ),
             ("/memberIndex", json!(4)),
             ("/memberIndex", json!(-1)),
         ] {
@@ -289,8 +361,14 @@ fn references_pin_full_packet_scope_member_and_original_material() {
             assert_unavailable(identify(root, &bad));
             assert_unavailable(compare(root, &compare_input(&bad, &original)));
         }
-        assert_eq!(identify(root, &fixture.reference(2)), unavailable("unsupported_original"));
-        assert_eq!(identify(root, &fixture.reference(3)), unavailable("unsupported_original"));
+        assert_eq!(
+            identify(root, &fixture.reference(2)),
+            unavailable("unsupported_original")
+        );
+        assert_eq!(
+            identify(root, &fixture.reference(3)),
+            unavailable("unsupported_original")
+        );
         assert_unavailable(compare(root, &compare_input(&exact, &second)));
         let mut crossed = compare_input(&exact, &original);
         crossed["input"]["material"]["document"]["fileVersionId"] =
@@ -330,14 +408,46 @@ fn both_reads_refuse_changed_or_missing_native_evidence_without_repair() {
             assert_unavailable(compare(root, &comparison));
         };
         for (leaf, sql, id) in [
-            (PACKETS, "UPDATE packet_selections SET state='reviewed' WHERE operation=?", packet_id.as_str()),
-            (PACKETS, "DELETE FROM packet_selections WHERE operation=?", packet_id.as_str()),
-            (campaign_materials::FILE, "UPDATE material_reviews SET save_attempted=0 WHERE operation=?", operation_id.as_str()),
-            (campaign_materials::FILE, "UPDATE material_reviews SET token=lower(hex(randomblob(16))) WHERE operation=?", operation_id.as_str()),
-            (campaign_materials::FILE, "DELETE FROM material_reviews WHERE operation=?", operation_id.as_str()),
-            (career_documents::FILE, "UPDATE document_versions SET bytes=zeroblob(byte_length) WHERE version_id=?", fixture.first_doc.file_version_id.as_str()),
-            (career_documents::FILE, "DELETE FROM document_versions WHERE version_id=?", fixture.first_doc.file_version_id.as_str()),
-            (career_documents::FILE, "UPDATE document_versions SET duplicate_of=version_id WHERE version_id=?", fixture.first_doc.file_version_id.as_str()),
+            (
+                PACKETS,
+                "UPDATE packet_selections SET state='reviewed' WHERE operation=?",
+                packet_id.as_str(),
+            ),
+            (
+                PACKETS,
+                "DELETE FROM packet_selections WHERE operation=?",
+                packet_id.as_str(),
+            ),
+            (
+                campaign_materials::FILE,
+                "UPDATE material_reviews SET save_attempted=0 WHERE operation=?",
+                operation_id.as_str(),
+            ),
+            (
+                campaign_materials::FILE,
+                "UPDATE material_reviews SET token=lower(hex(randomblob(16))) WHERE operation=?",
+                operation_id.as_str(),
+            ),
+            (
+                campaign_materials::FILE,
+                "DELETE FROM material_reviews WHERE operation=?",
+                operation_id.as_str(),
+            ),
+            (
+                career_documents::FILE,
+                "UPDATE document_versions SET bytes=zeroblob(byte_length) WHERE version_id=?",
+                fixture.first_doc.file_version_id.as_str(),
+            ),
+            (
+                career_documents::FILE,
+                "DELETE FROM document_versions WHERE version_id=?",
+                fixture.first_doc.file_version_id.as_str(),
+            ),
+            (
+                career_documents::FILE,
+                "UPDATE document_versions SET duplicate_of=version_id WHERE version_id=?",
+                fixture.first_doc.file_version_id.as_str(),
+            ),
         ] {
             modify(root, leaf, sql, id, denied);
             fixture.check(root, 0, &fixture.first);
@@ -375,39 +485,56 @@ fn replace_second_file(root: &Path, fixture: &Fixture, bytes: Vec<u8>) -> Value 
     let digest = &inspected.metadata().content_digest;
     let review_digest = evidence_digest(&(&fixture.second.draft, digest)).unwrap();
     let db = Connection::open(root.join(campaign_materials::FILE)).unwrap();
-    assert_eq!(db.execute(
-        "UPDATE material_reviews SET review_digest=?,docx=?,content_digest=? WHERE operation=?",
-        params![review_digest, bytes, digest, operation],
-    ).unwrap(), 1);
+    assert_eq!(
+        db.execute(
+            "UPDATE material_reviews SET review_digest=?,docx=?,content_digest=? WHERE operation=?",
+            params![review_digest, bytes, digest, operation],
+        )
+        .unwrap(),
+        1
+    );
     db.close().unwrap();
     let db = Connection::open(root.join(career_documents::FILE)).unwrap();
     assert_eq!(db.execute(
         "UPDATE document_versions SET bytes=?,digest=?,byte_length=?,duplicate_of=NULL WHERE version_id=?",
         params![bytes, digest, bytes.len() as u32, document.file_version_id],
     ).unwrap(), 1);
-    assert_eq!(db.execute(
-        "UPDATE document_origins SET review_digest=? WHERE version_id=?",
-        params![review_digest, document.file_version_id],
-    ).unwrap(), 1);
+    assert_eq!(
+        db.execute(
+            "UPDATE document_origins SET review_digest=? WHERE version_id=?",
+            params![review_digest, document.file_version_id],
+        )
+        .unwrap(),
+        1
+    );
     db.close().unwrap();
     let db = Connection::open(root.join(PACKETS)).unwrap();
     let packet_id = fixture.packet.operation.packet_version_id.to_string();
-    let record: String = db.query_row(
-        "SELECT record FROM packet_selections WHERE operation=?",
-        [&packet_id], |row| row.get(0),
-    ).unwrap();
-    let fragment = |digest: &str| format!(
-        r#""fileVersionId":"{}","filename":"{}","contentDigest":"{}""#,
-        document.file_version_id, document.filename, digest
-    );
+    let record: String = db
+        .query_row(
+            "SELECT record FROM packet_selections WHERE operation=?",
+            [&packet_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let fragment = |digest: &str| {
+        format!(
+            r#""fileVersionId":"{}","filename":"{}","contentDigest":"{}""#,
+            document.file_version_id, document.filename, digest
+        )
+    };
     let original = fragment(&document.content_digest);
     assert_eq!(record.matches(original.as_str()).count(), 1);
     let record = record.replacen(original.as_str(), &fragment(digest), 1);
     let packet_digest = format!("{:x}", Sha256::digest(record.as_bytes()));
-    assert_eq!(db.execute(
-        "UPDATE packet_selections SET record=?,review_digest=? WHERE operation=?",
-        params![record, packet_digest, packet_id],
-    ).unwrap(), 1);
+    assert_eq!(
+        db.execute(
+            "UPDATE packet_selections SET record=?,review_digest=? WHERE operation=?",
+            params![record, packet_digest, packet_id],
+        )
+        .unwrap(),
+        1
+    );
     db.close().unwrap();
     let mut reference = fixture.reference(1);
     reference["packet"]["operation"]["reviewDigest"] = json!(packet_digest);
@@ -443,14 +570,20 @@ fn exact_word_custody_still_requires_the_original_ordered_text_and_supported_par
         let root = directory.path();
         let fixture = fixture(root, false).await;
         let baseline = files(root);
-        let paragraphs: Vec<_> = fixture.second.draft.paragraphs.iter().map(|p| Paragraph {
-            style: if matches!(p.provenance, Provenance::Opportunity) {
-                ParagraphStyle::Title
-            } else {
-                ParagraphStyle::Body
-            },
-            text: p.text.clone(),
-        }).collect();
+        let paragraphs: Vec<_> = fixture
+            .second
+            .draft
+            .paragraphs
+            .iter()
+            .map(|p| Paragraph {
+                style: if matches!(p.provenance, Provenance::Opportunity) {
+                    ParagraphStyle::Title
+                } else {
+                    ParagraphStyle::Body
+                },
+                text: p.text.clone(),
+            })
+            .collect();
         let mut changed = paragraphs.clone();
         changed[1].text = "A different retained Word paragraph.".into();
         let mut missing = paragraphs.clone();
@@ -462,19 +595,30 @@ fn exact_word_custody_still_requires_the_original_ordered_text_and_supported_par
         });
         for (body, difference) in [
             (doc_bytes(&changed).unwrap(), Some(("changed", 2))),
-            (doc_bytes(&missing).unwrap(), Some(("missing", paragraphs.len()))),
-            (doc_bytes(&extra).unwrap(), Some(("unexpected", paragraphs.len() + 1))),
+            (
+                doc_bytes(&missing).unwrap(),
+                Some(("missing", paragraphs.len())),
+            ),
+            (
+                doc_bytes(&extra).unwrap(),
+                Some(("unexpected", paragraphs.len() + 1)),
+            ),
             (add_unsupported_part(doc_bytes(&paragraphs).unwrap()), None),
         ] {
             let reference = replace_second_file(root, &fixture, body);
             let original = fixture.saved_review(root, &fixture.second);
             let before = files(root);
-            assert_eq!(identify(root, &reference),
-                json!({"state":"confirmed","reference":reference,"review":original}));
+            assert_eq!(
+                identify(root, &reference),
+                json!({"state":"confirmed","reference":reference,"review":original})
+            );
             let reply = compare(root, &compare_input(&reference, &original));
             if let Some((issue, paragraph)) = difference {
-                assert_eq!(reply, json!({"state":"different","reference":reference,
-                    "review":original,"issue":issue, "paragraph":paragraph}));
+                assert_eq!(
+                    reply,
+                    json!({"state":"different","reference":reference,
+                    "review":original,"issue":issue, "paragraph":paragraph})
+                );
             } else {
                 assert_eq!(reply, unavailable("unsupported_document"));
             }
@@ -505,20 +649,44 @@ fn packet_cv_wire_is_closed_canonical_and_bounded() {
         let mut bad = exact.clone();
         bad["entry"]["campaignId"] = json!(fixture.campaign.simple().to_string());
         assert_eq!(identify(root, &bad), unavailable("reference_unavailable"));
-        assert_eq!(read(root, &json!({"input":exact,"path":"external"})), unavailable("reference_unavailable"));
+        assert_eq!(
+            read(root, &json!({"input":exact,"path":"external"})),
+            unavailable("reference_unavailable")
+        );
         let mut oversized = exact.clone();
         oversized["packet"]["binding"]["eligibility"]["oversized"] = json!("x".repeat(512 * 1024));
-        assert_eq!(identify(root, &oversized), unavailable("reference_unavailable"));
-        assert_eq!(compare(root, &compare_input(&oversized, &original)), unavailable("reference_unavailable"));
+        assert_eq!(
+            identify(root, &oversized),
+            unavailable("reference_unavailable")
+        );
+        assert_eq!(
+            compare(root, &compare_input(&oversized, &original)),
+            unavailable("reference_unavailable")
+        );
         assert!(Lookup::parse("other", &json!({"input":exact})).is_err());
         assert!(CompareLookup::parse("other", &compare_input(&exact, &original)).is_err());
         let mut oversized = exact.clone();
         oversized["packet"]["binding"]["eligibility"]["oversized"] = json!("x".repeat(1024 * 1024));
         let oversized: Reference = serde_json::from_value(oversized).unwrap();
-        let review = Reviews::default().list_goal(root, fixture.goal, None, Some(fixture.first.operation.operation_id))
-            .unwrap().reviews.remove(0);
-        let bounded = Reply::Confirmed { reference: Box::new(oversized), review: Box::new(review) }.bounded();
-        assert_eq!(json!(bounded), json!(Reply::unavailable(Reason::WorkspaceUnavailable)));
+        let review = Reviews::default()
+            .list_goal(
+                root,
+                fixture.goal,
+                None,
+                Some(fixture.first.operation.operation_id),
+            )
+            .unwrap()
+            .reviews
+            .remove(0);
+        let bounded = Reply::Confirmed {
+            reference: Box::new(oversized),
+            review: Box::new(review),
+        }
+        .bounded();
+        assert_eq!(
+            json!(bounded),
+            json!(Reply::unavailable(Reason::WorkspaceUnavailable))
+        );
         assert_eq!(before, files(root));
     });
 }
@@ -550,7 +718,11 @@ fn bundled_packet_cv_commands_serve_only_the_local_main_window() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).lines().any(|line| line == DONE));
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line == DONE)
+        );
         return;
     };
     use crate::campaign_document_packet_commands as commands;
@@ -566,16 +738,25 @@ fn bundled_packet_cv_commands_serve_only_the_local_main_window() {
     let window = |label| {
         WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
             .data_directory(Path::new(&directory).join("synthetic-webview-data"))
-            .build().unwrap()
+            .build()
+            .unwrap()
     };
     let main = window("main");
     let other = window("other");
     let invoke = |command: &str, window: &WebviewWindow<MockRuntime>, url: &str, body| {
-        get_ipc_response(window, InvokeRequest {
-            cmd: command.into(), callback: CallbackFn(0), error: CallbackFn(1),
-            url: url.parse().unwrap(), body: InvokeBody::Json(body),
-            headers: Default::default(), invoke_key: INVOKE_KEY.into(),
-        }).map(|body| body.deserialize::<Value>().unwrap())
+        get_ipc_response(
+            window,
+            InvokeRequest {
+                cmd: command.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
     };
     let prepared = tempfile::tempdir_in(&directory).unwrap();
     let profile = prepared.path().join("prepared");
@@ -586,20 +767,30 @@ fn bundled_packet_cv_commands_serve_only_the_local_main_window() {
     let comparison = compare_input(&reference, &original);
     assert!(!root.exists());
     for (command, payload) in [(READ, &read), (COMPARE, &comparison)] {
-        assert_eq!(invoke(command, &main, LOCAL, payload.clone()).unwrap(),
-            unavailable("workspace_unavailable"));
+        assert_eq!(
+            invoke(command, &main, LOCAL, payload.clone()).unwrap(),
+            unavailable("workspace_unavailable")
+        );
         assert!(invoke(command, &other, LOCAL, payload.clone()).is_err());
         assert!(invoke(command, &main, "https://example.invalid", payload.clone()).is_err());
         let mut bad = payload.clone();
         bad["secondInput"] = json!("unexpected");
-        assert_eq!(invoke(command, &main, LOCAL, bad).unwrap(),
-            unavailable("reference_unavailable"));
+        assert_eq!(
+            invoke(command, &main, LOCAL, bad).unwrap(),
+            unavailable("reference_unavailable")
+        );
     }
     assert!(!root.exists());
     fs::rename(&profile, &root).unwrap();
     let before = files(&root);
-    assert_eq!(invoke(READ, &main, LOCAL, read).unwrap()["state"], "confirmed");
-    assert_eq!(invoke(COMPARE, &main, LOCAL, comparison).unwrap()["state"], "matches");
+    assert_eq!(
+        invoke(READ, &main, LOCAL, read).unwrap()["state"],
+        "confirmed"
+    );
+    assert_eq!(
+        invoke(COMPARE, &main, LOCAL, comparison).unwrap()["state"],
+        "matches"
+    );
     assert_eq!(before, files(&root));
     println!("{DONE}");
 }

@@ -117,8 +117,8 @@ fn input<T: DeserializeOwned + Serialize>(window: &str, envelope: &Value) -> Res
         return Err(Reason::ReferenceUnavailable);
     }
     let input = object.get("input").ok_or(Reason::ReferenceUnavailable)?;
-    let decoded: T = serde_json::from_value(input.clone())
-        .map_err(|_| Reason::ReferenceUnavailable)?;
+    let decoded: T =
+        serde_json::from_value(input.clone()).map_err(|_| Reason::ReferenceUnavailable)?;
     if serde_json::to_value(&decoded).map_err(|_| Reason::ReferenceUnavailable)? != *input {
         return Err(Reason::ReferenceUnavailable);
     }
@@ -157,7 +157,10 @@ impl Reference {
         {
             return Err(Reason::PacketUnconfirmed);
         }
-        let member = binding.members.get(self.member_index).ok_or(Reason::PacketUnconfirmed)?;
+        let member = binding
+            .members
+            .get(self.member_index)
+            .ok_or(Reason::PacketUnconfirmed)?;
         if member.role != Role::Cv {
             return Err(Reason::UnsupportedOriginal);
         }
@@ -205,15 +208,19 @@ fn valid_frozen_binding(binding: &Binding) -> bool {
     if serde_json::to_value(&eligibility).ok().as_ref() != Some(&binding.eligibility)
         || eligibility.goal_id.to_string() != selection.goal_id
         || eligibility.assessment_id != binding.assessment_id
-        || eligibility.interpretation_id.is_some_and(|id| !valid_id(id))
+        || eligibility
+            .interpretation_id
+            .is_some_and(|id| !valid_id(id))
         || eligibility.selected_facts.len() > 32
     {
         return false;
     }
     let mut fact_ids = HashSet::new();
-    if !eligibility.selected_facts.iter().all(|fact| {
-        valid_uuid(&fact.id) && valid_uuid(&fact.revision) && fact_ids.insert(&fact.id)
-    }) {
+    if !eligibility
+        .selected_facts
+        .iter()
+        .all(|fact| valid_uuid(&fact.id) && valid_uuid(&fact.revision) && fact_ids.insert(&fact.id))
+    {
         return false;
     }
     let publication = &eligibility.observation_revision;
@@ -254,9 +261,10 @@ impl MaterialPin {
             || document.parent_version_id.is_some()
             || document.byte_length == 0
             || document.byte_length > 512 * 1024
-            || document.duplicate_of.as_ref().is_some_and(|id| {
-                !valid_uuid(id) || id == &document.file_version_id
-            })
+            || document
+                .duplicate_of
+                .as_ref()
+                .is_some_and(|id| !valid_uuid(id) || id == &document.file_version_id)
         {
             return Err(Reason::ReferenceUnavailable);
         }
@@ -297,7 +305,12 @@ impl<'a> Observation<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         check_sources(root, &sources)?;
         let original = reference.resolve(root)?;
-        Ok(Self { root, sources, reference, original })
+        Ok(Self {
+            root,
+            sources,
+            reference,
+            original,
+        })
     }
 
     fn recheck(&self) -> Result<(), Reason> {
@@ -342,7 +355,9 @@ impl CompareLookup {
     }
 
     pub(crate) fn read(self, root: &Path) -> Reply {
-        self.compare(root).unwrap_or_else(Reply::unavailable).bounded()
+        self.compare(root)
+            .unwrap_or_else(Reply::unavailable)
+            .bounded()
     }
 
     fn compare(self, root: &Path) -> Result<Reply, Reason> {
@@ -358,7 +373,9 @@ impl CompareLookup {
             Ok(paragraphs) => Ok(Reply::Matches {
                 reference,
                 review,
-                paragraphs: paragraphs.into_iter().zip(retained.paragraphs())
+                paragraphs: paragraphs
+                    .into_iter()
+                    .zip(retained.paragraphs())
                     .map(|(actual, (source, expected))| ComparedParagraph {
                         style: actual.style,
                         equivalent: actual.text != expected.text,

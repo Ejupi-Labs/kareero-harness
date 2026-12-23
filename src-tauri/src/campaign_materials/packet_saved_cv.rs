@@ -57,16 +57,16 @@ fn valid_fact(fact: &ProfileFact) -> bool {
         .is_ok()
 }
 
-fn check_original_paragraphs(
-    documents: &DocumentStore,
-    draft: &Draft,
-) -> Result<(), Reason> {
+fn check_original_paragraphs(documents: &DocumentStore, draft: &Draft) -> Result<(), Reason> {
     let request = &draft.request;
     let mut ids = HashSet::new();
     if !valid_language(&request.language)
         || request.facts.len() > 32
         || (request.facts.is_empty() && request.narrative.is_none())
-        || !draft.facts.iter().all(|fact| valid_fact(fact) && ids.insert(&fact.id))
+        || !draft
+            .facts
+            .iter()
+            .all(|fact| valid_fact(fact) && ids.insert(&fact.id))
         || deterministic_paragraphs(request, &draft.source, &draft.facts)
             .map_err(|_| Reason::ReviewUnconfirmed)?
             != draft.paragraphs
@@ -97,7 +97,8 @@ pub(crate) fn read(
     let DocumentOrigin::Generated {
         review_operation,
         review_digest,
-    } = origin else {
+    } = origin
+    else {
         return Err(Reason::UnsupportedOriginal);
     };
     if operation_id != review_operation {

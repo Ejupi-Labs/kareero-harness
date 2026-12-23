@@ -154,9 +154,11 @@ pub(crate) async fn read_saved_campaign_packet_cv<R: Runtime>(
     let Ok(path) = root(window.app_handle()) else {
         return Ok(unavailable());
     };
-    Ok(tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
-        .await
-        .unwrap_or_else(|_| unavailable()))
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
+            .await
+            .unwrap_or_else(|_| unavailable()),
+    )
 }
 
 #[tauri::command]
@@ -175,9 +177,11 @@ pub(crate) async fn compare_saved_campaign_packet_cv_text<R: Runtime>(
     let Ok(path) = root(window.app_handle()) else {
         return Ok(unavailable());
     };
-    Ok(tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
-        .await
-        .unwrap_or_else(|_| unavailable()))
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
+            .await
+            .unwrap_or_else(|_| unavailable()),
+    )
 }
 
 #[cfg(test)]
