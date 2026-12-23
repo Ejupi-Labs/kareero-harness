@@ -71,3 +71,59 @@ candidate can complete that task. The independent ordinary-account, native
 first-use, real Save, later History, focus, speech, negative controls and
 no-effect checks remain required. No optional package result grants
 ordinary activation or application authority.
+
+## Installed programs before the first launch
+
+T007D.2 checks that someone installing the documented archive can still
+make a choice before anything creates the workspace. It precedes the
+graphical exercise. Keep the existing default check, its independent
+controls and all unrelated jobs. The optional exercise requires a
+first-attempt manual dispatch of the Linux desktop workflow in the same
+repository on the original CV review branch. Use the reviewed revision,
+Git tree and pinned toolchain on a disposable hosted Ubuntu x86-64 runner.
+Finish the actual default package check before building the optional
+archive in a separate private output directory. Never upload either archive.
+
+### Compare before installing
+
+From the exact clean checkout independently read the regular Git inputs,
+including the one additional instruction file. Compare the platform,
+file name, canonical source record, license, artwork notice, exact
+instructions, variant, link dependencies, manifest, modes, member bytes
+and architecture. Use the same Git and installation invariants as the
+ordinary check. Do not use the builder to compute expected records. Check
+the default archive with the optional verifier and the optional archive
+with the ordinary verifier. Require the specific content mismatch after
+valid extraction in both directions. A missing file, unavailable service,
+timeout or executable failure cannot satisfy a refusal.
+
+Retain the revision, tree, digest and size of each archive and identities
+of the optional members in bounded machine-readable evidence. Recheck
+inputs and archives after use. Include controls for rehashed incorrect
+guidance, a false claim of the chosen variant, incorrect identity or
+unexpected extra output from either program and the positive case.
+Distinguish source, selection, diagnostic and cleanup failures.
+
+### Verify first use without starting Today
+
+Use a fresh ordinary OS account with its own registered home and ordinary
+private directories, in a bounded service without external networking or
+access to existing application profiles. Transfer only the pinned archive,
+the independent measurements and the read-only verification program.
+Confirm the clean starting directories. Recheck the archive and all members
+before invoking its installer. Verify installed status, launcher links,
+permissions, selected revision, exact active files and menu. Remove the
+extraction, then recheck the complete installation. Execute each installed
+diagnostic by its normal path and require exact output, empty stderr
+and success. Check that the selected installation remains unchanged and
+that neither installation nor diagnostics created application data,
+configuration, a workspace or credential records. A new workspace,
+unexpected file or extra process fails this check. Do not run setup,
+the desktop, the provider helper or any browser at this stage.
+
+Retire processes, account and private copies before credit. Preserve a
+bounded result without local paths, private content or raw command
+output. A cleanup problem, missing observation or partial run cannot pass.
+Keep the account, execution and display requirements for the subsequent
+real confirmation separate. An installed diagnostic alone grants no
+workspace, receipt, inspection or release credit.
