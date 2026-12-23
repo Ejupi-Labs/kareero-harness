@@ -204,5 +204,5 @@ jobs:
           test -f "$1"
           python3 -B tests/desktop-distribution/linux_package_smoke.py --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$1"
           if [ "$CHECK_CV_INSTALLATION" = true ]; then
-            bash tests/desktop-distribution/run_installed_cv_workspace.sh "$1" "$EXPECTED_REVISION"
+            bash tests/desktop-distribution/run_installed_cv_workspace.sh "$1" "$EXPECTED_REVISION" campaign-original
           fi

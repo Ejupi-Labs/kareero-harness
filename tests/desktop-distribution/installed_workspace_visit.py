@@ -184,7 +184,7 @@ def checkout_pins(product, revision, tree, archive, ordinary, receipt):
     return pins
 
 
-def verify_stage(home, archive, receipt, pins):
+def verify_stage(home, archive, receipt, pins, *, extra_inputs=()):
     stage = home.parent
     info = stage.lstat()
     check(stage.resolve(strict=True) == stage and info.st_uid == 0 and info.st_gid == os.getegid()
@@ -193,7 +193,7 @@ def verify_stage(home, archive, receipt, pins):
     check(archive.parent == receipt.parent == stage and receipt.name == 'package.json'
           and re.fullmatch(r'Kareero-[A-Za-z0-9.+-]+-linux-x86_64-[a-f0-9]{12}-cv-inspection-workspace\.tar\.gz',
                            archive.name), 'Unexpected package stage.')
-    check({path.name for path in stage.iterdir()} == set(FLAT_SOURCES) | {archive.name, receipt.name, home.name},
+    check({path.name for path in stage.iterdir()} == set(FLAT_SOURCES) | {archive.name, receipt.name, home.name} | set(extra_inputs),
           'Unexpected staged input.')
     for path in (archive, receipt, *[stage / name for name in FLAT_SOURCES]):
         info = path.lstat()

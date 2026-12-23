@@ -2,9 +2,11 @@
 # Keep the verified ordinary archive available for the two cross-checks.
 set -euo pipefail
 umask 077
-test "$#" = 2
+[[ "$#" == 2 || ( "$#" == 3 && $3 == campaign-original ) ]]
 ordinary=$1
 revision=$2
+run_campaign=no
+if [[ "$#" == 3 ]]; then run_campaign=yes; fi
 driver=tests/desktop-distribution
 [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_RUN_ATTEMPT == 1 && $CHECK_ENVIRONMENT == github-hosted ]]
 [[ $GITHUB_REPOSITORY == Ejupi-Labs/kareero-harness && $GITHUB_REF == refs/heads/feature/verify-original-saved-cv ]]
@@ -19,6 +21,9 @@ tree=$(git rev-parse 'HEAD^{tree}')
 python3 -B -m unittest discover -s "$driver" -p 'test_*cv_workspace*.py'
 python3 -B -m unittest discover -s "$driver" -p 'test_installed_workspace*.py'
 python3 -B -m unittest discover -s "$driver" -p 'test_installed_desktop_resources.py'
+if [[ $run_campaign == yes ]]; then
+    python3 -B -m unittest discover -s "$driver" -p 'test_installed_campaign_cv*.py'
+fi
 workspace=$(mktemp -d "$RUNNER_TEMP/kareero-inspection.XXXXXXXXXX")
 trap 'rm -rf -- "$workspace"' EXIT
 output=$workspace/archive
@@ -84,11 +89,17 @@ verify_account() (
     stage_requested=no unit_absent=no
     time_limit=180s memory=2G tasks=96
     arguments=()
+    case_sources=("${sources[@]}")
     record=$workspace/$mode.retired
     [[ ! -e $record && ! -L $record ]] || exit 97
     if [[ $mode != passive ]]; then
-        [[ $mode == create-workspace || $mode == continue-to-today ]]
+        [[ $mode == create-workspace || $mode == continue-to-today || $mode == campaign-original ]]
         time_limit=480s memory=4G tasks=256
+    fi
+    if [[ $mode == campaign-original ]]; then
+        [[ ${run_campaign:-no} == yes ]]
+        time_limit=920s
+        case_sources+=("${campaign_sources[@]}")
     fi
     cleanup() {
         local status=$? closed=yes
@@ -160,11 +171,16 @@ verify_account() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    for source in "${sources[@]}"; do
+    for source in "${case_sources[@]}"; do
         sudo -n install -o root -m 0440 -g "$account" "$source" "$stage/${source##*/}"
     done
     sudo -n install -o root -m 0440 -g "$account" "$archive" "$stage/$name"
     sudo -n install -o root -m 0440 -g "$account" "$receipt" "$stage/package.json"
+    if [[ $mode == campaign-original ]]; then
+        printf '%s\n' "$uid" >"$workspace/source-input-account"
+        sudo -n install -o root -m 0440 -g "$account" "$workspace/source-input-account" "$stage/source-input-account"
+        sudo -n install -o root -m 0550 -g "$account" "$native" "$stage/source-input-native"
+    fi
     sudo -n chgrp "$account" "$stage"
     sudo -n chmod 0750 "$stage"
     verify_stage() {
@@ -173,7 +189,7 @@ verify_account() (
         sudo -n test -d "$stage"
         sudo -n test ! -L "$stage"
         [[ $(sudo -n stat -c '%u:%g:%a' "$stage") == "0:$expected_group:750" ]]
-        for source in "${sources[@]}"; do
+        for source in "${case_sources[@]}"; do
             sudo -n test -f "$stage/${source##*/}"
             sudo -n test ! -L "$stage/${source##*/}"
             [[ $(sudo -n stat -c '%u:%g:%a:%h' "$stage/${source##*/}") == "0:$expected_group:440:1" ]]
@@ -186,10 +202,23 @@ verify_account() (
         done
         sudo -n cmp -s "$archive" "$stage/$name"
         sudo -n cmp -s "$receipt" "$stage/package.json"
+        if [[ $mode == campaign-original ]]; then
+            for path in source-input-account source-input-native; do
+                sudo -n test -f "$stage/$path"
+                sudo -n test ! -L "$stage/$path"
+            done
+            [[ $(sudo -n stat -c '%u:%g:%a:%h' "$stage/source-input-account") == "0:$expected_group:440:1" ]]
+            [[ $(sudo -n stat -c '%u:%g:%a:%h' "$stage/source-input-native") == "0:$expected_group:550:1" ]]
+            sudo -n cmp -s "$workspace/source-input-account" "$stage/source-input-account"
+            sudo -n cmp -s "$native" "$stage/source-input-native"
+            [[ $(sha256sum "$native" | cut -d' ' -f1) == "$native_digest" ]]
+        fi
     }
     verify_stage
     if [[ $mode == passive ]]; then
         arguments=("$stage/installed_cv_workspace.py" run "$stage/$name" "$stage/package.json" "$revision" "$tree" "$digest")
+    elif [[ $mode == campaign-original ]]; then
+        arguments=("$stage/installed_campaign_cv_visit.py" run "$stage/$name" "$stage/package.json" "${campaign_pins[@]}")
     else
         arguments=("$stage/installed_workspace_visit.py" run "$stage/$name" "$stage/package.json" "${pins[@]}" "$mode")
     fi
@@ -243,4 +272,41 @@ for mode in create-workspace continue-to-today; do
         status=1
     fi
 done
+
+if [[ ${run_campaign:-no} == yes && $status == 0 ]]; then
+    campaign_sources=("$driver/installed_campaign_cv_visit.py" "$driver/installed_campaign_cv_records.py"
+                      "$driver/installed_campaign_cv_window.py" tests/linux-saved-cv/published_save_records.py)
+    [[ -z $(git status --porcelain --untracked-files=all) ]]
+    export CARGO_TARGET_DIR="$PWD/src-tauri/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+    cargo metadata --manifest-path "$PWD/src-tauri/Cargo.toml" --locked --no-deps --format-version 1 >"$workspace/source-metadata.json"
+    cargo test --manifest-path "$PWD/src-tauri/Cargo.toml" --locked --package kareero --lib --no-run \
+        --message-format=json >"$workspace/source-build.jsonl" 2>"$workspace/source-build.log"
+    python3 -B tests/linux-saved-cv/select_artifact.py "$workspace/source-metadata.json" "$workspace/source-build.jsonl" \
+        "$PWD/src-tauri/Cargo.toml" "$CARGO_TARGET_DIR" >"$workspace/source-selected"
+    mapfile -t selection <"$workspace/source-selected"
+    [[ ${#selection[@]} == 2 && ${selection[1]} =~ ^[a-f0-9]{64}$ ]]
+    native=${selection[0]}; native_digest=${selection[1]}
+    "$native" 'campaign::installed_source_input::tests::' --test-threads=1 >"$workspace/source-tests.log" 2>&1
+    grep -Eq '^test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$workspace/source-tests.log"
+    [[ -z $(git status --porcelain --untracked-files=all) ]]
+    campaign_bindings() {
+        python3 -B "$driver/installed_campaign_cv_visit.py" bindings "$PWD" "$revision" "$tree" "$archive" "$ordinary" "$receipt" "$native"
+    }
+    campaign_binding=$(campaign_bindings)
+    read -r -a campaign_pins <<<"$campaign_binding"
+    [[ ${#campaign_pins[@]} == 11 && ${campaign_pins[10]} == "$native_digest"
+        && "${campaign_pins[*]:0:9}" == "${pins[*]}" ]]
+    verify_sources
+    [[ $(campaign_bindings) == "$campaign_binding" ]]
+    set +e
+    verify_account campaign-original >"$workspace/campaign-original.carrier.log" 2>&1
+    code=$?
+    set -e
+    retirement_proven campaign-original "$code" || code=97
+    verify_sources
+    [[ $(campaign_bindings) == "$campaign_binding" ]]
+    summary=0
+    python3 -B "$driver/installed_campaign_cv_visit.py" summarize "$workspace/campaign-original.result.json" "$code" "${campaign_pins[@]}" || summary=$?
+    if [[ $code == 97 ]]; then status=97; elif [[ $code != 0 || $summary != 0 ]]; then status=1; fi
+fi
 exit "$status"
