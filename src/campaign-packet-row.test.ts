@@ -591,3 +591,47 @@ it('leaves a pending Campaign packet choice in the picker after a later focus mo
   expect(actions).toEqual(['get', 'adopt', 'get']);
   view.dispose();
 });
+
+
+it.each(['current row', 'later Back', 'inactive window', 'selected text'] as const)(
+  'keeps the deliberate Agent refresh focus valid for %s', async decision => {
+    const el = host();
+    const actions: string[] = [];
+    const candidate = { ...selected };
+    const result = { version: 1, status: 'candidates', goalId: row.goalId, candidates: [candidate], nextBefore: null };
+    let finish!: (value: typeof result) => void;
+    const call: Invoke = async (_name, args) => {
+      const input = args?.input as { action: string };
+      actions.push(input.action);
+      if (actions.length === 1) return result;
+      return new Promise<typeof result>(resolve => { finish = resolve; });
+    };
+    const picker = mountCampaignPacketPicker(el, { goalId: row.goalId, onBack: vi.fn(), announce: vi.fn(), call });
+    await wait();
+    const label = 'Inspector · Sample · Publication greenhouse / sample / 42';
+    const original = button(el, label);
+    const refresh = button(el, 'Refresh assessments');
+    const back = button(el, 'Back to agent session');
+    original.focus();
+    if (decision === 'inactive window') vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    if (decision === 'selected text') {
+      const range = document.createRange();
+      range.selectNodeContents(original);
+      document.getSelection()!.addRange(range);
+    }
+    refresh.click();
+    if (decision === 'current row' || decision === 'later Back') expect(document.activeElement).toBe(refresh);
+    else expect(document.activeElement).toBe(original);
+    refresh.click();
+    expect(actions).toEqual(['list', 'list']);
+    if (decision === 'later Back') back.focus();
+    if (decision === 'selected text') document.getSelection()!.removeAllRanges();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    finish(result); await wait();
+    expect(focus).not.toHaveBeenCalled();
+    if (decision === 'current row') expect(document.activeElement).toBe(refresh);
+    if (decision === 'later Back') expect(document.activeElement).toBe(back);
+    expect(original.isConnected).toBe(false);
+    expect(button(el, label)).not.toBe(original);
+    picker.dispose();
+  });
