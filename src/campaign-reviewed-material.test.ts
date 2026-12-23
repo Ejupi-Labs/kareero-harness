@@ -5,6 +5,7 @@ import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
 import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
 import type { Fact } from './local-profile-facts';
+import { visibleButton, writingPreferenceFixture } from './writing-preference-parent.test-fixture';
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
 const context: PacketContext = { campaignId: id(1), assessmentId: id(2), selection: { goalId: id(3), vacancyId: id(4), postingIndex: null, revision: 'a'.repeat(64) } };
@@ -43,6 +44,21 @@ function draftService(read: CvDraftService['read']): CvDraftService {
 }
 function setLanguage(app: ReturnType<typeof setup>) { const input = app.control<HTMLInputElement>('language'); input.value = 'en'; input.dispatchEvent(new Event('input')); }
 afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
+describe('paired writing access in standalone document preparation', () => {
+  it.each(['adapter', 'navigation'] as const)('keeps ordinary preparation available with only the writing %s supplied', async part => {
+    const api = writingPreferenceFixture(); const navigate = vi.fn<(current: () => boolean) => void>();
+    const app = setup(context, { writingPreferences: part === 'adapter' ? api.adapter : undefined,
+      onWritingCareerProfile: part === 'navigation' ? navigate : undefined });
+    try {
+      await flush();
+      expect(visibleButton(app.root, 'Writing preferences')).toBeUndefined();
+      expect(api.open).not.toHaveBeenCalled(); expect(navigate).not.toHaveBeenCalled();
+      setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control('review').click(); await flush();
+      expect(app.root.querySelector('[data-material-focus="review-heading"]')?.textContent).toBe('Review draft text');
+      expect(app.service.review).toHaveBeenCalledTimes(1); expect(app.service.save).not.toHaveBeenCalled();
+    } finally { app.view.dispose(); }
+  });
+});
 describe.each(['Campaign', 'Panta'])('%s document preparation arrival', route => {
   const page = document.documentElement;
   afterEach(() => {

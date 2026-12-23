@@ -2,6 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import type { PacketContext } from './campaign-document-packet';
+import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
+import { activateWritingControl, availableVisit, initialDirection, visibleButton, writingPreferenceFixture } from './writing-preference-parent.test-fixture';
 
 const id = (n: number) => `123e4567-e89b-42d3-a456-${n.toString(16).padStart(12, '0')}`;
 const context: PacketContext = { campaignId: id(1), assessmentId: id(2), selection: { goalId: id(3), vacancyId: id(4), postingIndex: null, revision: 'a'.repeat(64) } };
@@ -12,6 +14,17 @@ const version = { verificationId: id(9), responseSha256: 'd'.repeat(64), content
 const review = { operation: { packetVersionId: id(6), reviewDigest: 'c'.repeat(64) }, state: 'reviewed', binding: { campaignId: context.campaignId, assessmentId: context.assessmentId, selection: context.selection, members: [member], eligibility: { goalId: context.selection.goalId, assessmentId: context.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: context.selection.goalId, vacancyId: context.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 afterEach(() => document.body.replaceChildren());
+
+function writingPacketCall() {
+  return vi.fn(async (command: string) => {
+    if (command === 'list_career_documents') return { documents: [], nextBefore: null };
+    if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+    if (command === 'list_profile_facts') return { facts: [] };
+    if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+    if (command === 'read_campaign_cv_draft') return null;
+    throw new Error('Unexpected native command ' + command);
+  });
+}
 
 describe('native campaign packet adapter', () => {
   it('uses the exact scoped native envelopes and does not write on opening', async () => {
@@ -58,6 +71,59 @@ describe('native campaign packet adapter', () => {
     expect(calls.some(name => name === 'review_campaign_material' || name === 'save_campaign_material')).toBe(false);
     root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
     expect((document.activeElement as HTMLElement).dataset.packetFocus).toBe('prepare-material'); controller.dispose();
+  });
+  it.each(['adapter', 'navigation'] as const)('keeps the normal standalone packet usable with only the writing %s supplied', async part => {
+    const api = writingPreferenceFixture(), call = writingPacketCall();
+    const navigate = vi.fn<(current: () => boolean) => void>();
+    const host = document.createElement('main'); document.body.append(host);
+    const controller = createNativeCampaignPacket({ context, onBack: vi.fn(), call,
+      writingPreferences: part === 'adapter' ? api.adapter : undefined,
+      onWritingCareerProfile: part === 'navigation' ? navigate : undefined });
+    try {
+      controller.mount(host); await flush();
+      host.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
+      expect(host.querySelector('h1')?.textContent).toBe('Prepare a document');
+      expect(visibleButton(host, 'Writing preferences')).toBeUndefined();
+      expect(api.open).not.toHaveBeenCalled(); expect(navigate).not.toHaveBeenCalled();
+      host.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+      expect(document.activeElement).toBe(host.querySelector('[data-packet-focus="prepare-material"]'));
+      expect(call.mock.calls.some(([name]) => /^(review_|save_|send_)/.test(name))).toBe(false);
+    } finally { controller.dispose(); }
+  });
+  it('retires the old writing visit across an actual preparation unmount and remount', async () => {
+    const api = writingPreferenceFixture();
+    let resolve!: (value: Awaited<ReturnType<WritingPreferenceAdapter['open']>>) => void;
+    api.open.mockReturnValueOnce(new Promise<Awaited<ReturnType<WritingPreferenceAdapter['open']>>>(done => { resolve = done; }))
+      .mockResolvedValueOnce(availableVisit('new-visit', { ...initialDirection, id: 'new-revision', text: 'Write in a formal tone.' }));
+    const call = writingPacketCall();
+    const host = document.createElement('main'); document.body.append(host);
+    const navigate = vi.fn<(current: () => boolean) => void>();
+    const options = { context, onBack: vi.fn(), call, writingPreferences: api.adapter, onWritingCareerProfile: navigate };
+    const controller = createNativeCampaignPacket(options);
+    try {
+      controller.mount(host); await flush();
+      host.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
+      activateWritingControl(host, 'Writing preferences'); await flush();
+      const oldSignal = api.open.mock.calls[0][0], liveBeforeUnmount = oldSignal?.aborted;
+      controller.unmount(); expect(host.querySelector('section.writing-preferences')).toBeNull();
+      const retiredBeforeReply = oldSignal?.aborted;
+      controller.mount(host); await flush(); activateWritingControl(host, 'Writing preferences'); await flush();
+      const freshSignal = api.open.mock.calls[1][0];
+      const current = host.querySelector('section.writing-preferences'), before = current?.textContent, focus = document.activeElement;
+      expect(before).toContain('Write in a formal tone.');
+      resolve(availableVisit('old-visit')); await flush();
+      expect(host.querySelector('section.writing-preferences')).toBe(current);
+      expect(current?.textContent).toBe(before); expect(host.textContent).not.toContain(initialDirection.text);
+      expect(document.activeElement).toBe(focus);
+      expect(api.retire).toHaveBeenCalledExactlyOnceWith('old-visit');
+      expect(api.commit).not.toHaveBeenCalled(); expect(api.check).not.toHaveBeenCalled();
+      expect(call.mock.calls.some(([name]) => /^(review_|save_|send_)/.test(name))).toBe(false);
+      const freshAfterOld = freshSignal?.aborted;
+      controller.dispose(); expect(api.retire.mock.calls).toEqual([['old-visit'], ['new-visit']]);
+      expect(oldSignal).toBeInstanceOf(AbortSignal); expect(freshSignal).toBeInstanceOf(AbortSignal); expect(freshSignal).not.toBe(oldSignal);
+      expect([liveBeforeUnmount, retiredBeforeReply, freshAfterOld, freshSignal?.aborted]).toEqual([false, true, false, true]);
+      expect(navigate).not.toHaveBeenCalled();
+    } finally { controller.dispose(); }
   });
   it('returns a reviewed local document to the packet alongside an unchanged original', async () => {
     const fact = { id: id(10), revision: id(11), kind: 'employment', contribution: 'Organised inventory.', source: 'Synthetic note', confirmedAt: '2026-12-01T09:00:00.000Z' };
