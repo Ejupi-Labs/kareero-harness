@@ -319,7 +319,15 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-cv-draft > .campaign-cv-actions[hidden], .campaign-cv-file[hidden] { display: none; }
 .campaign-cv-actions .button { max-width: 100%; }
 .campaign-cv-actions > p { flex-basis: 100%; margin: 0; }
-.campaign-cv-file { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; margin-top: 1rem; scroll-margin-block: 12px; }
+.campaign-cv-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  margin-top: 1rem;
+  /* The following goal action sits outside this grid and its gap. */
+  padding-block-end: .75rem;
+  scroll-margin-block: 12px;
+}
 .campaign-cv-file > .button { justify-self: start; }
 .campaign-cv-file > .feedback { margin: 0; }
 .campaign-cv-draft > [data-cv-focus="back"] + [data-cv-focus="result"] { margin-block-start: max(8px, .75rem); }
