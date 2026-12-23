@@ -1430,7 +1430,10 @@ fn verify_existing(
 pub(super) const NATIVE_PREPARED: &str = "native-preparation-reviewed";
 
 #[cfg(test)]
-fn exercise_native_choice(mode: &str, observe: &dyn Fn(&str) -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed> {
+fn exercise_native_choice(
+    mode: &str,
+    observe: &dyn Fn(&str) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
     let (_, config, data) = resolve_locations()?;
     let base = config.parent().ok_or(Unconfirmed)?;
     // The test actor receives only its real XDG routes. Both names and the
@@ -1440,9 +1443,14 @@ fn exercise_native_choice(mode: &str, observe: &dyn Fn(&str) -> Result<(), Uncon
     let mut expected = vec![base.to_owned(), config.clone(), data.clone()];
     expected.sort();
     let prepared = PreparedWorkspace::prepare()?;
-    require(prepared.configuration_path() == config && prepared.workspace_path() == data.join("com.ejupilabs.kareero")
-        && prepared.missing_directories() == expected.as_slice()
-        && prepared.remaining_review_time().is_some() && !base.exists() && !data.exists())?;
+    require(
+        prepared.configuration_path() == config
+            && prepared.workspace_path() == data.join("com.ejupilabs.kareero")
+            && prepared.missing_directories() == expected.as_slice()
+            && prepared.remaining_review_time().is_some()
+            && !base.exists()
+            && !data.exists(),
+    )?;
     observe(NATIVE_PREPARED)?;
     if mode == "native-decline" {
         drop(prepared);
@@ -1453,7 +1461,10 @@ fn exercise_native_choice(mode: &str, observe: &dyn Fn(&str) -> Result<(), Uncon
 
 #[cfg(test)]
 pub(super) fn ready_gate(mode: &str) -> Result<(), Unconfirmed> {
-    require(matches!(mode, "publish" | "verify" | "decline" | "expired" | "native-decline" | "native-confirm"))?;
+    require(matches!(
+        mode,
+        "publish" | "verify" | "decline" | "expired" | "native-decline" | "native-confirm"
+    ))?;
     disposable_account().map(|_| ())
 }
 

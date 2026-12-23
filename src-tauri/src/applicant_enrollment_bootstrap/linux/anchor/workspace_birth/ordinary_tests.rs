@@ -12,10 +12,11 @@ fn ordinary_publication_actor() {
     let mode = std::env::var("KAREERO_ORDINARY_CV_PUBLICATION_TEST").unwrap_or_default();
     let pause = std::env::var("KAREERO_ORDINARY_CV_PUBLICATION_PAUSE").ok();
     let result = if ordinary::ready_gate(&mode).is_err()
-        || pause
-            .as_ref()
-            .is_some_and(|point| point != "all" && point != ordinary::NATIVE_PREPARED && !ordinary::MILESTONES.contains(&point.as_str()))
-    {
+        || pause.as_ref().is_some_and(|point| {
+            point != "all"
+                && point != ordinary::NATIVE_PREPARED
+                && !ordinary::MILESTONES.contains(&point.as_str())
+        }) {
         Err(Unconfirmed)
     } else {
         let ready = (|| {
