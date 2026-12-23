@@ -17,6 +17,7 @@ use std::fs::File;
 
 mod evidence;
 use evidence::ExportLedger;
+pub(crate) use evidence::ExportUse;
 use evidence::OriginReservation;
 pub(crate) use evidence::verify_materials_origin;
 
@@ -113,7 +114,7 @@ pub(crate) fn create_ordinary(
             _ => return Err(Unconfirmed),
         })
     })?;
-    check_ordinary_origin(owner, false)
+    check_ordinary_origin(owner, ExportUse::Pristine)
 }
 
 fn create_admitted(
@@ -231,13 +232,14 @@ pub(super) fn check_origin(owner: &MaterialsOwner<'_>) -> Result<(), Unconfirmed
 
 pub(crate) fn check_ordinary_origin(
     owner: &MaterialsOwner<'_>,
-    pristine: bool,
+    purpose: ExportUse,
 ) -> Result<(), Unconfirmed> {
     let original = Original::open(owner)?;
+    let pristine = purpose == ExportUse::Pristine;
     if pristine {
         evidence::check_initial_origin(owner, &original.object)?;
     } else {
-        let _ = ExportLedger::open(owner, &original.object)?;
+        let _ = ExportLedger::open_for(owner, &original.object, purpose)?;
     }
     let bound = store(owner.workspace(), false)
         .map_err(|_| Unconfirmed)?

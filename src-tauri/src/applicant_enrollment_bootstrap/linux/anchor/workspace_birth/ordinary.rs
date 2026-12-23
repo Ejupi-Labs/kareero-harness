@@ -4,7 +4,7 @@ use super::{
     ordinary_records::{self, MaterialsEvidence, VerifiedPublication},
     *,
 };
-use crate::campaign_materials::draft_order::original_export;
+use crate::campaign_materials::draft_order::original_export::{self, ExportUse};
 use std::collections::VecDeque;
 #[cfg(test)]
 use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
@@ -1196,7 +1196,7 @@ fn publish_with_home_lock(
             )?;
             owner.recheck()
         })?;
-        original_export::check_ordinary_origin(&owner, true)?;
+        original_export::check_ordinary_origin(&owner, ExportUse::Pristine)?;
     }
     configuration.settled()?;
     prepared()?;
@@ -1217,7 +1217,7 @@ fn publish_with_home_lock(
     prepared()?;
     {
         let owner = held.owner(account, &working, false, &prepared);
-        original_export::check_ordinary_origin(&owner, true)?;
+        original_export::check_ordinary_origin(&owner, ExportUse::Pristine)?;
     }
     require(MaterialOriginals::read(account, &held.workspace, true)? == originals)?;
     prepared()?;
@@ -1262,7 +1262,7 @@ fn publish_with_home_lock(
     final_prepared()?;
     {
         let owner = held.owner(account, final_path, false, &final_prepared);
-        original_export::check_ordinary_origin(&owner, false)?;
+        original_export::check_ordinary_origin(&owner, ExportUse::Existing)?;
     }
     final_prepared()?;
     publication.publish(&originals.evidence())?;
@@ -1445,7 +1445,8 @@ fn operate_existing<T>(
         writable,
         &current,
     );
-    original_export::check_ordinary_origin(&owner, false)?;
+    let purpose = if writable { ExportUse::NewSave } else { ExportUse::Existing };
+    original_export::check_ordinary_origin(&owner, purpose)?;
     let outcome = action(&owner);
     owner.recheck()?;
     #[cfg(test)]

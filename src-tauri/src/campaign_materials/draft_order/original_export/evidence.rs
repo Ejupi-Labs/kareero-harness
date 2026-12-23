@@ -1,5 +1,5 @@
-//! Independent Materials origin, with later export phases available only in the
-//! controlled Linux native exercise. All effects borrow the workspace owner.
+//! Independent Materials origin and per-export records. Every write borrows
+//! the original workspace owner while it remains exclusively held.
 use super::{ClaimBinding, FileBinding};
 use crate::applicant_enrollment_bootstrap::linux::{
     ObjectWitness, Unconfirmed,
@@ -299,7 +299,7 @@ impl Origin {
 }
 
 /// The first ordinary publication accepts exactly the two original Materials
-/// records. Later per-operation export evidence is not issued in this feature.
+/// records. Later checks also verify any settled export operations.
 pub(super) fn check_initial_origin(
     owner: &MaterialsOwner<'_>,
     store: &ObjectWitness,
@@ -523,6 +523,23 @@ pub(super) struct ExportLedger {
     poisoned: bool,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ExportUse {
+    Pristine,
+    Existing,
+    NewSave,
+}
+
+impl ExportUse {
+    fn admitted(self, completed: usize, writable: bool) -> bool {
+        match self {
+            Self::Pristine => completed == 0,
+            Self::Existing => completed <= MAX_OPERATIONS,
+            Self::NewSave => completed < MAX_OPERATIONS && writable,
+        }
+    }
+}
+
 #[test]
 fn an_exhausted_export_ledger_is_still_readable_but_cannot_witness_a_new_save() {
     assert!(ExportUse::NewSave.admitted(MAX_OPERATIONS - 1, true));
@@ -539,13 +556,38 @@ impl ExportLedger {
         owner: &MaterialsOwner<'_>,
         store: &ObjectWitness,
     ) -> Result<Self, Unconfirmed> {
+        Self::open_for(owner, store, ExportUse::Existing)
+    }
+
+    pub(super) fn open_for(
+        owner: &MaterialsOwner<'_>,
+        store: &ObjectWitness,
+        purpose: ExportUse,
+    ) -> Result<Self, Unconfirmed> {
+        use std::os::fd::AsRawFd;
+
         let control = Control::open(owner, None)?;
-        let result = Snapshot::read(&control, store, None).map(|snapshot| Self {
-            store: store.clone(),
-            control: control.witness.clone(),
-            snapshot,
-            active: None,
-            poisoned: false,
+        let result = Snapshot::read(&control, store, None).and_then(|snapshot| {
+            // Preserve ordinary Save when a healthy ledger cannot accept a
+            // new operation. This can only decline a witness. Reservation
+            // still requires every check under the actual transaction.
+            let writable = purpose == ExportUse::NewSave && owner.writable() && {
+                // SAFETY: the live directory is pinned and "." is a native literal.
+                unsafe {
+                    libc::faccessat(control.directory.as_raw_fd(), c".".as_ptr(),
+                                    libc::W_OK | libc::X_OK, libc::AT_EACCESS) == 0
+                }
+            };
+            if !purpose.admitted(snapshot.completed.len(), writable) {
+                return Err(Unconfirmed);
+            }
+            Ok(Self {
+                store: store.clone(),
+                control: control.witness.clone(),
+                snapshot,
+                active: None,
+                poisoned: false,
+            })
         });
         control.finish(result)
     }
@@ -573,7 +615,7 @@ impl ExportLedger {
             || self.active.is_some()
             || !claim.valid()
             || self.snapshot.completed.contains_key(&id)
-            || self.snapshot.completed.len() >= MAX_OPERATIONS
+            || !ExportUse::NewSave.admitted(self.snapshot.completed.len(), owner.writable())
         {
             return Err(Unconfirmed);
         }
