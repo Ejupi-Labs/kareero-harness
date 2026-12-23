@@ -26,9 +26,9 @@ def load_driver():
     desktop.text_values = lambda node: {node["name"], node["text"]} - {""}
     desktop.normalize = lambda value: " ".join(value.split())
     desktop.input_command = Mock()
-    checks = types.ModuleType("installed_inbox_check")
+    checks = types.ModuleType("installed_desktop_package")
     checks.CheckFailure, checks.require = CheckFailure, require
-    with patch.dict(sys.modules, {"installed_desktop_window": desktop, "installed_inbox_check": checks}):
+    with patch.dict(sys.modules, {"installed_desktop_window": desktop, "installed_desktop_package": checks}):
         spec = importlib.util.spec_from_file_location("installed_sourced_cv_window",
             Path(__file__).with_name("installed_sourced_cv_window.py"))
         module = importlib.util.module_from_spec(spec)
