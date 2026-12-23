@@ -124,10 +124,11 @@ function compactComparison(view: ReturnType<typeof mount>) {
     if (this === trigger) return box(390, 52);
     if (panel.hidden) return new DOMRect();
     if (this === heading) return box(480, 60);
-    if (this === status) return box(552, status.textContent?.startsWith('Checking') ? 32 : 92);
+    const statusHeight = status.textContent?.startsWith('Checking') ? 32 : 92;
+    if (this === status) return box(552, statusHeight);
     if (this === panel) return box(480, 1240);
     // The title and answer fit, even though the entire saved comparison extends well below the viewport.
-    if (panel.contains(this) && this.contains(heading) && this.contains(status)) return box(480, 164);
+    if (panel.contains(this) && this.contains(heading) && this.contains(status)) return box(480, 72 + statusHeight);
     return new DOMRect();
   });
   const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((destination: number | ScrollToOptions, y?: number) => {
@@ -196,8 +197,8 @@ it.each(['scroll', 'scroll away and back', 'focus away and back', 'edit', 'selec
     view.click('Saved criteria'); await flush();
     const terms = view.controls().terms;
     const original = compact.position();
-    if (intent === 'scroll') compact.move(original + 210);
-    if (intent === 'scroll away and back') { compact.move(original + 210); compact.move(original); }
+    if (intent === 'scroll') compact.move(original + 480);
+    if (intent === 'scroll away and back') { compact.move(original + 480); compact.move(original); }
     if (intent === 'focus away and back') { terms.focus(); compact.trigger.focus(); }
     if (intent === 'edit') view.enter({ ...second, terms: 'warehouse supervisor' });
     if (intent === 'selection') {
