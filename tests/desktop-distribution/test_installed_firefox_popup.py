@@ -646,6 +646,28 @@ class FirefoxPopupControls(unittest.TestCase):
         with self.failure('firefox-file-picker-caption-changed'):
             session.wait_for_dismissal(PICKER, pinned)
 
+    def test_return_requires_same_title_until_the_original_browser_regains_focus(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.process, session.window = Mock(pid=PID), MAIN
+        session.active = Mock(return_value=MAIN)
+        session.owned_generation = Mock()
+        pinned = firefox.picker_identity(firefox.accessible_picker(picker_rows(FILE_TITLE), (FILE_TITLE,), VIEW))
+        present = [MAIN_ROW, [*PICKER_ROW[:4], FILE_TITLE]]
+        main, target = int(MAIN, 16), int(PICKER, 16)
+        session.owned_windows = Mock(side_effect=[present, [MAIN_ROW]])
+        session.x_focus = Mock(side_effect=[(target, target), (main, main), (main, main)])
+        session.observe_picker = Mock(return_value=(firefox.accessible_picker(picker_rows(FILE_TITLE), (FILE_TITLE,), VIEW), VIEW))
+        with patch.object(firefox.time, 'monotonic', return_value=0), patch.object(firefox.time, 'sleep'):
+            session.wait_for_dismissal(PICKER, pinned)
+        session.observe_picker.assert_called_once_with(PICKER, pinned, until=15)
+        session.owned_generation.assert_called_once_with('firefox-file-picker-dismissal')
+
+        session.owned_windows = Mock(return_value=present)
+        session.x_focus = Mock(return_value=(target, target))
+        session.observe_picker.side_effect = CheckFailure('firefox-file-picker-caption-outer-conflict')
+        with self.failure('firefox-file-picker-caption-outer-conflict'):
+            session.wait_for_dismissal(PICKER, pinned)
+
     def test_nested_chooser_rejects_disconnected_or_competing_windows_and_web_content(self):
         for change in ("sibling", "disconnected", "active-inner", "inactive-outer", "third", "dialog", "web", "same-native-path"):
             rows = nested_picker(location=True)
