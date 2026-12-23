@@ -308,8 +308,13 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
           await wait();
           expect(document.activeElement).toBe(back);
           expect(el.querySelector('[data-packet-focus="heading"]')).toBeNull();
-          if (fixture === 'refusal preserves picker focus') expect(el.textContent).toContain('Could not confirm this assessment');
-          review.focus(); review.click();
+          if (fixture === 'refusal preserves picker focus') {
+            expect(el.textContent).toContain('Could not confirm this assessment');
+            expect(review.getAttribute('aria-disabled')).toBe('true');
+            button(el, 'Check selected assessment').click(); await wait();
+          }
+          const currentReview = button(el, 'Review documents for this vacancy');
+          currentReview.focus(); currentReview.click();
         }
         await wait();
         if (fixture === 'exact retained revision' || fixture === 'changed before Materials' ||
@@ -406,6 +411,7 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
     }
     const expectedPicks = eligible ? ['get_panta'] : [];
     if (eligible && fixture !== 'stale selection lookup') expectedPicks.push('adopt_panta');
+    if (fixture === 'refusal preserves picker focus') expectedPicks.push('get_panta');
     if (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus') expectedPicks.push('adopt_panta');
     if (['changed before Materials', 'different draft publication'].includes(fixture)) expectedPicks.push('get_panta');
     if (['exact retained revision', 'later picker focus', 'refusal preserves picker focus',

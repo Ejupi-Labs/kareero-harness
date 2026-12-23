@@ -24,7 +24,9 @@ class VisitControls(unittest.TestCase):
 
     def test_window_diagnostics_are_fixed_receipt_reasons(self):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
-        for reason in ('campaign-readiness', 'campaign-tree', 'campaign-keyboard'):
+        for reason in ('campaign-readiness', 'campaign-tree', 'campaign-keyboard',
+                       'campaign-shortlist-ready', 'campaign-shortlist-identity', 'campaign-shortlist-activation',
+                       'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation'):
             progress = visit.Progress()
             progress.mark('birth-verified')
             progress.reason = reason
