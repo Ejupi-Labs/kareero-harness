@@ -182,6 +182,8 @@ def native_node(role, name, states, children=(), owner=PID):
     node.getAttributes.return_value = []
     node.queryText.return_value.characterCount = 0
     node.queryText.return_value.getText.return_value = ""
+    node.queryText.return_value.getNSelections.return_value = 0
+    node.queryHypertext.return_value.getNLinks.return_value = 0
     node.get_process_id.return_value = owner
     node.path = f"/synthetic/{role.replace(' ', '_')}/{id(node)}"
     return node
@@ -1096,6 +1098,7 @@ class FirefoxPopupControls(unittest.TestCase):
     def empty_notification(self):
         rows = native_permission()[:3]
         rows[2]["empty_native"] = True
+        rows[2]["empty_action"] = "none"
         ancestors = rows[2]["ancestors"]
         root = dict(row(firefox.POPUP, "document web", rect=VIEW, ancestors=ancestors),
                     path=(0, 0, 2), owner=PID, native_path="/popup")
@@ -1112,6 +1115,89 @@ class FirefoxPopupControls(unittest.TestCase):
         session.fixture_selected = Mock(return_value=True)
         session.permission_snapshot = Mock(return_value=second)
         return session
+
+    def delegated_notification(self, popup=True):
+        rows = self.empty_notification()
+        rows[2]["empty_action"] = "ancestor"
+        rows[2]["empty_interfaces"] = frozenset({"Accessible", "Action", "Text", "Hypertext", "EditableText"})
+        return rows if popup else rows[:3]
+
+    def test_only_the_exact_nonlocalized_ancestor_action_can_describe_an_empty_notice(self):
+        def notice(count, names=()):
+            node = native_node("notification", "", {"SHOWING", "VISIBLE"})
+            node.get_interfaces.return_value = ["Accessible", "Action", "Text", "Hypertext", "EditableText"]
+            node.queryAction.return_value.nActions = count
+            node.queryAction.return_value.getName.side_effect = list(names)
+            return node
+
+        for count, names, expected in (
+                (0, (), "none"), (1, ("clickAncestor",), "ancestor"),
+                (1, ("click",), None), (1, ("ClickAncestor",), None),
+                (1, ("click ancestor",), None), (1, ("unknown",), None),
+                (2, ("clickAncestor", "clickAncestor"), None),
+                (True, ("clickAncestor",), None), (None, (), None)):
+            with self.subTest(count=count, names=names):
+                node = notice(count, names)
+                evidence = {}
+                reason = firefox.empty_native_diagnostic(node, evidence)
+                if expected is None:
+                    self.assertIsNotNone(reason)
+                    self.assertNotIn("empty_action", evidence)
+                else:
+                    self.assertIsNone(reason)
+                    self.assertEqual(evidence["empty_action"], expected)
+                node.queryAction.return_value.doAction.assert_not_called()
+                node.queryEditableText.assert_not_called()
+        unreadable = notice(1)
+        unreadable.queryAction.return_value.getName.side_effect = RuntimeError("private")
+        self.assertEqual(firefox.empty_native_diagnostic(unreadable), "firefox-permission-before-empty-read")
+        unreadable.queryAction.return_value.doAction.assert_not_called()
+
+    def test_delegated_notice_requires_two_passive_observations_before_opening_the_popup(self):
+        first, second = self.delegated_notification(False), self.delegated_notification(False)
+        reviewed = self.delegated_notification()
+        session = self.empty_notification_session(reviewed)
+        with patch.object(firefox, "input_command") as send:
+            with self.failure("firefox-permission-before-empty-baseline"):
+                session.require_no_permission_offer(reviewed)
+            session.permission_snapshot = Mock(side_effect=[first, second])
+            session.capture_empty_notification_baseline()
+            self.assertEqual(session.permission_snapshot.call_count, 2)
+            session.permission_snapshot = Mock(return_value=reviewed)
+            session.require_no_permission_offer(reviewed)
+            send.assert_not_called()
+
+            session.permission_context = firefox.permission_context(reviewed, PID)
+            session.permission_request_started = True
+            state, offer = firefox.permission_offer(native_permission(), VIEW, PID)
+            self.assertEqual(state, "live")
+            session.permission_prior = offer
+            session.permission_click_started = True
+            session.permission_click_completed = True
+            session.permission_snapshot = Mock(return_value=second)
+            self.assertTrue(session.permission_clear(first))
+            self.assertIsNone(session.permission_return)
+            changed = self.delegated_notification(False)
+            changed[2]["empty_action"] = "none"
+            with self.assertRaises(CheckFailure):
+                session.permission_clear(changed)
+            send.assert_not_called()
+
+    def test_delegated_baseline_refuses_changed_owner_or_action_and_a_premature_popup(self):
+        for change in (
+                lambda rows: rows[2].update(owner=PID + 1),
+                lambda rows: rows[2].update(native_path="/replaced"),
+                lambda rows: rows[2].update(empty_action="none"),
+                lambda rows: rows[2].update(rect=(1, 2, 3, 4)),
+                lambda rows: rows.extend(self.delegated_notification()[3:])):
+            with self.subTest(change=change):
+                first, second = self.delegated_notification(False), self.delegated_notification(False)
+                change(second)
+                session = self.empty_notification_session(second)
+                session.permission_snapshot.side_effect = [first, second]
+                with patch.object(firefox, "input_command") as send, self.assertRaises(CheckFailure):
+                    session.capture_empty_notification_baseline()
+                send.assert_not_called()
 
     def test_no_question_requires_a_repeated_empty_notification_before_the_request_only(self):
         first = self.empty_notification()
