@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import Mock, call, patch
@@ -112,11 +113,28 @@ class CapturedWindowControls(unittest.TestCase):
             self.assertEqual(mark.call_args_list, [call(step) for step in (
                 "packet-opened", "packet-wording-approved", "packet-reviewed", "packet-saved", "packet-returned")])
 
+    def test_visible_destinations_match_both_files_in_one_export_directory(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            folder = root / "application-exports" / "packet-sample" / "Version 1"
+            folder.mkdir(parents=True)
+            cv, letter = folder / "CV.docx", folder / "Cover letter.docx"
+            cv.touch()
+            with self.assertRaises(CheckFailure):
+                capture.export_confirmation(root)
+            letter.touch()
+            self.assertEqual(capture.export_confirmation(root),
+                             f"Files saved on this device. CV: {cv} · Cover letter: {letter}")
+            (folder.parent.parent / "packet-another").mkdir()
+            with self.assertRaises(CheckFailure):
+                capture.export_confirmation(root)
+
     def test_cold_packet_refuses_different_saved_time_before_export_and_restores_agent_focus(self):
         for actual_time in (TIME, REVIEW_TIME):
             driver, mark = Mock(), Mock()
             driver.snapshot.return_value = [record("Open saved version 1")]
             with patch.multiple(capture, expect_unselected_packet=Mock(), packet_identity=Mock(),
+                                export_confirmation=Mock(return_value="exact destinations"),
                                 read_packet=Mock(), packet_time=Mock(return_value=actual_time)):
                 if actual_time != TIME:
                     with self.assertRaises(CheckFailure):
@@ -128,6 +146,7 @@ class CapturedWindowControls(unittest.TestCase):
                     self.assertEqual([item.args[0] for item in driver.click.call_args_list], [
                         "Prepare or reopen CV and letter", "Open saved version 1",
                         "Export Word documents", "Back to agent session"])
+                    driver.observe.assert_any_call("exact destinations", reason="capture-packet-export")
                     driver.return_focus.assert_called_once_with("Prepare or reopen CV and letter")
                     self.assertEqual(mark.call_args_list, [call(step) for step in (
                         "original-packet-reopened", "word-export-confirmed", "packet-returned-to-agent")])
