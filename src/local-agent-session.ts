@@ -38,6 +38,7 @@ export type AgentApplication = {
     campaignMail?: CampaignMailEvidence;
   };
   mandateId: string | null;
+  attemptId?: string | null;
   receipt: { attemptId: string; providerRef: string; settledAt: string } | null;
   followup: { note: string; reminderOn: string | null; updatedAt: string } | null;
 };
@@ -141,6 +142,7 @@ function campaignMail(value: unknown, packetOperationId: string): value is Campa
 function application(v: unknown): v is AgentApplication {
   if (!object(v) || !isGoalId(v.id) || !oneOf(v.status, ['review', 'approved', 'revoked', 'sending', 'sent', 'not_sent', 'uncertain'])
     || !digest(v.reviewDigest) || !nullable(v.mandateId, isGoalId) || !nullable(v.receipt, receipt)
+    || (Object.hasOwn(v, 'attemptId') && !nullable(v.attemptId, isGoalId))
     || !nullable(v.followup, followup) || !object(v.review)) return false;
   const r = v.review;
   return key(r.accountId) && key(r.accountLabel) && key(r.accountGeneration) && key(r.recipient) && text(r.subject) && text(r.body)

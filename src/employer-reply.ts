@@ -41,6 +41,7 @@ function draft(value: Partial<Record<keyof ReplyDraft, unknown>>) {
 export function receiptFor(item: AgentApplication): Acceptance | null {
   const receipt = item.receipt;
   if (item.status !== 'sent' || !receipt || !isGoalId(item.id) || !isGoalId(receipt.attemptId) ||
+      (Object.hasOwn(item, 'attemptId') && item.attemptId !== receipt.attemptId) ||
       !utc(receipt.settledAt) || !/^[a-f0-9]{64}$/u.test(item.reviewDigest) ||
       typeof receipt.providerRef !== 'string' || !receipt.providerRef || [...receipt.providerRef].length > 256 ||
       trimUnicodeWhitespace(receipt.providerRef) !== receipt.providerRef || /[\p{Cc}\p{Cs}]/u.test(receipt.providerRef)) return null;
@@ -67,11 +68,17 @@ function acceptanceIndex(applications: AgentApplication[]): Map<string, Acceptan
   for (const app of applications) {
     if (ids.has(app.id)) return null;
     ids.add(app.id);
-    if (!app.receipt) continue;
-    const target = receiptFor(app);
-    if (!target || attempts.has(target.attemptId)) return null;
-    attempts.add(target.attemptId);
-    targets.set(app.id, target);
+    if (Object.hasOwn(app, 'attemptId') && app.attemptId !== null && !isGoalId(app.attemptId)) return null;
+    const target = app.receipt ? receiptFor(app) : null;
+    if (app.receipt && !target) return null;
+    // The native application retains an attempt even before a receipt.
+    // Count each application's claim once, including legacy receipt-only rows.
+    const claimed = target?.attemptId ?? app.attemptId;
+    if (claimed) {
+      if (attempts.has(claimed)) return null;
+      attempts.add(claimed);
+    }
+    if (target) targets.set(app.id, target);
   }
   return targets;
 }

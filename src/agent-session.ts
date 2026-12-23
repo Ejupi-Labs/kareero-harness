@@ -1739,15 +1739,24 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const waiting = observeReading();
       const ownsReturn = () => owns() && active === visit && sequence === attempt;
       const stillWaiting = () => ownsReturn() && waiting.current();
-      let confirmed = false;
+      let sourceConfirmed = false;
+      let sessionConfirmed = false;
       try {
-        confirmed = await checkSource() && stillWaiting() && await refresh(false, false) && stillWaiting() && await checkSource();
+        sourceConfirmed = await checkSource();
+        if (sourceConfirmed && stillWaiting() && !reading) {
+          sessionConfirmed = await refresh(false, false);
+          if (sessionConfirmed && stillWaiting()) sourceConfirmed = await checkSource();
+        }
       } finally { waiting.stop(); }
       // A person who has taken up another task retains both their work and
       // the same available Return action for a fresh deliberate activation.
       if (!stillWaiting()) return;
+      if (sourceConfirmed && !sessionConfirmed) {
+        note('The saved session is being checked or could not be confirmed. Check again before returning.');
+        return;
+      }
       end();
-      if (!confirmed) {
+      if (!sourceConfirmed) {
         inspection.sourceUnavailable = true;
         note('Could not confirm the linked listing in the current saved results.');
         backToResults(inspection);
