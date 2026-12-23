@@ -175,6 +175,68 @@ it.each(entries.flatMap(entry => ['Enter', 'NumpadEnter'].map(code => ({ entry, 
   },
 );
 
+it.each(entries.flatMap(entry => (['wheel', 'copy'] as const).flatMap(interaction =>
+  (['saved', 'empty', 'unavailable'] as const).map(outcome => ({ entry, interaction, outcome })))))(
+  'keeps the original focused Check and reader after $interaction during $outcome on $entry',
+  async ({ entry, interaction, outcome }) => {
+    const f = fixture(entry, 'authored'); f.pending();
+    const { host } = await f.mount(opposite(entry));
+    let finish!: () => void;
+    f.check.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => {
+        if (outcome === 'saved') resolve(f.receipt);
+        else if (outcome === 'empty') resolve({ ...f.reference, document: null, origin: null });
+        else reject(Error('store_unavailable'));
+      };
+    }));
+    await click(host, 'file-check');
+    const control = cvControl(host, 'file-check');
+    const description = document.getElementById(control.getAttribute('aria-describedby')!)!;
+    const text = description.firstChild!;
+    const original = description.textContent;
+    expect(document.activeElement).toBe(control);
+    const selection = document.getSelection()!;
+    if (interaction === 'copy') {
+      selection.setBaseAndExtent(text, 8, text, 1);
+      control.dispatchEvent(new Event('copy', { bubbles: true }));
+    } else {
+      control.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 41 }));
+      document.documentElement.scrollTop = 137;
+      document.dispatchEvent(new Event('scroll', { bubbles: true }));
+    }
+    const before = document.documentElement.scrollTop, words = selection.toString();
+    const focus = vi.fn();
+    const lifetime = new AbortController();
+    document.addEventListener('focusin', focus, { signal: lifetime.signal });
+    try {
+      finish(); await flushRestore();
+      expect(document.activeElement).toBe(control);
+      expect(cvControl(host, 'file-check')).toBe(control);
+      expect(control.isConnected).toBe(true);
+      expect(document.getElementById(control.getAttribute('aria-describedby')!)).toBe(description);
+      expect(description.firstChild).toBe(text);
+      expect(description.textContent).toBe(original);
+      expect(document.documentElement.scrollTop).toBe(before);
+      expect(selection.toString()).toBe(words);
+      if (interaction === 'copy') {
+        expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset])
+          .toEqual([text, 8, text, 1]);
+      }
+      expect(focus).not.toHaveBeenCalled();
+      expect(f.requests).toEqual([exactCheck(f.input)]);
+      expect(cvControl(host, 'file-saved')).toBeNull();
+    } finally {
+      lifetime.abort();
+      selection.removeAllRanges();
+      document.documentElement.scrollTop = 0;
+    }
+    await click(host, 'file-check');
+    expect(cvControl(host, 'file-saved').textContent).toContain(f.receipt.document.fileVersionId);
+    expect(document.activeElement).toBe(cvControl(host, 'file-saved'));
+    expect(f.requests).toEqual([exactCheck(f.input), exactCheck(f.input)]);
+  },
+);
+
 it.each(entries)('retires a delayed original Check on departure and a later saved head from %s', async entry => {
   const f = fixture(entry, 'authored'); f.pending();
   const first = await f.mount(entry);
