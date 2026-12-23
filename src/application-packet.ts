@@ -20,11 +20,12 @@ import {
   validateCapturedContext,
   validateCapturedPreview,
   validateCapturedVersion,
+  validateRecoveredCapture,
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
 
-let nextManualPacketLabel = 0;
+let nextPacketLabel = 0;
 
 export function mountApplicationPacket(
   host: HTMLElement,
@@ -53,7 +54,8 @@ export function mountApplicationPacket(
     storageWarning = 'This device could not keep the save reference. Check the saved versions before starting again.';
   }
   const manual = scope.vacancyId.startsWith('manual:');
-  const recovery = manual ? enteredPacketRecovery(doc, scope, key) : null;
+  const localListing = captured || manual;
+  const recovery = localListing ? enteredPacketRecovery(doc, scope, key) : null;
   let unreadable = false;
   function open() {
     if (recovery) {
@@ -66,11 +68,18 @@ export function mountApplicationPacket(
         return;
       }
       unreadable = false;
-      if (current && pending && !recovery.matches(pending)) {
+      if (current && ((pending && !recovery.matches(pending)) ||
+          (preview?.operation && (current.operationId !== preview.operation.operationId ||
+            current.digest !== preview.operation.digest)))) {
         preview = null;
         conflict = null;
       }
       pending = current;
+      if (!current && preview) {
+        notice = 'No previous save is waiting. Your review is still here.';
+        draw(true);
+        return;
+      }
       if (pending) {
         notice = 'Check the previous save to find out whether your documents were saved.';
         draw(true);
@@ -153,11 +162,11 @@ export function mountApplicationPacket(
     facts: [],
   });
   function labelText(label: HTMLLabelElement, input: HTMLInputElement | HTMLTextAreaElement, text: string) {
-    if (!scope.vacancyId.startsWith('manual:')) return doc.createTextNode(text);
+    if (!localListing) return doc.createTextNode(text);
     // The accessible name refers only to the visible question, independently
     // of the current text value, and focus can reveal the whole question.
     const caption = el('span', text);
-    caption.id = 'manual-packet-label-' + ++nextManualPacketLabel;
+    caption.id = 'application-packet-label-' + ++nextPacketLabel;
     input.id = caption.id + '-control';
     input.setAttribute('aria-labelledby', caption.id);
     label.htmlFor = input.id;
@@ -307,9 +316,9 @@ export function mountApplicationPacket(
     for (const f of context.facts) {
       const pick = draft.facts.find((p) => p.id === f.id);
       const chooser = tick('Include ' + f.contribution, !!pick, (on) => {
-        if (manual && (!alive || busy || !host.contains(panel))) return;
-        const current = manual ? draft.facts.find((p) => p.id === f.id) : pick;
-        if (manual && on === !!current) return;
+        if (localListing && (!alive || busy || !host.contains(panel))) return;
+        const current = localListing ? draft.facts.find((p) => p.id === f.id) : pick;
+        if (localListing && on === !!current) return;
         if (on && !current)
           draft.facts.push({
             id: f.id,
@@ -319,7 +328,7 @@ export function mountApplicationPacket(
             wordingApproved: false,
           });
         else if (!on) draft.facts = draft.facts.filter((p) => p.id !== f.id);
-        if (manual) syncManualWordings();
+        if (localListing) syncWordings();
         else {
           draw();
           panelFocus('fact-' + f.id);
@@ -357,14 +366,14 @@ export function mountApplicationPacket(
       }
       group.append(el('p', 'Leave either field empty to omit this fact from that document.'), approve.l);
       const move = button('Move fact earlier', () => {
-        if (manual && (!alive || busy || !host.contains(panel))) return;
-        const from = manual ? draft.facts.indexOf(p) : index;
+        if (localListing && (!alive || busy || !host.contains(panel))) return;
+        const from = localListing ? draft.facts.indexOf(p) : index;
         if (from < 1) return;
         edited();
         [draft.facts[from - 1], draft.facts[from]] = [p, draft.facts[from - 1]];
-        if (manual) {
+        if (localListing) {
           const focused = doc.activeElement === move;
-          syncManualWordings();
+          syncWordings();
           if (focused) (move.isConnected ? move : group.querySelector('textarea'))?.focus();
         } else draw();
       });
@@ -391,7 +400,7 @@ export function mountApplicationPacket(
       });
     }, true);
     const wordingGroups = new Map<FactWording, NonNullable<ReturnType<typeof wordingGroup>>>();
-    function syncManualWordings() {
+    function syncWordings() {
       for (const [fact, item] of wordingGroups) {
         if (draft.facts.includes(fact)) continue;
         item.group.remove();
@@ -413,9 +422,9 @@ export function mountApplicationPacket(
         next = item.group;
       }
     }
-    if (manual) {
+    if (localListing) {
       panel.append(review);
-      syncManualWordings();
+      syncWordings();
     } else {
       draft.facts.forEach((p, index) => {
         const item = wordingGroup(p, index);
@@ -535,7 +544,10 @@ export function mountApplicationPacket(
       draw(true);
       return;
     }
-    if (captured) validateCapturedVersion(context, value, { operation, preview });
+    if (captured) {
+      if (context) validateCapturedVersion(context, value, { operation, preview });
+      else validateRecoveredCapture(scope, entry, operation, value);
+    }
     if (!remember(null)) {
       announce('Another save needs checking. Return to this listing to check it.');
       return;
@@ -558,12 +570,20 @@ export function mountApplicationPacket(
       } else {
         const reservation = recovery.reserve(op);
         if (reservation === 'unavailable') {
-          announce('Kareero could not store the recovery details. Your documents were not saved. Your review is still here.');
+          const message = 'Kareero could not store the recovery details. Your documents were not saved. Your review is still here.';
+          if (captured) {
+            unreadable = true;
+            notice = message;
+            draw(true);
+          } else announce(message);
           return;
         }
         if (reservation !== 'ready') {
-          pending = reservation;
-          preview = null;
+          if (captured) unreadable = true;
+          else {
+            pending = reservation;
+            preview = null;
+          }
           checkedAbsent = false;
           notice = 'Another save for this listing needs a check first. No new save was started.';
           draw(true);
@@ -694,8 +714,25 @@ export function mountApplicationPacket(
     }
     return history;
   }
-  function listing() {
-    const { source: evidence } = context.postings[0];
+  function pendingCapture() {
+    const part = el('header');
+    part.className = 'packet-listing';
+    const original = entry?.origin === 'goal' ? entry.listing.payload : undefined;
+    const vacancy = entry?.origin === 'agent' ? entry.vacancy : undefined;
+    const title = original?.title ?? vacancy?.title;
+    const observed = original?.observedAt ?? vacancy?.observedAt;
+    part.append(el('p', (entry?.goalTitle ?? scope.goalId) + ' · Browser'));
+    if (title) part.append(el('h3', title));
+    if (observed) part.append(el('p', 'Captured ' + observed));
+    part.append(el('p', 'Receipt ' + scope.vacancyId.split(':')[1]));
+    if (original) {
+      const details = el('details');
+      details.append(el('summary', 'Original listing'), el('p', original.source.originalUrl));
+      part.append(details);
+    }
+    return part;
+  }
+  function listing(evidence: EvidenceSource) {
     const capture = evidence.browserObservation!;
     const part = el('header');
     part.className = 'packet-listing';
@@ -713,14 +750,16 @@ export function mountApplicationPacket(
     return part;
   }
   function savedView(panel: HTMLElement, value: Saved) {
-    const current = !manual && (!captured || currentCapturedVersion(context, value));
+    const current = !manual && (!captured || (!!context && currentCapturedVersion(context, value)));
     const version = 'Version ' + value.version;
-    const label = value.version === context?.history[0]?.version ? 'Latest saved' : 'Earlier copy';
+    const label = !context ? 'Recovered copy' : value.version === context.history[0]?.version ? 'Latest saved' : 'Earlier copy';
     panel.append(
       el('h3', captured ? 'CV and letter · ' + version + ' · ' + label : version),
       el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt),
     );
-    if (captured && !current) {
+    if (captured && !context) {
+      panel.append(el('p', 'This is the copy you saved. Check the latest listing and career facts before revising it.'));
+    } else if (captured && !current) {
       const old = value.reviewed.source.goalTitle;
       if (old !== context.postings[0].source.goalTitle)
         panel.append(el('p', 'Previous goal title · ' + old));
@@ -758,11 +797,15 @@ export function mountApplicationPacket(
     const heading = el('h2', 'Application packet');
     heading.tabIndex = -1;
     panel.append(heading);
-    if (captured && context) panel.append(listing());
+    if (captured) {
+      const evidence = context?.postings[0]?.source ?? saved?.reviewed.source;
+      if (evidence) panel.append(listing(evidence));
+      else if (unreadable || pending) panel.append(pendingCapture());
+    }
     const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
-    if ((unreadable || pending) && recovery) {
+    if ((unreadable || pending) && manual) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
         panel.append(el('h3', entry.listing.title));
@@ -770,10 +813,11 @@ export function mountApplicationPacket(
         panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
       }
     }
-    if (!context && (!recovery || (!pending && !unreadable))) {
+    if (!context && !saved && (!recovery || (!pending && !unreadable))) {
       panel.append(button('Load packet', load));
     } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
+      if (preview) panel.append(exact(preview.reviewed));
     } else if (pending) {
       const op = pending;
       panel.append(

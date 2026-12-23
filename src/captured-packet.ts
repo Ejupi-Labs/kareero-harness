@@ -6,8 +6,8 @@ import type { HistoryItem, Operation, PacketContext, Preview, Reviewed, Saved } 
 import { parseFact } from './local-profile-facts';
 
 export type CapturedPacketEntry =
-  | { origin: 'goal'; listing: BrowserListing }
-  | { origin: 'agent'; vacancy: AgentVacancy; packet: AgentPacket | null };
+  | { origin: 'goal'; listing: BrowserListing; goalTitle?: string }
+  | { origin: 'agent'; vacancy: AgentVacancy; packet: AgentPacket | null; goalTitle?: string };
 
 const unavailable = () => new Error('packet_response_unavailable');
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -69,11 +69,8 @@ const savedTime = (value: string) => typeof value === 'string' && value.includes
 const sameRow = (left: HistoryItem, right: HistoryItem) =>
   left.version === right.version && left.operationId === right.operationId && left.savedAt === right.savedAt;
 
-export function validateCapturedContext(
-  scope: AssessmentScope, context: PacketContext, entry?: CapturedPacketEntry, previous?: PacketContext,
-): void {
-  const posting = capturedPosting(context, scope);
-  const listing = posting.source.browserObservation!;
+function confirmEntry(scope: AssessmentScope, listing: BrowserListing, entry?: CapturedPacketEntry): void {
+  if (browserAssessmentId(listing) !== scope.vacancyId) throw unavailable();
   if (entry?.origin === 'goal' && (!capture(entry.listing) || !exact(entry.listing, listing))) throw unavailable();
   if (entry?.origin === 'agent') {
     const vacancy = entry.vacancy;
@@ -81,6 +78,13 @@ export function validateCapturedContext(
         vacancy.title !== listing.payload.title || vacancy.employer !== listing.payload.employer ||
         vacancy.observedAt !== listing.payload.observedAt) throw unavailable();
   }
+}
+
+export function validateCapturedContext(
+  scope: AssessmentScope, context: PacketContext, entry?: CapturedPacketEntry, previous?: PacketContext,
+): void {
+  const posting = capturedPosting(context, scope);
+  confirmEntry(scope, posting.source.browserObservation!, entry);
   const operations = new Set<string>();
   for (const [index, row] of context.history.entries()) {
     if (!fields(row, ['version', 'operationId', 'savedAt']) || !positiveVersion(row.version) ||
@@ -103,7 +107,7 @@ export function validateCapturedContext(
 // A frozen historical fact need not still exist in the profile. A repeated
 // revision must, however, describe the same confirmed fact. A current review
 // additionally requires every selected fact to be present in the context.
-function factsMatch(context: PacketContext, reviewed: Reviewed): boolean {
+function factsMatch(context: PacketContext | undefined, reviewed: Reviewed): boolean {
   const picks = reviewed.draft.facts;
   if (picks.length !== reviewed.facts.length || picks.length > 32 ||
       new Set(picks.map((pick) => pick.id)).size !== picks.length) throw unavailable();
@@ -111,7 +115,7 @@ function factsMatch(context: PacketContext, reviewed: Reviewed): boolean {
   for (const [index, fact] of reviewed.facts.entries()) {
     const pick = picks[index];
     if (!parseFact(fact) || pick.id !== fact.id || pick.revision !== fact.revision) throw unavailable();
-    const current = context.facts.find((item) => item.id === fact.id && item.revision === fact.revision);
+    const current = context?.facts.find((item) => item.id === fact.id && item.revision === fact.revision);
     if (!current) allCurrent = false;
     else if (!exact(current, fact)) throw unavailable();
   }
@@ -126,6 +130,21 @@ export function validateCapturedPreview(context: PacketContext, preview: Preview
       (preview.questions.length ? preview.operation !== null : !preview.operation || !validOperation(preview.operation, posting.selection)) ||
       (preview.operation !== null && context.history.some((row) => row.operationId === preview.operation?.operationId)))
     throw unavailable();
+}
+
+// A native receipt binds the frozen draft to one admitted operation. It does
+// not establish the newest version or authorize a new application. In
+// particular, do not manufacture current facts or a history from this reply.
+export function validateRecoveredCapture(
+  scope: AssessmentScope, entry: CapturedPacketEntry | undefined, operation: Operation, value: Saved,
+): void {
+  if (!entry || !validOperation(operation, scope) || !exact(value.operation, operation) ||
+      !positiveVersion(value.version) || !savedTime(value.savedAt) ||
+      value.version !== value.reviewed.draft.baseVersion + 1) throw unavailable();
+  const { source, draft } = value.reviewed;
+  validatePosting({ source, selection: draft.selection }, scope);
+  confirmEntry(scope, source.browserObservation!, entry);
+  factsMatch(undefined, value.reviewed);
 }
 
 export function validateCapturedVersion(

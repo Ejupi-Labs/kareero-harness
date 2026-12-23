@@ -573,7 +573,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           },
         });
       const entry = place('.listing-entry');
-      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
+      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry, searchGoal.title);
       goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry, searchGoal.title);
       vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
@@ -862,7 +862,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
           back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
         }
-      }, tool.captured);
+      }, tool.captured && { ...tool.captured, goalTitle: from.goal.title });
   }
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {

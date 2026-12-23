@@ -192,6 +192,7 @@ export function mountBrowserInbox(
 
 export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
+  goalTitle?: string,
 ) {
   const doc = host.ownerDocument;
   const { group, summary, body, report } = savedGroup(doc, 'From your browser');
@@ -227,7 +228,7 @@ export function mountGoalBrowserListings(
         void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
       };
       assessment = kind === 'packet'
-        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem })
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle })
         : mountVacancyAssessment(review, scope, back);
     };
     const assess = control(doc, 'Assess for this goal', () => open('assessment'));
