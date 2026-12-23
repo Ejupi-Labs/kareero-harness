@@ -3,7 +3,7 @@
 import re
 import time
 
-from installed_workspace_window import WindowFailure, require, command, in_view, campaign_window_rows, BUTTON_ROLES
+from installed_workspace_window import WindowFailure, require, command, in_view, campaign_window_rows, campaign_ancestry, BUTTON_ROLES
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -208,6 +208,7 @@ def detail_pairs(tree, heading, pairs, reason):
 class Journey:
     def __init__(self, app, mark):
         self.app, self.mark = app, mark
+        self.ancestry = getattr(app, 'campaign_ancestry', None)
 
     def snapshot(self):
         try:
@@ -216,7 +217,11 @@ class Journey:
             if error.reason == 'window-identity':
                 raise
             raise WindowFailure('campaign-tree') from None
-        return campaign_window_rows(rows, self.app.process.pid), view
+        projected = campaign_window_rows(rows, self.app.process.pid)
+        current = campaign_ancestry(projected)
+        require(self.ancestry is None or current == self.ancestry, 'campaign-tree')
+        self.ancestry = current
+        return projected, view
 
     def wait(self, test, reason, limit=15):
         deadline = time.monotonic() + limit

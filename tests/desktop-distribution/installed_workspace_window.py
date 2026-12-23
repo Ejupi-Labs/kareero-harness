@@ -143,7 +143,7 @@ def campaign_window_rows(rows, owner):
     application, frame = applications[0], windows[0]
     require(application['pid'] == owner and application['parent'] is None
             and application['native_role'] == 'application', reason)
-    require(frame['pid'] == owner and frame['role'] == frame['native_role'] == 'frame'
+    require(frame['pid'] == owner and frame['role'] == frame['native_role'] and frame['role'] in ('frame', 'window')
             and frame['name'] == 'Kareero' and {'VISIBLE', 'SHOWING'} <= frame['states']
             and frame['parent'] == frame['actual_parent'] == application['id'], reason)
     # scoped_rows validates every parent chain, including rows that will
@@ -152,6 +152,12 @@ def campaign_window_rows(rows, owner):
     allowed = {application['id'], *(row['id'] for row in enclosed)}
     require(all(row['id'] in allowed or 'FOCUSED' not in row['states'] for row in rows), reason)
     return [application, *enclosed]
+
+
+def campaign_ancestry(projected):
+    application, frame = projected[:2]
+    return tuple((row['id'], row['pid'], row['native_role'], row['parent'], row['actual_parent'], row['position'])
+                 for row in (application, frame))
 
 
 def one_exact(rows, expected, roles, reason):
@@ -505,6 +511,7 @@ class Window:
         self.digest, self.witness, self.sample = digest, witness, sample
         self.observed = set()
         self.window = self.title = None
+        self.campaign_ancestry = None
         self.closed = False
 
     def installed(self):
@@ -639,13 +646,21 @@ class Window:
                             raise
                         reason = 'campaign-tree'
                     else:
+                        if not rows:
+                            reason = 'campaign-readiness'
+                            time.sleep(0.15)
+                            continue
                         complete = campaign_window_rows(rows, self.process.pid)
+                        current = campaign_ancestry(complete)
+                        former = getattr(self, 'campaign_ancestry', None)
+                        require(former is None or current == former, 'campaign-tree')
                         try:
                             title = one_exact(complete, 'Today', ('heading',), 'campaign-readiness')
                             require(in_view(title, viewport), 'campaign-readiness')
                         except WindowFailure:
                             reason = 'campaign-readiness'
                         else:
+                            self.campaign_ancestry = current
                             return
             time.sleep(0.15)
         raise WindowFailure(reason)
