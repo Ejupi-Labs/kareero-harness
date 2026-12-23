@@ -195,6 +195,40 @@ it.each(['read', 'compare'] as const)('ends the pending %s message on departure 
   expect(currentStatus()).toContain(stage === 'read' ? 'Original saved CV confirmed' : 'Text matches');
 });
 
+for (const stage of ['read', 'compare'] as const) {
+  it.each(['pointer', 'Enter', 'NumpadEnter', 'Space'] as const)(
+    'finishes the same pending ' + stage + ' after pressing its own button again with %s',
+    async input => {
+      const wait = deferred(), command = stage === 'read' ? read : compare;
+      const data = mount(name => name === command ? wait.response : undefined);
+      await flush(); press(action(data.host, 'View saved packet')); await flush();
+      const opener = readers(data.host)[1];
+      press(opener); await flush();
+      const control = stage === 'read' ? opener : action(data.host, 'Compare saved text')!;
+      if (stage === 'compare') press(control);
+      const status = () => data.host.querySelector('[data-saved-packet-cv-reader] .feedback')!.textContent;
+      expect(status()).toMatch(/Checking|Comparing/);
+      if (input === 'pointer') {
+        for (const type of ['pointerdown', 'pointerup']) {
+          control.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
+        }
+        control.click();
+      } else {
+        const key = { bubbles: true, cancelable: true, code: input, key: input === 'Space' ? ' ' : 'Enter' };
+        const down = control.dispatchEvent(new KeyboardEvent('keydown', key));
+        if (down && input !== 'Space') control.click();
+        control.dispatchEvent(new KeyboardEvent('keyup', key));
+        if (down && input === 'Space') control.click();
+      }
+      expect(status()).toMatch(/Checking|Comparing/);
+      wait.deliver(stage === 'read' ? data.confirmed : data.matched); await flush();
+      expect(data.call.mock.calls.filter(([name]) => name === command)).toHaveLength(1);
+      expect(status()).toContain(stage === 'read' ? 'Original saved CV confirmed' : 'Text matches');
+      expect(data.channel).not.toHaveBeenCalled();
+    },
+  );
+}
+
 it('keeps the affected saved member visible on an unavailable read and allows a deliberate retry', async () => {
   const first = deferred(); let attempts = 0;
   const data = mount(command => command === read && ++attempts === 1 ? first.response : undefined); await flush();
