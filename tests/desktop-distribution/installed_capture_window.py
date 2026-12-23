@@ -1,14 +1,15 @@
-"""Exercise the saved public posting's exact documents in two installed desktop visits."""
+"""Exercise the saved public posting's exact documents in separate installed desktop visits."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
 import re
+import time
 
-from installed_capture_records import CONTRIBUTION, SOURCE, MOTIVATION
+from installed_capture_records import CONTRIBUTION, SOURCE, MOTIVATION, CapturePacketSnapshot
 from installed_desktop_window import (
-    BUTTONS, ENTRIES, VISIBLE_TEXT_ROLES, controls, in_view, require, text_values,
+    BUTTONS, DISCLOSURES, ENTRIES, SELECTS, VISIBLE_TEXT_ROLES, controls, in_view, require, text_values,
 )
 from installed_inbox_receipts import A, B, GOAL, OTHER_GOAL, Receipt, Receiver
 from installed_inbox_window import (
@@ -36,6 +37,21 @@ REASONS = {
     "capture-packet-documents", "capture-packet-evidence", "capture-packet-save", "capture-packet-time",
     "capture-packet-history", "capture-packet-export", "capture-agent-selection", "capture-agent-return",
 }
+
+
+ATTACHMENT_STEPS = (
+    "attachment-goal-reopened", "attachment-listing-still-selected", "attachment-original-packet-reopened",
+    "attachment-word-pair-matched", "attachment-session-choice-offered", "attachment-session-pair-confirmed",
+    "attachment-no-account",
+)
+ATTACHMENT_REASONS = {
+    "attachment-input", "attachment-history", "attachment-identity", "attachment-word-pair", "attachment-file-size",
+    "attachment-digest-control", "attachment-file-digest", "attachment-session-offer",
+    "attachment-session-confirmation", "attachment-session-files", "attachment-no-account",
+}
+ATTACHMENT_NAMES = ("CV.docx", "Cover letter.docx")
+ATTACHMENT_SESSION = "Continue with reviewed Word attachments"
+ACCOUNT_GUIDANCE = "Open Connections to connect a Gmail account before reviewing this application."
 
 
 def direct_packet_action(receipt: Receipt):
@@ -254,3 +270,260 @@ def reopen(window, first: Receipt, second: Receipt, assessment_saved_at, packet_
     mark("original-assessment-reopened")
     packet = reopen_packet(window, first, second, packet_saved_at, mark)
     return assessment, packet
+
+
+def validate_attachment_input(second, original, expected_files):
+    require(isinstance(original, CapturePacketSnapshot) and original.selected_vacancy == second.vacancy_id
+            and original.packet_version == 1 and isinstance(expected_files, tuple) and len(expected_files) == 2,
+            "attachment-input")
+    for name, file in zip(ATTACHMENT_NAMES, expected_files):
+        require(isinstance(file, tuple) and len(file) == 3 and file[0] == name
+                and type(file[1]) is int and file[1] > 0 and isinstance(file[2], str)
+                and re.fullmatch(r"[a-f0-9]{64}", file[2]) is not None, "attachment-input")
+
+
+def byte_label(size):
+    # The installed UI formats the integer using the webview locale. Accept
+    # ungrouped digits or correctly grouped digits, not a rounded size.
+    forms = {str(size), f"{size:,}", f"{size:,}".replace(",", " ")}
+    return r"(?:" + "|".join(re.escape(form) for form in sorted(forms)) + r") bytes"
+
+
+def row_text(node):
+    return (node["name"] or node["text"]).removeprefix("\ufffc")
+
+
+def attachment_sections(rows):
+    """Use the named document headings to keep repeated SHA-256 controls separate."""
+    headings = [(index, row_text(node)) for index, node in enumerate(rows)
+                if node["role"] == "heading" and "VISIBLE" in node["states"]
+                and row_text(node).endswith(".docx")]
+    require(tuple(name for _, name in headings) == ATTACHMENT_NAMES, "attachment-word-pair")
+    first, second = (index for index, _ in headings)
+    end = next((index for index in range(second + 1, len(rows))
+                if rows[index]["role"] in BUTTONS and row_text(rows[index]) in
+                ("Continue to Gmail in Agent", "Back to saved version")), len(rows))
+    return rows[first:second], rows[second:end]
+
+
+def summary_control(rows, name, reason):
+    pattern = re.compile(re.escape(name)) if isinstance(name, str) else name
+    candidates = [node for node in rows if node["role"] in DISCLOSURES + ("unknown",)
+                  and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]
+                  and {"FOCUSABLE", "FOCUSED"} & node["states"] and pattern.fullmatch(row_text(node))]
+    require(len(candidates) == 1, reason)
+    return candidates[0]
+
+
+def attachment_digest_control(rows, filename):
+    require(filename in ATTACHMENT_NAMES, "attachment-digest-control")
+    return summary_control(attachment_sections(rows)[ATTACHMENT_NAMES.index(filename)],
+                           "SHA-256", "attachment-digest-control")
+
+
+def focus_summary(window, locate, reason):
+    # WebKit can expose native summaries as unnamed unknown roles and two
+    # summaries may share the same label. The locator includes their specific
+    # document scope; only the one reached by physical Tab may be activated.
+    deadline = time.monotonic() + 28
+    for _ in range(90):
+        require(time.monotonic() < deadline, reason)
+        node = locate(window.snapshot())
+        if "FOCUSED" in node["states"]:
+            def ready(rows):
+                current = locate(rows)
+                return "FOCUSED" in current["states"] and in_view(current, window.client())
+
+            return locate(window.wait(ready, reason, seconds=2))
+        window.key("Tab", reason)
+        time.sleep(0.06)
+    require(False, reason)
+
+
+def attachment_observations(tree, viewport, original, expected_files):
+    """Require both ordered complete documents and record only fully visible evidence."""
+    marks = set()
+    for section, (name, size, digest), paragraphs in zip(attachment_sections(tree), expected_files,
+                                                         (original.cv, original.letter)):
+        semantic = [(node, row_text(node)) for node in section[1:]
+                    if node["role"] in ("heading", "paragraph") and "VISIBLE" in node["states"] and row_text(node)]
+        require(len(semantic) == len(paragraphs) + 2, "attachment-word-pair")
+        (size_node, size_text), (digest_node, digest_text) = semantic[:2]
+        require(re.fullmatch(byte_label(size), size_text) is not None, "attachment-file-size")
+        require(digest_text == digest, "attachment-file-digest")
+        for node, label in ((section[0], "name"), (size_node, "size"), (digest_node, "digest")):
+            if in_view(node, viewport):
+                marks.add((name, label))
+        for index, ((node, actual), (style, expected)) in enumerate(zip(semantic[2:], paragraphs)):
+            require(node["role"] == ("paragraph" if style == "body" else "heading") and actual == expected,
+                    "attachment-word-pair")
+            if in_view(node, viewport):
+                marks.add((name, index))
+    return marks
+
+
+def open_saved_attachment_version(window, first, second, original):
+    reason = "attachment-history"
+    window.click(PACKET_ACTION, reason)
+    window.wait(original_history, reason)
+    packet_identity(window, second, first, "Application packet")
+    window.observe("Saved versions", "Latest · " + original.packet_time, reason=reason)
+    require(original_history(window.snapshot()), reason)
+    window.click("Open saved version 1", reason)
+    window.expect("Review Word attachments", reason=reason)
+    packet_identity(window, second, first, SAVED_HEADING)
+    require(packet_time(window) == original.packet_time, reason)
+
+
+def read_attachment_pair(window, original, expected_files):
+    for filename, _, digest in expected_files:
+        def locate(rows):
+            return attachment_digest_control(rows, filename)
+
+        reason = "attachment-digest-control"
+        node = focus_summary(window, locate, reason)
+        if "EXPANDED" not in node["states"]:
+            window.key("Return", reason)
+        section = ATTACHMENT_NAMES.index(filename)
+        window.wait(lambda rows: any(digest in text_values(item) and "VISIBLE" in item["states"]
+                    for item in attachment_sections(rows)[section]), "attachment-file-digest")
+
+    expected = {(name, label) for name, paragraphs in zip(ATTACHMENT_NAMES, (original.cv, original.letter))
+                for label in ("name", "size", "digest", *range(len(paragraphs)))}
+    seen = set()
+
+    def collect(tree, viewport):
+        seen.update(attachment_observations(tree, viewport, original, expected_files))
+
+    window.scan(collect, lambda: seen == expected, "attachment-word-pair")
+
+
+def session_attachment_rows(rows):
+    headings = [(index, row_text(node)) for index, node in enumerate(rows)
+                if node["role"] == "heading" and "VISIBLE" in node["states"]]
+    starts = [index for index, name in headings if name == ATTACHMENT_SESSION]
+    require(len(starts) == 1, "attachment-session-files")
+    end = next((index for index, name in headings if index > starts[0] and name == "Opportunities"), None)
+    require(end is not None, "attachment-session-files")
+    return rows[starts[0]:end]
+
+
+def current_selection(second, version=None):
+    value = f"Current selection · {second.title} · Unknown employer · {second.vacancy_id}"
+    return value if version is None else value + f" · Reviewed version {version}"
+
+
+def selected_session_row(rows, expected):
+    return any(expected in text_values(node) for node in session_attachment_rows(rows) if "VISIBLE" in node["states"])
+
+
+def read_session_offer(window, second, original):
+    reason = "attachment-session-offer"
+    window.expect("Use these reviewed documents", reason=reason)
+    window.observe(ATTACHMENT_SESSION, GOAL, "Choose these reviewed documents before composing mail.",
+                   current_selection(second), reason=reason)
+    require(selected_session_row(window.snapshot(), current_selection(second)), reason)
+    require(no_mail_form(window.snapshot()), reason)
+
+
+def session_receipt_pair(rows, label, value):
+    # Read a label and its adjacent value within the attachment section. Some
+    # WebKit trees repeat a leaf beneath the term or value; ignore only those
+    # repetitions and leave a crossed or changed value unmatched.
+    values = [(row_text(node), node) for node in rows if node["role"] in VISIBLE_TEXT_ROLES
+              and "VISIBLE" in node["states"] and row_text(node)]
+    for index, (text, term) in enumerate(values):
+        if text != label:
+            continue
+        following = next(((text, node) for text, node in values[index + 1:] if text != label), None)
+        if following and following[0] == value:
+            return term, following[1]
+    return None
+
+
+def read_confirmed_session(window, second, original, expected_files):
+    reason = "attachment-session-confirmation"
+    window.expect("Return to saved documents", reason=reason)
+    selected = current_selection(second, original.packet_version)
+    window.observe("The selected Browser documents match the reviewed Word attachments.", selected, reason=reason)
+    require(selected_session_row(window.snapshot(), selected), reason)
+    require(not controls(window.snapshot(), "Use these reviewed documents", BUTTONS), reason)
+    window.observe(ATTACHMENT_SESSION, GOAL, second.title, "Reviewed version", "Unknown", reason=reason)
+
+    reason = "attachment-session-files"
+    labels = [re.compile(re.escape(name + " · ") + byte_label(size)) for name, size, _ in expected_files]
+    for label in labels:
+        def locate(rows):
+            return summary_control(session_attachment_rows(rows), label, reason)
+
+        focus_summary(window, locate, reason)
+    section = session_attachment_rows(window.snapshot())
+    selected_controls = [summary_control(section, label, reason) for label in labels]
+    positions = [next(index for index, node in enumerate(section) if node is control) for control in selected_controls]
+    require(positions[0] < positions[1], reason)
+
+    def receipt(rows):
+        return summary_control(session_attachment_rows(rows), "Listing and file details", reason)
+
+    node = focus_summary(window, receipt, reason)
+    if "EXPANDED" not in node["states"]:
+        window.key("Return", reason)
+    pairs = (("Requested vacancy", second.title), ("Employer", "Unknown"),
+             ("Reviewed version", str(original.packet_version)), ("Saved", original.packet_time),
+             ("Listing", second.url), ("Capture receipt", second.receipt_id), ("Capture operation", second.operation_id),
+             ("Capture SHA-256", second.digest), ("Saved packet", original.packet_operation),
+             *((name + " SHA-256", digest) for name, _, digest in expected_files))
+    seen = set()
+
+    def collect(rows, viewport):
+        section = session_attachment_rows(rows)
+        for label, value in pairs:
+            matched = session_receipt_pair(section, label, value)
+            if matched:
+                for kind, node in zip(("label", "value"), matched):
+                    if in_view(node, viewport):
+                        seen.add((label, kind))
+
+    window.scan(collect, lambda: len(seen) == 2 * len(pairs), reason)
+
+
+def no_mail_form(rows):
+    names = {"Gmail account", "Recipient email", "Application email published on the vacancy", "Subject", "Message",
+             "Write your email", "Review application"}
+    roles = set(BUTTONS + ENTRIES + SELECTS) | {"heading", "label"}
+    return not any(node["role"] in roles and "VISIBLE" in node["states"] and names & text_values(node) for node in rows)
+
+
+def verify_no_account(window):
+    reason = "attachment-no-account"
+    window.observe(ACCOUNT_GUIDANCE, reason=reason)
+    window.expect("Open Connections", reason=reason)
+    require(no_mail_form(window.snapshot()), reason)
+
+
+def review_attachments(window, first, second, original, expected_files, mark):
+    """Third cold launch: compare the original exports, explicitly adopt once, then stop."""
+    validate_attachment_input(second, original, expected_files)
+    earlier_goal(window)
+    mark("attachment-goal-reopened")
+    agent_open(window)
+    expect_unselected_packet(window, first, second, "capture-agent-selection")
+    mark("attachment-listing-still-selected")
+    open_saved_attachment_version(window, first, second, original)
+    mark("attachment-original-packet-reopened")
+
+    window.click("Review Word attachments", "attachment-history")
+    window.expect("Continue to Gmail in Agent", reason="attachment-history")
+    packet_identity(window, second, first, "Review Word attachments")
+    window.observe(SAVED_HEADING, "Saved operation · " + original.packet_operation, reason="attachment-identity")
+    read_attachment_pair(window, original, expected_files)
+    mark("attachment-word-pair-matched")
+
+    window.click("Continue to Gmail in Agent", "attachment-session-offer")
+    read_session_offer(window, second, original)
+    mark("attachment-session-choice-offered")
+    window.click("Use these reviewed documents", "attachment-session-confirmation")
+    read_confirmed_session(window, second, original, expected_files)
+    mark("attachment-session-pair-confirmed")
+    verify_no_account(window)
+    mark("attachment-no-account")
