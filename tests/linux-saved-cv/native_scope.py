@@ -154,12 +154,21 @@ def require_mounts():
     require_private_mounts(Path("/proc/self/mountinfo").read_text())
 
 
+def require_empty_route_table(raw):
+    # A new namespace with loopback down can expose no IPv4 bytes at all.
+    # Older kernels may retain only the column names. A lone data row is
+    # never evidence of isolation, even when it names the loopback device.
+    lines = raw.splitlines()
+    heading = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT"
+    require(raw == "" or (len(lines) == 1 and lines[0].split() == heading.split()))
+
+
 def require_network():
     require(socket.if_nameindex() == [(1, "lo")])
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
         flags = fcntl.ioctl(control, 0x8913, struct.pack("16sH22x", b"lo", 0))
         require(not struct.unpack_from("H", flags, 16)[0] & 1)
-    require(len(Path("/proc/net/route").read_text().splitlines()) == 1)
+    require_empty_route_table(Path("/proc/net/route").read_text())
     ipv6 = Path("/proc/net/ipv6_route")
     require(not ipv6.exists() or all(line.split() and line.split()[-1] == "lo"
                                      for line in ipv6.read_text().splitlines()))
