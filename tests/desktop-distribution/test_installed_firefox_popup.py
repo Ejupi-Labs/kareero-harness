@@ -1165,6 +1165,100 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.require_no_permission_offer(first)
                 send.assert_not_called()
 
+    def test_empty_firefox_text_role_can_expose_editable_text_without_being_editable(self):
+        def node():
+            notice = native_node("notification", "", {"SHOWING", "VISIBLE"})
+            notice.get_interfaces.return_value = ["Accessible", "Action", "Text", "Hypertext", "EditableText"]
+            notice.queryAction.return_value.nActions = 0
+            notice.queryText.return_value.getNSelections.return_value = 0
+            notice.queryHypertext.return_value.getNLinks.return_value = 0
+            return notice
+
+        self.assertTrue(firefox.empty_native_notification(node()))
+        for change in (
+                lambda n: n.get_interfaces.return_value.remove("Text"),
+                lambda n: n.get_interfaces.return_value.remove("Hypertext"),
+                lambda n: n.get_interfaces.return_value.append("Selection"),
+                lambda n: n.get_interfaces.return_value.append("Value"),
+                lambda n: setattr(n.queryText.return_value, "characterCount", 1),
+                lambda n: setattr(n.queryText.return_value.getNSelections, "return_value", 1),
+                lambda n: setattr(n.queryText.return_value.getNSelections, "side_effect", RuntimeError()),
+                lambda n: setattr(n.queryHypertext.return_value.getNLinks, "return_value", 1),
+                lambda n: setattr(n.queryHypertext.return_value.getNLinks, "side_effect", OSError()),
+                lambda n: setattr(n.queryAction.return_value, "nActions", 1),
+                lambda n: setattr(n, "childCount", 1)):
+            notice = node()
+            change(notice)
+            self.assertFalse(firefox.empty_native_notification(notice))
+            notice.queryEditableText.assert_not_called()
+
+    def completed_native_click(self, returned):
+        initial = self.empty_notification()
+        session = self.empty_notification_session(initial)
+        session.permission_context = firefox.permission_context(initial, PID)
+        session.require_no_permission_offer(initial)
+        session.permission_request_started = True
+        live, prior = firefox.permission_offer(native_permission(), VIEW, PID)
+        self.assertEqual(live, "live")
+        session.permission_prior = prior
+        session.permission_click_started = True
+        session.permission_click_completed = True
+        session.permission_snapshot = Mock(return_value=returned)
+        return session
+
+    def test_verified_choice_can_restore_the_exact_native_container_without_proving_an_answer(self):
+        cleared = self.empty_notification()[:3]
+        session = self.completed_native_click(cleared)
+        with patch.object(firefox, "input_command") as send:
+            self.assertTrue(session.permission_clear(cleared))
+            session.permission_snapshot.assert_called_once_with()
+            self.assertIsNone(session.permission_return)
+            with self.failure(firefox.PERMISSION_POPUP_ABSENT):
+                session.fresh_read_rows(cleared)
+            refused = self.empty_notification()[:4]
+            refused.append(dict(row(firefox.LOCAL_OFF_AFTER_REQUEST, "paragraph"), path=(0, 0, 2, 0),
+                                ancestors=(*refused[3]["ancestors"], ("document web", firefox.POPUP))))
+            session.permission_snapshot.return_value = refused
+            with self.failure("firefox-permission-off"):
+                session.fresh_read_rows(refused)
+            self.assertIsNone(session.permission_return)
+            send.assert_not_called()
+
+    def test_empty_surface_during_request_or_without_the_original_click_is_not_a_dismissal(self):
+        cleared = self.empty_notification()[:3]
+        for field in ("permission_context", "permission_prior", "empty_notification", "permission_request_started",
+                      "permission_click_started", "permission_click_completed"):
+            session = self.completed_native_click(cleared)
+            setattr(session, field, None)
+            with self.subTest(field=field), patch.object(firefox, "input_command") as send:
+                with self.assertRaises(firefox.CheckFailure):
+                    session.permission_clear(cleared)
+                send.assert_not_called()
+
+    def test_restored_surface_requires_two_complete_matching_observations(self):
+        for change in (
+                lambda rows: rows.clear(),
+                lambda rows: rows[0].update(registration="replacement"),
+                lambda rows: rows[2].update(native_path="/replacement"),
+                lambda rows: rows[2].update(rect=(1, 2, 3, 4)),
+                lambda rows: rows[2].update(description="unexpected"),
+                lambda rows: rows[2].update(empty_native=False),
+                lambda rows: rows[2]["states"].add("EDITABLE"),
+                lambda rows: rows[2]["states"].add("FOCUSED"),
+                lambda rows: rows.append(dict(native_permission()[3], role="panel", name="", states=set())),
+                lambda rows: rows.append(native_permission()[3]),
+                lambda rows: rows.append(dict(rows[2], path=(0, 0, 4), native_path="/other")),
+                lambda rows: rows.extend(native_permission()[3:]),
+                lambda rows: rows.extend(self.empty_notification()[3:])):
+            for stage in ("first", "second"):
+                first, second = self.empty_notification()[:3], self.empty_notification()[:3]
+                change(first if stage == "first" else second)
+                session = self.completed_native_click(second)
+                with self.subTest(stage=stage), patch.object(firefox, "input_command") as send:
+                    with self.assertRaises(firefox.CheckFailure):
+                        session.permission_clear(first)
+                    send.assert_not_called()
+
     def test_direct_native_empty_check_cannot_use_an_interface_failure_or_hidden_child(self):
         def available():
             node = native_node("notification", "", {"SHOWING", "VISIBLE"})
