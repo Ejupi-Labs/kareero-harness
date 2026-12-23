@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import tempfile
+from contextlib import contextmanager
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -132,6 +133,80 @@ class WorkspaceWindowTests(unittest.TestCase):
             change(rows)
             with self.assertRaises(desktop.WindowFailure):
                 desktop.check_today(rows, VIEW, OWNER)
+
+    def test_exact_x_window_principal_is_rechecked_before_every_key(self):
+        app = desktop.Window(Mock(pid=OWNER), 'generation', Path('/synthetic/bin/kareero'),
+                             Path('/synthetic/program/kareero'), 'a' * 64, (), Mock())
+        app.window, app.title = '0x42', desktop.DIALOG_TITLE
+        app.foreground = Mock(return_value=True)
+        app.owned_windows = Mock()
+        valid = [(app.window, OWNER, app.title)]
+        with patch.object(desktop, 'command') as command:
+            for rows in ([(app.window, OWNER + 1, app.title)], [('0x43', OWNER, app.title)],
+                         [(app.window, OWNER, 'Other title')], valid + [('0x43', OWNER, app.title)]):
+                app.owned_windows.return_value = rows
+                with self.assertRaisesRegex(desktop.WindowFailure, '^window-identity$'):
+                    app.key('space')
+            app.owned_windows.return_value = valid
+            app.foreground.return_value = False
+            with self.assertRaisesRegex(desktop.WindowFailure, '^window-identity$'):
+                app.key('space')
+            command.assert_not_called()
+            app.foreground.return_value = True
+            app.key('space')
+            command.assert_called_once_with('xdotool', 'key', '--clearmodifiers', 'space', reason='choice-input')
+
+    def test_ready_dialog_does_not_accept_a_replacement_x_window_after_partial_read(self):
+        app = desktop.Window(Mock(pid=OWNER), 'generation', Path('/synthetic/bin/kareero'),
+                             Path('/synthetic/program/kareero'), 'a' * 64, (), Mock())
+        app.owned_windows = Mock(side_effect=[[('0x42', OWNER, desktop.DIALOG_TITLE)],
+                                               [('0x43', OWNER, desktop.DIALOG_TITLE)]])
+        app.foreground = Mock(return_value=True)
+        app.dialog = Mock(side_effect=desktop.WindowFailure('accessibility-unavailable'))
+        app.key = Mock()
+        with patch.object(desktop.time, 'sleep'), self.assertRaisesRegex(desktop.WindowFailure, '^dialog-window$'):
+            app.ready_dialog(PATHS)
+        app.key.assert_not_called()
+
+    def test_visit_returns_only_after_today_normal_close_and_desktop_retirement(self):
+        for fail in (None, 'today-content', 'window-close', 'scope-retirement'):
+            with self.subTest(fail=fail):
+                events = []
+                app = Mock()
+                initial = desktop.check_dialog(dialog(), VIEW, PATHS, OWNER)
+                app.ready_dialog.return_value = initial
+                app.dialog.return_value = initial
+                app.key.side_effect = lambda key: events.append(key)
+
+                def complete(name):
+                    events.append(name)
+                    if name == fail:
+                        raise desktop.WindowFailure(name)
+
+                app.today.side_effect = lambda: complete('today-content')
+                app.close.side_effect = lambda: complete('window-close')
+
+                @contextmanager
+                def launch():
+                    events.append('launch')
+                    yield app
+
+                @contextmanager
+                def session():
+                    yield type('Session', (), {'launch': staticmethod(launch)})()
+                    complete('scope-retirement')
+
+                callback = lambda: events.append('callback')
+                with patch.object(desktop, 'account_paths', return_value=PATHS), patch.object(desktop, 'Desktop', return_value=session()):
+                    if fail is None:
+                        self.assertEqual(desktop.visit(Path('/synthetic/kareero'), 'a' * 64, False, callback, Mock()),
+                            ('dialog-verified', 'initial-focus', 'continue-to-today', 'today-ready', 'window-closed'))
+                        self.assertEqual(events, ['launch', 'callback', 'space', 'today-content', 'window-close', 'scope-retirement'])
+                    else:
+                        with self.assertRaisesRegex(desktop.WindowFailure, '^' + fail + '$'):
+                            desktop.visit(Path('/synthetic/kareero'), 'a' * 64, False, callback, Mock())
+                        self.assertEqual(events.count('launch'), 1)
+                        self.assertEqual(events.count('space'), 1)
 
 
 if __name__ == '__main__':
