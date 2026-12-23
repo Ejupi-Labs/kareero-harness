@@ -84,3 +84,4 @@
 - [ ] Verify the actual installed export pair against both displayed attachment receipts. Reject reordered or changed files.
 - [ ] Follow the explicit Agent choice without a connected account. Check the original history and both files after exit and require zero applications or sends.
 - [ ] Recheck native, renderer, installed, accessibility and independent review evidence for this revision.
+- [ ] From a recovered Browser version check the latest listing and facts in place. Keep receipt verification independent of this choice. Exercise superseded, unavailable and conflicting answers.

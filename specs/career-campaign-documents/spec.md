@@ -112,3 +112,7 @@ While composing a Browser application, I can read the exact CV and cover letter 
 ## Return from a public posting to an unsent email
 
 Follow both existing contracts in order. A saved copy from a Browser observation stays readable and exportable after an interrupted save even when current facts cannot load. Only a fresh match with the current listing, version and facts can lead to [attachment review](contracts/captured-word-attachments.md). Missing employer and excerpt on a public posting remain absent. A job entered by hand stays local.
+
+### Check a recovered copy without leaving it
+
+From either entry, the saved Word pair recovered by **Check this save** is readable and exportable without a current profile. Offer **Check listing and facts** as a separate, deliberate read on that recovered Browser copy. A verified current version can continue to Word attachment review. Earlier or changed versions stay readable with revision guidance. Preserve the same words, return target and export action when the read cannot confirm the original. Never switch versions or infer consent to an Agent or email action.
