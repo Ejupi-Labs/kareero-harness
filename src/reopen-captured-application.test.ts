@@ -593,6 +593,25 @@ describe('finishing a public Browser application after the save acknowledgement 
   const originalOperation = finishedOriginal.operation;
   const checkRequest = { input: originalOperation };
 
+  it.each(entries)('keeps the Browser %s recovery outside Close even with a same-title entered job', async entry => {
+    const peer = publicApplicationPeer(); installPeer(peer);
+    localStorage.setItem(marker, JSON.stringify(originalOperation));
+    const view = mount(peer);
+    await openPublicApplication(view, entry);
+    expect(view.root.textContent).toContain('Synthetic Manual Workshop');
+    expect(view.panel().textContent).toContain(publicOriginal.payload.title);
+    await press(button(view.panel(), 'Check this save'));
+    expect(button(view.panel(), 'Retry the same save')).toBeTruthy();
+    expect(buttons(view.panel(), 'Close unfinished save')).toHaveLength(0);
+    peer.checkWith(() => { throw Error('unavailable'); });
+    await press(button(view.panel(), 'Check this save'));
+    expect(buttons(view.panel(), 'Retry the same save')).toHaveLength(0);
+    expect(buttons(view.panel(), 'Close unfinished save')).toHaveLength(0);
+    expect(peer.requestsBy('close_unfinished_packet_save')).toEqual([]);
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(originalOperation));
+  });
+
   it.each(entries)('reveals the entire fact label and both wording fields on a compact %s visit', async entry => {
     const peer = publicApplicationPeer();
     installPeer(peer);
