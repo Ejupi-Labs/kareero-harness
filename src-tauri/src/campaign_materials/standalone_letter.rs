@@ -1,7 +1,7 @@
 //! Read an exact retained Cover letter without accepting a selection or writing a draft.
 use super::{
-    Draft, Error, Kind, Operation, Review, State, Stored, filename,
-    materialize_from_source, prepared_letter::OriginalAccess, review_state,
+    Draft, Error, Kind, Operation, Review, State, Stored, filename, materialize_from_source,
+    prepared_letter::OriginalAccess, review_state,
 };
 use crate::{
     campaign,

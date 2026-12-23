@@ -130,7 +130,13 @@ impl Presentations {
         Ok(())
     }
 
-    #[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only presentation entry remains available"))]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "legacy source-only presentation entry remains available"
+        )
+    )]
     pub(crate) fn review(
         &self,
         root: &Path,
@@ -139,7 +145,14 @@ impl Presentations {
         review: Option<Uuid>,
         input: ReviewInput,
     ) -> Result<ReviewResult, Error> {
-        self.review_with_access(root, window, expected_view, review, input, OriginalAccess::plain())
+        self.review_with_access(
+            root,
+            window,
+            expected_view,
+            review,
+            input,
+            OriginalAccess::plain(),
+        )
     }
 
     pub(crate) fn review_with_access(

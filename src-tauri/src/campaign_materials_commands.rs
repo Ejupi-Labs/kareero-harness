@@ -10,7 +10,9 @@ use crate::{
             ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, saved_binding,
             wording,
         },
-        letter_draft, local_letter_preparation::{Expected, Intent}, prepared_letter,
+        letter_draft,
+        local_letter_preparation::{Expected, Intent},
+        prepared_letter,
         standalone_letter::{self, ActiveAnchor, HistoryAnchor, OriginalLetter},
     },
     career_documents::StoredDocument,
@@ -117,7 +119,12 @@ pub(crate) async fn read_campaign_material_origin<R: Runtime>(
     let path = root(&app)?;
     let config = applicant_config(&window);
     local(move || {
-        campaign_materials::document_origin_with_applicant(config.as_deref(), &path, &input.file_version_id, &input.content_digest)
+        campaign_materials::document_origin_with_applicant(
+            config.as_deref(),
+            &path,
+            &input.file_version_id,
+            &input.content_digest,
+        )
     })
     .await
 }
@@ -133,8 +140,13 @@ pub(crate) enum MaterialInput {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum LocalAction {
-    CheckLocalLetter { request: Box<Request> },
-    PrepareLocalLetter { request: Box<Request>, intent: Intent },
+    CheckLocalLetter {
+        request: Box<Request>,
+    },
+    PrepareLocalLetter {
+        request: Box<Request>,
+        intent: Intent,
+    },
 }
 
 #[derive(Serialize)]
@@ -155,7 +167,10 @@ pub(crate) async fn review_campaign_material<R: Runtime>(
     let config = applicant_config(&window);
     let reviews = state.inner().clone();
     local(move || match input {
-        MaterialInput::Source(request) => reviews.review(&path, *request).map(Box::new).map(MaterialReply::Review),
+        MaterialInput::Source(request) => reviews
+            .review(&path, *request)
+            .map(Box::new)
+            .map(MaterialReply::Review),
         MaterialInput::Local(action) => {
             let config = config.as_deref().ok_or(Error::ReviewUnavailable)?;
             match action {
@@ -164,7 +179,8 @@ pub(crate) async fn review_campaign_material<R: Runtime>(
                     Ok(MaterialReply::Expectation(Box::new(expected)))
                 }
                 LocalAction::PrepareLocalLetter { request, intent } => {
-                    let review = prepared_letter::prepare(&reviews, config, &path, &request, &intent)?;
+                    let review =
+                        prepared_letter::prepare(&reviews, config, &path, &request, &intent)?;
                     Ok(MaterialReply::Review(Box::new(review)))
                 }
             }
@@ -188,11 +204,15 @@ pub(crate) async fn list_campaign_materials<R: Runtime>(
             if input.before.is_some() || input.operation_id.is_some() {
                 return Err(Error::ReviewUnavailable);
             }
-            let anchor = HistoryAnchor { goal: input.goal_id, original };
+            let anchor = HistoryAnchor {
+                goal: input.goal_id,
+                original,
+            };
             let operation = anchor.original_operation().clone();
-            let review = prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
-                standalone_letter::read_history_with_access(&path, anchor, access)
-            })?;
+            let review =
+                prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+                    standalone_letter::read_history_with_access(&path, anchor, access)
+                })?;
             Ok(ReviewPage {
                 reviews: vec![review],
                 next_before: None,
@@ -200,7 +220,13 @@ pub(crate) async fn list_campaign_materials<R: Runtime>(
             .into())
         } else if input.operation_id.is_some() {
             reviews
-                .list_goal_with_applicant(config.as_deref(), &path, input.goal_id, input.before, input.operation_id)
+                .list_goal_with_applicant(
+                    config.as_deref(),
+                    &path,
+                    input.goal_id,
+                    input.before,
+                    input.operation_id,
+                )
                 .map(Into::into)
         } else {
             reviews.catalogue_with_applicant(config.as_deref(), &path, input.goal_id, input.before)
@@ -328,9 +354,14 @@ pub(crate) async fn review_campaign_letter_file<R: Runtime>(
     let operation = input.original_operation().clone();
     local(move || {
         prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
-            reviews
-            .letter_files
-            .review_with_access(&path, window.label(), view_generation, review_id, input, access)
+            reviews.letter_files.review_with_access(
+                &path,
+                window.label(),
+                view_generation,
+                review_id,
+                input,
+                access,
+            )
         })
     })
     .await
@@ -351,14 +382,14 @@ pub(crate) async fn save_campaign_letter_file<R: Runtime>(
     local(move || {
         prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
             letter_draft::file::save_presented_with_access(
-            &path,
-            &reviews.letter_files,
-            window.label(),
-            presentation,
-            input,
-            false,
-            access,
-        )
+                &path,
+                &reviews.letter_files,
+                window.label(),
+                presentation,
+                input,
+                false,
+                access,
+            )
         })
     })
     .await
@@ -379,14 +410,14 @@ pub(crate) async fn continue_campaign_letter_file_save<R: Runtime>(
     local(move || {
         prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
             letter_draft::file::save_presented_with_access(
-            &path,
-            &reviews.letter_files,
-            window.label(),
-            presentation,
-            input,
-            true,
-            access,
-        )
+                &path,
+                &reviews.letter_files,
+                window.label(),
+                presentation,
+                input,
+                true,
+                access,
+            )
         })
     })
     .await
@@ -438,11 +469,17 @@ pub(crate) async fn present_campaign_material<R: Runtime>(
     let reviews = state.inner().clone();
     local(move || {
         if prepared_letter::is_local_original(&path, &input.operation)? {
-            prepared_letter::present(&reviews, config.as_deref().ok_or(Error::ReviewUnavailable)?, &path, &input.operation)
+            prepared_letter::present(
+                &reviews,
+                config.as_deref().ok_or(Error::ReviewUnavailable)?,
+                &path,
+                &input.operation,
+            )
         } else {
             reviews.present(&path, &input.operation)
         }
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -457,7 +494,12 @@ pub(crate) async fn save_campaign_material<R: Runtime>(
     let reviews = state.inner().clone();
     local(move || {
         let document = if prepared_letter::is_local_original(&path, &input.operation)? {
-            prepared_letter::save(&reviews, config.as_deref().ok_or(Error::ReviewUnavailable)?, &path, &input.operation)
+            prepared_letter::save(
+                &reviews,
+                config.as_deref().ok_or(Error::ReviewUnavailable)?,
+                &path,
+                &input.operation,
+            )
         } else {
             reviews.save(&path, &input.operation)
         }?;
@@ -481,7 +523,11 @@ pub(crate) async fn check_campaign_material<R: Runtime>(
     let reviews = state.inner().clone();
     local(move || {
         let document = if prepared_letter::is_local_original(&path, &input.operation)? {
-            prepared_letter::check(config.as_deref().ok_or(Error::ReviewUnavailable)?, &path, &input.operation)
+            prepared_letter::check(
+                config.as_deref().ok_or(Error::ReviewUnavailable)?,
+                &path,
+                &input.operation,
+            )
         } else {
             reviews.check(&path, &input.operation)
         }?;
@@ -725,9 +771,18 @@ fn the_local_letter_choice_cannot_be_inferred_or_supply_an_owner() {
     let intent = json!({"version":"v1", "expected":"a".repeat(64)});
     let check = json!({"action":"check_local_letter", "request":request});
     let prepare = json!({"action":"prepare_local_letter", "request":request, "intent":intent});
-    assert!(matches!(from_value(request.clone()), Ok(MaterialInput::Source(_))));
-    assert!(matches!(from_value(check.clone()), Ok(MaterialInput::Local(LocalAction::CheckLocalLetter { .. }))));
-    assert!(matches!(from_value(prepare.clone()), Ok(MaterialInput::Local(LocalAction::PrepareLocalLetter { .. }))));
+    assert!(matches!(
+        from_value(request.clone()),
+        Ok(MaterialInput::Source(_))
+    ));
+    assert!(matches!(
+        from_value(check.clone()),
+        Ok(MaterialInput::Local(LocalAction::CheckLocalLetter { .. }))
+    ));
+    assert!(matches!(
+        from_value(prepare.clone()),
+        Ok(MaterialInput::Local(LocalAction::PrepareLocalLetter { .. }))
+    ));
     for mut body in [request.clone(), check.clone(), prepare.clone()] {
         body["applicantId"] = json!(Uuid::new_v4());
         assert!(from_value::<MaterialInput>(body).is_err());
@@ -739,7 +794,9 @@ fn the_local_letter_choice_cannot_be_inferred_or_supply_an_owner() {
     let mut ambiguous = check.clone();
     ambiguous["intent"] = intent;
     for invalid in [
-        implicit, extra, ambiguous,
+        implicit,
+        extra,
+        ambiguous,
         json!({"action":"prepare_local_letter", "request":request}),
         json!({"action":"prepare_local_letter", "request":request, "intent":{"version":"v1","expected":"not a digest"}}),
         json!({"action":"write_letter", "request":request}),

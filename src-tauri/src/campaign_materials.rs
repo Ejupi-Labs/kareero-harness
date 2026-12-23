@@ -907,7 +907,9 @@ fn recorded_review_with_applicant(
         return Ok(None);
     };
     prepared_letter::with_original(config, root, &operation, |access| {
-        let stored = access.lookup(root, &operation)?.ok_or(Error::StoreUnavailable)?;
+        let stored = access
+            .lookup(root, &operation)?
+            .ok_or(Error::StoreUnavailable)?;
         if stored.draft.request.selection.goal_id != goal.to_string() {
             return Err(Error::StoreUnavailable);
         }
@@ -1089,11 +1091,14 @@ impl Reviews {
                 return Err(Error::ReviewUnavailable);
             }
             return Ok(ReviewPage {
-                reviews: recorded_review_with_applicant(config, root, goal, id)?.into_iter().collect(),
+                reviews: recorded_review_with_applicant(config, root, goal, id)?
+                    .into_iter()
+                    .collect(),
                 next_before: None,
             });
         }
-        self.catalogue_with_applicant(config, root, goal, before)?.complete()
+        self.catalogue_with_applicant(config, root, goal, before)?
+            .complete()
     }
     /// Read-only recovery; absence is not proof that no save is in flight.
     pub(crate) fn check(

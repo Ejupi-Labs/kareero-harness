@@ -7,7 +7,11 @@ use crate::career_documents::{DocumentStore, StoredDocument};
 use crate::store_file::{StoreFile, Witness};
 use crate::{
     application_packet::{Paragraph, ParagraphStyle},
-    campaign_materials::{FactChoice, NarrativeChoice, Stored, draft_order, local_letter::Slot as LocalSlot, prepared_letter::{OriginalAccess, Projection}},
+    campaign_materials::{
+        FactChoice, NarrativeChoice, Stored, draft_order,
+        local_letter::Slot as LocalSlot,
+        prepared_letter::{OriginalAccess, Projection},
+    },
     packet_export,
 };
 use sha2::{Digest, Sha256};
@@ -73,7 +77,12 @@ impl Contents {
             // The source-only fields identify the original selection, while
             // the admitted local body contains each generated and source
             // segment exactly once in its verified order.
-            for segment in local.letter.passages.iter().flat_map(|passage| &passage.segments) {
+            for segment in local
+                .letter
+                .passages
+                .iter()
+                .flat_map(|passage| &passage.segments)
+            {
                 append(segment.text());
             }
         } else {
@@ -143,8 +152,16 @@ pub(super) fn verify_local_claim(
     byte_length: usize,
 ) -> Result<(), Error> {
     if original.local_letter.is_some() {
-        let input = ReviewInput { anchor: request.anchor.clone(), revision_id: request.revision_id };
-        let (file, expected) = prepare(&input, &original.draft, revision.clone(), original.local_letter.as_deref())?;
+        let input = ReviewInput {
+            anchor: request.anchor.clone(),
+            revision_id: request.revision_id,
+        };
+        let (file, expected) = prepare(
+            &input,
+            &original.draft,
+            revision.clone(),
+            original.local_letter.as_deref(),
+        )?;
         if file.review_digest != request.review_digest
             || file.content_digest != content_digest
             || file.byte_length != byte_length
@@ -178,8 +195,14 @@ pub(crate) enum ReviewResult {
     },
 }
 
-fn original_in(db: &Connection, input: &ReviewInput, access: OriginalAccess<'_>) -> Result<Stored, Error> {
-    let stored = access.lookup_in(db, &input.anchor.original)?.ok_or(Error::ReviewUnavailable)?;
+fn original_in(
+    db: &Connection,
+    input: &ReviewInput,
+    access: OriginalAccess<'_>,
+) -> Result<Stored, Error> {
+    let stored = access
+        .lookup_in(db, &input.anchor.original)?
+        .ok_or(Error::ReviewUnavailable)?;
     if stored.draft.request.kind != Kind::Letter || !input.anchor.matches(&stored.draft) {
         return Err(Error::ReviewUnavailable);
     }
@@ -209,7 +232,11 @@ impl RetainedReview {
         Self::read_with_access(root, input, OriginalAccess::plain())
     }
 
-    pub(super) fn read_with_access(root: &Path, input: ReviewInput, access: OriginalAccess<'_>) -> Result<Self, Error> {
+    pub(super) fn read_with_access(
+        root: &Path,
+        input: ReviewInput,
+        access: OriginalAccess<'_>,
+    ) -> Result<Self, Error> {
         access.recheck()?;
         validate_operation(&input.anchor.original)?;
         if !valid_id(input.revision_id) {
@@ -228,7 +255,12 @@ impl RetainedReview {
             Ok((original, exact_revision(db, &input)?, materials))
         })?
         .ok_or(Error::ReviewUnavailable)?;
-        let (file, bytes) = prepare(&input, &original.draft, selected, original.local_letter.as_deref())?;
+        let (file, bytes) = prepare(
+            &input,
+            &original.draft,
+            selected,
+            original.local_letter.as_deref(),
+        )?;
         let destination = crate::career_documents::inspect(&file.filename, bytes)
             .map_err(|_| Error::InvalidRequest)
             .and_then(|inspected| {
@@ -255,8 +287,12 @@ impl RetainedReview {
 
     fn recheck_original(&self, db: &Connection, access: OriginalAccess<'_>) -> Result<(), Error> {
         let input = &self.file.input;
-        if access.lookup_in(db, &input.anchor.original)?
-            .is_none_or(|stored| stored.draft != self.original.draft || stored.local_letter != self.original.local_letter)
+        if access
+            .lookup_in(db, &input.anchor.original)?
+            .is_none_or(|stored| {
+                stored.draft != self.original.draft
+                    || stored.local_letter != self.original.local_letter
+            })
             || exact_revision(db, input)? != self.file.contents.revision
         {
             return Err(Error::ReviewUnavailable);
@@ -264,7 +300,11 @@ impl RetainedReview {
         Ok(())
     }
 
-    fn qualification(self, root: &Path, access: OriginalAccess<'_>) -> Result<(ReviewResult, Option<i64>), Error> {
+    fn qualification(
+        self,
+        root: &Path,
+        access: OriginalAccess<'_>,
+    ) -> Result<(ReviewResult, Option<i64>), Error> {
         access.recheck()?;
         let input = &self.file.input;
         let current = with_current(root, &self.original.draft, |expiry| {
@@ -300,14 +340,20 @@ impl RetainedReview {
             // Stale live opportunity/facts can hold a Save while preserving the
             // original review. They do not excuse a missing or crossed local
             // material row or revision when returning that personal body.
-            let expected = self.materials.witness().map_err(|_| Error::StoreUnavailable)?;
+            let expected = self
+                .materials
+                .witness()
+                .map_err(|_| Error::StoreUnavailable)?;
             draft_order::read_with_store(root, |db, source| {
                 if source.witness().map_err(|_| Error::StoreUnavailable)? != expected {
                     return Err(Error::StoreUnavailable);
                 }
                 self.recheck_original(db, access)
-            })?.ok_or(Error::ReviewUnavailable)?;
-            self.materials.recheck().map_err(|_| Error::StoreUnavailable)?;
+            })?
+            .ok_or(Error::ReviewUnavailable)?;
+            self.materials
+                .recheck()
+                .map_err(|_| Error::StoreUnavailable)?;
         }
         access.recheck()?;
         Ok(match current {
@@ -336,13 +382,22 @@ impl RetainedReview {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only entry remains available"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "legacy source-only entry remains available")
+)]
 pub(crate) fn review(root: &Path, input: ReviewInput) -> Result<ReviewResult, Error> {
     review_with_access(root, input, OriginalAccess::plain())
 }
 
-pub(crate) fn review_with_access(root: &Path, input: ReviewInput, access: OriginalAccess<'_>) -> Result<ReviewResult, Error> {
-    let mut result = RetainedReview::read_with_access(root, input, access)?.qualification(root, access)?.0;
+pub(crate) fn review_with_access(
+    root: &Path,
+    input: ReviewInput,
+    access: OriginalAccess<'_>,
+) -> Result<ReviewResult, Error> {
+    let mut result = RetainedReview::read_with_access(root, input, access)?
+        .qualification(root, access)?
+        .0;
     // Keep the ordinary action held until the complete first-claim path has
     // qualified for the product. Passive eligibility itself grants no claim.
     if let ReviewResult::Current { can_save, .. } = &mut result {
@@ -382,21 +437,33 @@ impl FileSaveInput {
         self.reviewed_file_with_access(root, OriginalAccess::plain())
     }
 
-    pub(super) fn reviewed_file_with_access(&self, root: &Path, access: OriginalAccess<'_>) -> Result<ReviewedFile, Error> {
+    pub(super) fn reviewed_file_with_access(
+        &self,
+        root: &Path,
+        access: OriginalAccess<'_>,
+    ) -> Result<ReviewedFile, Error> {
         access.recheck()?;
         validate_operation(&self.claim().origin())?;
         validate_operation(self.original_operation())?;
-        if !valid_id(self.review.revision_id) { return Err(Error::InvalidRequest); }
+        if !valid_id(self.review.revision_id) {
+            return Err(Error::InvalidRequest);
+        }
         let file = draft_order::read(root, |db| {
             let original = original_in(db, &self.review, access)?;
             let revision = exact_revision(db, &self.review)?;
-            let (file, _) = prepare(&self.review, &original.draft, revision, original.local_letter.as_deref())?;
+            let (file, _) = prepare(
+                &self.review,
+                &original.draft,
+                revision,
+                original.local_letter.as_deref(),
+            )?;
             if file.review_digest != self.review_digest {
                 return Err(Error::RequestConflict);
             }
             access.recheck()?;
             Ok(file)
-        })?.ok_or(Error::ReviewUnavailable)?;
+        })?
+        .ok_or(Error::ReviewUnavailable)?;
         access.recheck()?;
         Ok(file)
     }
@@ -450,12 +517,19 @@ fn outcome(status: FileStatus, request: &FileRequest, passive_check: bool) -> Fi
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only entry remains available"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "legacy source-only entry remains available")
+)]
 pub(crate) fn check(root: &Path, request: FileSaveInput) -> Result<FileReply, Error> {
     check_with_access(root, request, OriginalAccess::plain())
 }
 
-pub(crate) fn check_with_access(root: &Path, request: FileSaveInput, access: OriginalAccess<'_>) -> Result<FileReply, Error> {
+pub(crate) fn check_with_access(
+    root: &Path,
+    request: FileSaveInput,
+    access: OriginalAccess<'_>,
+) -> Result<FileReply, Error> {
     let file = request.reviewed_file_with_access(root, access)?;
     let claim = request.claim();
     let observed = file_claims::check_with_access(root, &claim, access)?;
@@ -470,12 +544,19 @@ pub(crate) fn check_with_access(root: &Path, request: FileSaveInput, access: Ori
     })
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only entry remains available"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "legacy source-only entry remains available")
+)]
 pub(crate) fn finish(root: &Path, request: FileSaveInput) -> Result<FileReply, Error> {
     finish_with_access(root, request, OriginalAccess::plain())
 }
 
-pub(crate) fn finish_with_access(root: &Path, request: FileSaveInput, access: OriginalAccess<'_>) -> Result<FileReply, Error> {
+pub(crate) fn finish_with_access(
+    root: &Path,
+    request: FileSaveInput,
+    access: OriginalAccess<'_>,
+) -> Result<FileReply, Error> {
     let file = request.reviewed_file_with_access(root, access)?;
     let claim = request.claim();
     let status = file_claims::finish_with_access(root, &claim, access)?;
@@ -487,7 +568,10 @@ pub(crate) fn finish_with_access(root: &Path, request: FileSaveInput, access: Or
     })
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only entry remains available"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "legacy source-only entry remains available")
+)]
 pub(crate) fn save_presented(
     root: &Path,
     views: &presentation::Presentations,
@@ -496,7 +580,15 @@ pub(crate) fn save_presented(
     request: FileSaveInput,
     continuing: bool,
 ) -> Result<FileReply, Error> {
-    save_presented_with_access(root, views, window, token, request, continuing, OriginalAccess::plain())
+    save_presented_with_access(
+        root,
+        views,
+        window,
+        token,
+        request,
+        continuing,
+        OriginalAccess::plain(),
+    )
 }
 
 pub(crate) fn save_presented_with_access(
@@ -532,7 +624,8 @@ pub(crate) fn save_presented_with_access(
                 root,
                 &claim,
                 |original, revision, local| {
-                    let (reviewed, bytes) = prepare(&request.review, original, revision.clone(), local)?;
+                    let (reviewed, bytes) =
+                        prepare(&request.review, original, revision.clone(), local)?;
                     if reviewed != file || shown_bytes != bytes {
                         return Err(Error::RequestConflict);
                     }
@@ -553,7 +646,11 @@ pub(crate) fn save_presented_with_access(
                 eprintln!("interrupted after original presented file claim");
                 std::process::exit(42);
             }
-            outcome(file_claims::finish_with_access(root, &claim, access)?, &claim, false)
+            outcome(
+                file_claims::finish_with_access(root, &claim, access)?,
+                &claim,
+                false,
+            )
         }
         Ok(Admission::Earlier(current)) => FileOutcome::Earlier { current },
         Ok(Admission::Existing(recorded)) => outcome(recorded, &claim, false),
@@ -562,9 +659,10 @@ pub(crate) fn save_presented_with_access(
             | Error::StaleEvidence
             | Error::StaleParent
             | Error::StaleRevision,
-        ) => file_claims::check_with_access(root, &claim, access)?.map_or(FileOutcome::Held, |recorded| {
-            outcome(recorded, &claim, false)
-        }),
+        ) => file_claims::check_with_access(root, &claim, access)?
+            .map_or(FileOutcome::Held, |recorded| {
+                outcome(recorded, &claim, false)
+            }),
         Err(other) => return Err(other),
     };
     access.recheck()?;
@@ -584,8 +682,15 @@ pub(crate) fn save(root: &Path, request: FileSaveInput) -> Result<FileReply, Err
 }
 
 #[cfg(test)]
-#[allow(dead_code, reason = "controlled native local-material journey uses this entry")]
-pub(crate) fn save_with_access(root: &Path, request: FileSaveInput, access: OriginalAccess<'_>) -> Result<FileReply, Error> {
+#[allow(
+    dead_code,
+    reason = "controlled native local-material journey uses this entry"
+)]
+pub(crate) fn save_with_access(
+    root: &Path,
+    request: FileSaveInput,
+    access: OriginalAccess<'_>,
+) -> Result<FileReply, Error> {
     save_with_hooks_with_access(root, request, || {}, || {}, access)
 }
 
@@ -596,7 +701,13 @@ pub(super) fn save_with_hooks(
     before_claim: impl FnOnce(),
     after_first: impl FnOnce(),
 ) -> Result<FileReply, Error> {
-    save_with_hooks_with_access(root, request, before_claim, after_first, OriginalAccess::plain())
+    save_with_hooks_with_access(
+        root,
+        request,
+        before_claim,
+        after_first,
+        OriginalAccess::plain(),
+    )
 }
 
 #[cfg(test)]
@@ -610,19 +721,28 @@ fn save_with_hooks_with_access(
     let file = request.reviewed_file_with_access(root, access)?;
     let claim = request.claim();
     before_claim();
-    let admission = file_claims::admit_with_access(root, &claim, |original, revision, local| {
-        let (reviewed, bytes) = prepare(&request.review, original, revision.clone(), local)?;
-        Ok(PreparedFile {
-            review_digest: reviewed.review_digest,
-            bytes,
-        })
-    }, access);
+    let admission = file_claims::admit_with_access(
+        root,
+        &claim,
+        |original, revision, local| {
+            let (reviewed, bytes) = prepare(&request.review, original, revision.clone(), local)?;
+            Ok(PreparedFile {
+                review_digest: reviewed.review_digest,
+                bytes,
+            })
+        },
+        access,
+    );
     let outcome = match admission {
         Ok(Admission::Earlier(current)) => FileOutcome::Earlier { current },
         Ok(Admission::Existing(status)) => outcome(status, &claim, false),
         Ok(Admission::First) => {
             after_first();
-            outcome(file_claims::finish_with_access(root, &claim, access)?, &claim, false)
+            outcome(
+                file_claims::finish_with_access(root, &claim, access)?,
+                &claim,
+                false,
+            )
         }
         Err(
             Error::ReviewUnavailable

@@ -65,7 +65,9 @@ fn scoped_original(
     access: OriginalAccess<'_>,
 ) -> Result<Stored, Error> {
     validate_operation(original)?;
-    let retained = access.lookup(root, original)?.ok_or(Error::ReviewUnavailable)?;
+    let retained = access
+        .lookup(root, original)?
+        .ok_or(Error::ReviewUnavailable)?;
     if retained.draft.request.kind != Kind::Letter
         || retained.draft.request.selection.goal_id != goal.to_string()
     {
@@ -176,7 +178,8 @@ fn exact(
     access: OriginalAccess<'_>,
 ) -> Result<Option<(SaveInput, Status)>, Error> {
     recheck_retained_in(db, &query.original, retained, access)?;
-    let Some(input) = retained_input(db, &query.original, &retained.draft, query.request_id)? else {
+    let Some(input) = retained_input(db, &query.original, &retained.draft, query.request_id)?
+    else {
         return Ok(None);
     };
     if input.expected_parent != query.expected_parent || input.wording != query.wording {
@@ -289,7 +292,8 @@ pub(crate) fn continue_save_with_access(
         &input,
         &retained,
         |db| {
-            let (retained, status) = exact(db, &query, &retained, access)?.ok_or(Error::StoreUnavailable)?;
+            let (retained, status) =
+                exact(db, &query, &retained, access)?.ok_or(Error::StoreUnavailable)?;
             if retained != input {
                 return Err(Error::RequestConflict);
             }

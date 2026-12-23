@@ -1,10 +1,13 @@
 //! Admission and settlement of the immutable DOCX for one reviewed, authored letter revision.
 use super::{
-    ActiveAnchor, Draft, Error, Kind, Operation, Revision, encode, evidence_digest,
-    read_revision, storage_schema, valid_id, validate_operation, with_current,
+    ActiveAnchor, Draft, Error, Kind, Operation, Revision, encode, evidence_digest, read_revision,
+    storage_schema, valid_id, validate_operation, with_current,
 };
 use crate::{
-    campaign_materials::{self, draft_order, filename, prepared_letter::{OriginalAccess, Projection}},
+    campaign_materials::{
+        self, draft_order, filename,
+        prepared_letter::{OriginalAccess, Projection},
+    },
     career_document_db::{self, StoreKind},
     career_documents::{
         ClaimDestination, DocumentStore, GeneratedFileBinding, GeneratedFileCustody, StoredDocument,
@@ -156,7 +159,9 @@ fn read_claim(
     if saved != request {
         return Err(Error::RequestConflict);
     }
-    let retained = access.lookup_in(db, &saved.anchor.original)?.ok_or(Error::StoreUnavailable)?;
+    let retained = access
+        .lookup_in(db, &saved.anchor.original)?
+        .ok_or(Error::StoreUnavailable)?;
     let revision = read_revision(db, &saved.anchor.original, Some(saved.revision_id))?
         .ok_or(Error::StoreUnavailable)?;
     if retained.draft.request.kind != Kind::Letter
@@ -166,7 +171,14 @@ fn read_claim(
     {
         return Err(Error::StoreUnavailable);
     }
-    super::file::verify_local_claim(saved, &retained, &revision, &bytes, &frozen.content_digest, frozen.byte_length)?;
+    super::file::verify_local_claim(
+        saved,
+        &retained,
+        &revision,
+        &bytes,
+        &frozen.content_digest,
+        frozen.byte_length,
+    )?;
     let executor: Option<Execution> = executor
         .map(|raw| serde_json::from_str(&raw).map_err(|_| Error::StoreUnavailable))
         .transpose()?;
@@ -313,12 +325,19 @@ fn write_before_commit<T>(
     Ok(result)
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only claim entry remains available"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "legacy source-only claim entry remains available")
+)]
 pub(crate) fn check(root: &Path, request: &FileRequest) -> Result<Option<FileStatus>, Error> {
     check_with_access(root, request, OriginalAccess::plain())
 }
 
-pub(crate) fn check_with_access(root: &Path, request: &FileRequest, access: OriginalAccess<'_>) -> Result<Option<FileStatus>, Error> {
+pub(crate) fn check_with_access(
+    root: &Path,
+    request: &FileRequest,
+    access: OriginalAccess<'_>,
+) -> Result<Option<FileStatus>, Error> {
     request.validate()?;
     access.recheck()?;
     let result = draft_order::read_with_store(root, |db, store| {
@@ -336,7 +355,12 @@ pub(crate) fn admit(
     request: &FileRequest,
     prepare: impl FnOnce(&Draft, &Revision) -> Result<PreparedFile, Error>,
 ) -> Result<Admission, Error> {
-    admit_with_access(root, request, |draft, revision, _| prepare(draft, revision), OriginalAccess::plain())
+    admit_with_access(
+        root,
+        request,
+        |draft, revision, _| prepare(draft, revision),
+        OriginalAccess::plain(),
+    )
 }
 
 #[cfg(test)]
@@ -351,14 +375,23 @@ pub(crate) fn admit_with_access(
 
 /// The caller retains the original Review custody and active-view guard until this call returns.
 /// Only a new current claim checks that presentation, before migration and just before commit.
-#[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only claim entry remains available"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "legacy source-only claim entry remains available")
+)]
 pub(crate) fn admit_guarded(
     root: &Path,
     request: &FileRequest,
     prepare: impl FnOnce(&Draft, &Revision) -> Result<PreparedFile, Error>,
     validate: impl Fn(Witness, Option<Witness>) -> Result<(), Error>,
 ) -> Result<Admission, Error> {
-    admit_guarded_with_access(root, request, |draft, revision, _| prepare(draft, revision), validate, OriginalAccess::plain())
+    admit_guarded_with_access(
+        root,
+        request,
+        |draft, revision, _| prepare(draft, revision),
+        validate,
+        OriginalAccess::plain(),
+    )
 }
 
 pub(crate) fn admit_guarded_with_access(
@@ -422,7 +455,9 @@ fn admit_file(
     let original = &request.anchor.original;
     let (retained, before) = {
         let bound = campaign_materials::store(root, false)?.ok_or(Error::ReviewUnavailable)?;
-        let retained = access.lookup_in(&bound.db, original)?.ok_or(Error::ReviewUnavailable)?;
+        let retained = access
+            .lookup_in(&bound.db, original)?
+            .ok_or(Error::ReviewUnavailable)?;
         bound.recheck().map_err(|_| Error::StoreUnavailable)?;
         let owner = bound
             .witness
@@ -503,50 +538,61 @@ fn admit_file(
 
 /// A missing import after a previous executor started is ambiguous. Only an exact committed
 /// Documents record can settle that state; a cold process never starts a second import.
-#[cfg_attr(not(test), allow(dead_code, reason = "legacy source-only claim entry remains available"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "legacy source-only claim entry remains available")
+)]
 pub(crate) fn finish(root: &Path, request: &FileRequest) -> Result<FileStatus, Error> {
     finish_with_access(root, request, OriginalAccess::plain())
 }
 
-pub(crate) fn finish_with_access(root: &Path, request: &FileRequest, access: OriginalAccess<'_>) -> Result<FileStatus, Error> {
+pub(crate) fn finish_with_access(
+    root: &Path,
+    request: &FileRequest,
+    access: OriginalAccess<'_>,
+) -> Result<FileStatus, Error> {
     request.validate()?;
     let actor = Uuid::new_v4();
-    let reserved = write(root, |db, owner| {
-        let claim = read_claim(db, owner, request, access)?.ok_or(Error::ReviewUnavailable)?;
-        let status = claim.status(root);
-        if matches!(status, FileStatus::Pending) {
-            let docs = DocumentStore::new(root);
-            let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
-            if claim.frozen.documents.is_some() && claim.frozen.documents != before {
-                return Err(Error::StoreUnavailable);
-            }
-            access.recheck()?;
-            let documents = docs
-                .claim_destination(ClaimDestination {
-                    profile: owner.0,
-                    existing: before,
-                })
-                .map_err(|_| Error::StoreUnavailable)?;
-            let previous = claim.executor.as_ref().map(encode).transpose()?;
-            let execution = Execution {
-                actor,
-                documents,
-                entered: false,
-            };
-            let changed = db.execute("UPDATE letter_file_claims SET executor=?1 WHERE request=?2 AND executor IS ?3 AND receipt IS NULL",
+    let reserved = write(
+        root,
+        |db, owner| {
+            let claim = read_claim(db, owner, request, access)?.ok_or(Error::ReviewUnavailable)?;
+            let status = claim.status(root);
+            if matches!(status, FileStatus::Pending) {
+                let docs = DocumentStore::new(root);
+                let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
+                if claim.frozen.documents.is_some() && claim.frozen.documents != before {
+                    return Err(Error::StoreUnavailable);
+                }
+                access.recheck()?;
+                let documents = docs
+                    .claim_destination(ClaimDestination {
+                        profile: owner.0,
+                        existing: before,
+                    })
+                    .map_err(|_| Error::StoreUnavailable)?;
+                let previous = claim.executor.as_ref().map(encode).transpose()?;
+                let execution = Execution {
+                    actor,
+                    documents,
+                    entered: false,
+                };
+                let changed = db.execute("UPDATE letter_file_claims SET executor=?1 WHERE request=?2 AND executor IS ?3 AND receipt IS NULL",
                 params![encode(&execution)?,request.request_id.to_string(),previous]).map_err(|_| Error::StoreUnavailable)?;
-            if changed != 1 {
-                return Err(Error::WriteOutcomeUnknown);
+                if changed != 1 {
+                    return Err(Error::WriteOutcomeUnknown);
+                }
+                return Ok((None, None));
             }
-            return Ok((None, None));
-        }
-        if let FileStatus::Saved(ref file) = status
-            && claim.receipt.is_none()
-        {
-            record_receipt(db, request, &claim, file)?;
-        }
-        Ok((Some(status), None))
-    }, access)?;
+            if let FileStatus::Saved(ref file) = status
+                && claim.receipt.is_none()
+            {
+                record_receipt(db, request, &claim, file)?;
+            }
+            Ok((Some(status), None))
+        },
+        access,
+    )?;
     if let Some(status) = reserved {
         return Ok(status);
     }
@@ -554,79 +600,89 @@ pub(crate) fn finish_with_access(root: &Path, request: &FileRequest, access: Ori
     // The superseded actor always re-reads its own token before it can enter the importer.
     #[cfg(test)]
     draft_order::tests::pause_at(root, "claimed-letter-reserved");
-    let entered = write(root, |db, owner| {
-        let claim = read_claim(db, owner, request, access)?.ok_or(Error::WriteOutcomeUnknown)?;
-        let Some(execution) = claim
-            .executor
-            .as_ref()
-            .filter(|execution| execution.actor == actor && !execution.entered)
-        else {
-            return Ok((Some(claim.status(root)), None));
-        };
-        let observed = claim.status(root);
-        if !matches!(observed, FileStatus::Pending) {
-            return Ok((Some(observed), None));
-        }
-        let started = Execution {
-            actor,
-            documents: execution.documents,
-            entered: true,
-        };
-        let changed = db.execute("UPDATE letter_file_claims SET executor=?1 WHERE request=?2 AND executor=?3 AND receipt IS NULL",
+    let entered = write(
+        root,
+        |db, owner| {
+            let claim =
+                read_claim(db, owner, request, access)?.ok_or(Error::WriteOutcomeUnknown)?;
+            let Some(execution) = claim
+                .executor
+                .as_ref()
+                .filter(|execution| execution.actor == actor && !execution.entered)
+            else {
+                return Ok((Some(claim.status(root)), None));
+            };
+            let observed = claim.status(root);
+            if !matches!(observed, FileStatus::Pending) {
+                return Ok((Some(observed), None));
+            }
+            let started = Execution {
+                actor,
+                documents: execution.documents,
+                entered: true,
+            };
+            let changed = db.execute("UPDATE letter_file_claims SET executor=?1 WHERE request=?2 AND executor=?3 AND receipt IS NULL",
             params![encode(&started)?,request.request_id.to_string(),encode(execution)?]).map_err(|_| Error::WriteOutcomeUnknown)?;
-        if changed != 1 {
-            return Err(Error::WriteOutcomeUnknown);
-        }
-        Ok((None, None))
-    }, access)?;
+            if changed != 1 {
+                return Err(Error::WriteOutcomeUnknown);
+            }
+            Ok((None, None))
+        },
+        access,
+    )?;
     if let Some(status) = entered {
         return Ok(status);
     }
-    write(root, |db, owner| {
-        let claim = read_claim(db, owner, request, access)?.ok_or(Error::WriteOutcomeUnknown)?;
-        #[cfg(test)]
-        draft_order::tests::pause_at(root, "claimed-letter-before-import");
-        let Some(execution) = claim
-            .executor
-            .as_ref()
-            .filter(|execution| execution.actor == actor && execution.entered)
-        else {
-            return Ok((claim.status(root), None));
-        };
-        if claim.receipt.is_some() {
-            return Ok((claim.status(root), None));
-        }
-        let file = match claim.custody(root)? {
-            GeneratedFileCustody::Verified(file) => file,
-            GeneratedFileCustody::Unavailable(file, _) => {
-                return Ok((
-                    FileStatus::Unavailable {
-                        recorded: Some(file),
-                    },
-                    None,
-                ));
+    write(
+        root,
+        |db, owner| {
+            let claim =
+                read_claim(db, owner, request, access)?.ok_or(Error::WriteOutcomeUnknown)?;
+            #[cfg(test)]
+            draft_order::tests::pause_at(root, "claimed-letter-before-import");
+            let Some(execution) = claim
+                .executor
+                .as_ref()
+                .filter(|execution| execution.actor == actor && execution.entered)
+            else {
+                return Ok((claim.status(root), None));
+            };
+            if claim.receipt.is_some() {
+                return Ok((claim.status(root), None));
             }
-            GeneratedFileCustody::Pending => {
-                let docs = DocumentStore::new(root);
-                let destination = ClaimDestination {
-                    profile: owner.0,
-                    existing: Some(execution.documents),
-                };
-                access.recheck()?;
-                let imported = claim
-                    .with_binding(|binding| docs.import_claimed_generated(binding, destination))
-                    .map_err(|_| Error::WriteOutcomeUnknown)?;
-                match claim.custody(root)? {
-                    GeneratedFileCustody::Verified(file) if file == imported => file,
-                    _ => return Err(Error::WriteOutcomeUnknown),
+            let file = match claim.custody(root)? {
+                GeneratedFileCustody::Verified(file) => file,
+                GeneratedFileCustody::Unavailable(file, _) => {
+                    return Ok((
+                        FileStatus::Unavailable {
+                            recorded: Some(file),
+                        },
+                        None,
+                    ));
                 }
-            }
-        };
-        #[cfg(test)]
-        draft_order::tests::pause_at(root, "claimed-letter-after-import");
-        record_receipt(db, request, &claim, &file)?;
-        Ok((FileStatus::Saved(file), None))
-    }, access)
+                GeneratedFileCustody::Pending => {
+                    let docs = DocumentStore::new(root);
+                    let destination = ClaimDestination {
+                        profile: owner.0,
+                        existing: Some(execution.documents),
+                    };
+                    access.recheck()?;
+                    let imported = claim
+                        .with_binding(|binding| docs.import_claimed_generated(binding, destination))
+                        .map_err(|_| Error::WriteOutcomeUnknown)?;
+                    match claim.custody(root)? {
+                        GeneratedFileCustody::Verified(file) if file == imported => file,
+                        _ => return Err(Error::WriteOutcomeUnknown),
+                    }
+                }
+            };
+            #[cfg(test)]
+            draft_order::tests::pause_at(root, "claimed-letter-after-import");
+            record_receipt(db, request, &claim, &file)?;
+            Ok((FileStatus::Saved(file), None))
+        },
+        access,
+    )
 }
 
 fn record_receipt(

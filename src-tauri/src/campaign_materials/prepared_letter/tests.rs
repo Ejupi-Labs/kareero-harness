@@ -4,7 +4,9 @@ use crate::applicant_enrollment_review::local_letter_test_owner as owner;
 use crate::campaign_materials::{
     letter_draft::{self, file, recovery},
     local_letter::{Applicability, Style},
-    standalone_letter::{self, ActiveAnchor, HistoryAnchor, OriginalLetter, Vacancy, tests::letter_fixture},
+    standalone_letter::{
+        self, ActiveAnchor, HistoryAnchor, OriginalLetter, Vacancy, tests::letter_fixture,
+    },
 };
 use crate::career_documents::{DocumentMember, DocumentOrigin, DocumentStore, StoredDocument};
 use serde_json::{Value, json};
@@ -60,19 +62,30 @@ fn word_bytes(root: &Path, document: &StoredDocument, operation: &Operation) -> 
         }
     );
     assert_eq!(member.bytes.len(), document.byte_length as usize);
-    assert_eq!(format!("{:x}", Sha256::digest(&member.bytes)), document.content_digest);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&member.bytes)),
+        document.content_digest
+    );
     member.bytes
 }
 
 fn word_paragraphs(bytes: &[u8]) -> Vec<String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut xml = String::new();
-    archive.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
     xml.split("<w:t xml:space=\"preserve\">")
         .skip(1)
         .map(|part| {
-            part.split_once("</w:t>").unwrap().0
-                .replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&")
+            part.split_once("</w:t>")
+                .unwrap()
+                .0
+                .replace("&gt;", ">")
+                .replace("&lt;", "<")
+                .replace("&amp;", "&")
         })
         .collect()
 }
@@ -87,27 +100,49 @@ fn material_and_document_bytes(root: &Path) -> (Vec<u8>, Vec<u8>) {
 fn new_view(applicant: &owner::Fixture) -> (file::presentation::Presentations, Uuid) {
     let views = file::presentation::Presentations::default();
     let generation = Uuid::new_v4();
-    let profile = crate::store_file::StoreFile::bind(
-        &applicant.root, crate::campaign_materials::FILE, true,
-    ).unwrap().witness().unwrap().0;
-    views.set_active(Some(file::presentation::ActiveView {
-        applicant: applicant.applicant_id(),
-        generation,
-        window: "main".into(),
-        root: applicant.root.clone(),
-        profile,
-    })).unwrap();
+    let profile =
+        crate::store_file::StoreFile::bind(&applicant.root, crate::campaign_materials::FILE, true)
+            .unwrap()
+            .witness()
+            .unwrap()
+            .0;
+    views
+        .set_active(Some(file::presentation::ActiveView {
+            applicant: applicant.applicant_id(),
+            generation,
+            window: "main".into(),
+            root: applicant.root.clone(),
+            profile,
+        }))
+        .unwrap();
     views.allow_controlled_presentation();
     (views, generation)
 }
 
 fn shown_file(
-    applicant: &owner::Fixture, operation: &Operation, views: &file::presentation::Presentations,
-    generation: Uuid, review_id: Uuid, input: &file::ReviewInput,
+    applicant: &owner::Fixture,
+    operation: &Operation,
+    views: &file::presentation::Presentations,
+    generation: Uuid,
+    review_id: Uuid,
+    input: &file::ReviewInput,
 ) -> Value {
-    let reviewed = with_original(Some(&applicant.config), &applicant.root, operation, |access| {
-        views.review_with_access(&applicant.root, "main", Some(generation), Some(review_id), input.clone(), access)
-    }).unwrap();
+    let reviewed = with_original(
+        Some(&applicant.config),
+        &applicant.root,
+        operation,
+        |access| {
+            views.review_with_access(
+                &applicant.root,
+                "main",
+                Some(generation),
+                Some(review_id),
+                input.clone(),
+                access,
+            )
+        },
+    )
+    .unwrap();
     let shown = serde_json::to_value(reviewed).unwrap();
     assert_eq!(shown["status"], "current");
     assert_eq!(shown["canSave"], true);
@@ -125,39 +160,63 @@ struct EditedProof {
 }
 
 fn exercise_personal_opening(
-    applicant: &owner::Fixture, request: &Request, original: &Review,
-    original_document: &StoredDocument, frozen: &(String, Vec<u8>),
+    applicant: &owner::Fixture,
+    request: &Request,
+    original: &Review,
+    original_document: &StoredDocument,
+    frozen: &(String, Vec<u8>),
 ) -> EditedProof {
     let (config, root) = (&applicant.config, &applicant.root);
     let operation = &original.operation;
     let projection = original.local_letter.as_deref().unwrap();
     assert!(request.panta_context_id.is_none());
     let anchor = ActiveAnchor {
-        vacancy: Vacancy::Campaign { campaign_id: request.campaign_id.unwrap() },
+        vacancy: Vacancy::Campaign {
+            campaign_id: request.campaign_id.unwrap(),
+        },
         assessment: request.assessment_id,
         selection: request.selection.clone(),
         original: operation.clone(),
     };
     let goal = Uuid::parse_str(&anchor.selection.goal_id).unwrap();
-    let history_anchor = || HistoryAnchor { goal, original: operation.clone() };
-    let draft_history = || recovery::History { goal, original: operation.clone(), before: None };
+    let history_anchor = || HistoryAnchor {
+        goal,
+        original: operation.clone(),
+    };
+    let draft_history = || recovery::History {
+        goal,
+        original: operation.clone(),
+        before: None,
+    };
 
     // The historical letter and its separately saved Word document are open
     // under the same retained owner even though the direction was withdrawn.
     let original_held = with_original(Some(config), root, operation, |access| {
         let active = standalone_letter::read_active_with_access(root, anchor.clone(), access)?;
-        let OriginalLetter::Editable { original, draft_revision: None } = active else {
+        let OriginalLetter::Editable {
+            original,
+            draft_revision: None,
+        } = active
+        else {
             panic!("the original applicant should be able to edit the retained letter");
         };
         assert_eq!(original.operation, *operation);
         assert_eq!(original.local_letter.as_deref(), Some(projection));
         assert_eq!(original.document.as_ref(), Some(original_document));
         assert!(matches!(original.state, State::Saved));
-        assert_eq!(serde_json::to_value(&original).unwrap(),
-                   serde_json::to_value(standalone_letter::read_history_with_access(root, history_anchor(), access)?).unwrap());
+        assert_eq!(
+            serde_json::to_value(&original).unwrap(),
+            serde_json::to_value(standalone_letter::read_history_with_access(
+                root,
+                history_anchor(),
+                access
+            )?)
+            .unwrap()
+        );
         assert!(word_bytes(root, original_document, operation) == frozen.1);
         Ok(serde_json::to_value(original).unwrap())
-    }).unwrap();
+    })
+    .unwrap();
 
     // One authored opening changes; the other two person-authored slots and
     // the already reviewed local letter stay exactly as they were.
@@ -166,12 +225,17 @@ fn exercise_personal_opening(
     let edit = Uuid::new_v4();
     let input: letter_draft::SaveInput = serde_json::from_value(json!({
         "anchor":anchor,"requestId":edit,"expectedParent":null,"wording":wording
-    })).unwrap();
+    }))
+    .unwrap();
     let query = json!({
         "goal":goal,"original":operation,"requestId":edit,"expectedParent":null,"wording":wording
     });
     let recover_edit = || serde_json::from_value::<recovery::Request>(query.clone()).unwrap();
-    let document_count = DocumentStore::new(root).list_documents(None).unwrap().documents.len();
+    let document_count = DocumentStore::new(root)
+        .list_documents(None)
+        .unwrap()
+        .documents
+        .len();
     let before = material_and_document_bytes(root);
     assert!(letter_draft::save(root, input.clone()).is_err());
     assert!(standalone_letter::read_active(root, anchor.clone()).is_err());
@@ -182,8 +246,12 @@ fn exercise_personal_opening(
     assert!(material_and_document_bytes(root) == before);
 
     let saved = with_original(Some(config), root, operation, |access| {
-        Ok(serde_json::to_value(letter_draft::save_with_access(root, input.clone(), access)?).unwrap())
-    }).unwrap();
+        Ok(
+            serde_json::to_value(letter_draft::save_with_access(root, input.clone(), access)?)
+                .unwrap(),
+        )
+    })
+    .unwrap();
     assert_eq!(saved["requestId"], json!(edit));
     assert_eq!(saved["original"], json!(operation));
     assert_eq!(saved["intended"], wording);
@@ -204,32 +272,58 @@ fn exercise_personal_opening(
     // Neither history nor a recovered Save grants admission to a new file.
     with_original(Some(config), root, operation, |access| {
         let active = standalone_letter::read_active_with_access(root, anchor.clone(), access)?;
-        let OriginalLetter::Editable { original, draft_revision: Some(draft) } = active else {
+        let OriginalLetter::Editable {
+            original,
+            draft_revision: Some(draft),
+        } = active
+        else {
             panic!("the approved owner should reopen the exact personal revision");
         };
         assert_eq!(serde_json::to_value(original).unwrap(), original_held);
         assert_eq!(serde_json::to_value(draft).unwrap(), *revision);
         let history = standalone_letter::read_history_with_access(root, history_anchor(), access)?;
         assert_eq!(serde_json::to_value(history).unwrap(), original_held);
-        let list = serde_json::to_value(recovery::history_with_access(root, draft_history(), access)?).unwrap();
+        let list = serde_json::to_value(recovery::history_with_access(
+            root,
+            draft_history(),
+            access,
+        )?)
+        .unwrap();
         assert_eq!(list["saves"], json!([saved]));
         assert_eq!(list["nextBefore"], Value::Null);
-        let checked = serde_json::to_value(recovery::check_with_access(root, recover_edit(), access)?).unwrap();
+        let checked =
+            serde_json::to_value(recovery::check_with_access(root, recover_edit(), access)?)
+                .unwrap();
         assert_eq!(checked["result"]["save"], saved);
-        let resumed = serde_json::to_value(recovery::continue_save_with_access(root, recover_edit(), access)?).unwrap();
+        let resumed = serde_json::to_value(recovery::continue_save_with_access(
+            root,
+            recover_edit(),
+            access,
+        )?)
+        .unwrap();
         assert_eq!(resumed, checked);
-        assert_eq!(serde_json::to_value(letter_draft::save_with_access(root, input.clone(), access)?).unwrap(), saved);
+        assert_eq!(
+            serde_json::to_value(letter_draft::save_with_access(root, input.clone(), access)?)
+                .unwrap(),
+            saved
+        );
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     assert!(material_and_document_bytes(root) == held);
 
     let selected: file::ReviewInput = serde_json::from_value(json!({
         "anchor":anchor,"revisionId":revision_id
-    })).unwrap();
+    }))
+    .unwrap();
     assert!(file::review(root, selected.clone()).is_err());
     let passive = with_original(Some(config), root, operation, |access| {
-        Ok(serde_json::to_value(file::review_with_access(root, selected.clone(), access)?).unwrap())
-    }).unwrap();
+        Ok(
+            serde_json::to_value(file::review_with_access(root, selected.clone(), access)?)
+                .unwrap(),
+        )
+    })
+    .unwrap();
     assert_eq!(passive["status"], "current");
     assert_eq!(passive["canSave"], false);
     assert!(passive.get("presentation").is_none());
@@ -243,39 +337,86 @@ fn exercise_personal_opening(
     let file_request = Uuid::new_v4();
     let file_input: file::FileSaveInput = serde_json::from_value(json!({
         "review":selected,"requestId":file_request,"reviewDigest":reviewed["reviewDigest"]
-    })).unwrap();
+    }))
+    .unwrap();
     let (old_views, old_generation) = new_view(applicant);
     let old_review = Uuid::new_v4();
-    let old = shown_file(applicant, operation, &old_views, old_generation, old_review, &selected);
+    let old = shown_file(
+        applicant,
+        operation,
+        &old_views,
+        old_generation,
+        old_review,
+        &selected,
+    );
     assert_eq!(old["file"], *reviewed);
     let old_token = presentation_token(&old);
     assert!(file::check(root, file_input.clone()).is_err());
     assert!(file::finish(root, file_input.clone()).is_err());
-    assert!(file::save_presented(root, &old_views, "main", Some(old_token), file_input.clone(), false).is_err());
+    assert!(
+        file::save_presented(
+            root,
+            &old_views,
+            "main",
+            Some(old_token),
+            file_input.clone(),
+            false
+        )
+        .is_err()
+    );
     old_views.retire("main", old_review).unwrap();
     let refused = with_original(Some(config), root, operation, |access| {
-        Ok(serde_json::to_value(file::save_presented_with_access(root, &old_views, "main",
-            Some(old_token), file_input.clone(), false, access)?).unwrap())
-    }).unwrap();
+        Ok(serde_json::to_value(file::save_presented_with_access(
+            root,
+            &old_views,
+            "main",
+            Some(old_token),
+            file_input.clone(),
+            false,
+            access,
+        )?)
+        .unwrap())
+    })
+    .unwrap();
     assert_eq!(refused["status"], "held");
     let unobserved = with_original(Some(config), root, operation, |access| {
-        Ok(serde_json::to_value(file::check_with_access(root, file_input.clone(), access)?).unwrap())
-    }).unwrap();
+        Ok(
+            serde_json::to_value(file::check_with_access(root, file_input.clone(), access)?)
+                .unwrap(),
+        )
+    })
+    .unwrap();
     assert_eq!(unobserved["status"], "not_observed");
     assert_eq!(unobserved["file"], *reviewed);
     assert!(material_and_document_bytes(root) == held);
     drop(old_views);
 
     let (fresh_views, generation) = new_view(applicant);
-    let fresh = shown_file(applicant, operation, &fresh_views, generation, Uuid::new_v4(), &selected);
+    let fresh = shown_file(
+        applicant,
+        operation,
+        &fresh_views,
+        generation,
+        Uuid::new_v4(),
+        &selected,
+    );
     let token = presentation_token(&fresh);
     assert_ne!(token, old_token);
     assert_eq!(fresh["file"], *reviewed);
     assert!(material_and_document_bytes(root) == held);
     let stored = with_original(Some(config), root, operation, |access| {
-        Ok(serde_json::to_value(file::save_presented_with_access(root, &fresh_views, "main",
-            Some(token), file_input.clone(), false, access)?).unwrap())
-    }).unwrap();
+        Ok(serde_json::to_value(file::save_presented_with_access(
+            root,
+            &fresh_views,
+            "main",
+            Some(token),
+            file_input.clone(),
+            false,
+            access,
+        )?)
+        .unwrap())
+    })
+    .unwrap();
     assert_eq!(stored["status"], "saved");
     assert_eq!(stored["requestId"], json!(file_request));
     assert_eq!(stored["file"], *reviewed);
@@ -288,9 +429,21 @@ fn exercise_personal_opening(
     assert_eq!(document.filename, "Cover letter.docx");
     assert_eq!(json!(document.filename), reviewed["filename"]);
     assert_eq!(document.format, "docx");
-    assert_eq!(DocumentStore::new(root).list_documents(None).unwrap().documents.len(), document_count + 1);
+    assert_eq!(
+        DocumentStore::new(root)
+            .list_documents(None)
+            .unwrap()
+            .documents
+            .len(),
+        document_count + 1
+    );
     let public = stored.to_string();
-    for secret in ["Use short sentences.", "applicantId", "ownerScope", "directionEvidence"] {
+    for secret in [
+        "Use short sentences.",
+        "applicantId",
+        "ownerScope",
+        "directionEvidence",
+    ] {
         assert!(!public.contains(secret));
     }
     assert_eq!(json!(document.content_digest), reviewed["contentDigest"]);
@@ -299,23 +452,37 @@ fn exercise_personal_opening(
 
     let after = material_and_document_bytes(root);
     let actual = with_original(Some(config), root, operation, |access| {
-        let checked = serde_json::to_value(file::check_with_access(root, file_input.clone(), access)?).unwrap();
+        let checked =
+            serde_json::to_value(file::check_with_access(root, file_input.clone(), access)?)
+                .unwrap();
         assert_eq!(checked, stored);
-        let finished = serde_json::to_value(file::finish_with_access(root, file_input.clone(), access)?).unwrap();
+        let finished =
+            serde_json::to_value(file::finish_with_access(root, file_input.clone(), access)?)
+                .unwrap();
         assert_eq!(finished, stored);
-        let original_read = standalone_letter::read_history_with_access(root, history_anchor(), access)?;
+        let original_read =
+            standalone_letter::read_history_with_access(root, history_anchor(), access)?;
         assert_eq!(serde_json::to_value(original_read).unwrap(), original_held);
         let active = standalone_letter::read_active_with_access(root, anchor.clone(), access)?;
-        let OriginalLetter::Editable { draft_revision: Some(draft), .. } = active else {
+        let OriginalLetter::Editable {
+            draft_revision: Some(draft),
+            ..
+        } = active
+        else {
             panic!("the approved applicant should reopen the saved edit");
         };
         assert_eq!(serde_json::to_value(draft).unwrap(), *revision);
         assert!(word_bytes(root, original_document, operation) == frozen.1);
         Ok(word_bytes(root, &document, &origin))
-    }).unwrap();
+    })
+    .unwrap();
     let mut expected = word_paragraphs(&frozen.1);
     assert!(expected.len() > 2);
-    assert!(!expected.iter().any(|paragraph| paragraph == PERSONAL_OPENING));
+    assert!(
+        !expected
+            .iter()
+            .any(|paragraph| paragraph == PERSONAL_OPENING)
+    );
     expected.insert(1, PERSONAL_OPENING.into());
     assert_eq!(word_paragraphs(&actual), expected);
     assert!(claimed(root, operation) == *frozen);
@@ -329,12 +496,31 @@ fn exercise_personal_opening(
     assert!(file::review(root, selected).is_err());
     assert!(file::check(root, file_input.clone()).is_err());
     assert!(file::finish(root, file_input.clone()).is_err());
-    assert!(file::save_presented(root, &file::presentation::Presentations::default(), "main",
-        None, file_input.clone(), false).is_err());
-    assert_eq!(DocumentStore::new(root).list_documents(None).unwrap().documents.len(), document_count + 1);
+    assert!(
+        file::save_presented(
+            root,
+            &file::presentation::Presentations::default(),
+            "main",
+            None,
+            file_input.clone(),
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(
+        DocumentStore::new(root)
+            .list_documents(None)
+            .unwrap()
+            .documents
+            .len(),
+        document_count + 1
+    );
     assert!(material_and_document_bytes(root) == after);
 
-    EditedProof { query, file: file_input }
+    EditedProof {
+        query,
+        file: file_input,
+    }
 }
 
 #[test]
@@ -418,15 +604,28 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert!(check(config, root, operation).is_err());
     assert!(save(&reopened, config, root, operation).is_err());
     let retired = material_and_document_bytes(root);
-    assert!(with_original(Some(config), root, operation, |access| {
-        recovery::check_with_access(root, serde_json::from_value(edited.query.clone()).unwrap(), access)
-    }).is_err());
-    assert!(with_original(Some(config), root, operation, |access| {
-        file::check_with_access(root, edited.file.clone(), access)
-    }).is_err());
-    assert!(with_original(Some(config), root, operation, |access| {
-        file::finish_with_access(root, edited.file, access)
-    }).is_err());
+    assert!(
+        with_original(Some(config), root, operation, |access| {
+            recovery::check_with_access(
+                root,
+                serde_json::from_value(edited.query.clone()).unwrap(),
+                access,
+            )
+        })
+        .is_err()
+    );
+    assert!(
+        with_original(Some(config), root, operation, |access| {
+            file::check_with_access(root, edited.file.clone(), access)
+        })
+        .is_err()
+    );
+    assert!(
+        with_original(Some(config), root, operation, |access| {
+            file::finish_with_access(root, edited.file, access)
+        })
+        .is_err()
+    );
     assert!(material_and_document_bytes(root) == retired);
     assert_eq!(claimed(root, operation), frozen);
 }

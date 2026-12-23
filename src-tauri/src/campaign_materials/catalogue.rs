@@ -43,9 +43,8 @@ impl CataloguePage {
             .into_iter()
             .map(|item| match item {
                 CatalogueItem::Review(review) => Ok(*review),
-                CatalogueItem::Unavailable { .. } | CatalogueItem::LocalLetterUnavailable { .. } => {
-                    Err(Error::ReviewUnavailable)
-                }
+                CatalogueItem::Unavailable { .. }
+                | CatalogueItem::LocalLetterUnavailable { .. } => Err(Error::ReviewUnavailable),
             })
             .collect::<Result<_, _>>()?;
         Ok(ReviewPage {
@@ -230,9 +229,7 @@ impl Snapshot {
                 Selected::Personal {
                     operation,
                     content_digest,
-                } => {
-                    project_personal(config, root, self.goal, operation, content_digest)
-                }
+                } => project_personal(config, root, self.goal, operation, content_digest),
             })
             .collect();
         career_document_db::check_binding(&self.witness, root, FILE)
