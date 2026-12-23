@@ -16,8 +16,10 @@ class WebKitBridge:
 
     def observe(self, pane, forward, returned, position):
         require(self.edge is None and position == 0 and returned is not None and forward is not None)
+        require(pane.getRoleName() == "scroll pane" and forward.getRoleName() == "filler")
         host = forward.get_parent()
-        require(host is not None and len({host, forward, returned, pane}) == 4)
+        require(host is not None and host not in (forward, returned, pane))
+        require(pane not in (forward, returned) and forward != returned)
         self.edge = (host, forward, returned, pane)
         self.initial = self._inspect()
 
