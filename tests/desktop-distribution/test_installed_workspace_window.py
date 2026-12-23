@@ -1,6 +1,8 @@
 """Controls for the native first-use dialog and ordinary Today window."""
 
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 import tempfile
 from contextlib import contextmanager
 import unittest
@@ -219,6 +221,175 @@ class WorkspaceWindowTests(unittest.TestCase):
                             desktop.visit(Path('/synthetic/kareero'), 'a' * 64, False, callback, Mock())
                         self.assertEqual(events.count('launch'), 1)
                         self.assertEqual(events.count('space'), 1)
+
+
+class AccessibleHandle:
+    def __init__(self, role, pid, parent=None, name='', flags=(), index=None):
+        self.role, self.pid, self.parent, self.name = role, pid, parent, name
+        self.description, self.flags, self.children = '', set(flags), []
+        self.index = index
+        self.application = None
+        self.on_clear = lambda: None
+
+    @property
+    def childCount(self):
+        return len(self.children)
+
+    def add(self, role, pid=None, name='', flags=()):
+        child = AccessibleHandle(role, self.pid if pid is None else pid, self, name, flags)
+        child.application = self.application
+        self.children.append(child)
+        return child
+
+    def clear_cache(self):
+        self.on_clear()
+
+    def get_process_id(self):
+        return self.pid
+
+    def get_parent(self):
+        return self.parent
+
+    def getChildAtIndex(self, index):
+        return self.children[index]
+
+    def get_index_in_parent(self):
+        return self.index if self.index is not None else self.parent.children.index(self)
+
+    def get_application(self):
+        return self.application
+
+    def getRoleName(self):
+        return self.role
+
+    def getState(self):
+        return SimpleNamespace(contains=lambda state: state in self.flags)
+
+    def queryComponent(self):
+        return SimpleNamespace(getExtents=lambda coord: SimpleNamespace(x=10, y=10, width=200, height=30))
+
+    def queryText(self):
+        raise NotImplementedError
+
+
+class EmbeddedTodayTraversal(unittest.TestCase):
+    def setUp(self):
+        self.desktop = AccessibleHandle('desktop frame', 1)
+        self.application = self.desktop.add('application', OWNER)
+        self.application.application = self.application
+        self.frame = self.application.add('frame', OWNER, 'Kareero')
+        self.host = self.frame.add('filler')
+        self.filler = self.host.add('filler', OWNER + 1)
+        self.pane = self.filler.add('scroll pane')
+        self.alias = AccessibleHandle('filler', OWNER + 1, self.host, index=0)
+        self.alias.application = self.application
+        self.alias.children = [self.pane]
+        self.pane.parent = self.alias
+        self.pane.add('heading', name='Today', flags=VISIBLE)
+        self.pane.add('push button', name='Today', flags=BUTTON)
+        self.pane.add('push button', name='Create a goal', flags=BUTTON)
+        self.pane.add('section', name='No saved goals yet.', flags=VISIBLE)
+        flags = set(desktop.STATES) | {'DEFUNCT', 'ACTIVE'}
+        self.at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda index: self.desktop), DESKTOP_COORDS=0,
+                                  **{'STATE_' + flag: flag for flag in flags})
+
+    def rows(self, today=True):
+        repository = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+        with patch.dict(sys.modules, {'pyatspi': self.at, 'gi': SimpleNamespace(repository=repository),
+                                     'gi.repository': repository}), \
+             patch.object(desktop, 'belongs', side_effect=lambda pid, owner: pid in (owner, owner + 1)):
+            return desktop.accessible_rows(OWNER, today=today)
+
+    def test_only_the_today_forward_tree_accepts_the_specific_embedded_handle(self):
+        rows = self.rows()
+        by_node = {row['id']: row for row in rows}
+        self.assertIn(self.filler, by_node)
+        self.assertNotIn(self.alias, by_node)
+        self.assertIs(by_node[self.pane]['parent'], self.filler)
+        desktop.check_today(rows, VIEW, OWNER)
+        with self.assertRaisesRegex(desktop.WindowFailure, '^accessibility-unavailable$'):
+            self.rows(today=False)
+        self.pane.parent = self.filler
+        self.assertEqual(self.rows(today=False), self.rows(today=True))
+
+    def test_nonreciprocal_relationship_does_not_accept_other_handles_or_states(self):
+        for change in (
+                lambda: setattr(self.alias, 'role', 'panel'),
+                lambda: setattr(self.alias, 'pid', OWNER),
+                lambda: setattr(self.alias, 'pid', OWNER + 2),
+                lambda: setattr(self.alias, 'parent', self.frame),
+                lambda: setattr(self.alias, 'application', self.desktop),
+                lambda: setattr(self.alias, 'index', 1),
+                lambda: setattr(self.alias, 'children', []),
+                lambda: setattr(self.alias, 'children', [self.pane.children[0]]),
+                lambda: self.alias.children.append(self.pane),
+                lambda: self.filler.children.append(self.pane.children[0]),
+                lambda: self.host.children.append(self.alias),
+                lambda: self.alias.flags.add('FOCUSABLE'),
+                lambda: self.alias.flags.add('DEFUNCT'),
+                lambda: self.filler.flags.add('EDITABLE'),
+                lambda: setattr(self.pane, 'role', 'panel')):
+            with self.subTest(change=change):
+                self.setUp()
+                change()
+                with self.assertRaisesRegex(desktop.WindowFailure, '^today-tree$'):
+                    self.rows()
+
+    def test_second_boundary_and_late_relationship_or_state_changes_are_refused(self):
+        def second_boundary():
+            host = self.frame.add('filler')
+            filler = host.add('filler', OWNER + 1)
+            pane = filler.add('scroll pane')
+            alias = AccessibleHandle('filler', OWNER + 1, host, index=0)
+            alias.application = self.application
+            alias.children = [pane]
+            pane.parent = alias
+
+        second_boundary()
+        with self.assertRaisesRegex(desktop.WindowFailure, '^today-tree$'):
+            self.rows()
+        for mutation in (lambda: setattr(self.pane, 'parent', self.filler),
+                         lambda: self.alias.flags.add('FOCUSED'),
+                         lambda: self.pane.children.reverse(),
+                         lambda: self.alias.children.clear()):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                # Mutate only in the final refresh of the application root.
+                self.application.on_clear = lambda: setattr(self.application, 'on_clear', mutation)
+                with self.assertRaisesRegex(desktop.WindowFailure, '^today-tree$'):
+                    self.rows()
+
+    def test_missing_and_clipped_landmarks_have_separate_failure_reasons(self):
+        rows = self.rows()
+        target = next(row for row in rows if row['name'] == 'Create a goal')
+        target['name'] = 'another control'
+        with self.assertRaisesRegex(desktop.WindowFailure, '^today-control$'):
+            desktop.check_today(rows, VIEW, OWNER)
+        target['name'] = 'Create a goal'
+        target['rect'] = (10, 695, 100, 30)
+        with self.assertRaisesRegex(desktop.WindowFailure, '^today-clipped$'):
+            desktop.check_today(rows, VIEW, OWNER)
+
+    def test_last_bounded_today_failure_is_retained_and_dialog_snapshot_stays_strict(self):
+        app = desktop.Window(Mock(pid=OWNER), 'generation', Path('/synthetic/bin/kareero'),
+                             Path('/synthetic/program/kareero'), 'a' * 64, (), Mock())
+        app.window, app.title = '0x41', desktop.DIALOG_TITLE
+        app.active = Mock()
+        app.viewport = Mock(return_value=VIEW)
+        with patch.object(desktop, 'accessible_rows', return_value=[]) as traversal:
+            app.snapshot()
+            traversal.assert_called_once_with(OWNER, today=False)
+        app.owned_windows = Mock(return_value=[('0x42', OWNER, 'Kareero')])
+        app.foreground = Mock(return_value=True)
+        for reason in ('today-tree', 'today-control', 'today-clipped'):
+            with self.subTest(reason=reason), \
+                 patch.object(desktop.time, 'monotonic', side_effect=[0, 0, 36]), \
+                 patch.object(desktop.time, 'sleep'), \
+                 patch.object(app, 'snapshot', side_effect=desktop.WindowFailure(reason)) as snapshot:
+                app.window, app.title = '0x41', desktop.DIALOG_TITLE
+                with self.assertRaisesRegex(desktop.WindowFailure, '^' + reason + '$'):
+                    app.today()
+                snapshot.assert_called_once_with(today=True)
 
 
 class ExceptionalRetirement(unittest.TestCase):
