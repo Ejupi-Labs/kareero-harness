@@ -745,6 +745,10 @@ class FirefoxSession:
         self.observations = []
         self.presentation_title = None
         self.load_binding = None
+        self.waiting_for_picker = False
+        self.listed_candidate = None
+        self.listed_title = None
+        self.first_active_untitled = False
 
     def mark(self, step):
         require(len(self.observations) < len(FIREFOX_STEPS) and FIREFOX_STEPS[len(self.observations)] == step,
@@ -941,9 +945,23 @@ class FirefoxSession:
         require(active.isdigit() and focused.isdigit(), reason)
         return int(active), int(focused)
 
+    def retain_listed_candidate(self, candidate):
+        if not self.waiting_for_picker:
+            return
+        # A listed but not yet active transient is only a veto on replacement
+        # or disappearance. Nothing here establishes its ownership or focus.
+        if self.listed_candidate is not None:
+            require(candidate is not None and candidate[0] == self.listed_candidate, PICKER_OWNER)
+        if candidate is not None:
+            self.listed_candidate = candidate[0]
+            if candidate[4]:
+                require(self.listed_title is None or self.listed_title == candidate[4], CAPTION_CHANGED)
+                self.listed_title = candidate[4]
+
     def picker_owner(self, expected=None, *, allow_pending=False):
         rows = self.owned_windows(PICKER_OWNER)
         candidate = picker_window_row(rows, self.window)
+        self.retain_listed_candidate(candidate)
         browser_caption = next(row[4] for row in rows if row[0] == self.window)
         main = int(self.window, 16)
         if candidate is None:
@@ -955,6 +973,7 @@ class FirefoxSession:
             # query. Identify it independently before crediting that change.
             # This observation never authorizes input or replaces a lost XID.
             candidate = picker_window_row(self.owned_windows(PICKER_OWNER), self.window)
+            self.retain_listed_candidate(candidate)
             require(candidate is not None and set(crossing) <= {main, int(candidate[0], 16)}, PICKER_OWNER)
         target = candidate[0]
         require(expected is None or expected == target, PICKER_OWNER)
@@ -974,26 +993,37 @@ class FirefoxSession:
         require(next(row[4] for row in after_rows if row[0] == self.window) == browser_caption, PICKER_OWNER)
         self.owned_generation(PICKER_OWNER)
         require(candidate[4] == after[4], CAPTION_WINDOW_CHANGED)
+        self.retain_listed_candidate(after)
         require(not (captions and candidate[4]) or captions[0] == candidate[4], CAPTION_WINDOW_CONFLICT)
         (raw_x_caption if self.load_binding is not None else x_caption)((*captions, candidate[4]))
         return target, (*captions, candidate[4], after[4]), browser_caption
 
     def wait_for_picker(self):
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline:
-            owned = self.picker_owner(allow_pending=True)
-            if owned:
-                self.observe_presentation_title(owned[1])
-                return owned[0]
-            time.sleep(0.1)
-        raise CheckFailure("firefox-file-picker-dialog")
+        self.waiting_for_picker = True
+        self.listed_candidate = self.listed_title = None
+        self.first_active_untitled = False
+        try:
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                owned = self.picker_owner(allow_pending=True)
+                if owned:
+                    title = self.observe_presentation_title(owned[1])
+                    self.first_active_untitled = title is None
+                    return owned[0]
+                time.sleep(0.1)
+            raise CheckFailure("firefox-file-picker-dialog")
+        finally:
+            self.waiting_for_picker = False
 
     def observe_presentation_title(self, captions):
         title = (raw_x_caption if self.load_binding is not None else x_caption)(captions)
+        require(not (self.load_binding is not None and self.first_active_untitled
+                     and title is not None and title not in FILE_TITLES), CAPTION_MISSING)
         if self.load_binding is not None and (title is not None and title not in FILE_TITLES
                 or self.presentation_title is not None and self.presentation_title not in FILE_TITLES):
             title = bound_window_caption(captions)
         if title is not None:
+            require(self.listed_title is None or self.listed_title == title, CAPTION_CHANGED)
             require(self.presentation_title is None or self.presentation_title == title, CAPTION_CHANGED)
             self.presentation_title = title
         return title
@@ -1025,6 +1055,8 @@ class FirefoxSession:
                     # Remembered X evidence constrains the fresh complete
                     # observation but never supplies a missing current caption.
                     require(self.presentation_title is None or chooser[4] == self.presentation_title, CAPTION_CHANGED)
+                    require(self.listed_title is None or chooser[4] == self.listed_title, CAPTION_CHANGED)
+                    require(not (bound_identity(picker_identity(chooser)) and self.first_active_untitled), CAPTION_MISSING)
                     if dialog_browser(chooser[0], chooser[3]):
                         require(before_title is not None and after_title is not None, CAPTION_MISSING)
                 return chooser, viewport
@@ -1114,6 +1146,8 @@ class FirefoxSession:
     def load_file(self):
         stage = "presentation"
         self.presentation_title = None
+        self.listed_candidate = self.listed_title = None
+        self.first_active_untitled = False
         try:
             target = self.wait_for_picker()
             stage = "dialog"
