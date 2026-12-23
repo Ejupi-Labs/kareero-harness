@@ -464,6 +464,8 @@ describe('default local letter preparation through the registered desktop', () =
       } else {
         expect(language.disabled).toBe(false);
         expect(app.root.textContent).toContain('The writing direction or selected evidence changed.');
+        expect(app.root.textContent).toContain('Refresh saved drafts');
+        expect(document.activeElement).toBe(app.field('check-local-letter'));
         expect(app.root.querySelector('[data-material-focus="check-review"]')).toBeNull();
         expect(visibleButton(app.root, 'Prepare local letter')).toBeUndefined();
         await app.clickField('check-local-letter');
