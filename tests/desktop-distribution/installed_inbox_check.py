@@ -67,6 +67,7 @@ DOCUMENT_FAILURES = FAILURES | {
     "capture-fact", "capture-packet-open", "capture-packet-identity", "capture-packet-motivation",
     "capture-packet-motivation-question", "capture-packet-motivation-control", "capture-packet-motivation-clipped",
     "capture-packet-motivation-duplicate", "capture-packet-motivation-name", "capture-packet-motivation-state",
+    "capture-packet-motivation-role", "capture-packet-motivation-relation",
     "capture-packet-motivation-focus", "capture-packet-motivation-entry", "capture-packet-motivation-readback",
     "capture-fact-control", "capture-fact-focus", "capture-fact-clipped", "capture-fact-already-selected",
     "capture-fact-key", "capture-fact-readback",
