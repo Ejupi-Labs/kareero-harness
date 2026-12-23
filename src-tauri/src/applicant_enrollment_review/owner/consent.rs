@@ -8,14 +8,15 @@ use crate::applicant_enrollment_bootstrap::linux::{
 use crate::applicant_enrollment_bootstrap::linux::{
     Cut, Unconfirmed,
     anchor::{
-        PassiveRegistryConsent, PreparedRegistryContent, SettledNamedEnrollment,
-        WritingAccess, enroll_named_registry, read_named_receipt, with_protected_writing,
+        PassiveRegistryConsent, PreparedRegistryContent, SettledNamedEnrollment, WritingAccess,
+        enroll_named_registry, read_named_receipt, with_protected_writing,
         writing_store::{self, WritingStoreRequest, WritingStoreState},
     },
 };
 #[cfg(test)]
 use crate::applicant_enrollment_bootstrap::linux::{
-    PreparationStatus, anchor::{prepare_named_registry, writing_store::WritingStoreInitialization},
+    PreparationStatus,
+    anchor::{prepare_named_registry, writing_store::WritingStoreInitialization},
 };
 use crate::applicant_enrollment_bootstrap::linux::{
     ProvisionalEffect, ProvisionalEffectCustody, anchor::PublishedControl,
@@ -695,7 +696,8 @@ impl ApplicantSetupReviews {
         review_id: Uuid,
         before_initialization: impl FnOnce(),
     ) -> (NamedEnrollmentResult, Option<bool>) {
-        let (result, setup) = self.confirm_named_with_fresh_proof(config, location, review_id, |_| {});
+        let (result, setup) =
+            self.confirm_named_with_fresh_proof(config, location, review_id, |_| {});
         let Some(setup) = setup else {
             return (result, None);
         };
@@ -714,9 +716,13 @@ impl ApplicantSetupReviews {
             #[cfg(test)]
             WritingSetupCustody::Fixture => return Err(Unconfirmed),
         };
-        let mut permit = Some(writing_store::issue_confirmed_initialization(config, location, setup)?);
+        let mut permit = Some(writing_store::issue_confirmed_initialization(
+            config, location, setup,
+        )?);
         let pending = with_protected_writing(config, location, WritingAccess::Write, |held| {
-            writing_store::prepare(held, WritingStoreRequest::Initialize(&mut permit), |_| Ok(()))
+            writing_store::prepare(held, WritingStoreRequest::Initialize(&mut permit), |_| {
+                Ok(())
+            })
         })?;
         if permit.is_some() || !live.current() {
             return Err(Unconfirmed);
@@ -726,7 +732,8 @@ impl ApplicantSetupReviews {
                 return Err(Unconfirmed);
             }
             pending.release(held)
-        })?.outcome()?;
+        })?
+        .outcome()?;
         if !matches!(settled.outcome, WritingStoreState::Open)
             || settled.snapshot.current.is_some()
             || !settled.snapshot.previous.is_empty()
@@ -749,12 +756,18 @@ impl ApplicantSetupReviews {
         review_id: Uuid,
     ) -> Result<(EnrollmentReceipt, WritingStoreInitialization), Unconfirmed> {
         let (_, setup) = self.confirm_named_with_fresh_proof(config, location, review_id, |_| {});
-        let setup = setup.filter(FreshWritingSetup::current).ok_or(Unconfirmed)?;
+        let setup = setup
+            .filter(FreshWritingSetup::current)
+            .ok_or(Unconfirmed)?;
         let receipt = setup.receipt;
-        let permit = writing_store::issue_fixture_initialization(config, location, FreshWritingSetup {
-            receipt: receipt.clone(),
-            custody: WritingSetupCustody::Fixture,
-        })?;
+        let permit = writing_store::issue_fixture_initialization(
+            config,
+            location,
+            FreshWritingSetup {
+                receipt: receipt.clone(),
+                custody: WritingSetupCustody::Fixture,
+            },
+        )?;
         Ok((receipt, permit))
     }
 
@@ -765,7 +778,8 @@ impl ApplicantSetupReviews {
         review_id: Uuid,
         observe: impl FnMut(Cut),
     ) -> NamedEnrollmentResult {
-        self.confirm_named_with_fresh_proof(config, location, review_id, observe).0
+        self.confirm_named_with_fresh_proof(config, location, review_id, observe)
+            .0
     }
 
     fn confirm_named_with_fresh_proof(
@@ -846,8 +860,14 @@ impl ApplicantSetupReviews {
         });
         if still_present {
             let setup = match (&result, fresh_receipt) {
-                (NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. }, Some(fresh))
-                    if *receipt == fresh && receipt.operation_id == proposal.operation => {
+                (
+                    NamedEnrollmentResult::Confirmed {
+                        receipt,
+                        restart_verified: true,
+                        ..
+                    },
+                    Some(fresh),
+                ) if *receipt == fresh && receipt.operation_id == proposal.operation => {
                     let setup = FreshWritingSetup {
                         receipt: fresh,
                         custody: WritingSetupCustody::Live(LiveWritingSetup {

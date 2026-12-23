@@ -2,11 +2,11 @@
 mod owner;
 #[cfg(target_os = "linux")]
 mod writing_command;
-#[cfg(target_os = "linux")]
-pub(crate) use owner::{FreshWritingSetup, NamedRegistryPreparation};
 pub(crate) use owner::{
     ApplicantReviewPresentation, ApplicantSetupReviews, ReviewAction, ReviewStatus,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use owner::{FreshWritingSetup, NamedRegistryPreparation};
 use tauri::{Manager, Runtime, WebviewWindow};
 
 // The command's worker and parser are shared with the isolated native

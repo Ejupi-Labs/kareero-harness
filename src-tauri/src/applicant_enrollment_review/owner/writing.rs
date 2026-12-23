@@ -3,10 +3,7 @@ use super::super::writing_command::WritingAttempt;
 use super::ApplicantSetupReviews;
 use crate::applicant_enrollment_bootstrap::linux::{
     Unconfirmed,
-    anchor::{
-        HeldWritingOwner, PendingWritingOwner, WritingAccess,
-        with_protected_writing,
-    },
+    anchor::{HeldWritingOwner, PendingWritingOwner, WritingAccess, with_protected_writing},
 };
 use std::{path::Path, sync::Arc};
 use uuid::Uuid;

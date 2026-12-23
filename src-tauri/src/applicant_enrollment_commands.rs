@@ -437,8 +437,10 @@ mod tests {
             restart_verified,
         };
         let reply = |expected, result, prepared| {
-            serde_json::to_value(NamedConfirmationReply::for_review(expected, result, prepared))
-                .unwrap()
+            serde_json::to_value(NamedConfirmationReply::for_review(
+                expected, result, prepared,
+            ))
+            .unwrap()
         };
         for prepared in [Some(true), Some(false), None] {
             let result = confirmed(true, review_id);
@@ -459,7 +461,10 @@ mod tests {
             assert_eq!(reply(expected, result, Some(true)), unchanged);
         }
         let held: NamedConfirmationReply = NamedEnrollmentResult::Held.into();
-        assert_eq!(serde_json::to_value(held).unwrap(), json!({"status":"held"}));
+        assert_eq!(
+            serde_json::to_value(held).unwrap(),
+            json!({"status":"held"})
+        );
     }
 
     #[test]

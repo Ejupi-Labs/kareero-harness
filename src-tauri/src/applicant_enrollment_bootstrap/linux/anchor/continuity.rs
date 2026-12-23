@@ -306,7 +306,10 @@ impl NamespaceContinuity {
             .drain(|_, name| {
                 if name.is_empty()
                     || self.all_names
-                    || self.names.iter().any(|expected| expected.to_bytes() == name)
+                    || self
+                        .names
+                        .iter()
+                        .any(|expected| expected.to_bytes() == name)
                 {
                     Err(Unconfirmed)
                 } else {

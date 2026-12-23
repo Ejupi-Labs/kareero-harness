@@ -18,9 +18,9 @@ pub(crate) mod writing_store;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
 pub(crate) use allocation::{HeldWritingOwner, PendingWritingOwner, WritingAccess};
 use continuity::AbsentReadNames;
-pub(super) use continuity::{ExpectedDirectoryCreation, NamespaceContinuity};
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
+pub(super) use continuity::{ExpectedDirectoryCreation, NamespaceContinuity};
 pub(crate) use returning::{
     FirstApplicantAuthority, ReturningSnapshot, read_returning, with_protected_writing,
 };

@@ -385,7 +385,10 @@ fn assert_other_authorities(config: &Path, location: &Path, selected: ApplicantS
     let root = writing_root(config, location);
     for (purpose, assessment) in [
         (ApplicantPurpose::Capture, false),
-        (ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings), false),
+        (
+            ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings),
+            false,
+        ),
         (ApplicantPurpose::OpeningFacts, false),
         (ApplicantPurpose::OpeningReview, false),
         (ApplicantPurpose::OpeningCommit, true),
@@ -396,7 +399,10 @@ fn assert_other_authorities(config: &Path, location: &Path, selected: ApplicantS
                 assert_eq!(held.selection()?, selected);
                 assert_eq!(held.assessment_writing_root().is_some(), assessment);
                 if let Some(assessment) = held.assessment_writing_root() {
-                    assert_eq!(ObjectWitness::original(assessment, true).unwrap(), witness(&root, true));
+                    assert_eq!(
+                        ObjectWitness::original(assessment, true).unwrap(),
+                        witness(&root, true)
+                    );
                 }
                 Ok(())
             })
@@ -404,9 +410,13 @@ fn assert_other_authorities(config: &Path, location: &Path, selected: ApplicantS
     }
     let company = ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies);
     assert!(!issuer.permits(company));
-    assert!(issuer.with_purpose_hold(company, location, Uuid::new_v4(), &mut |_| {
-        panic!("a writing operation granted company access")
-    }).is_err());
+    assert!(
+        issuer
+            .with_purpose_hold(company, location, Uuid::new_v4(), &mut |_| {
+                panic!("a writing operation granted company access")
+            })
+            .is_err()
+    );
     assert!(!issuer.permits(ApplicantPurpose::PriorApplicationHistory));
     assert!(!issuer.permits(ApplicantPurpose::AssessmentHistory));
 }
@@ -1101,14 +1111,23 @@ fn temporary_movement_during_an_assessment_visit_retires_first_use() {
     let issuer = FirstApplicantAuthority::new(config.clone());
     // An actual personal History admission observes a transient move of the original directory.
     let moved = paths.root.with_extension("synthetic-displaced");
-    assert!(issuer.with_purpose_hold(ApplicantPurpose::OpeningHistory, &location, Uuid::new_v4(), &mut |held| {
-        assert_eq!(held.selection()?, selection(&receipt));
-        assert!(held.assessment_writing_root().is_some());
-        fs::rename(&paths.root, &moved).unwrap();
-        fs::rename(&moved, &paths.root).unwrap();
-        assert!(held.selection().is_err());
-        Ok(())
-    }).is_err());
+    assert!(
+        issuer
+            .with_purpose_hold(
+                ApplicantPurpose::OpeningHistory,
+                &location,
+                Uuid::new_v4(),
+                &mut |held| {
+                    assert_eq!(held.selection()?, selection(&receipt));
+                    assert!(held.assessment_writing_root().is_some());
+                    fs::rename(&paths.root, &moved).unwrap();
+                    fs::rename(&moved, &paths.root).unwrap();
+                    assert!(held.selection().is_err());
+                    Ok(())
+                }
+            )
+            .is_err()
+    );
     let before = snapshot(&config, &location);
     let candidate = Candidate::authorized(&config, &location, permit);
     assert_passively_unavailable(&candidate);
@@ -1146,19 +1165,33 @@ fn explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive()
     };
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window(&owner, &location, &config);
-    let (result, writing) = owner.confirm_named_with_writing(&config, &location, proposal.review_id);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } = result else {
+    let (result, writing) =
+        owner.confirm_named_with_writing(&config, &location, proposal.review_id);
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = result
+    else {
         panic!("expected independently verified enrollment");
     };
     assert_eq!(writing, Some(true));
     let paths = StorePaths::original(&config, &location);
     paths.assert_settled(&receipt);
     let before = snapshot(&config, &location);
-    let (replay, writing) = owner.confirm_named_with_writing(&config, &location, proposal.review_id);
-    assert!(matches!(replay, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+    let (replay, writing) =
+        owner.confirm_named_with_writing(&config, &location, proposal.review_id);
+    assert!(
+        matches!(replay, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+    );
     assert_eq!(writing, None);
-    assert!(matches!(owner.check_named(&config, &location, proposal.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
-    assert_eq!(Candidate::new(&config, &location).open(), (true, StoreResult::Empty));
+    assert!(
+        matches!(owner.check_named(&config, &location, proposal.review_id), NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+    );
+    assert_eq!(
+        Candidate::new(&config, &location).open(),
+        (true, StoreResult::Empty)
+    );
     assert_eq!(snapshot(&config, &location), before);
 }
 
@@ -1169,20 +1202,32 @@ fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
     };
     let owner = ApplicantSetupReviews::default();
     let (request, cancelled) = begin_named_window(&owner, &location, &config);
-    assert_eq!(owner.review(ReviewAction::Withdraw { request }, None), ReviewStatus::Withdrawn);
-    let (result, writing) = owner.confirm_named_with_writing(&config, &location, cancelled.review_id);
+    assert_eq!(
+        owner.review(ReviewAction::Withdraw { request }, None),
+        ReviewStatus::Withdrawn
+    );
+    let (result, writing) =
+        owner.confirm_named_with_writing(&config, &location, cancelled.review_id);
     assert!(matches!(result, NamedEnrollmentResult::Held));
     assert_eq!(writing, None);
     assert!(!config.exists());
     let (_, original) = begin_named_window(&owner, &location, &config);
-    let NamedEnrollmentResult::Confirmed { receipt, restart_verified: true, .. } = owner.confirm_named(&config, &location, original.review_id) else {
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = owner.confirm_named(&config, &location, original.review_id)
+    else {
         panic!("existing enrollment is independently verified");
     };
     let paths = StorePaths::original(&config, &location);
     paths.absent();
     let before = snapshot(&config, &location);
-    let (replay, writing) = owner.confirm_named_with_writing(&config, &location, original.review_id);
-    assert!(matches!(replay, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt));
+    let (replay, writing) =
+        owner.confirm_named_with_writing(&config, &location, original.review_id);
+    assert!(
+        matches!(replay, NamedEnrollmentResult::Confirmed { receipt: same, restart_verified: true, .. } if same == receipt)
+    );
     assert_eq!(writing, None);
     assert_passively_unavailable(&Candidate::new(&config, &location));
     assert_eq!(snapshot(&config, &location), before);
@@ -1195,21 +1240,39 @@ fn competing_check_and_withdrawal_between_holds_never_prepare_writing() {
     };
     let owner = ApplicantSetupReviews::default();
     let (request, proposal) = begin_named_window(&owner, &location, &config);
-    let (result, writing) = owner.confirm_named_with_writing_observed(
-        &config,
-        &location,
-        proposal.review_id,
-        || {
+    let (result, writing) =
+        owner.confirm_named_with_writing_observed(&config, &location, proposal.review_id, || {
             let before = snapshot(&config, &location);
-            assert!(matches!(owner.check_named(&config, &location, proposal.review_id), NamedEnrollmentResult::Confirmed { restart_verified: true, .. }));
-            let (replay, writing) = owner.confirm_named_with_writing(&config, &location, proposal.review_id);
-            assert!(matches!(replay, NamedEnrollmentResult::Confirmed { restart_verified: true, .. }));
+            assert!(matches!(
+                owner.check_named(&config, &location, proposal.review_id),
+                NamedEnrollmentResult::Confirmed {
+                    restart_verified: true,
+                    ..
+                }
+            ));
+            let (replay, writing) =
+                owner.confirm_named_with_writing(&config, &location, proposal.review_id);
+            assert!(matches!(
+                replay,
+                NamedEnrollmentResult::Confirmed {
+                    restart_verified: true,
+                    ..
+                }
+            ));
             assert_eq!(writing, None);
             assert_eq!(snapshot(&config, &location), before);
-            assert_eq!(owner.review(ReviewAction::Withdraw { request }, None), ReviewStatus::Withdrawn);
-        },
-    );
-    assert!(matches!(result, NamedEnrollmentResult::Confirmed { restart_verified: true, .. }));
+            assert_eq!(
+                owner.review(ReviewAction::Withdraw { request }, None),
+                ReviewStatus::Withdrawn
+            );
+        });
+    assert!(matches!(
+        result,
+        NamedEnrollmentResult::Confirmed {
+            restart_verified: true,
+            ..
+        }
+    ));
     assert_eq!(writing, Some(false));
     StorePaths::original(&config, &location).absent();
     assert_passively_unavailable(&Candidate::new(&config, &location));
@@ -1223,21 +1286,30 @@ fn writing_failure_preserves_fresh_enrollment_and_never_licenses_a_retry() {
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window(&owner, &location, &config);
     let mut lock = None;
-    let (result, writing) = owner.confirm_named_with_writing_observed(
-        &config,
-        &location,
-        proposal.review_id,
-        || {
+    let (result, writing) =
+        owner.confirm_named_with_writing_observed(&config, &location, proposal.review_id, || {
             let root = writing_root(&config, &location);
             lock = Some(independent_lock(&root, libc::LOCK_EX).unwrap());
-        },
-    );
-    assert!(matches!(result, NamedEnrollmentResult::Confirmed { restart_verified: true, .. }));
+        });
+    assert!(matches!(
+        result,
+        NamedEnrollmentResult::Confirmed {
+            restart_verified: true,
+            ..
+        }
+    ));
     assert_eq!(writing, Some(false));
     drop(lock.take());
     let before = snapshot(&config, &location);
-    let (replay, writing) = owner.confirm_named_with_writing(&config, &location, proposal.review_id);
-    assert!(matches!(replay, NamedEnrollmentResult::Confirmed { restart_verified: true, .. }));
+    let (replay, writing) =
+        owner.confirm_named_with_writing(&config, &location, proposal.review_id);
+    assert!(matches!(
+        replay,
+        NamedEnrollmentResult::Confirmed {
+            restart_verified: true,
+            ..
+        }
+    ));
     assert_eq!(writing, None);
     StorePaths::original(&config, &location).absent();
     assert_passively_unavailable(&Candidate::new(&config, &location));
