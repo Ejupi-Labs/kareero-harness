@@ -1187,6 +1187,113 @@ class FirefoxPopupControls(unittest.TestCase):
             change(node)
             self.assertFalse(firefox.empty_native_notification(node))
 
+    def test_empty_native_reasons_distinguish_direct_predicates_and_failed_reads(self):
+        def available():
+            node = native_node("notification", "", {"SHOWING", "VISIBLE"})
+            node.get_interfaces.return_value = ["Accessible", "Action", "Text", "Component"]
+            node.queryAction.return_value.nActions = 0
+            return node
+
+        self.assertIsNone(firefox.empty_native_diagnostic(available()))
+        cases = (
+            ("name", lambda n: setattr(n, "name", " ")),
+            ("description", lambda n: setattr(n, "description", " ")),
+            ("child-count", lambda n: setattr(n, "childCount", 1)),
+            ("interface-inventory", lambda n: setattr(n.get_interfaces, "return_value", [])),
+            ("interface-inventory", lambda n: setattr(n.get_interfaces, "return_value", ["Accessible", 3])),
+            ("interactive-interface", lambda n: setattr(n.get_interfaces, "return_value", ["Accessible", "Selection"])),
+            ("interactive-interface", lambda n: setattr(n.get_interfaces, "return_value", ["Accessible", "EditableText"])),
+            ("interactive-interface", lambda n: setattr(n.get_interfaces, "return_value", ["Accessible", "Value"])),
+            ("action", lambda n: setattr(n.queryAction.return_value, "nActions", 1)),
+            ("text-count", lambda n: setattr(n.queryText.return_value, "characterCount", 1)),
+            ("text-value", lambda n: setattr(n.queryText.return_value.getText, "return_value", "private")),
+            ("read", lambda n: setattr(n.get_interfaces, "side_effect", RuntimeError("private"))),
+            ("read", lambda n: setattr(n.queryText, "side_effect", OSError("private"))),
+            ("read", lambda n: setattr(n.queryAction, "side_effect", RuntimeError("private"))),
+        )
+        for short, change in cases:
+            with self.subTest(short=short):
+                node = available()
+                change(node)
+                self.assertEqual(firefox.empty_native_diagnostic(node), "firefox-permission-before-empty-" + short)
+                if short == "read":
+                    self.assertFalse(firefox.empty_native_notification(node))
+        node = available()
+        with patch.object(type(node), 'childCount', new_callable=PropertyMock, create=True, side_effect=[0, 1]):
+            self.assertEqual(firefox.empty_native_diagnostic(node), "firefox-permission-before-empty-child-count-changed")
+
+    def test_live_acquisition_preserves_direct_failure_reason_in_first_and_second_read(self):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        notice = native_node("notification", "", visible)
+        notice.get_interfaces.return_value = ["Accessible", "Action", "Text", "Component"]
+        notice.queryAction.return_value.nActions = 0
+        document = self.permission_document(*[native_node(item["role"], item["name"] or item["text"], visible)
+            for item in [*preview(), row("Allow local delivery", "button")]])
+        desktop = self.permission_desktop(notice, document)
+        session = self.empty_notification_session(None)
+        session.permission_snapshot = lambda: session.snapshot()
+        for phase in ("first", "second"):
+            session.empty_notification = None
+            notice.queryText.return_value.characterCount = 0
+            with self.acquired_permissions(desktop), patch.object(firefox, "input_command") as send:
+                if phase == "first":
+                    notice.queryText.return_value.characterCount = 1
+                first = session.snapshot()
+                if phase == "second":
+                    notice.queryText.return_value.characterCount = 1
+                with self.failure("firefox-permission-before-empty-text-count"):
+                    session.require_no_permission_offer(first)
+                send.assert_not_called()
+
+    def test_empty_surface_diagnostics_distinguish_visible_state_and_popup_predicates(self):
+        for short, change in (
+                ("empty-visibility", lambda rows: rows[2].update(states={"SHOWING"})),
+                ("empty-focus", lambda rows: rows[2]["states"].add("FOCUSABLE")),
+                ("empty-geometry", lambda rows: rows[2].update(rect=None)),
+                ("empty-presentation-text", lambda rows: rows[2].update(text="private text")),
+                ("empty-presentation-description", lambda rows: rows[2].update(description="private description")),
+                ("popup-missing", lambda rows: rows.__delitem__(slice(3, None))),
+                ("popup-visibility", lambda rows: rows[3].update(states={"VISIBLE"})),
+                ("popup-identity", lambda rows: rows[3].update(native_path="")),
+                ("popup-geometry", lambda rows: rows[3].update(rect=None)),
+                ("popup-reviewed", lambda rows: rows.__delitem__(slice(4, -1))),
+                ("popup-history", lambda rows: rows.append(dict(rows[-1], name="Previous send"))),
+                ("popup-allow-choice", lambda rows: rows.pop()),
+                ("popup-send-choice", lambda rows: rows.append(dict(rows[-1], name="Send to Kareero"))),
+                ("popup-title", lambda rows: rows.pop(4)),
+                ("popup-timestamp", lambda rows: rows.pop(8))):
+            with self.subTest(short=short):
+                rows = self.empty_notification()
+                change(rows)
+                session = self.empty_notification_session(rows)
+                with patch.object(firefox, "input_command") as send, self.failure("firefox-permission-before-" + short):
+                    session.require_no_permission_offer(rows)
+                session.permission_snapshot.assert_not_called()
+                send.assert_not_called()
+
+    def test_public_receipt_accepts_only_fixed_current_pregrant_diagnostics(self):
+        import installed_inbox_check as check
+        from test_installed_firefox_assets import expected_pins
+        pins = {name: "a" * width for name, width in check.PIN_LENGTHS.items()}
+        browser = expected_pins()
+        receipt = check.new_receipt(pins, firefox_assets=browser)
+        index = check.FIREFOX_VISIT.index("firefox-listing-reviewed") + 1
+        receipt.update(observations=list(check.FIREFOX_VISIT[:index]),
+                       viewports=[{"width": 960, "height": 700}] * 2)
+        for short in ("empty-unconfirmed", "empty-text-count", "empty-child-count-changed", "empty-read",
+                      "popup-identity", "popup-title", "popup-timestamp"):
+            reason = "firefox-permission-before-" + short
+            with self.subTest(short=short):
+                current = dict(receipt, reason=reason)
+                def checked(data):
+                    return check.checked_result(data, pins, 0, firefox_assets=browser)
+                self.assertEqual(checked(current), current)
+                self.assertFalse(check.accepted(current))
+                self.assertIsNone(checked(dict(current, reason=reason + " private value")))
+                self.assertIsNone(checked(dict(current, permissionReturn="retained")))
+                for end in (index - 1, index + 1):
+                    self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:end]))))
+
     def test_nonempty_silent_notification_and_partial_offer_do_not_permit_any_input(self):
         for item, reason in ((None, "empty-unconfirmed"),
                              (dict(native_permission()[3], role="panel", name=""), "other-content"),
