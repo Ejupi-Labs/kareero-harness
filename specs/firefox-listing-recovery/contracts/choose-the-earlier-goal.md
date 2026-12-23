@@ -98,3 +98,28 @@ web field, wrong or changed focus, duplicate fields and changed readback.
 Report a bounded phase for missing dialog, owner, accessible chooser, location,
 readback or dismissal. Never include a filename, title, screen contents or
 a typed path in the public failure.
+
+### Recognize a single GTK chooser with a nested file browser
+
+The active GTK file selection window and its embedded browsing widget can
+both expose the native **file chooser** role. Recognize this specific shape
+as one choice only when the outer native chooser is active, the inner
+chooser is its strict descendant on the same accessible path, and the
+inner widget is not an active window. Require one such chain in the
+original Firefox process. No additional dialog, third chooser, peer,
+content document, ambiguity or disconnected path is eligible for this
+case. Do not treat the embedded widget's descriptive name as another
+window caption. Require the existing window caption agreement on the outer
+chooser and original transient. Keep the existing single-chooser and
+dialog checks.
+
+For this shape, require the one focused control in the whole native chooser
+to belong to the embedded browser. After **Ctrl+L**, require a unique
+focused, focusable, editable, enabled, fully visible non-search location
+under that same embedded widget. Verify that focus again and compare the
+complete raw path before Enter. Keep the X owner, generation, parent,
+dismissal and actual loaded add-on gates. Test the observed focus transition
+from the table to the entry, a sibling instead of a descendant, an active
+inner window, an extra chooser, conflicting captions, noneditable fields,
+focus outside the inner widget and a changed owner. Report only fixed
+failure categories. A GTK control by itself cannot establish Firefox delivery.
