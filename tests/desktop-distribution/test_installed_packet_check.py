@@ -2,10 +2,46 @@
 
 import copy
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
 import installed_packet_check as check
+
+
+class InstalledApplicationRetirementTests(unittest.TestCase):
+    def test_external_failure_keeps_the_private_route_identity_until_the_exit_trap(self):
+        # Run only each subshell's declarations with an inert observer.
+        # An external command can unwind function locals before EXIT.
+        for route in ("packet", "inbox"):
+            with self.subTest(route=route):
+                script = Path(__file__).with_name(f"run_installed_{route}.sh").read_text()
+                preamble = script.split("run_route() (", 1)[1].split("    cleanup() {", 1)[0]
+                self.assertIn("trap 'cleanup' EXIT", preamble)
+                probe = """
+cleanup() {
+    local status=$?
+    trap - EXIT
+    echo "$status $account $unit $stage $uid $created $service"
+    exit "$status"
+}
+run_route() (
+""" + preamble + """
+    unit=selected
+    stage=ephemeral
+    uid=42
+    created=yes
+    service=yes
+    /usr/bin/false
+)
+set +e
+run_route
+"""
+                result = subprocess.run(['/usr/bin/bash', '--noprofile', '--norc', '-c', probe],
+                                        env={}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout, f"1 kareero-{route}-check selected ephemeral 42 yes yes\n")
 
 
 class InstalledPacketReceiptTests(unittest.TestCase):
