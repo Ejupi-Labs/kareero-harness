@@ -30,7 +30,9 @@ REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-i
     'dialog-question', 'dialog-label', 'dialog-path', 'dialog-choices', 'dialog-focus', 'dialog-clipped',
     'dialog-changed', 'choice-focus', 'choice-input', 'pre-activation', 'supervisor', 'today-window',
     'today-content', 'today-tree', 'today-control', 'today-clipped', 'window-close', 'scope-retirement',
-    'application-retirement', 'window-manager-retirement', 'accessibility-unavailable'})
+    'application-retirement', 'window-manager-retirement', 'accessibility-unavailable',
+    'campaign-window', 'campaign-focus', 'campaign-control', 'campaign-input', 'campaign-publication',
+    'campaign-draft', 'campaign-file', 'campaign-comparison', 'campaign-setup', 'campaign-history'})
 STATES = ('FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'EDITABLE')
 BUTTON_ROLES = ('push button', 'button')
 LABEL_ROLES = ('label', 'static', 'heading')
@@ -321,7 +323,7 @@ def reading_role(role, child_count):
     return 'section-text' if role == 'section' and child_count == 0 else role
 
 
-def accessible_rows(owner, *, today=False):
+def accessible_rows(owner, *, today=False, interactive=False):
     import pyatspi as at
     from gi.repository import GLib
     errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError, IndexError)
@@ -339,7 +341,47 @@ def accessible_rows(owner, *, today=False):
 
     def states(node):
         state = node.getState()
-        return {flag for flag in STATES if state.contains(getattr(at, 'STATE_' + flag))}
+        names = STATES + ('CHECKED', 'SELECTED', 'DEFUNCT') if interactive else STATES
+        return {flag for flag in names if state.contains(getattr(at, 'STATE_' + flag))}
+
+    def labels(node):
+        if not interactive:
+            return ()
+        targets = []
+        for relation in node.getRelationSet():
+            if relation.getRelationType() != at.RELATION_LABELLED_BY:
+                continue
+            count = relation.getNTargets()
+            require(0 < count <= 12, reason)
+            targets.extend(relation.getTarget(index) for index in range(count))
+        require(len(set(targets)) == len(targets) and all(target is not None for target in targets), reason)
+        return tuple(targets)
+
+    def selected_names(node, depth=0):
+        require(depth <= 4, reason)
+        selected = set()
+        if 'SELECTED' in states(node):
+            value = node.name or read_text(node)
+            if value:
+                selected.add(value)
+        try:
+            selection = node.querySelection()
+            count = selection.nSelectedChildren
+        except errors:
+            count = 0
+        require(0 <= count <= 12, reason)
+        for index in range(count):
+            child = selection.getSelectedChild(index)
+            require(child is not None and belongs(child.get_process_id(), owner), reason)
+            child.clear_cache()
+            value = child.name or read_text(child)
+            require(isinstance(value, str) and 0 < len(value) <= MAX_TEXT, reason)
+            selected.add(value)
+        if depth < 4:
+            require(0 <= node.childCount <= 40, reason)
+            for index in range(node.childCount):
+                selected.update(selected_names(node.getChildAtIndex(index), depth + 1))
+        return selected
 
     def roots():
         desktop.clear_cache()
@@ -372,6 +414,10 @@ def accessible_rows(owner, *, today=False):
         row = dict(id=node, parent=parent, actual_parent=actual_parent, position=position, pid=pid,
                    role=reading_role(role, child_count), native_role=role, child_count=child_count,
                    name=name, text=text, description=description, states=states(node), rect=bounds)
+        if interactive:
+            row['label_ids'] = labels(node)
+            if role == 'combo box':
+                row['selection'] = selected_names(node)
         records.append(row)
         for index in range(child_count):
             walk(node.getChildAtIndex(index), node, index, depth + 1)
@@ -392,6 +438,12 @@ def accessible_rows(owner, *, today=False):
                     and node.childCount == row['child_count'] and actual_parent == row['actual_parent']
                     and forward_parent.getChildAtIndex(row['position']) == node
                     and states(node) & FOCUS == row['states'] & FOCUS, reason)
+            if interactive:
+                require('DEFUNCT' not in row['states'] and states(node) == row['states']
+                        and (node.name or '') == row['name'] and read_text(node) == row['text']
+                        and labels(node) == row['label_ids'], reason)
+                if 'selection' in row:
+                    require(selected_names(node) == row['selection'], reason)
         require(roots() == initial_roots, reason)
         if bridge is not None:
             bridge.verify(seen)
@@ -477,9 +529,11 @@ class Window:
         require(result[2] > 0 and result[3] > 0, 'window-identity')
         return result
 
-    def snapshot(self, *, today=False):
+    def snapshot(self, *, today=False, interactive=False):
         self.active()
-        rows, viewport = accessible_rows(self.process.pid, today=today), self.viewport()
+        rows = (accessible_rows(self.process.pid, today=today, interactive=True) if interactive
+                else accessible_rows(self.process.pid, today=today))
+        viewport = self.viewport()
         self.active()
         return rows, viewport
 
@@ -545,6 +599,29 @@ class Window:
             time.sleep(0.15)
         raise WindowFailure(reason)
 
+    def ready_ordinary(self):
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            owned = self.owned_windows()
+            if owned:
+                require(len(owned) == 1 and owned[0][1:] == (self.process.pid, 'Kareero'), 'campaign-window')
+                require(self.window is None or self.window == owned[0][0], 'campaign-window')
+                self.window, _, self.title = owned[0]
+                if self.foreground(waiting=True):
+                    try:
+                        rows, viewport = self.snapshot(today=True, interactive=True)
+                        landmarks = [row for row in rows if row['role'] in WINDOW_ROLES]
+                        require(len(landmarks) == 1 and landmarks[0]['name'] == 'Kareero'
+                                and landmarks[0]['pid'] == self.process.pid, 'campaign-window')
+                        title = one_exact(scoped_rows(rows, landmarks[0], 'campaign-window'), 'Today', ('heading',), 'campaign-window')
+                        require(in_view(title, viewport), 'campaign-window')
+                        return
+                    except WindowFailure as error:
+                        if error.reason == 'window-identity':
+                            raise
+            time.sleep(0.15)
+        raise WindowFailure('campaign-window')
+
     def close(self):
         self.key('Alt+F4')
         deadline = time.monotonic() + 20
@@ -607,11 +684,13 @@ class Desktop:
             raise WindowFailure('window-manager-retirement')
 
     @contextmanager
-    def launch(self):
+    def launch(self, prepare_workspace=True):
         require(self.launcher.resolve(strict=True) == self.image and file_witness(self.image) == self.witness,
                 'window-identity')
         self.sample()
-        process = subprocess.Popen([self.launcher, SELECTOR], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        require(type(prepare_workspace) is bool, 'window-identity')
+        arguments = [self.launcher, SELECTOR] if prepare_workspace else [self.launcher]
+        process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
         app = None
         try:

@@ -1,15 +1,583 @@
 """Bound the installed Campaign CV journey to the actual desktop and keyboard."""
 
-from installed_workspace_window import WindowFailure
+import re
+import time
+
+from installed_workspace_window import WindowFailure, require, command, in_view, WINDOW_ROLES, BUTTON_ROLES
+from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
+
+VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
+ENTRIES = ('entry', 'text', 'password text')
+SELECTS = ('combo box',)
+CHECKBOXES = ('check box', 'checkbox')
+AVAILABLE = {'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSABLE'}
+STRUCTURAL = {'application', 'frame', 'window', 'scroll pane', 'document web', 'document frame'}
+FILENAME = 'CV variant.docx'
+ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require separate checks.'
+
+
+def index_nodes(tree):
+    index = {row['id']: row for row in tree}
+    require(len(index) == len(tree), 'campaign-window')
+    return index
+
+
+def ancestors(index, row):
+    result = []
+    parent = row['parent']
+    while parent is not None:
+        require(parent in index and parent not in result and len(result) <= 55, 'campaign-window')
+        result.append(parent)
+        parent = index[parent]['parent']
+    return result
+
+
+def children(tree, owner):
+    index = index_nodes(tree)
+    return [row for row in tree if owner['id'] in ancestors(index, row)]
+
+
+def values(row):
+    return {value for value in (row['name'], row['text']) if value}
+
+
+def leaf_projection(tree, expected, reason, roles=VALUES, *, within=None):
+    index = index_nodes(tree)
+    candidates = [row for row in (tree if within is None else within) if row['role'] in roles and values(row) == {expected}
+                  and 'VISIBLE' in row['states'] and 'EDITABLE' not in row['states'] and
+                  not any('EDITABLE' in index[parent]['states'] for parent in ancestors(index, row))]
+    require(bool(candidates), reason)
+    require(all(parent['id'] in ancestors(index, child) for parent, child in zip(candidates, candidates[1:])), reason)
+    return next((row for row in reversed(candidates) if row['rect'] and min(row['rect'][2:]) > 0), candidates[-1])
+
+
+def unique(rows, reason):
+    require(len(rows) == 1, reason)
+    return rows[0]
 
 
 def focus_leaf(tree):
-    raise WindowFailure('window-identity')
+    index = index_nodes(tree)
+    focused = [row for row in tree if 'FOCUSED' in row['states']]
+    if not focused:
+        return None
+    leaves = [row for row in focused if not any(row['id'] in ancestors(index, other) for other in focused)]
+    leaf = unique(leaves, 'campaign-focus')
+    require(all(row == leaf or (row['id'] in ancestors(index, leaf) and row['role'] in STRUCTURAL)
+                for row in focused), 'campaign-focus')
+    require('DEFUNCT' not in leaf['states'], 'campaign-focus')
+    return leaf
 
 
 def named_input(tree, name, roles):
-    raise WindowFailure('window-identity')
+    index = index_nodes(tree)
+    result = []
+    for row in tree:
+        if row['role'] not in roles or 'VISIBLE' not in row['states']:
+            continue
+        if row['role'] in ENTRIES and 'EDITABLE' not in row['states']:
+            continue
+        labels = [index[target] for target in row['label_ids'] if target in index]
+        matching = [label for label in labels if values(label) == {name}]
+        if row['name'] != name and not matching:
+            continue
+        require(row['name'] == name and len(labels) == len(row['label_ids']) == len(matching) == 1
+                and 'VISIBLE' in matching[0]['states'], 'campaign-control')
+        result.append(row)
+    require(len(result) <= 1, 'campaign-control')
+    return result
+
+
+def named_buttons(tree, name):
+    result = [row for row in tree if row['role'] in BUTTON_ROLES and row['name'] == name
+              and 'VISIBLE' in row['states']]
+    require(len(result) <= 1, 'campaign-control')
+    return result
+
+
+def nearest_item(tree, row):
+    index = index_nodes(tree)
+    for key in ancestors(index, row):
+        if index[key]['role'] == 'list item':
+            return index[key]
+    raise WindowFailure('campaign-publication')
 
 
 def paragraph_groups(tree, owner, expected):
-    raise WindowFailure('window-identity')
+    reason = 'campaign-comparison'
+    index = index_nodes(tree)
+    owned = children(tree, owner)
+    items = [row for row in owned if row['role'] == 'list item']
+    require(len(items) == len(expected) and all('VISIBLE' in row['states'] and 'EDITABLE' not in row['states'] for row in items)
+            and all(not any(other['id'] in ancestors(index, row) for other in items) for row in items), reason)
+    require(all(row in items or any(item['id'] in ancestors(index, row) for item in items)
+                or (not values(row) and any(row['id'] in ancestors(index, item) for item in items)) for row in owned), reason)
+    result = []
+    for position, (item, (words, caption)) in enumerate(zip(items, expected), 1):
+        rows = children(tree, item)
+        require(not any(row['role'] in (*BUTTON_ROLES, *CHECKBOXES, 'entry') or 'EDITABLE' in row['states'] for row in rows), reason)
+        word = leaf_projection(tree, words, reason, within=rows)
+        attribution = leaf_projection(tree, caption, reason, within=rows)
+        require(rows.index(word) < rows.index(attribution) and word['id'] not in ancestors(index, attribution)
+                and attribution['id'] not in ancestors(index, word), reason)
+        markers = []
+        for row in rows:
+            value = values(row)
+            if row['role'] in ('list marker', 'list item marker') or (row['role'] in ('text', 'static') and value == {f'{position}.'}):
+                require(value in ({f'{position}.'}, {str(position)}) and row['parent'] == item['id']
+                        and rows.index(row) < rows.index(word) and not children(tree, row), reason)
+                markers.append(row)
+            elif row['role'] in VALUES and value:
+                require(value in ({words}, {caption}), reason)
+            elif value and not children(tree, row):
+                require(False, reason)
+        require(len(markers) <= 1, reason)
+        result.append([word, attribution])
+    return result
+
+
+def action_label(action, version):
+    return f'{action} · {FILENAME} · Version {version}'
+
+
+def scoped_after(tree, heading, reason):
+    title = leaf_projection(tree, heading, reason, {'heading'})
+    # The heading's parent denotes the same section. Descriptions after it
+    # are considered only in that section until the next heading.
+    index = index_nodes(tree)
+    anchor = title['parent']
+    result = []
+    for row in tree[tree.index(title) + 1:]:
+        if anchor not in ancestors(index, row):
+            break
+        if row['role'] == 'heading':
+            break
+        result.append(row)
+    return title, result
+
+
+def detail_pairs(tree, heading, pairs, reason):
+    _, rows = scoped_after(tree, heading, reason)
+    names = {name for name, _ in pairs}
+    terms = [row for row in rows if row['role'] in VALUES and len(values(row)) == 1 and next(iter(values(row))) in names]
+    index = index_nodes(tree)
+    terms = [row for row in terms if not any(other['id'] in ancestors(index, row) for other in terms)]
+    require([next(iter(values(row))) for row in terms] == [name for name, _ in pairs], reason)
+    output = []
+    for number, (term, (label, expected)) in enumerate(zip(terms, pairs)):
+        start = rows.index(term) + 1
+        end = rows.index(terms[number + 1]) if number + 1 < len(terms) else len(rows)
+        section = rows[start:end]
+        value = leaf_projection(tree, expected, reason, within=section)
+        require(value in section, reason)
+        output.append([term, value])
+    return output
+
+
+class Journey:
+    def __init__(self, app, mark):
+        self.app, self.mark = app, mark
+
+    def snapshot(self):
+        rows, view = self.app.snapshot(today=True, interactive=True)
+        windows = [row for row in rows if row['role'] in WINDOW_ROLES]
+        top = unique(windows, 'campaign-window')
+        require(top['name'] == 'Kareero' and top['pid'] == self.app.process.pid, 'campaign-window')
+        return [top, *children(rows, top)], view
+
+    def wait(self, test, reason, limit=15):
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            try:
+                tree, view = self.snapshot()
+                result = test(tree, view)
+                if result:
+                    return result
+            except WindowFailure as error:
+                if error.reason in ('window-identity', 'campaign-window', 'campaign-focus'):
+                    raise
+            time.sleep(.12)
+        raise WindowFailure(reason)
+
+    def owned_keyboard(self):
+        self.app.active()
+        focused = command('xdotool', 'getwindowfocus', reason='campaign-window').strip()
+        require(focused.isdecimal() and int(focused) == int(self.app.window, 16), 'campaign-window')
+
+    def key(self, key):
+        require(key in ('Tab', 'shift+Tab', 'Return', 'space', 'End', 'ctrl+a'), 'campaign-input')
+        self.owned_keyboard()
+        command('xdotool', 'key', '--clearmodifiers', key, reason='campaign-input')
+
+    def focus(self, selector, reason, reverse=False):
+        deadline = time.monotonic() + 40
+        self.wait(lambda tree, view: bool(selector(tree)), reason)
+        for _ in range(90):
+            require(time.monotonic() < deadline, reason)
+            tree, view = self.snapshot()
+            node = focus_leaf(tree)
+            choices = selector(tree)
+            if choices and node is not None and node['id'] == unique(choices, reason)['id']:
+                if in_view(node, view) and AVAILABLE <= node['states']:
+                    return node
+                time.sleep(.08)
+                continue
+            self.key('shift+Tab' if reverse else 'Tab')
+            time.sleep(.06)
+        raise WindowFailure(reason)
+
+    def activate(self, name, reason='campaign-control', *, selector=None, reverse=False):
+        selector = selector or (lambda tree: named_buttons(tree, name))
+        expected = self.focus(selector, reason, reverse)
+        tree, view = self.snapshot()
+        chosen = unique(selector(tree), reason)
+        focused = focus_leaf(tree)
+        require(focused is not None and chosen['id'] == expected['id'] == focused['id'] and in_view(chosen, view)
+                and AVAILABLE <= chosen['states'], reason)
+        self.key('Return')
+
+    def text(self, label, value, roles=ENTRIES):
+        selector = lambda tree: named_input(tree, label, roles)
+        chosen = self.focus(selector, 'campaign-input')
+        require('EDITABLE' in chosen['states'], 'campaign-input')
+        self.key('ctrl+a')
+        tree, view = self.snapshot()
+        row = unique(selector(tree), 'campaign-input')
+        focused = focus_leaf(tree)
+        require(focused is not None and row['id'] == chosen['id'] == focused['id'] and 'EDITABLE' in row['states']
+                and in_view(row, view), 'campaign-input')
+        self.owned_keyboard()
+        command('xdotool', 'type', '--clearmodifiers', '--delay', '8', value, reason='campaign-input')
+        self.wait(lambda tree, view: any(row['id'] == chosen['id'] and row['text'] == value and
+                  'FOCUSED' in row['states'] and in_view(row, view) for row in selector(tree)), 'campaign-input')
+
+    def select_last(self, label, expected):
+        selector = lambda tree: named_input(tree, label, SELECTS)
+        row = self.focus(selector, 'campaign-input')
+        self.key('End')
+
+        def selected(tree, view):
+            current = unique(selector(tree), 'campaign-input')
+            focused = focus_leaf(tree)
+            require(focused is not None and current['id'] == row['id'] == focused['id'], 'campaign-input')
+            options = [item for item in children(tree, current) if 'SELECTED' in item['states']]
+            reported = current.get('selection', set()) | {value for option in options for value in values(option)}
+            require(not reported or reported == {expected}, 'campaign-input')
+            return (current['text'] == expected or reported == {expected}) and in_view(current, view)
+
+        self.wait(selected, 'campaign-input')
+
+    def check_fact(self, name):
+        selector = lambda tree: named_input(tree, name, CHECKBOXES)
+        row = self.focus(selector, 'campaign-input')
+        require('CHECKED' not in row['states'], 'campaign-input')
+        self.key('space')
+        self.wait(lambda tree, view: any('CHECKED' in item['states'] and item['id'] == row['id'] and
+                  focus_leaf(tree)['id'] == row['id'] and in_view(item, view) for item in selector(tree)), 'campaign-input')
+
+    def scan(self, groups, reason):
+        initial = self.wait(lambda tree, view: groups(tree), reason)
+        expected = tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in initial)
+        seen = set()
+        deadline = time.monotonic() + 35
+        for index in range(25):
+            require(time.monotonic() < deadline, reason)
+            tree, view = self.snapshot()
+            actual = groups(tree)
+            require(tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in actual) == expected, reason)
+            seen.update(i for i, group in enumerate(actual) if all(in_view(row, view) for row in group))
+            if len(seen) == len(initial):
+                return
+            direction, count = ('4', '36') if index == 0 else ('5', '2')
+            left, top, _, height = view
+            self.owned_keyboard()
+            command('xdotool', 'mousemove', str(left + 8), str(top + height // 2), 'click', '--repeat', count, direction, reason=reason)
+            time.sleep(.15)
+        raise WindowFailure(reason)
+
+    def read(self, *expected, reason='campaign-control', roles=VALUES):
+        self.scan(lambda tree: [[leaf_projection(tree, item, reason, roles)] for item in expected], reason)
+
+
+def open_goal(journey):
+    journey.activate(f'Open goal, {GOAL}, Most recent goal')
+    journey.read(GOAL, roles={'heading'})
+
+
+def create_inputs(journey):
+    journey.activate('Create a goal')
+    journey.text('Goal title', GOAL)
+    journey.activate('Save goal')
+    journey.read(GOAL, roles={'heading'})
+    journey.read('Goal saved on this device')
+    journey.activate('Back to Today')
+    journey.activate('Career profile')
+    for words, source in FACTS:
+        journey.activate('Add a fact')
+        journey.select_last('Type', 'Employment')
+        journey.text('What did you do?', words)
+        journey.text('Source reference', source)
+        journey.activate('Review fact')
+        journey.read('Review fact', 'Employment', roles={'heading'})
+        read_profile_source(journey, words, source, 'Source reference:')
+        journey.activate('Confirm and save')
+        read_profile_source(journey, words, source, 'Source:')
+    journey.activate('Back to Today')
+    journey.read('Today', roles={'heading'})
+    journey.mark('goal-and-facts-confirmed')
+
+
+def read_profile_source(journey, words, source, caption):
+    reason = 'campaign-input'
+    def groups(tree):
+        content = leaf_projection(tree, words, reason)
+        index = index_nodes(tree)
+        for ancestor in ancestors(index, content):
+            owner = index[ancestor]
+            rows = children(tree, owner)
+            if any(row['role'] in VALUES and values(row) in ({source}, {f'{caption} {source}'}) for row in rows):
+                complete = [row for row in rows if row['role'] in VALUES and values(row) == {f'{caption} {source}'}]
+                if complete:
+                    source_rows = [leaf_projection(tree, f'{caption} {source}', reason, within=rows)]
+                else:
+                    source_rows = [leaf_projection(tree, caption, reason, within=rows), leaf_projection(tree, source, reason, within=rows)]
+                require(tree.index(content) < tree.index(source_rows[0]), reason)
+                return [[content], source_rows]
+        raise WindowFailure(reason)
+    journey.scan(groups, reason)
+
+
+def publication_control(tree, action, context, *, shortlist=False):
+    choices = named_buttons(tree, action)
+    if not choices:
+        return []
+    owner = nearest_item(tree, choices[0])
+    rows = children(tree, owner)
+    reason = 'campaign-publication'
+    if shortlist:
+        leaf_projection(tree, ROLE, reason, {'heading'}, within=rows)
+    if values(owner) != {context}:
+        leaf_projection(tree, context, reason, within=rows)
+    return choices
+
+
+def choose_publication(journey, scope):
+    reason = 'campaign-publication'
+    require(scope['publication']['sourceUrl'] == SOURCE_URL and scope['publication']['title'] == ROLE, reason)
+    journey.read('Campaign shortlist', roles={'heading'}, reason=reason)
+    shortlist = lambda tree: publication_control(tree, 'Prepare application', f'{GOAL} · Employer unknown · {SOURCE_URL}', shortlist=True)
+    journey.activate('Prepare application', reason, selector=shortlist)
+    journey.read('Current eligible assessment.', reason=reason)
+    picker = lambda tree: publication_control(tree, 'Review documents for this vacancy', f'{ROLE} · greenhouse / synthetic / 42')
+    journey.activate('Review documents for this vacancy', reason, selector=picker)
+    journey.read('Prepare documents', roles={'heading'}, reason=reason)
+    journey.mark('campaign-publication-selected')
+    journey.activate('Prepare a document from confirmed facts', reason)
+
+
+def review_material(journey, inputs):
+    reason = 'campaign-draft'
+    journey.read('Prepare a document', roles={'heading'}, reason=reason)
+    journey.select_last('Document type', 'CV variant')
+    for fact in inputs.facts:
+        journey.check_fact(f"{fact['contribution']} · Source: {fact['source']}")
+    journey.activate('Review draft text', reason)
+
+    def groups(tree):
+        heading, rows = scoped_after(tree, 'Review draft text', reason)
+        expected = [f'{ROLE} · greenhouse / synthetic / 42', 'Verified opportunity']
+        for fact in inputs.facts:
+            expected.extend([fact['contribution'], f"Confirmed fact · {fact['source']} · Revision {fact['revision']}"])
+        return [[heading], *[[leaf_projection(tree, item, reason, within=rows)] for item in expected]]
+
+    journey.scan(groups, reason)
+    journey.activate('Take over editing', reason)
+    journey.read('Campaign CV draft', roles={'heading'}, reason=reason)
+    journey.mark('campaign-draft-created')
+
+
+def pattern_leaf(tree, pattern, reason, *, within=None):
+    index = index_nodes(tree)
+    matches = []
+    for row in (tree if within is None else within):
+        value = values(row)
+        if row['role'] in VALUES and len(value) == 1 and pattern.fullmatch(next(iter(value))) and 'VISIBLE' in row['states']:
+            matches.append(row)
+    require(bool(matches) and all(parent['id'] in ancestors(index, child) for parent, child in zip(matches, matches[1:])), reason)
+    return matches[-1], next(iter(values(matches[-1])))
+
+
+def draft_groups(tree, inputs, ordinal, reverse=False):
+    reason = 'campaign-draft'
+    title = leaf_projection(tree, 'Campaign CV draft', reason, {'heading'})
+    opportunity = leaf_projection(tree, f'Goal {GOAL} · Opportunity greenhouse / synthetic / 42', reason)
+    revision, _ = pattern_leaf(tree, re.compile(fr'Revision {ordinal} · Local editor · Saved .+'), reason)
+    facts_heading = leaf_projection(tree, 'Fact sections', reason, {'heading'})
+    index = index_nodes(tree)
+    candidates = [row for row in tree[tree.index(facts_heading) + 1:] if row['role'] == 'list']
+    require(bool(candidates), reason)
+    owner = candidates[0]
+    items = [row for row in children(tree, owner) if row['role'] == 'list item']
+    require(len(items) == 2 and not any(other['id'] in ancestors(index, item) for item in items for other in items), reason)
+    output = [[title], [opportunity], [revision], [facts_heading]]
+    for item, fact in zip(items, reversed(inputs.facts) if reverse else inputs.facts):
+        rows = children(tree, item)
+        text = leaf_projection(tree, fact['contribution'], reason, VALUES - {'heading'}, within=rows)
+        caption = leaf_projection(tree, f"Confirmed source · {fact['source']} · Revision {fact['revision']}", reason, within=rows)
+        output.append([text, caption])
+    return output
+
+
+def saved_file(tree):
+    reason = 'campaign-file'
+    heading, rows = scoped_after(tree, 'CV file', reason)
+    filename = leaf_projection(tree, FILENAME, reason, within=rows)
+    version_row, version = pattern_leaf(tree, re.compile('Saved file version ' + ID), reason, within=rows)
+    length_row, length = pattern_leaf(tree, re.compile(r'Revision 1 · [1-9][0-9]{0,8} bytes'), reason, within=rows)
+    version = version.removeprefix('Saved file version ')
+    byte_length = int(length.split(' · ')[1].removesuffix(' bytes'))
+    require(tree.index(filename) < tree.index(version_row) < tree.index(length_row) and 0 < byte_length <= 512 * 1024, reason)
+    inspect = unique(named_buttons(tree, action_label('Inspect exported CV', version)), reason)
+    return version, byte_length, [[heading], [filename], [version_row], [length_row], [inspect]]
+
+
+def save_original(journey, inputs):
+    reason = 'campaign-file'
+    journey.scan(lambda tree: draft_groups(tree, inputs, 1), 'campaign-draft')
+    journey.activate('Review CV file', reason)
+    reviewed = 'Reviewed revision 1. File not yet saved.'
+    journey.read(reviewed, reason=reason)
+    journey.activate('Save this document ' + reviewed, reason)
+    version, byte_length, _ = journey.wait(lambda tree, view: saved_file(tree), reason)
+    def groups(tree):
+        actual_version, actual_length, result = saved_file(tree)
+        require((actual_version, actual_length) == (version, byte_length), reason)
+        return result
+    journey.scan(groups, reason)
+    journey.mark('campaign-file-saved')
+    return version, byte_length
+
+
+def file_detail_groups(tree, file, comparing=False):
+    reason = 'campaign-file'
+    version = file.document.version
+    status = leaf_projection(tree, f'File confirmed · {FILENAME} · Version {version}. This check verifies the file only.', reason)
+    control = unique(named_buttons(tree, action_label('Back to file check' if comparing else 'Compare saved text', version)), reason)
+    lineage = file.lineage['lineage']
+    expected = [('Size', f'{file.document.size} bytes'), ('SHA-256', file.document.digest),
+                ('Save-time lineage', 'Saved from a reviewed CV draft'), ('Draft', lineage['draftId']),
+                ('Saved revision and export claim', lineage['revisionId']), ('Original review', lineage['root']['operationId']),
+                ('Original review digest', lineage['root']['reviewDigest']), ('Exported review digest', lineage['exportedReview']['reviewDigest'])]
+    return [[status], [control], *detail_pairs(tree, 'Confirmed file details', expected, reason)]
+
+
+def comparison_groups(tree, file, inputs):
+    reason = 'campaign-comparison'
+    groups = file_detail_groups(tree, file, True)
+    status = leaf_projection(tree, MATCHES, reason)
+    heading = leaf_projection(tree, 'Text sources', reason, {'heading'})
+    require(tree.index(groups[0][0]) < tree.index(groups[1][0]) < tree.index(status) < tree.index(heading), reason)
+    area = tree[tree.index(status) + 1:tree.index(heading)]
+    owner = unique([row for row in area if row['role'] == 'list'], reason)
+    expected = [(ROLE, 'Opportunity'), *[(fact['contribution'], f'Profile fact {n}') for n, fact in enumerate(inputs.facts, 1)]]
+    passages = paragraph_groups(tree, owner, expected)
+    pairs = []
+    for number, fact in enumerate(inputs.facts, 1):
+        pairs.extend([(f'Profile fact {number}', fact['id']), ('Fact revision', fact['revision'])])
+    return [*groups, [status], [heading], *passages, *detail_pairs(tree, 'Text sources', pairs, reason)]
+
+
+def inspect_and_compare(journey, file, inputs, prefix):
+    version = file.document.version
+    journey.activate(action_label('Inspect exported CV', version), 'campaign-file')
+    journey.scan(lambda tree: file_detail_groups(tree, file), 'campaign-file')
+    journey.mark(prefix + '-file-confirmed')
+    journey.activate(action_label('Compare saved text', version), 'campaign-comparison')
+    journey.scan(lambda tree: comparison_groups(tree, file, inputs), 'campaign-comparison')
+    journey.mark(prefix + '-original-text-compared')
+    journey.activate(action_label('Back to file check', version), 'campaign-comparison', reverse=True)
+
+
+def inspection_message(file, state):
+    return f'{state} · {FILENAME} · Version {file.document.version}'
+
+
+def check_record(journey, file, expected):
+    journey.activate(action_label('Check inspection record', file.document.version), 'campaign-setup')
+    message = inspection_message(file, expected)
+    detail = ('Inspection records have not been set up for this workspace.' if expected == 'Setup available'
+              else 'No inspection attempt is recorded for this version.')
+    journey.read(f'{message}. {detail} Page inspection is unavailable.', reason='campaign-setup')
+
+
+def setup_record(journey, workspace, file):
+    reason = 'campaign-setup'
+    version = file.document.version
+    baseline = workspace.snapshot()
+    check_record(journey, file, 'Setup available')
+    require(workspace.snapshot() == baseline, reason)
+    journey.mark('setup-available')
+    for action in ('Cancel', 'Confirm setup'):
+        journey.activate(action_label('Set up inspection records', version), reason)
+        message = inspection_message(file, 'Set up inspection records')
+        journey.read(f'{message}. Workspace location: {workspace.root}. This establishes one local workspace record. Page inspection is unavailable.', reason=reason)
+        require(workspace.snapshot() == baseline, reason)
+        journey.activate(action_label(action, version), reason)
+        if action == 'Cancel':
+            message = inspection_message(file, 'Setup cancelled')
+            journey.read(f'{message}. The setup confirmation was withdrawn. Page inspection is unavailable. Choose Check inspection record to check this version.', reason=reason)
+            require(workspace.snapshot() == baseline, reason)
+            journey.mark('setup-cancelled')
+            check_record(journey, file, 'Setup available')
+            require(workspace.snapshot() == baseline, reason)
+    message = inspection_message(file, 'Inspection records were set up')
+    journey.read(f'{message}. Page inspection is unavailable. Choose Check inspection record to check this version.', reason=reason)
+    generation, settled = workspace.setup(baseline, file)
+    journey.mark('setup-confirmed')
+    check_record(journey, file, 'Uninspected')
+    require(workspace.snapshot() == settled, reason)
+    journey.mark('inspection-uninspected')
+    return generation
+
+
+def later_order(journey, file, inputs):
+    journey.activate(action_label('Back', file.document.version), 'campaign-file', reverse=True)
+    fact = inputs.facts[1]
+    name = f"Move up {fact['contribution']}"
+    def move(tree):
+        choices = named_buttons(tree, name)
+        if choices:
+            owner = nearest_item(tree, choices[0])
+            leaf_projection(tree, f"Confirmed source · {fact['source']} · Revision {fact['revision']}", 'campaign-draft', within=children(tree, owner))
+        return choices
+    journey.activate(name, 'campaign-draft', selector=move, reverse=True)
+    journey.scan(lambda tree: draft_groups(tree, inputs, 1, True), 'campaign-draft')
+    journey.activate('Save order', 'campaign-draft')
+    journey.scan(lambda tree: draft_groups(tree, inputs, 2, True), 'campaign-draft')
+    journey.mark('later-draft-saved')
+
+
+def cold_history(journey, workspace, file, inputs):
+    open_goal(journey)
+    journey.activate('Open agent session', 'campaign-history')
+    journey.activate('Back to goal', 'campaign-history')
+    journey.read(GOAL, roles={'heading'}, reason='campaign-history')
+    journey.activate('Document review history', 'campaign-history')
+    journey.read('Document review history', roles={'heading'}, reason='campaign-history')
+    document = file.document
+    label = (f'CV variant · {ROLE} · File recorded · {FILENAME} · File version {document.version}'
+             f' · Source greenhouse / synthetic / 42 · Review ID {document.operation}')
+    journey.activate(label, 'campaign-history')
+    journey.read(ROLE, roles={'heading'}, reason='campaign-history')
+    journey.read(f'Saved document version: {document.version} · {FILENAME}',
+                 f'{ROLE} · greenhouse / synthetic / 42', f'Review ID: {document.operation}',
+                 f'{FILENAME} · CV · {document.digest}', reason='campaign-history')
+    journey.mark('cold-original-review-selected')
+    baseline = workspace.snapshot()
+    inspect_and_compare(journey, file, inputs, 'cold')
+    check_record(journey, file, 'Uninspected')
+    require(workspace.snapshot() == baseline, 'campaign-history')
+    journey.mark('cold-inspection-uninspected')
+    journey.activate(action_label('Back', document.version), 'campaign-history', reverse=True)
+    journey.activate('Back to goal', 'campaign-history')
