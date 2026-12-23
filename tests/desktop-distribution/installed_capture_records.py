@@ -9,6 +9,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
+from installed_first_fact import NAME, CONTACT, expected_documents
 from installed_inbox_receipts import (A, B, CRITERION, GOAL, OTHER_GOAL, SEARCH, VerificationError,
                                       absent, canonical, cold_db, decode, empty, empty_optional_store, encoded,
                                       header, instant, operation_id, private_directory, require, retained_assessment,
@@ -36,6 +37,7 @@ class CapturePacketSnapshot:
     retained_digest: str
     cv: tuple
     letter: tuple
+    agent: tuple | None = None
 
 
 def _profile(root):
@@ -56,7 +58,7 @@ def _profile(root):
             'revision': revision, 'confirmedAt': confirmed}
 
 
-def _packet(root, goal, second, revision, source, fact):
+def _packet(root, goal, second, revision, source, fact, *, first_fact=False):
     with cold_db(root, 'application-packets.sqlite3') as db:
         header(db, 0x4B504B54, (1,))
         versions = rows(db, 'SELECT operation,goal,vacancy,version,record FROM packet_versions', 1)
@@ -68,10 +70,13 @@ def _packet(root, goal, second, revision, source, fact):
     cv = (('title', 'Curriculum vitae'), ('heading', second.title), ('heading', 'Project'), ('body', CONTRIBUTION))
     letter = (('title', 'Application for ' + second.title), ('body', 'Dear hiring team,'), ('body', MOTIVATION),
               ('body', CONTRIBUTION), ('body', 'Thank you for considering my application.'))
+    if first_fact:
+        cv, letter = expected_documents(second.title, CONTRIBUTION, MOTIVATION)
     documents = {kind: [{'style': style, 'text': text} for style, text in paragraphs]
                  for kind, paragraphs in (('cv', cv), ('letter', letter))}
     selection = {'goalId': goal, 'vacancyId': vacancy, 'postingIndex': None, 'revision': revision}
-    draft = {'selection': selection, 'baseVersion': 0, 'name': '', 'contact': '', 'narrative': MOTIVATION,
+    draft = {'selection': selection, 'baseVersion': 0, 'name': NAME if first_fact else '',
+             'contact': CONTACT if first_fact else '', 'narrative': MOTIVATION,
              'narrativeApproved': True, 'facts': [{'id': fact['id'], 'revision': fact['revision'], 'cv': CONTRIBUTION,
                                                     'letter': CONTRIBUTION, 'wordingApproved': True}]}
     reviewed_at, saved_at = packet['reviewed']['reviewedAt'], packet['savedAt']
@@ -83,7 +88,10 @@ def _packet(root, goal, second, revision, source, fact):
     return operation, version, saved_at, cv, letter, sha(raw.encode())
 
 
-def _agent(root, goal, first, second, reopened, selected_packet=None, packet_time=None):
+def _agent(root, goal, first, second, reopened, selected_packet=None, packet_time=None, *, first_fact=False,
+           fact_time=None):
+    agent_file = root / 'goal-agent.sqlite3'
+    evidence = _read_file(agent_file, MAX_STORE, 'native-state')[1] if first_fact else None
     count = 3 if selected_packet is not None else 2
     with cold_db(root, 'goal-agent.sqlite3', optional=not reopened) as db:
         if db is None:
@@ -123,6 +131,8 @@ def _agent(root, goal, first, second, reopened, selected_packet=None, packet_tim
                 for before, after in zip(events, events[1:])), 'agent-event-time-mismatch')
     if selected_packet is not None:
         require(instant(events[-1]['createdAt']) >= instant(packet_time), 'agent-event-time-mismatch')
+    if first_fact:
+        require(instant(events[1]['createdAt']) <= instant(fact_time), 'agent-event-time-mismatch')
     vacancies = state['vacancies']
     require(type(vacancies) is list and len(vacancies) == 2 and vacancy_summary(first) in vacancies and
             vacancy_summary(second) in vacancies, 'agent-search-mismatch')
@@ -140,15 +150,20 @@ def _agent(root, goal, first, second, reopened, selected_packet=None, packet_tim
     if selected_packet is not None:
         actions += ({'kind': 'use_reviewed_packet', 'vacancyId': second.vacancy_id,
                      'packetOperationId': selected_packet['operationId']},)
-    matched = set()
+    matched = {}
     for request, request_goal, digest in requests:
         require(operation_id(request) and request_goal == goal, 'agent-request-record-invalid')
         for revision, action in enumerate(actions):
             value = {'goalId': goal, 'requestId': request, 'expectedRevision': revision, 'action': action}
             if digest == bytes.fromhex(sha(encoded(['update', value]))):
-                matched.add(revision)
-    require(matched == set(range(count)) and len({request[0] for request in requests}) == count,
+                require(revision not in matched, 'agent-request-digest-mismatch')
+                matched[revision] = (request, request_goal, digest.hex())
+    require(set(matched) == set(range(count)) and len({request[0] for request in requests}) == count,
             'agent-request-digest-mismatch')
+    if first_fact:
+        require(evidence == _read_file(agent_file, MAX_STORE, 'native-state')[1], 'store-changed-during-read')
+        original_state = {**state, 'revision': 2, 'events': events[:2], 'packet': None}
+        return ((tuple(matched[index] for index in range(2)), encoded(original_state).decode()), evidence)
 
 
 def _effects(root):
@@ -165,7 +180,8 @@ def _record_files(root):
     return tuple(_read_file(root / name, MAX_STORE, 'native-state')[1] for name in RECORD_STORES)
 
 
-def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reopened, *, selected=False):
+def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reopened, *, selected=False,
+          first_fact=False, original_agent=None):
     private_directory(root)
     identities = (first.operation_id, first.exchange_id, first.receipt_id,
                   second.operation_id, second.exchange_id, second.receipt_id)
@@ -182,7 +198,10 @@ def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reo
         require(len(records) == 1 and sha(records[0][0].encode()) == assessment_digest, 'assessment-record-changed')
         source = decode(records[0][0])['preview']['source']
     fact = _profile(root)
-    packet_operation, version, packet_time, cv, letter, packet_digest = _packet(root, goal, second, revision, source, fact)
+    packet_operation, version, packet_time, cv, letter, packet_digest = _packet(
+        root, goal, second, revision, source, fact, first_fact=first_fact)
+    if first_fact:
+        require(instant(assessment_time) <= instant(fact['confirmedAt']), 'document-before-assessment')
     require(instant(packet_time) >= instant(assessment_time), 'document-before-assessment')
     require((assessment_saved_at is None or instant(assessment_saved_at) == instant(assessment_time)) and
             (packet_saved_at is None or instant(packet_saved_at) == instant(packet_time)), 'visible-saved-time-mismatch')
@@ -190,30 +209,39 @@ def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reo
     if selected:
         selected_packet = {'vacancyId': second.vacancy_id, 'operationId': packet_operation, 'version': version,
                            'facts': [{'id': fact['id'], 'revision': fact['revision']}], 'draft': None}
-    _agent(root, goal, first, second, reopened, selected_packet, packet_time)
+    agent = _agent(root, goal, first, second, reopened, selected_packet, packet_time,
+                   first_fact=first_fact, fact_time=fact['confirmedAt'])
+    if first_fact and selected:
+        require(original_agent is not None and agent[0] == original_agent[0] and agent[1][:4] == original_agent[1][:4],
+                'agent-selection-or-effect-mismatch')
+        agent = original_agent
     _effects(root)
     require(files == _record_files(root), 'store-changed-during-read')
-    digest = sha(canonical([files, goals, operations, listings, assessment_digest, fact, packet_digest]))
+    bound = [files, goals, operations, listings, assessment_digest, fact, packet_digest]
+    if first_fact:
+        bound.append(agent)
+    digest = sha(canonical(bound))
     return CapturePacketSnapshot(goal, other, assessment_operation, assessment_time, second.vacancy_id,
-                                 packet_operation, version, packet_time, digest, cv, letter)
+                                 packet_operation, version, packet_time, digest, cv, letter, agent)
 
 
-def snapshot(data, first, second, *, checks=(), assessment_saved_at=None, packet_saved_at=None):
+def snapshot(data, first, second, *, checks=(), assessment_saved_at=None, packet_saved_at=None, first_fact=False):
     """Require one untouched, locally saved version on the second capture before Agent use."""
     try:
         root = Path(data)
-        result = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, False)
+        result = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, first_fact, first_fact=first_fact)
         require(absent(root / 'application-exports'), 'unexpected-prior-export')
         return result
     except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
         raise VerificationError('capture-native-state-unconfirmed') from None
 
 
-def confirm_export(data, first, second, original, *, checks=(), assessment_saved_at=None, packet_saved_at=None):
+def confirm_export(data, first, second, original, *, checks=(), assessment_saved_at=None, packet_saved_at=None,
+                   first_fact=False):
     """Require the original cold state, the deliberate Agent selection and exactly two matching Word files."""
     try:
         root = Path(data)
-        current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True)
+        current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, first_fact=first_fact)
         require(isinstance(original, CapturePacketSnapshot) and current == original, 'capture-record-drift')
         _verify_exports(root, original)
     except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
@@ -263,11 +291,12 @@ def verified_exports(data, original):
 
 
 def confirm_selection(data, first, second, original, expected_files, *, checks=(), assessment_saved_at=None,
-                      packet_saved_at=None, export_identity=None):
+                      packet_saved_at=None, export_identity=None, first_fact=False):
     """Verify one explicit choice of the saved packet and the unchanged original exports after exit."""
     try:
         root = Path(data)
-        current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, selected=True)
+        current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, selected=True,
+                        first_fact=first_fact, original_agent=original.agent if first_fact else None)
         require(isinstance(original, CapturePacketSnapshot) and current == original, 'capture-record-drift')
         actual_files, identity = verified_exports(root, original)
         if export_identity is not None:
