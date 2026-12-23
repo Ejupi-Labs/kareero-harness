@@ -1358,3 +1358,34 @@ pub(super) fn exercise(
     consent.current()?;
     publish(&account, &consent, observe)
 }
+
+#[test]
+fn kernel_keeps_the_existing_directory_even_if_it_is_empty() {
+    use std::{env, fs, os::unix::fs::MetadataExt};
+    let base = env::var_os("KAREERO_TEST_OWNER_DIRECTORY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(env::temp_dir);
+    let account = tempfile::Builder::new()
+        .prefix("catalogue-winner-")
+        .tempdir_in(base)
+        .unwrap();
+    let data = File::open(account.path()).unwrap();
+    let sibling = account.path().join("prepared");
+    let destination = account.path().join("com.ejupilabs.kareero");
+    fs::create_dir(&sibling).unwrap();
+    let earlier = fs::metadata(&sibling).unwrap().ino();
+    assert!(!destination.try_exists().unwrap());
+    // The competing directory appears after the last absence observation.
+    fs::create_dir(&destination).unwrap();
+    let winner = fs::metadata(&destination).unwrap().ino();
+    assert_ne!(earlier, winner);
+    assert!(rename(&data, c"prepared", WORKSPACE).is_err());
+    assert_eq!(fs::metadata(&destination).unwrap().ino(), winner);
+    assert_eq!(fs::metadata(&sibling).unwrap().ino(), earlier);
+    assert!(fs::read_dir(&destination).unwrap().next().is_none());
+    fs::write(destination.join("earlier"), b"keep").unwrap();
+    assert!(rename(&data, c"prepared", WORKSPACE).is_err());
+    assert_eq!(fs::read(destination.join("earlier")).unwrap(), b"keep");
+    assert_eq!(fs::metadata(&destination).unwrap().ino(), winner);
+    assert_eq!(fs::metadata(sibling).unwrap().ino(), earlier);
+}
