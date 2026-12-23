@@ -65,7 +65,10 @@ def include_choices(rows):
 
 def require_initial_include(rows, contribution, viewport, require):
     target = exact_field(rows, 'Include ' + contribution, CHECKBOXES, require)
-    require(include_choices(rows) == [target] and 'CHECKED' not in target['states'] and
+    approval = exact_field(rows, APPROVAL, CHECKBOXES, require)
+    checked_controls = [row for row in rows if row['role'] == 'check box' and 'VISIBLE' in row['states']]
+    require(len(checked_controls) == 2 and target in checked_controls and approval in checked_controls
+            and include_choices(rows) == [target] and 'CHECKED' not in target['states'] and
             owns_keyboard(rows, target) and in_view(target, viewport), 'first-fact-include')
     return target
 
@@ -76,7 +79,13 @@ def empty_application(window, require, *, returned=False):
         window.observe(EMPTY_RETURN, reason='first-fact-return')
     window.expect(ADD, reason='first-fact-empty')
     with form_observation(window):
-        require(not include_choices(window.snapshot()), 'first-fact-empty')
+        rows = window.snapshot()
+        approval = exact_field(rows, APPROVAL, CHECKBOXES, require)
+        checked_controls = [row for row in rows if row['role'] == 'check box' and 'VISIBLE' in row['states']]
+        actions = [row for row in rows if row['role'] in ('push button', 'button') and row['name'] == ADD
+                   and {'VISIBLE', 'ENABLED', 'SENSITIVE'} <= row['states']]
+        require(checked_controls == [approval] and not include_choices(rows) and len(actions) == 1,
+                'first-fact-empty')
 
 
 def field_value(window, label, value, reason, require):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from installed_form_reader import form_observation
+from installed_first_fact import first_fact as exercise_first_fact, observe_document_pair
 from installed_packet_question import CONTRIBUTION_DETAILS
 import re
 import time
@@ -15,7 +16,7 @@ from installed_desktop_window import (
 )
 from installed_inbox_receipts import A, B, GOAL, OTHER_GOAL, Receipt, Receiver
 from installed_inbox_window import (
-    STAMP, agent_open, create_goal, deliver_and_link, earlier_goal, foreign_receipt_visible,
+    GROUP, STAMP, agent_open, create_goal, deliver_and_link, earlier_goal, foreign_receipt_visible,
     later_goal_empty, reopen_saved_assessment, save_direct_assessment, select_for_agent,
     selected_reference,
 )
@@ -137,7 +138,7 @@ def packet_identity(window, chosen: Receipt, other: Receipt, heading):
     require(not foreign_receipt_visible(window.snapshot(), other), reason)
 
 
-def read_packet(window, chosen: Receipt, other: Receipt, heading):
+def read_packet(window, chosen: Receipt, other: Receipt, heading, *, first_fact=False):
     packet_identity(window, chosen, other, heading)
     seen = set()
 
@@ -146,6 +147,8 @@ def read_packet(window, chosen: Receipt, other: Receipt, heading):
         seen.update(document_marks(tree, viewport))
 
     window.scan(collect, lambda: DOCUMENT_MARKS <= seen, "capture-packet-documents")
+    if first_fact:
+        observe_document_pair(window, chosen.title, CONTRIBUTION, MOTIVATION, require)
     window.disclose("Evidence used in this version", "capture-packet-evidence")
     window.observe(CONTRIBUTION, SOURCE, reason="capture-packet-evidence")
 
@@ -163,36 +166,46 @@ def packet_time(window):
     return next(iter(found))
 
 
-def prepare_packet(window, first: Receipt, second: Receipt, mark):
-    direct = direct_packet_action(second)
-    window.click(direct, "capture-packet-open")
+def prepare_packet(window, first: Receipt, second: Receipt, mark, *, first_fact=False):
+    action = PACKET_ACTION if first_fact else direct_packet_action(second)
+    if first_fact:
+        expect_unselected_packet(window, first, second, "capture-agent-selection")
+    window.click(action, "capture-packet-open")
     window.expect("Review CV and cover letter", reason="capture-packet-open")
     packet_identity(window, second, first, "Application packet")
     mark("packet-opened")
 
-    with form_observation(window):
-        window.observe("Why are you applying?", reason="capture-packet-motivation-question")
-        window.toggle("Include " + CONTRIBUTION, "capture-packet-fact")
-        window.type("Why are you applying?", MOTIVATION, "capture-packet-motivation")
-        window.toggle("I approve this motivation for the letter", "capture-packet-approval")
-        for label in ("CV wording", "Cover letter wording"):
-            field = window.focus(label, ENTRIES, "capture-packet-wording")
-            require(field["text"] == CONTRIBUTION, "capture-packet-wording")
-        window.toggle("I confirm my revised wording matches this fact", "capture-packet-approval")
+    if first_fact:
+        exercise_first_fact(window, lambda: packet_identity(window, second, first, "Application packet"),
+                            GOAL, second.title, CONTRIBUTION, SOURCE, MOTIVATION, mark, require)
+        with form_observation(window):
+            window.toggle("I confirm my revised wording matches this fact", "capture-packet-approval")
+    else:
+        with form_observation(window):
+            window.observe("Why are you applying?", reason="capture-packet-motivation-question")
+            window.toggle("Include " + CONTRIBUTION, "capture-packet-fact")
+            window.type("Why are you applying?", MOTIVATION, "capture-packet-motivation")
+            window.toggle("I approve this motivation for the letter", "capture-packet-approval")
+            for label in ("CV wording", "Cover letter wording"):
+                field = window.focus(label, ENTRIES, "capture-packet-wording")
+                require(field["text"] == CONTRIBUTION, "capture-packet-wording")
+            window.toggle("I confirm my revised wording matches this fact", "capture-packet-approval")
     mark("packet-wording-approved")
 
     window.click("Review CV and cover letter", "capture-packet-preview")
     window.expect("Save reviewed version", reason="capture-packet-preview")
-    read_packet(window, second, first, "Review both documents")
+    read_packet(window, second, first, "Review both documents", first_fact=first_fact)
     mark("packet-reviewed")
     window.click("Save reviewed version", "capture-packet-save")
     window.expect("Export Word documents", reason="capture-packet-save")
-    read_packet(window, second, first, SAVED_HEADING)
+    read_packet(window, second, first, SAVED_HEADING, first_fact=first_fact)
     saved_at = packet_time(window)
     mark("packet-saved")
 
-    window.click("Back to listing", "return-focus")
-    window.return_focus(direct)
+    window.click("Back to agent session" if first_fact else "Back to listing", "return-focus")
+    window.return_focus(action)
+    if first_fact:
+        expect_unselected_packet(window, first, second, "capture-agent-return")
     mark("packet-returned")
     return saved_at
 
@@ -229,36 +242,45 @@ def export_confirmation(root=None):
     return f"Files saved on this device. CV: {cv} · Cover letter: {letter}"
 
 
-def reopen_packet(window, first: Receipt, second: Receipt, expected_time, mark):
+def reopen_packet(window, first: Receipt, second: Receipt, expected_time, mark, *, first_fact=False, direct=False, export=True):
     reason = "capture-packet-history"
-    expect_unselected_packet(window, first, second, "capture-agent-selection")
-    window.click(PACKET_ACTION, reason)
+    action = direct_packet_action(second) if direct else PACKET_ACTION
+    if direct:
+        window.disclose(GROUP, reason)
+    else:
+        expect_unselected_packet(window, first, second, "capture-agent-selection")
+    window.click(action, reason)
     window.wait(original_history, reason)
     packet_identity(window, second, first, "Application packet")
     window.observe("Saved versions", "Latest · " + expected_time, reason=reason)
     require(original_history(window.snapshot()), reason)
     window.click("Open saved version 1", reason)
     window.expect("Export Word documents", reason=reason)
-    read_packet(window, second, first, SAVED_HEADING)
+    read_packet(window, second, first, SAVED_HEADING, first_fact=first_fact)
     saved_at = packet_time(window)
     require(saved_at == expected_time, "capture-packet-time")
-    mark("original-packet-reopened")
+    mark("direct-original-packet-reopened" if direct else "original-packet-reopened")
 
-    reason = "capture-packet-export"
-    window.click("Export Word documents", reason)
-    window.observe("Files saved on this device.", reason=reason)
-    window.observe(export_confirmation(), reason=reason)
-    mark("word-export-confirmed")
-    window.click("Back to agent session", "return-focus")
-    window.return_focus(PACKET_ACTION)
-    expect_unselected_packet(window, first, second, "capture-agent-return")
-    mark("packet-returned-to-agent")
+    if export:
+        reason = "capture-packet-export"
+        window.click("Export Word documents", reason)
+        window.observe("Files saved on this device.", reason=reason)
+        window.observe(export_confirmation(), reason=reason)
+        mark("word-export-confirmed")
+    window.click("Back to listing" if direct else "Back to agent session", "return-focus")
+    window.return_focus(action)
+    if direct:
+        mark("direct-packet-returned")
+    else:
+        expect_unselected_packet(window, first, second, "capture-agent-return")
+        mark("packet-returned-to-agent")
     return saved_at
 
 
-def prepare(window, receiver: Receiver, mark) -> tuple[Receipt, Receipt, str, str]:
-    confirm_fact(window)
-    mark("fact-confirmed")
+def prepare(window, receiver: Receiver, mark, *, first_fact=False) -> tuple[Receipt, Receipt, str, str]:
+    if not first_fact:
+        confirm_fact(window)
+        mark("fact-confirmed")
     create_goal(window, GOAL)
     create_goal(window, OTHER_GOAL)
     mark("goals-saved")
@@ -269,23 +291,32 @@ def prepare(window, receiver: Receiver, mark) -> tuple[Receipt, Receipt, str, st
     earlier_goal(window)
     assessment = save_direct_assessment(window, first, second)
     mark("assessment-saved")
-    packet = prepare_packet(window, first, second, mark)
+    if first_fact:
+        agent_open(window)
+        select_for_agent(window, first, second)
+        expect_unselected_packet(window, first, second, "capture-agent-selection")
+        mark("agent-listing-selected")
+    packet = prepare_packet(window, first, second, mark, **({"first_fact": True} if first_fact else {}))
     return first, second, assessment, packet
 
 
-def reopen(window, first: Receipt, second: Receipt, assessment_saved_at, packet_saved_at, mark) -> tuple[str, str]:
+def reopen(window, first: Receipt, second: Receipt, assessment_saved_at, packet_saved_at, mark, *, first_fact=False) -> tuple[str, str]:
     later_goal_empty(window)
     mark("other-goal-empty")
     earlier_goal(window)
     mark("goal-reopened")
+    if first_fact:
+        reopen_packet(window, first, second, packet_saved_at, mark, first_fact=True, direct=True)
     agent_open(window)
-    select_for_agent(window, first, second)
+    if not first_fact:
+        select_for_agent(window, first, second)
     expect_unselected_packet(window, first, second, "capture-agent-selection")
-    mark("agent-listing-selected")
+    mark("agent-listing-retained" if first_fact else "agent-listing-selected")
     assessment = reopen_saved_assessment(window, first, second, assessment_saved_at)
     require(assessment == assessment_saved_at, "agent-assessment-history")
     mark("original-assessment-reopened")
-    packet = reopen_packet(window, first, second, packet_saved_at, mark)
+    options = {"first_fact": True, "export": False} if first_fact else {}
+    packet = reopen_packet(window, first, second, packet_saved_at, mark, **options)
     return assessment, packet
 
 
