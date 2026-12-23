@@ -649,7 +649,8 @@ mod tests {
                     vacancy_id: source.vacancy_id.clone(),
                     packet_version: Uuid::new_v4().to_string(),
                     role: source.listing_title.clone(),
-                    source: source.provider.clone(),
+                    // The display name of a provider is not its evidence type.
+                    source: "Manual".into(),
                     observed_at: source.observed_at.clone(),
                     destination: "https://example.invalid/applications".into(),
                     destination_id: Uuid::new_v4().to_string(),
