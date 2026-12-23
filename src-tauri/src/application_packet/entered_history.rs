@@ -11,7 +11,7 @@ fn id() -> String {
     Uuid::new_v4().to_string()
 }
 
-fn entered_version(dir: &Path) -> PacketVersion {
+fn entered_review(dir: &Path) -> (PacketReviews, PacketPreview) {
     let goal = GoalStore::new(dir)
         .create_goal(CreateGoalInput {
             id: id(),
@@ -75,6 +75,11 @@ fn entered_version(dir: &Path) -> PacketVersion {
             },
         )
         .unwrap();
+    (reviews, preview)
+}
+
+fn entered_version(dir: &Path) -> PacketVersion {
+    let (reviews, preview) = entered_review(dir);
     reviews.save(dir, preview.operation.unwrap()).unwrap()
 }
 
@@ -185,4 +190,271 @@ fn a_consistent_record_digest_cannot_substitute_unreviewed_manual_documents() {
             .unwrap(),
         1
     );
+}
+
+const CLOSURES: &str = "application-packet-closures.sqlite3";
+
+fn cold_close(dir: &Path, operation: &PacketOperation, expected: &ClosePacketSave) {
+    use std::process::{Command, Stdio};
+    let name = format!("{}::recheck_unfinished_save_in_a_fresh_process", module_path!());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", name.split_once("::").unwrap().1])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &(operation, expected)).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+#[test]
+#[ignore = "Cold reader of a synthetic packet from the parent test"]
+fn recheck_unfinished_save_in_a_fresh_process() {
+    let (operation, expected): (PacketOperation, ClosePacketSave) =
+        serde_json::from_reader(std::io::stdin().lock()).unwrap();
+    let dir = std::env::current_dir().unwrap();
+    assert_eq!(dir.parent().unwrap().canonicalize().unwrap(), std::env::temp_dir().canonicalize().unwrap());
+    assert_eq!(close_unfinished_save(&dir, operation.clone()).unwrap(), expected);
+    let version = match expected {
+        ClosePacketSave::Closed { .. } => None,
+        ClosePacketSave::Saved { version } => Some(version),
+    };
+    assert_eq!(check(&dir, &operation).unwrap(), version);
+}
+
+#[test]
+fn close_before_the_first_commit_stops_even_a_previously_cloned_review() {
+    use std::{sync::mpsc, time::Duration};
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let (reviews, preview) = entered_review(dir);
+    let operation = preview.operation.unwrap();
+    let closure = dir.join(CLOSURES);
+    assert!(!dir.join("application-packets.sqlite3").exists());
+    assert!(check(dir, &operation).unwrap().is_none());
+    assert!(!closure.exists());
+    let (reached, wait_reached) = mpsc::channel();
+    let (resume, wait_resume) = mpsc::channel();
+    let late_operation = operation.clone();
+    let (closed, late) = std::thread::scope(|scope| {
+        let reviews = &reviews;
+        let writer = scope.spawn(move || reviews.save_checked(dir, late_operation, || {
+            reached.send(()).unwrap();
+            wait_resume.recv_timeout(Duration::from_secs(10)).unwrap();
+        }));
+        wait_reached.recv_timeout(Duration::from_secs(10)).unwrap();
+        let closed = close_unfinished_save(dir, operation.clone());
+        resume.send(()).unwrap();
+        (closed, writer.join().unwrap())
+    });
+    let expected = ClosePacketSave::Closed { operation: operation.clone() };
+    assert_eq!(closed.unwrap(), expected);
+    assert_eq!(late.unwrap_err().code, "packet_save_closed");
+    assert!(check(dir, &operation).unwrap().is_none());
+    assert!(!dir.join("application-exports").exists());
+    let bytes = std::fs::read(&closure).unwrap();
+    cold_close(dir, &operation, &expected);
+    assert_eq!(std::fs::read(&closure).unwrap(), bytes);
+    let new_review = reviews.preview(dir, preview.reviewed.draft).unwrap();
+    let new_operation = new_review.operation.unwrap();
+    assert_ne!(new_operation.operation_id, operation.operation_id);
+    assert_eq!(reviews.save(dir, new_operation).unwrap().version, 1);
+    assert!(check(dir, &operation).unwrap().is_none());
+    assert_eq!(close_unfinished_save(dir, operation).unwrap(), expected);
+    assert_eq!(std::fs::read(&closure).unwrap(), bytes);
+}
+
+#[test]
+fn close_after_commit_returns_the_original_without_creating_closure_storage() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let saved = entered_version(dir);
+    let expected = ClosePacketSave::Saved { version: saved.clone() };
+    let packet_path = dir.join("application-packets.sqlite3");
+    let bytes = std::fs::read(&packet_path).unwrap();
+    assert_eq!(close_unfinished_save(dir, saved.operation.clone()).unwrap(), expected);
+    cold_close(dir, &saved.operation, &expected);
+    assert!(!dir.join(CLOSURES).exists());
+    assert_eq!(std::fs::read(&packet_path).unwrap(), bytes);
+    let mut wrong = saved.operation.clone();
+    wrong.digest = "0".repeat(64);
+    assert!(close_unfinished_save(dir, wrong).is_err());
+    let (_, other) = entered_review(dir);
+    let mut wrong = other.operation.unwrap();
+    wrong.operation_id = saved.operation.operation_id;
+    wrong.digest = saved.operation.digest;
+    assert_eq!(close_unfinished_save(dir, wrong).unwrap_err().code, "packet_conflict");
+    assert!(!dir.join(CLOSURES).exists());
+    assert_eq!(std::fs::read(&packet_path).unwrap(), bytes);
+}
+
+#[test]
+fn busy_packet_writer_cannot_be_bypassed_by_closure_and_earlier_versions_survive() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let first = entered_version(dir);
+    let mut draft = first.reviewed.draft.clone();
+    draft.base_version = 1;
+    let reviews = PacketReviews::default();
+    let operation = reviews.preview(dir, draft).unwrap().operation.unwrap();
+    let packet_path = dir.join("application-packets.sqlite3");
+    let writer = Connection::open(&packet_path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(close_unfinished_save(dir, operation.clone()).is_err());
+    assert!(!dir.join(CLOSURES).exists());
+    writer.execute_batch("ROLLBACK").unwrap();
+    let second = reviews.save(dir, operation.clone()).unwrap();
+    assert_eq!(second.version, 2);
+    assert_eq!(close_unfinished_save(dir, operation).unwrap(), ClosePacketSave::Saved { version: second });
+    assert_eq!(check(dir, &first.operation).unwrap(), Some(first));
+    assert!(!dir.join(CLOSURES).exists());
+}
+
+#[test]
+fn malformed_scope_or_a_different_identity_cannot_close_a_save() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let (reviews, preview) = entered_review(dir);
+    let operation = preview.operation.unwrap();
+    let (_, other) = entered_review(dir);
+    let mut foreign = other.operation.unwrap();
+    foreign.operation_id = operation.operation_id.clone();
+    foreign.digest = operation.digest.clone();
+    for changed in [
+        PacketOperation { goal_id: id(), ..operation.clone() },
+        PacketOperation { vacancy_id: id(), ..operation.clone() },
+        PacketOperation { vacancy_id: format!("manual:{}", id()), ..operation.clone() },
+        PacketOperation { operation_id: "AA000000-0000-4000-8000-000000000000".into(), ..operation.clone() },
+        PacketOperation { digest: "A".repeat(64), ..operation.clone() },
+        PacketOperation { digest: "0".repeat(63), ..operation.clone() },
+    ] {
+        assert!(close_unfinished_save(dir, changed).is_err());
+        assert!(!dir.join(CLOSURES).exists());
+        assert!(!dir.join("application-packets.sqlite3").exists());
+    }
+    let expected = ClosePacketSave::Closed { operation: operation.clone() };
+    assert_eq!(close_unfinished_save(dir, operation.clone()).unwrap(), expected);
+    let bytes = std::fs::read(dir.join(CLOSURES)).unwrap();
+    let wrong = PacketOperation { digest: "0".repeat(64), ..operation.clone() };
+    assert_eq!(close_unfinished_save(dir, wrong).unwrap_err().code, "packet_conflict");
+    assert_eq!(close_unfinished_save(dir, foreign).unwrap_err().code, "packet_conflict");
+    assert_eq!(reviews.save(dir, operation.clone()).unwrap_err().code, "packet_save_closed");
+    assert_eq!(std::fs::read(dir.join(CLOSURES)).unwrap(), bytes);
+    assert!(check(dir, &operation).unwrap().is_none());
+}
+
+#[test]
+fn damaged_closure_records_never_authorize_an_original_or_new_save() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let (reviews, preview) = entered_review(dir);
+    let operation = preview.operation.unwrap();
+    close_unfinished_save(dir, operation.clone()).unwrap();
+    let closure = dir.join(CLOSURES);
+    let db = Connection::open(&closure).unwrap();
+    db.execute("UPDATE closed_packet_operations SET digest=?1 WHERE operation=?2", params!["0".repeat(64), operation.operation_id]).unwrap();
+    assert!(close_unfinished_save(dir, operation.clone()).is_err());
+    assert!(reviews.save(dir, operation.clone()).is_err());
+    db.execute_batch("CREATE TABLE unrelated(note TEXT)").unwrap();
+    drop(db);
+    let bytes = std::fs::read(&closure).unwrap();
+    let fresh = reviews.preview(dir, preview.reviewed.draft).unwrap().operation.unwrap();
+    assert!(close_unfinished_save(dir, fresh.clone()).is_err());
+    assert!(reviews.save(dir, fresh.clone()).is_err());
+    assert!(check(dir, &operation).unwrap().is_none());
+    assert!(check(dir, &fresh).unwrap().is_none());
+    assert_eq!(std::fs::read(&closure).unwrap(), bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn closure_database_requires_a_private_original_regular_file() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let (reviews, preview) = entered_review(dir);
+    let operation = preview.operation.unwrap();
+    let closure = dir.join(CLOSURES);
+    let other = dir.join("unrelated.sqlite3");
+    std::fs::write(&other, b"other").unwrap();
+    symlink(&other, &closure).unwrap();
+    assert!(close_unfinished_save(dir, operation.clone()).is_err());
+    assert!(reviews.save(dir, operation.clone()).is_err());
+    assert_eq!(std::fs::read(&other).unwrap(), b"other");
+    std::fs::remove_file(&closure).unwrap();
+    std::fs::File::create(&closure).unwrap();
+    std::fs::set_permissions(&closure, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(close_unfinished_save(dir, operation.clone()).is_err());
+    assert_eq!(std::fs::metadata(&closure).unwrap().len(), 0);
+    std::fs::remove_file(&closure).unwrap();
+    close_unfinished_save(dir, operation.clone()).unwrap();
+    let bytes = std::fs::read(&closure).unwrap();
+    let link = dir.join("other-name.sqlite3");
+    std::fs::hard_link(&closure, &link).unwrap();
+    assert!(close_unfinished_save(dir, operation.clone()).is_err());
+    assert!(reviews.save(dir, operation.clone()).is_err());
+    std::fs::remove_file(link).unwrap();
+    std::fs::set_permissions(&closure, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(close_unfinished_save(dir, operation.clone()).is_err());
+    assert!(reviews.save(dir, operation.clone()).is_err());
+    assert_eq!(std::fs::read(&closure).unwrap(), bytes);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_bundled_main_window_can_close_the_exact_packet_operation() {
+    use serde_json::{Value, json};
+    use std::process::Command;
+    use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+        ipc::{CallbackFn, InvokeBody}, test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
+        webview::InvokeRequest};
+    const CHILD: &str = "KAREERO_SYNTHETIC_PACKET_CLOSURE_PROFILE";
+    const COMMAND: &str = "close_unfinished_packet_save";
+    const LOCAL: &str = "tauri://localhost";
+    const DONE: &str = "Exact packet closure and main-window refusals checked.";
+    let Some(directory) = std::env::var_os(CHILD) else {
+        let temp = tempfile::tempdir().unwrap();
+        let name = format!("{}::only_the_bundled_main_window_can_close_the_exact_packet_operation", module_path!());
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--show-output"])
+            .env(CHILD, temp.path()).env("XDG_DATA_HOME", temp.path()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).lines().any(|line| line == DONE));
+        return;
+    };
+    let directory = Path::new(&directory);
+    let app = mock_builder().invoke_handler(tauri::generate_handler![crate::packet_commands::close_unfinished_packet_save])
+        .build(tauri::generate_context!()).unwrap();
+    let root = app.path().app_local_data_dir().unwrap();
+    assert_eq!(root, directory.join(&app.config().identifier));
+    let build = |label| WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+        .data_directory(directory.join("synthetic-webview-data")).build().unwrap();
+    let main = build("main");
+    let other = build("other");
+    let invoke = |window: &WebviewWindow<MockRuntime>, url: &str, body| {
+        get_ipc_response(window, InvokeRequest {
+            cmd: COMMAND.into(), callback: CallbackFn(0), error: CallbackFn(1), url: url.parse().unwrap(),
+            body: InvokeBody::Json(body), headers: Default::default(), invoke_key: INVOKE_KEY.into(),
+        }).map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let (_, preview) = entered_review(&root);
+    let op = preview.operation.unwrap();
+    let exact = json!({"input":op});
+    for (caller, url, body) in [
+        (&other, LOCAL, exact.clone()),
+        (&main, "https://example.invalid", exact.clone()),
+        (&main, LOCAL, json!({"input":op, "path":"unrelated"})),
+        (&main, LOCAL, json!({"input":{"goalId":op.goal_id,"vacancyId":op.vacancy_id,"operationId":op.operation_id,"digest":op.digest,"extra":null}})),
+        (&main, LOCAL, json!({})),
+    ] {
+        assert!(invoke(caller, url, body).is_err());
+        assert!(!root.join(CLOSURES).exists());
+        assert!(!root.join("application-packets.sqlite3").exists());
+    }
+    assert_eq!(invoke(&main, LOCAL, exact.clone()).unwrap(), json!({"status":"closed","operation":op}));
+    assert_eq!(invoke(&main, LOCAL, exact).unwrap(), json!({"status":"closed","operation":op}));
+    assert!(check(&root, &op).unwrap().is_none());
+    println!("{DONE}");
 }
