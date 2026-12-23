@@ -11,6 +11,8 @@ import sys
 import tempfile
 import time
 
+from installed_webkit_bridge import WebKitBridge
+
 MAX_REPLY = 1024 * 1024
 MAX_NODES = 2200
 MAX_TEXT = 14000
@@ -174,6 +176,7 @@ def read_form(pid, generation):
     records = []
     observed = {}
     tree_nodes = {}
+    bridge = WebKitBridge(pid, at)
     links = []
     form_rows = []
     visited = 0
@@ -267,9 +270,11 @@ def read_form(pid, generation):
         # Refresh the owned object before reading focus, relationships or form evidence.
         node.clear_cache()
         native_parent = node.get_parent()
-        if (parent is not None and native_parent != parent
-                or parent is None and native_parent is not None and native_parent != desktop):
-            raise ValueError("reader-tree")
+        if parent is None:
+            if native_parent is not None and native_parent != desktop:
+                raise ValueError("reader-tree")
+        elif native_parent != parent:
+            bridge.observe(node, parent, native_parent, position)
         role = native_role = node.getRoleName()
         states = flags(node)
         name = normalize(node.name)
@@ -339,6 +344,7 @@ def read_form(pid, generation):
                     or text(node, required="EDITABLE" in current_states) != record["text"]
                     or label(node) != record["labelled_by"]):
                 raise ValueError("reader-tree")
+    bridge.verify(tree_nodes)
     if roots != owned_roots():
         raise ValueError("reader-tree")
     tree_index(records)
