@@ -421,7 +421,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     finally { clearTimeout(timer); }
   }
 
-  async function openDraft(owner: NonNullable<typeof cvDetail>, original: SavedBinding, action: HTMLButtonElement, stillHere: () => boolean) {
+  async function readCurrentDraft(owner: NonNullable<typeof cvDetail>, original: SavedBinding, stillHere: () => boolean) {
     if (!draftHandoffReady() || draftEditor || cvDetail !== owner || !displayed ||
         original.lineage.kind !== 'draft' || !stillHere()) return false;
     const review = displayed.review, lineage = original.lineage, scope = bindingForReview(review);
@@ -441,6 +441,13 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         (exported.parent?.operationId ?? null) !== lineage.parentRevisionId) ||
         view.head.ordinal === 1 && !exactOperation(view.head.operation, lineage.exportedReview)) return false;
     if (!await currentCandidate(scope) || !current() || !reading.unchanged()) return false;
+    return { view, review, scope, reviewIsValid, visit, reading, current };
+  }
+
+  async function openDraft(owner: NonNullable<typeof cvDetail>, original: SavedBinding, action: HTMLButtonElement, stillHere: () => boolean) {
+    const saved = await readCurrentDraft(owner, original, stillHere);
+    if (!saved || !saved.current() || !saved.reading.unchanged()) return false;
+    const { view, review, scope, reviewIsValid, visit, reading } = saved;
     // The History result remains the exact original DOM and keeps its receipt
     // proof. The editor has its own mounted owner and ordinary recovery state.
     const editorHost = doc.createElement('div'); editorHost.className = 'history-current-draft';
@@ -528,7 +535,13 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const control = savedCvReceiptControl(doc, selection, () => currentHost() && cvDetail === owner &&
         owner.controls.contains(control.panel) && !heldFiles.has(id) && !receipts.held(id) &&
         pendingRefresh === undefined && pendingSectionRead === undefined,
-        (binding, action, active) => openDraft(owner, binding, action, active), draftHandoffReady);
+        (binding, action, active) => openDraft(owner, binding, action, active), draftHandoffReady,
+        async (binding, active) => {
+          const saved = await readCurrentDraft(owner, binding, active);
+          if (!saved || !saved.current() || !saved.reading.unchanged()) return;
+          return structuredClone({ head: saved.view.head, approved: saved.review.draft.paragraphs,
+            current: saved.view.review.draft.paragraphs });
+        });
       cvDetail.receipt = control;
       controls.append(control.panel);
       target = control.action;
