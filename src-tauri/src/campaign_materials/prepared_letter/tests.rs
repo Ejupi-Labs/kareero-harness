@@ -301,7 +301,8 @@ fn exercise_personal_opening(
         "input":{"action":"recover_local_letter","request":request,"intent":intent},
         "expected":{"status":"found","review":original},
     });
-    let stored = active_document::claim_once(applicant, &selected, reviewed, file_request, &retained);
+    let stored =
+        active_document::claim_once(applicant, &selected, reviewed, file_request, &retained);
     assert_eq!(stored["status"], "saved");
     assert_eq!(stored["requestId"], json!(file_request));
     assert_eq!(stored["file"], *reviewed);
@@ -545,7 +546,14 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert_eq!(claimed(root, operation), frozen);
     let after_save = present(&reopened, config, root, operation).unwrap();
     assert_eq!(after_save.document.as_ref(), Some(&stored));
-    let edited = exercise_personal_opening(&applicant, &request, &after_save, &initial.intent, &stored, &frozen);
+    let edited = exercise_personal_opening(
+        &applicant,
+        &request,
+        &after_save,
+        &initial.intent,
+        &stored,
+        &frozen,
+    );
     active_document::look_for_preparation(
         root,
         config,

@@ -205,7 +205,8 @@ fn cold_check(input: &Value, saved: &Value, retained: &Value) {
         .spawn()
         .unwrap();
     let mut pipe = child.stdin.take().unwrap();
-    let payload = serde_json::to_vec(&json!({"input":input,"saved":saved,"retained":retained})).unwrap();
+    let payload =
+        serde_json::to_vec(&json!({"input":input,"saved":saved,"retained":retained})).unwrap();
     pipe.write_all(&payload).unwrap();
     drop(pipe);
     let result = child.wait_with_output().unwrap();
