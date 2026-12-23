@@ -315,6 +315,18 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.load_file()
             self.assertEqual([call.args[1] for call in input_call.call_args_list], issued)
 
+    def test_a_delayed_focus_cannot_replace_the_nested_shape_with_a_single_window(self):
+        rows = nested_picker()
+        rows[2]["states"].discard("FOCUSED")
+        pending = firefox.accessible_picker(rows, (FILE_TITLE,), VIEW)
+        self.assertIsNone(pending[2])
+        pinned = firefox.picker_identity(pending)
+        self.assertIsNone(firefox.picker_location(pending, VIEW))
+        with self.failure("firefox-file-picker-shape"):
+            firefox.accessible_picker(picker_rows(FILE_TITLE), (FILE_TITLE,), VIEW, pinned)
+        chosen = firefox.accessible_picker(nested_picker(), (FILE_TITLE,), VIEW, pinned)
+        self.assertEqual(firefox.picker_identity(chosen), pinned)
+
     def test_readback_is_complete_raw_text_and_never_uses_normalized_text(self):
         node = Mock()
         iface = node.queryText.return_value
