@@ -76,6 +76,28 @@ pub(super) fn check_choice(root: &Path, config: &Path, request: &Request, expect
     });
 }
 
+pub(super) fn look_for_preparation(
+    root: &Path,
+    config: &Path,
+    request: &Request,
+    intent: &Intent,
+    expected: Option<&Value>,
+) {
+    main_document(root, config, |_, invoke| {
+        let reply = invoke(
+            "review_campaign_material",
+            json!({"input":{
+                "action":"recover_local_letter","request":request,"intent":intent
+            }}),
+        );
+        let expected = match expected {
+            Some(review) => json!({"status":"found", "review": review}),
+            None => json!({"status":"absent"}),
+        };
+        assert_eq!(reply, expected);
+    });
+}
+
 pub(super) fn recover_original(
     root: &Path,
     config: &Path,

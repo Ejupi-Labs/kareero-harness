@@ -818,7 +818,16 @@ fn the_local_letter_choice_cannot_be_inferred_or_supply_an_owner() {
         from_value(prepare.clone()),
         Ok(MaterialInput::Local(LocalAction::PrepareLocalLetter { .. }))
     ));
-    for mut body in [request.clone(), check.clone(), prepare.clone()] {
+    let recover = json!({"action":"recover_local_letter", "request":request, "intent":intent});
+    for mut body in [recover.clone(), prepare.clone()] {
+        for version in ["v1", "v2"] {
+            body["intent"]["version"] = json!(version);
+            assert!(matches!(from_value(body.clone()), Ok(MaterialInput::Local(_))));
+        }
+        body["intent"]["version"] = json!("v3");
+        assert!(from_value::<MaterialInput>(body).is_err());
+    }
+    for mut body in [request.clone(), check.clone(), prepare.clone(), recover] {
         body["applicantId"] = json!(Uuid::new_v4());
         assert!(from_value::<MaterialInput>(body).is_err());
     }
@@ -833,6 +842,8 @@ fn the_local_letter_choice_cannot_be_inferred_or_supply_an_owner() {
         extra,
         ambiguous,
         json!({"action":"prepare_local_letter", "request":request}),
+        json!({"action":"recover_local_letter", "request":request}),
+        json!({"action":"recover_local_letter", "request":request, "intent":{"version":"v2","expected":"not a digest"}}),
         json!({"action":"prepare_local_letter", "request":request, "intent":{"version":"v1","expected":"not a digest"}}),
         json!({"action":"write_letter", "request":request}),
     ] {

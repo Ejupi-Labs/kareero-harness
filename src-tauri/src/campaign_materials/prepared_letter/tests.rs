@@ -362,7 +362,10 @@ fn exercise_personal_opening(
             .iter()
             .any(|paragraph| paragraph == PERSONAL_OPENING)
     );
-    expected.insert(1, PERSONAL_OPENING.into());
+    match projection.letter.version {
+        crate::campaign_materials::local_letter::WriterVersion::V1 => expected.insert(1, PERSONAL_OPENING.into()),
+        crate::campaign_materials::local_letter::WriterVersion::V2 => expected[1] = PERSONAL_OPENING.into(),
+    }
     assert_eq!(word_paragraphs(&actual), expected);
     assert!(claimed(root, operation) == *frozen);
 
@@ -416,6 +419,30 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert!(matches!(initial.direction, PublicDirection::Applied { .. }));
     assert_eq!(material_count(root), prior);
     let reviews = Reviews::default();
+    assert_eq!(json!(initial.intent)["version"], "v2");
+    let before_lookup = material_and_document_bytes(root);
+    active_document::look_for_preparation(root, config, &request, &initial.intent, None);
+    assert!(recover(config, root, &request, &initial.intent).unwrap().is_none());
+    assert_eq!(material_count(root), prior);
+    assert!(before_lookup == material_and_document_bytes(root));
+
+    // Obtain an outstanding first-writer intent using the earlier serialization,
+    // with an independent operation on the same sources and direction.
+    let mut earlier = request.clone();
+    earlier.operation_id = Some(Uuid::new_v4());
+    let first_intent = preparation::with_current(config, root, |guard| {
+        with_sources(root, &earlier, |draft, _| guard.original_expectation(inputs(&draft)))
+    }).unwrap();
+    let next = expected(config, root, &earlier).unwrap();
+    let mut forged = json!(first_intent);
+    forged["version"] = json!("v2");
+    let crossed: Intent = serde_json::from_value(forged).unwrap();
+    assert_ne!(crossed, next.intent);
+    assert!(recover(config, root, &earlier, &crossed).is_err());
+    assert!(prepare(&reviews, config, root, &earlier, &crossed).is_err());
+    assert!(recover(config, root, &earlier, &first_intent).unwrap().is_none());
+    assert_eq!(material_count(root), prior);
+
     let review = prepare(&reviews, config, root, &request, &initial.intent).unwrap();
     let operation = &review.operation;
     assert_eq!(operation.operation_id, request.operation_id.unwrap());
@@ -448,6 +475,27 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert!(reviews.review(root, request.clone()).is_err());
     assert!(reviews.present(root, operation).is_err());
     assert!(reviews.save(root, operation).is_err());
+    let legacy = prepare(&reviews, config, root, &earlier, &first_intent).unwrap();
+    let legacy_operation = &legacy.operation;
+    let legacy_snapshot = json!(legacy);
+    assert_eq!(legacy_snapshot["localLetter"]["letter"]["version"], "v1");
+    assert_eq!(snapshot["localLetter"]["letter"]["version"], "v2");
+    assert!(recover(config, root, &earlier, &next.intent).is_err());
+    assert!(prepare(&reviews, config, root, &earlier, &next.intent).is_err());
+    let mut foreign = earlier.clone();
+    foreign.selection.goal_id = Uuid::new_v4().to_string();
+    assert!(recover(config, root, &foreign, &first_intent).is_err());
+    let earlier_bytes = claimed(root, legacy_operation);
+    let unchanged = material_and_document_bytes(root);
+    active_document::look_for_preparation(root, config, &request, &initial.intent, Some(&snapshot));
+    assert!(material_and_document_bytes(root) == unchanged);
+    // The first Prepare may have completed after an empty Check. Retrying
+    // converges on that operation and leaves both documents unchanged.
+    let late = prepare(&Reviews::default(), config, root, &request, &initial.intent).unwrap();
+    assert_eq!(json!(late), snapshot);
+    assert_eq!(material_count(root), prior + 2);
+    assert!(claimed(root, operation) == frozen);
+
     owner::withdraw(&applicant, &original, Uuid::new_v4()).unwrap();
     let reopened = Reviews::default();
     active_document::recover_original(root, config, &request, &initial.intent, &snapshot);
@@ -468,7 +516,21 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     );
     assert_eq!(claimed(root, operation), frozen);
     let edited = exercise_personal_opening(&applicant, &request, &review, &stored, &frozen);
-    assert_eq!(material_count(root), prior + 1);
+    active_document::look_for_preparation(root, config, &earlier, &first_intent, Some(&legacy_snapshot));
+    active_document::look_for_preparation(root, config, &request, &initial.intent, Some(&snapshot));
+    let old_replay = prepare(&reopened, config, root, &earlier, &first_intent).unwrap();
+    assert_eq!(json!(old_replay), legacy_snapshot);
+    assert!(save(&reopened, config, root, legacy_operation).is_err());
+    let presented_legacy = present(&reopened, config, root, legacy_operation).unwrap();
+    assert_eq!(json!(presented_legacy), legacy_snapshot);
+    let earlier_document = save(&reopened, config, root, legacy_operation).unwrap();
+    assert_eq!(earlier_document.content_digest, legacy.content_digest);
+    assert!(word_bytes(root, &earlier_document, legacy_operation) == earlier_bytes.1);
+    exercise_personal_opening(&applicant, &earlier, &legacy, &earlier_document, &earlier_bytes);
+    assert!(claimed(root, legacy_operation) == earlier_bytes);
+    assert!(claimed(root, operation) == frozen);
+    assert_eq!(material_count(root), prior + 2);
+
     let another = Uuid::new_v4();
     request.operation_id = Some(another);
     assert!(prepare(&reopened, config, root, &request, &initial.intent).is_err());
@@ -479,8 +541,9 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     assert_eq!(current.letter.style, Style::Regular);
     assert_eq!(current.letter.applicability, Applicability::Withdrawn);
     assert_ne!(regular.content_digest, review.content_digest);
-    assert_eq!(material_count(root), prior + 2);
+    assert_eq!(material_count(root), prior + 3);
     owner::retire(&applicant);
+    assert!(recover(config, root, &earlier, &first_intent).is_err());
     assert!(present(&reopened, config, root, operation).is_err());
     assert!(check(config, root, operation).is_err());
     assert!(save(&reopened, config, root, operation).is_err());

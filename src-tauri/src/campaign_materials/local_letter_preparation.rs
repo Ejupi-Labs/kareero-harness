@@ -639,3 +639,47 @@ fn the_verified_empty_record_has_no_extra_authority() {
     let extra = serde_json::json!({"state": "verified_empty", "unknownAuthority": true});
     assert!(serde_json::from_value::<DirectionEvidence>(extra).is_err());
 }
+
+
+// Preserve the original wire encoding independently of the current bound input.
+// This fixture runs only under the test applicant's real protected writing scope.
+#[cfg(all(test, target_os = "linux"))]
+impl Guard<'_> {
+    pub(crate) fn original_expectation(&self, inputs: Inputs<'_>) -> Result<Intent, Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OriginalInput<'a> {
+            version: &'static str,
+            operation: Uuid,
+            campaign: Uuid,
+            assessment: Uuid,
+            selection: &'a Selection,
+            language: &'a str,
+            choices: &'a [FactChoice],
+            narrative: &'a Option<NarrativeChoice>,
+            source: &'a EvidenceSource,
+            facts: &'a [ProfileFact],
+            direction: &'a DirectionEvidence,
+        }
+        let request = inputs.request;
+        let bytes = serde_json::to_vec(&OriginalInput {
+            version: "v1",
+            operation: request.operation_id.unwrap(),
+            campaign: request.campaign_id.unwrap(),
+            assessment: request.assessment_id,
+            selection: &request.selection,
+            language: &request.language,
+            choices: &request.facts,
+            narrative: &request.narrative,
+            source: inputs.source,
+            facts: inputs.facts,
+            direction: &self.direction,
+        }).unwrap();
+        self.recheck()?;
+        let expected = self.released.local_preparation_binding(&bytes)
+            .map_err(|_| Error::ReviewUnavailable)?;
+        self.recheck()?;
+        serde_json::from_value(serde_json::json!({"version":"v1","expected":expected}))
+            .map_err(|_| Error::ReviewUnavailable)
+    }
+}
