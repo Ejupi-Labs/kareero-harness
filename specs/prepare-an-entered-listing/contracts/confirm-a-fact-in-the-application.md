@@ -47,6 +47,32 @@ selection. A detached visit or late reply cannot touch a later editor.
 Returning to Today remains distinct. Only saved facts and saved application
 versions promise recovery after the application exits.
 
+### Restore the questions after a profile visit
+
+In the installed window, a person can enter the first experience and
+return before confirming it. The original form must again have one
+readable name, contact, motivation and approval with their correct
+labels and values. The installed reader rejected a parent link on both
+manual and Browser returns. Avoid placing the old detached controls back
+into the accessibility tree. Render fresh controls from the one live
+application draft in the same visit, including when opening the profile
+fails. Discard references to the retired controls. Do not copy their values
+after replacement or use a late callback to update a newer visit.
+
+Use the current first-fact controls for focus and the existing passive
+refresh. Preserve the selected posting and the original approval, text,
+unsaved answers, exact source and base without a second writable draft.
+Keep a later edit, selection or change of focus. A delayed or failed read
+must keep the same existing hold and recheck path. The retired Add control
+must not open anything. Keep held Enter from reopening the profile.
+
+Check both source types on the mounted application, including an empty
+return, editing during a held reply, resuming the same contribution and
+explicit confirmation followed by one unchecked Include. Exercise the
+installed keyboard visits on the exact candidate without relaxing tree,
+ownership, input, receipt or file checks. A successful mounted visit alone
+does not establish the cause of the earlier installed rejection.
+
 ## Acceptance
 
 1. Start with no confirmed facts. Use a manual job in a goal and a reviewed
