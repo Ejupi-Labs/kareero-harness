@@ -50,7 +50,7 @@ function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-async function setup(browser = false, first: Fact[] = []) {
+async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType<ProfileAdapter['list']>) {
   const host = document.body.appendChild(document.createElement('main'));
   const scope = { goalId, vacancyId: browser ? browserAssessmentId(capture) : 'manual:' + listing.listingId };
   const selection = { ...scope, postingIndex: null, revision: 'a'.repeat(64) };
@@ -66,8 +66,14 @@ async function setup(browser = false, first: Fact[] = []) {
   const confirm = vi.fn<ProfileAdapter['confirm']>(async () => { facts = [savedFact]; return commit; });
   const check = vi.fn<ProfileAdapter['check']>(async () => { facts = [savedFact]; return commit; });
   const back = vi.fn(), announce = vi.fn();
+  const list = vi.fn<ProfileAdapter['list']>(async () => ({ ok: true as const, value: facts }));
   const profile = createCareerProfile({ onBack: back, announce, makeId: () => id(5), applicantEnrollment: null,
-    adapter: { confirm, check, list: async () => ({ ok: true, value: facts }), get: vi.fn() } });
+    adapter: { confirm, check, list, get: vi.fn() } });
+  if (priorList) {
+    list.mockReturnValueOnce(priorList);
+    profile.mount(host);
+    profile.unmount();
+  }
   const context = vi.fn(async () => structuredClone({ ...original, facts }));
   const command = vi.fn(async (name: string, _args?: unknown) => {
     if (name === 'get_packet_context') return context();
@@ -104,10 +110,60 @@ async function setup(browser = false, first: Fact[] = []) {
     button('Review fact');
   }
   return { host, scope, profile, packet, command, context, original, back, announce, confirm, check,
-    button, field, answers, unchanged, reviewFact };
+    list, button, field, answers, unchanged, reviewFact };
 }
 
 describe.each([false, true])('First career fact while preparing a local application, Browser %s', browser => {
+  it.each(['previous visit', 'same visit'])('keeps the active editor while a %s profile list arrives', async when => {
+    let finish!: () => void;
+    const pending: ReturnType<ProfileAdapter['list']> = new Promise(resolve => {
+      finish = () => resolve({ ok: true, value: when === 'same visit' ? [savedFact] : [] });
+    });
+    const v = await setup(browser, [], when === 'previous visit' ? pending : undefined);
+    v.answers();
+    if (when === 'same visit') {
+      v.list.mockReturnValueOnce(pending);
+      v.reviewFact();
+      v.button('Confirm and save');
+      await flush();
+      v.host.querySelector<HTMLButtonElement>('[data-profile-action="add"]')!.click();
+    } else {
+      v.button('Add a career fact');
+    }
+    expect(v.list).toHaveBeenCalledTimes(1);
+    const input = v.host.querySelector<HTMLTextAreaElement>('#profile-contribution')!;
+    type(input, 'A second contribution from a project');
+    input.setSelectionRange(2, 8, 'backward');
+    input.scrollTop = 42;
+    const notices = v.announce.mock.calls.length;
+    finish();
+    await flush();
+    expect(v.host.querySelector('#profile-contribution')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd, input.selectionDirection, input.scrollTop]).toEqual([2, 8, 'backward', 42]);
+    expect(v.announce.mock.calls).toHaveLength(notices);
+    v.button('Back to application');
+    await flush();
+    v.unchanged();
+    expect(v.confirm).toHaveBeenCalledTimes(when === 'same visit' ? 1 : 0);
+  });
+
+  it('does not open a second visit while Enter is still held on return', async () => {
+    const v = await setup(browser);
+    v.answers();
+    v.button('Add a career fact');
+    v.button('Back to application');
+    const add = document.activeElement as HTMLButtonElement;
+    expect(add.textContent).toBe('Add a career fact');
+    const press = (repeat: boolean) => new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', repeat });
+    expect(add.dispatchEvent(press(true))).toBe(false);
+    await flush();
+    expect(add.dispatchEvent(press(false))).toBe(true);
+    expect(document.activeElement).toBe(add);
+    expect(v.confirm).not.toHaveBeenCalled();
+    v.unchanged();
+  });
+
   it('lets me return without saving, finish the same fact and decide whether to use it', async () => {
     const v = await setup(browser);
     const add = [...v.host.querySelectorAll('button')].find(b => b.textContent === 'Add a career fact')!;
