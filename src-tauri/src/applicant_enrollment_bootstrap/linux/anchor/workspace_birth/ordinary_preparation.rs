@@ -433,6 +433,13 @@ impl PreparedWorkspace {
         &self.missing
     }
 
+    pub(crate) fn remaining_review_time(&self) -> Option<Duration> {
+        self.current().ok()?;
+        Duration::from_secs(300)
+            .checked_sub(self.issued.elapsed())
+            .filter(|remaining| !remaining.is_zero())
+    }
+
     fn current(&self) -> Result<(), Unconfirmed> {
         require(
             self.pid == std::process::id()

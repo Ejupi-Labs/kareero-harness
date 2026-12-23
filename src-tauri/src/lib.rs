@@ -25,6 +25,8 @@ pub mod career_history_drafts;
 mod companion_delivery_commands;
 mod controlled_portal;
 mod cv_order_feedback;
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub mod cv_workspace_request;
 mod desktop_accessibility;
 mod direction_comparison;
 mod draft_commands;

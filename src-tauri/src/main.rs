@@ -99,6 +99,10 @@ fn main() {
             return;
         }
         ensure_webkit_sandbox();
+        #[cfg(feature = "cv-inspection-workspace")]
+        if let Some(code) = kareero_lib::cv_workspace_request::before_today(std::env::args_os().skip(1)) {
+            std::process::exit(i32::from(code));
+        }
         kareero_lib::mail_request_observer::start();
     }
     kareero_lib::run();
