@@ -85,6 +85,23 @@ class FirefoxReceiptTests(unittest.TestCase):
         self.result['permissionReturn'] = None
         self.assertEqual(self.verify(self.result), self.result)
 
+    def test_offer_diagnostics_end_after_review_and_before_grant_evidence(self):
+        index = self.result['observations'].index('firefox-native-grant-observed')
+        blocked = dict(self.result, outcome='FAIL', observations=self.result['observations'][:index],
+                       recordsSha256=None, viewports=self.result['viewports'][:2], permissionReturn=None)
+        reasons = ('before-inactive', 'before-incomplete', 'offer-inactive', 'offer-container',
+                   'offer-wording-missing', 'offer-wording-hidden', 'offer-choice-missing', 'offer-choice-hidden',
+                   'offer-clipped', 'offer-disabled', 'offer-unconfirmed')
+        for label in reasons:
+            with self.subTest(condition=label):
+                failure = dict(blocked, reason='firefox-permission-' + label)
+                self.assertEqual(self.verify(failure), failure)
+                self.assertFalse(check.accepted(failure))
+                for end in (index - 1, index + 1):
+                    self.assertIsNone(self.verify(dict(failure, observations=self.result['observations'][:end])))
+                self.assertIsNone(self.verify(dict(failure, reason=failure['reason'] + ' extra')))
+                self.assertIsNone(self.verify(dict(failure, permissionReturn='retained')))
+
     def test_permission_return_diagnostics_keep_the_native_offer_and_no_receipt(self):
         native = self.result['observations'].index('firefox-native-grant-observed')
         self.result.update(outcome='FAIL', observations=self.result['observations'][:native + 1],

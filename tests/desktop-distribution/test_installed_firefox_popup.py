@@ -1085,12 +1085,52 @@ class FirefoxPopupControls(unittest.TestCase):
         for index in range(3, len(choices)):
             with self.subTest(index=index):
                 state, offer = firefox.permission_offer(choices[:index] + choices[index + 1:], VIEW, PID)
-                self.assertEqual(state, "firefox-permission-prompt-unsettled")
+                missing = "choice" if index >= len(choices) - 2 else "wording"
+                self.assertEqual(state, "firefox-permission-offer-" + missing + "-missing")
                 self.assertIsNone(offer)
         state, _ = firefox.permission_offer(choices + [choices[-1]], VIEW, PID)
         self.assertEqual(state, "firefox-permission-offer-ambiguous")
         state, _ = firefox.permission_offer([*choices[:-1], dict(choices[-1], rect=(10, 600, 100, 25))], VIEW, PID)
-        self.assertEqual(state, "firefox-permission-prompt-unsettled")
+        self.assertEqual(state, "firefox-permission-offer-clipped")
+
+    def test_missing_native_permission_conditions_stay_passive_before_allow(self):
+        for short, change in (
+                ("inactive", lambda rows: [r.update(states=set()) for r in rows[2:]]),
+                ("container", lambda rows: rows[2].update(states={"VISIBLE"})),
+                ("wording-missing", lambda rows: rows.pop(3)),
+                ("wording-hidden", lambda rows: rows[3].update(states={"VISIBLE"})),
+                ("choice-missing", lambda rows: rows.pop()),
+                ("choice-hidden", lambda rows: rows[-2].update(states={"VISIBLE"})),
+                ("clipped", lambda rows: rows[-1].update(rect=(10, 600, 100, 25))),
+                ("disabled", lambda rows: rows[-1].update(states={"VISIBLE", "SHOWING"}))):
+            with self.subTest(condition=short):
+                rows = native_permission()
+                change(rows)
+                result = firefox.permission_offer(rows, VIEW, PID)
+                reason = "firefox-permission-offer-" + short
+                self.assertEqual(result, (reason, None))
+                session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+                session.observe_permission = Mock(return_value=result)
+                prior = "inactive" if short == "inactive" else "incomplete"
+                with patch.object(firefox, "input_command") as send:
+                    with self.failure("firefox-permission-before-" + prior):
+                        session.require_no_permission_offer(rows)
+                    with self.permission_clock(), self.failure(reason):
+                        session.wait_permission_offer(1)
+                    send.assert_not_called()
+                live = firefox.permission_offer(native_permission(), VIEW, PID)
+                session.observe_permission = Mock(side_effect=[result, live, live])
+                with self.permission_clock():
+                    self.assertEqual(session.wait_permission_offer(1), live[1])
+
+    def test_a_single_complete_permission_offer_is_not_authority_to_click(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        complete = firefox.permission_offer(native_permission(), VIEW, PID)
+        session.observe_permission = Mock(return_value=complete)
+        with patch.object(firefox, "input_command") as send, self.permission_clock(), \
+                self.failure("firefox-permission-offer-unconfirmed"):
+            session.wait_permission_offer(0.06)
+        send.assert_not_called()
 
     def test_permission_offer_is_one_native_root_and_current_owned_presentation(self):
         for role in ("label", "heading", "list item"):
@@ -1152,7 +1192,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(firefox.permission_offer(observation, VIEW, PID, prior)[0],
                                  "firefox-permission-prompt-unsettled")
                 self.assertEqual(firefox.permission_offer(observation, VIEW, PID)[0],
-                                 "firefox-permission-prompt-unsettled")
+                                 "firefox-permission-offer-wording-missing")
 
     def test_allow_moves_once_and_rechecks_the_current_native_offer_before_click(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
