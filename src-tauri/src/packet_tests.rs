@@ -345,31 +345,49 @@ fn a_fact_edit_before_save_requires_review_and_one_after_validation_preserves_th
 }
 #[test]
 fn a_ready_checkpoint_cannot_authorize_a_posting_replaced_during_the_wait() {
-    use std::{cell::Cell, future::poll_fn, task::{Context, Poll, Waker}};
+    use std::{
+        cell::Cell,
+        future::poll_fn,
+        task::{Context, Poll, Waker},
+    };
 
     let f = Fixture::new();
     let dir = f.dir.path();
     let read = f.search(FIRST);
     let kept = f.keep(&read);
     let mut draft = input(&f, scope(&kept));
-    draft.facts.push(wording(&fact(&f, None, "I sampled a river.")));
+    draft
+        .facts
+        .push(wording(&fact(&f, None, "I sampled a river.")));
     let reviews = PacketReviews::default();
     let operation = reviews.preview(dir, draft).unwrap().operation.unwrap();
     let packet = reviews.save(dir, operation.clone()).unwrap();
     let ready = Cell::new(false);
     let mut cx = Context::from_waker(Waker::noop());
     {
-        let response = poll_fn(|_| if ready.get() { Poll::Ready(Ok(())) } else { Poll::Pending });
+        let response = poll_fn(|_| {
+            if ready.get() {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
+        });
         let mut attempt = std::pin::pin!(async {
             crate::application_actions::await_delivery_checkpoint(dir, &packet, response).await?;
             crate::goal_agent::history::claim_portal(
-                dir, &packet.reviewed.source, &Uuid::new_v4().to_string()
-            ).map_err(|error| error.code)
+                dir,
+                &packet.reviewed.source,
+                &Uuid::new_v4().to_string(),
+            )
+            .map_err(|error| error.code)
         });
         assert!(attempt.as_mut().poll(&mut cx).is_pending());
         f.detail(&read, 200, detail("Revised river technician", true));
         ready.set(true);
-        assert_eq!(attempt.as_mut().poll(&mut cx), Poll::Ready(Err("stale_evidence")));
+        assert_eq!(
+            attempt.as_mut().poll(&mut cx),
+            Poll::Ready(Err("stale_evidence"))
+        );
     }
     assert!(!dir.join("goal-agent.sqlite3").exists());
     assert!(!dir.join("application-actions.sqlite3").exists());

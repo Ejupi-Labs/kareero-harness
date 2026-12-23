@@ -717,7 +717,9 @@ fn entered_packet_cannot_be_used_for_portal_or_mail_delivery() {
             operation_id: operation.operation_id.clone(),
         };
         assert_eq!(
-            tools::posting_identity(&version.reviewed.source).unwrap_err().code,
+            tools::posting_identity(&version.reviewed.source)
+                .unwrap_err()
+                .code,
             "manual_listing_read_only"
         );
         assert_eq!(
