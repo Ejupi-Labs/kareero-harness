@@ -2,6 +2,9 @@
 
 import unittest
 from unittest.mock import patch
+from pathlib import Path
+import sqlite3
+import tempfile
 
 import observe
 import ordinary_publication as publication
@@ -55,6 +58,36 @@ class ActivityRefusals(unittest.TestCase):
             with patch.object(publication, "read_marker", return_value=wrong):
                 with self.assertRaises(observe.Refusal):
                     publication.require_marker(61234)
+
+    def test_loss_matrix_does_not_confirm_a_partial_publication(self):
+        confirmable = [point for point, stage in publication.STAGES.items() if stage.published]
+        self.assertEqual(len(publication.MILESTONES), 42)
+        self.assertEqual(confirmable, ["before-published-terminal-sync", "after-published-terminal-sync",
+                                       "after-published-terminal", "before-release", "after-release"])
+        self.assertEqual(sum(stage.workspace == publication.FINAL for stage in publication.STAGES.values()), 13)
+        self.assertEqual(publication.EXPECTED_COUNTS, {
+            "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
+            "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
+            "ordinaryMoves": 21, "ordinarySyncBoundaries": 269,
+        })
+
+    def test_catalogue_rejects_nonempty_wrong_schema_or_wrong_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for alteration in (None, "PRAGMA user_version=2", "CREATE TABLE extra(value INTEGER)",
+                               "INSERT INTO material_reviews VALUES('op','g','r','d','t','record',X'00','c',0)"):
+                path = Path(directory) / str(len(list(Path(directory).iterdir())))
+                with sqlite3.connect(path) as db:
+                    db.execute("PRAGMA application_id=1262701908")
+                    db.execute("PRAGMA user_version=1")
+                    db.execute(publication.DATABASE_SCHEMA)
+                    if alteration:
+                        db.execute(alteration)
+                db.close()
+                if alteration:
+                    with self.assertRaisesRegex(observe.Refusal, "^ORDINARY_CATALOGUE$"):
+                        publication.closed_catalogue(path)
+                else:
+                    publication.closed_catalogue(path)
 
 
 if __name__ == "__main__":
