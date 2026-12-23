@@ -63,3 +63,7 @@ Use the [captured application contract](contracts/resume-captured-application.md
 5. Run the focused adapter, packet, Browser inbox, goal session and existing Campaign and Panta tests, followed by the full renderer, TypeScript, build and applicable native packet and session checks. The [acceptance sequence](acceptance.md#resume-the-captured-listing-documents) is the independent review basis. Follow controlled mounted comparisons with separate installed processes and read-only version and session checks. Preserve the existing packet store, native registrations, permission, Browser protocol, fact source and delivery interfaces.
 
 This delivery uses the native `application_packet`, `packet_store`, `assessment_store` and `goal_agent` boundaries already registered by the runtime. No new persistence or command is necessary. A rollback of the resume presentation leaves the saved packet history and exact Check operation readable through the existing native interfaces.
+
+## One editor across the inbox and an entered job
+
+Integrate the independently reviewed Browser history, public observation and entered-job save handling in one working tree. Preserve their existing protocols. Share operation reservation, passive recovery and presentation in the application editor. Validate each source at its own boundary. Add a separate installed Browser document journey alongside the two earlier installed checks. See [return and export](contracts/finish-a-captured-application.md).

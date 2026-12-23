@@ -55,3 +55,11 @@
 - [ ] Cover delayed context, version, preview, save and Check results, later editing and reading, Back and fresh reopening before changing ownership handling. Retain the exact pending operation after interruption and bound each presentation to the active visit and capture.
 - [ ] Run the focused and full checks in the [plan](plan.md#resume-the-captured-listing-documents). Obtain independent acceptance of the mounted Direct to Agent to Direct comparison, including the negative controls and exact command counts.
 - [ ] Exercise the separate installed cold-reopen comparisons on the exact candidate. Compare stored versions and session selection, lost reply and changed evidence recovery, readable focus, keyboard and pointer access and actual spoken status. Record each result and remaining cross-product or release gate independently.
+
+## Retrieve documents for a public capture
+
+- [ ] Review the [combined contract](contracts/finish-a-captured-application.md), source boundaries, existing history and installed control isolation.
+- [ ] Start with failed delayed, cold, crossed and unavailable-profile cases. Verify both entry directions and earlier capture formats.
+- [ ] Join the shared editor changes and verify pending-operation continuity and exact saved Browser identity through registered commands.
+- [ ] Reuse installed controls with a separate two-capture, two-goal document check, independent document comparisons and failure controls.
+- [ ] Recheck the original installed visits, current candidate, visual and accessibility behavior and cross-product pairing independently.
