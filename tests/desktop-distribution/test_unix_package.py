@@ -190,16 +190,20 @@ class DesktopBuildTests(unittest.TestCase):
         rev = "a" * 40
         for binary in (Path("kareero"), Path("kareero-cli")):
             with (self.subTest(binary=binary),
-                  patch.object(package.subprocess, "run", return_value=SimpleNamespace(stdout=f"{rev} {INSPECTION_VARIANT}\n", stderr="")) as run,
+                  patch.object(package.subprocess, "run", return_value=SimpleNamespace(stdout=f"{rev} {INSPECTION_VARIANT}\n".encode(), stderr=b"")) as run,
                   patch.object(package, "output", return_value="Shared library: [libstdc++.so.6]")):
                 package.verify_linux_package_program(binary, ROOT, rev, enabled=False, cv_inspection_workspace=True)
                 self.assertEqual(run.call_args.args[0], [binary, "--check-linux-package"])
                 for bad in (f"{rev} default\n", f"{rev} counter\n", f"{rev} counter {INSPECTION_VARIANT}\n",
                             f"{'b' * 40} {INSPECTION_VARIANT}\n", f" {rev} {INSPECTION_VARIANT}\n",
-                            f"{rev} {INSPECTION_VARIANT}\n\n"):
-                    run.return_value.stdout = bad
+                            f"{rev} {INSPECTION_VARIANT}\n\n", f"{rev} {INSPECTION_VARIANT}\r\n"):
+                    run.return_value.stdout = bad.encode()
                     with self.assertRaisesRegex(ValueError, "did not verify"):
                         package.verify_linux_package_program(binary, ROOT, rev, enabled=False, cv_inspection_workspace=True)
+                run.return_value.stdout = f"{rev} {INSPECTION_VARIANT}\n".encode()
+                run.return_value.stderr = b"unexpected"
+                with self.assertRaisesRegex(ValueError, "did not verify"):
+                    package.verify_linux_package_program(binary, ROOT, rev, enabled=False, cv_inspection_workspace=True)
                 run.return_value.stdout = f"{rev} {INSPECTION_VARIANT}\n"
                 with self.assertRaisesRegex(ValueError, "did not verify"):
                     package.verify_linux_package_program(binary, ROOT, rev, enabled=False)
