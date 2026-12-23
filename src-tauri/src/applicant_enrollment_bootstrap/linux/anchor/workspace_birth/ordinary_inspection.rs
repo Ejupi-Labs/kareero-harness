@@ -341,6 +341,10 @@ impl Held {
         self.current()
     }
 
+    fn access_for_setup(&self) -> Result<(), Unconfirmed> {
+        setup_access(&self.records.workspace, &self.records.objects.chain, &self.records.objects.terminal)
+    }
+
     fn child_absent(&self) -> Result<(), Unconfirmed> {
         self.child_names.settled()?;
         absent(&self.records.workspace, CHILD)?;
@@ -505,6 +509,24 @@ struct Released {
     lost: bool,
 }
 impl Released {
+    // The pending confirmation retained no writable log or cooperative lock.
+    // Reopen only the attested originals, read-only, before showing that choice.
+    fn access_for_setup(&self, workspace: &File) -> Result<(), Unconfirmed> {
+        let binding = &self.verified.binding;
+        let config = self.account.parents.config.path.last();
+        let control = open_child(config, CONTROL, DIRECTORY)?;
+        current_leaf(config, CONTROL, &control, &binding.control, true)?;
+        let chain = open_child(&control, CHAIN, libc::O_RDONLY)?;
+        let terminal = open_child(&control, TERMINAL, libc::O_RDONLY)?;
+        current_leaf(&control, CHAIN, &chain, &binding.chain, false)?;
+        current_leaf(&control, TERMINAL, &terminal, &binding.terminal, false)?;
+        let result=setup_access(workspace, &chain, &terminal);
+        checked_close(terminal)?;
+        checked_close(chain)?;
+        checked_close(control)?;
+        result
+    }
+
     fn parent_current(&self) -> Result<(), Unconfirmed> {
         self.configuration.settled()?;
         self.data_names.settled()?;
@@ -547,9 +569,32 @@ impl Released {
             &|| self.parent_current().is_ok() && self.source.physical_current(&owner).is_ok(),
         )?;
         self.source.recheck(&owner).map_err(|_| Unconfirmed)?;
+        if self.verified.lifecycle == Lifecycle::Published {
+            self.access_for_setup(&workspace)?;
+        }
         checked_close(workspace)?;
         self.parent_current()
     }
+}
+
+// Check effective access on the already identified objects. The kernel also
+// accounts for mount permissions. No speculative directory, log open for
+// append, or test write is part of a passive offer.
+fn setup_access(workspace: &File, chain: &File, terminal: &File) -> Result<(), Unconfirmed> {
+    for (file,mode,owner_bits) in [
+        (workspace,libc::W_OK | libc::X_OK,0o300),
+        (chain,libc::W_OK,0o200),
+        (terminal,libc::W_OK,0o200),
+    ] {
+        require(file.metadata()?.mode() & owner_bits == owner_bits)?;
+        // SAFETY: the empty path and live descriptor identify only this held
+        // object. An unavailable syscall or unsupported flags deny the offer.
+        let access = unsafe {
+            libc::syscall(libc::SYS_faccessat2, file.as_raw_fd(), c"".as_ptr(), mode, libc::AT_EMPTY_PATH | libc::AT_EACCESS)
+        };
+        require(access == 0)?;
+    }
+    Ok(())
 }
 
 fn child_witnesses(value: &Inspection) -> ChildWitnesses {
@@ -631,6 +676,9 @@ pub(crate) fn check(
     .map_err(|_| Failure::Inspection)?;
     held.source_current(&source, true)
         .map_err(|_| Failure::OriginalSave)?;
+    if status == Status::SetupAvailable {
+        held.access_for_setup().map_err(|_| Failure::Workspace)?;
+    }
     let record = held.release(source, status)?;
     if !live() {
         return Err(Failure::Workspace);
@@ -663,6 +711,7 @@ pub(crate) fn setup(
         return Err(Failure::OriginalSave);
     }
     held.child_absent().map_err(|_| Failure::Inspection)?;
+    held.access_for_setup().map_err(|_| Failure::Workspace)?;
     let generation = Uuid::new_v4();
     let operation = Uuid::new_v4();
     let binding_digest = sha256(&serde_json::to_vec(binding).map_err(|_| Failure::OriginalSave)?);
@@ -682,6 +731,11 @@ pub(crate) fn setup(
             require(consent.current())?;
             held.child_absent()?;
             held.source_current(&source, true)?;
+            // Drain the consent-time witnesses after every fresh witness is
+            // active. A child created and removed in the handoff still retires
+            // this offer. Do not compare the old endpoint after our own append.
+            require(expected.current())?;
+            held.access_for_setup()?;
             held.append(
                 publication.take().ok_or(Unconfirmed)?,
                 &source,
