@@ -422,6 +422,70 @@ it.each(surface)('confirms the first career fact in an entered application via %
   }
 });
 
+it.each(['opening', 'later scroll', 'return to application'] as const)(
+  'distinguishes the workspace reveal from a new scroll during %s', async mode => {
+    let finish!: () => void;
+    const opening = new Promise<void>(resolve => { finish = resolve; });
+    const f = fixture(Promise.resolve(), opening, undefined, true);
+    const view = f.mount();
+    const page = document.documentElement;
+    const start = page.scrollTop;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    // At 600 by 480 the complete loading panel fits with its shelf title.
+    // The title and the application heading have different top edges.
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.matches('.packet-editor > h2')) return new DOMRect(34, 513 - page.scrollTop, 533, 28);
+      if (this.matches('.manual-shelf .saved-group') && this.querySelector('.packet-editor'))
+        return new DOMRect(34, 380 - page.scrollTop, 533, 392);
+      if (this.matches('.application-first-fact')) return new DOMRect(34, 820 - page.scrollTop, 533, 215);
+      if (this.matches('.application-first-fact button') && this.textContent === 'Add a career fact')
+        return new DOMRect(40, 972 - page.scrollTop, 197, 48);
+      return originalRect.call(this);
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((position?: number | ScrollToOptions) => {
+      if (typeof position !== 'object' || position.top === undefined) return;
+      page.scrollTop += position.top - window.scrollY;
+      queueMicrotask(() => page.dispatchEvent(new Event('scroll')));
+    });
+    try {
+      page.scrollTop = 644;
+      await enter(view, 'Direct', original);
+      expect(page.scrollTop).toBe(370);
+      if (mode === 'later scroll') {
+        page.scrollTop += 48;
+        page.dispatchEvent(new Event('scroll'));
+      }
+      finish();
+      await flush();
+      if (mode === 'later scroll') {
+        expect(page.scrollTop).toBe(418);
+        expect(button(packet(view), 'Load packet')).toBeTruthy();
+        expect(packet(view).textContent).toContain('Your place was kept.');
+        return;
+      }
+      expect(button(packet(view), 'Add a career fact')).toBeTruthy();
+      expect(calls('get_packet_context')).toHaveLength(1);
+      if (mode === 'return to application') {
+        await activate(button(packet(view), 'Add a career fact'));
+        page.scrollTop = 1200;
+        await activate(button(view.host, 'Back to application'));
+        expect(document.activeElement).toBe(button(packet(view), 'Add a career fact'));
+        expect(page.scrollTop).toBe(810);
+        expect(packet(view).textContent).toContain('No confirmed facts yet.');
+        expect(calls('get_packet_context')).toHaveLength(2);
+      }
+      expect(packet(view).textContent).not.toContain('Your place was kept.');
+      expect(calls('confirm_profile_fact')).toHaveLength(0);
+      expect(calls('save_application_packet')).toHaveLength(0);
+    } finally {
+      finish();
+      scroll.mockRestore();
+      bounds.mockRestore();
+      page.scrollTop = start;
+    }
+  },
+);
+
 it.each(surface)('opens an entered packet from %s with focus on the new heading during loading', async entry => {
   let loaded!: () => void;
   const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
