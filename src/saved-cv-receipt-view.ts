@@ -561,7 +561,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     const reading = watchCvFileReader(draft, panel, parked(), true);
     request.signal.addEventListener('abort', reading.dispose, { once: true });
     const active = () => openingDraft === request && !request.signal.aborted && owned() && panel.contains(draftBlock);
-    const stillHere = () => active() && reading.waiting() && selection.draftReady();
+    const stillHere = () => active() && reading.waiting() === true && selection.draftReady();
     try {
       const binding = await selection.recheckCurrentDraft(stillHere, request.signal);
       if (binding && stillHere() && await openCurrentDraft(binding, draft, stillHere)) return;
