@@ -4303,6 +4303,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
       vacancyId: context.selection.vacancyId, selection: context.selection, eligibility: earlier.draft.eligibility }) };
   const state = { binding: proof as unknown, view: current as DraftView | null, candidate: candidate as unknown,
     waitForDraft: undefined as Promise<unknown> | undefined, waitForBinding: undefined as Promise<unknown> | undefined,
+    waitForRefresh: undefined as Promise<unknown> | undefined,
     catalogRows: [peer, earlier], catalogCursor: null as string | null, waitForPage: undefined as Promise<unknown> | undefined,
     recoveryFirst: { saves: [], nextBefore: null } as { saves: OrderSave[]; nextBefore: string | null },
     waitForRecovery: undefined as Promise<unknown> | undefined, waitForCheck: undefined as Promise<unknown> | undefined, setup: false };
@@ -4319,6 +4320,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
   const call = vi.fn<Invoke>(async (name, args) => {
     const input = args?.input as Record<string, unknown>;
     if (name === 'list_campaign_materials') {
+      if (!input.before && !input.operationId && state.waitForRefresh) return state.waitForRefresh;
       if (input.before && state.waitForPage) return state.waitForPage;
       return structuredClone({ reviews: input.operationId ? state.catalogRows.filter(row => row.operation.operationId === input.operationId) : state.catalogRows,
         nextBefore: input.operationId ? null : state.catalogCursor });
@@ -4519,6 +4521,28 @@ it('retains a deliberate local CV edit through the real goal History Back and re
   expect(view.call.mock.calls.some(([name]) => /(^stage_|^save_|^take_over_)/.test(name))).toBe(false);
 });
 
+
+it.each(contexts)('opens a known %s draft after replacing a pending History refresh with an explicit row choice', async source => {
+  const view = historyDraftJourney(source);
+  await view.inspectEarlier();
+  const refresh = delayed();
+  view.state.waitForRefresh = refresh.response;
+  await click(button(view.host, 'Refresh history'));
+  expect(view.host.textContent).toContain('Reading document reviews…');
+  await view.inspectEarlier();
+  expect(view.host.textContent).not.toContain('Reading document reviews…');
+  const origin = button(view.host, openCurrentDraft)!;
+  await click(origin);
+  expect(view.host.querySelector('[data-cv-focus="heading"]')?.textContent).toBe('Campaign CV draft');
+  refresh.deliver({ reviews: [], nextBefore: null });
+  await flush();
+  expect(view.host.querySelector('[data-cv-focus="heading"]')).toBe(document.activeElement);
+  await click(button(view.host, returnToHistory));
+  expect(document.activeElement).toBe(origin);
+  expect(view.host.textContent).toContain(view.earlier.document!.fileVersionId);
+  expect(view.host.textContent).not.toContain('Reading document reviews…');
+  expect(view.call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(1);
+});
 
 it.each(['More reviews', 'Check this save', 'More CV saves'] as const)(
   'keeps %s retry-ready when the current draft cannot replace an outstanding History read', async action => {
