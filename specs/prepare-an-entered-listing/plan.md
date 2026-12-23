@@ -19,3 +19,7 @@ Add a separate main-window action for a linked, manually entered job. Check rema
 ### Preserve the next review across interruption of Close
 
 Follow [the interrupted Close contract](contracts/recover-document-save.md#interrupting-close-itself). Use same-directory preparation for the first packet schema and each complete closure authority. Reuse the private database and original-file checks and the existing immediate writer transaction. The first publication cannot replace an occupant. Only an existing verified closure authority may be replaced. The shared packet database stays at its original identity. Keep passive reads, existing providers and the saved document record unchanged.
+
+### Open the cover-letter question
+
+Apply the previously verified single native label and focus-context behavior to the manually entered packet fields and checkboxes. Reuse the current installed manual form observer and its independent controls, including read-only reader identity, exact label and focused ancestry checks, bounded keyboard traversal and teardown. Keep the ordinary standalone package verification and the existing [recovery contract](contracts/recover-document-save.md). Verify the [cover-letter question](installed-linux.md#open-and-answer-the-cover-letter-question) and the original reviewed documents on the exact candidate.
