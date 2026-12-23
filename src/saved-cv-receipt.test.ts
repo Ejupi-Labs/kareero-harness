@@ -4453,7 +4453,10 @@ it.each(['later input', 'later scroll', 'different History review', 'departure']
     await view.inspectEarlier();
     const pending = delayed(); view.state.waitForDraft = pending.response;
     const action = button(view.host, openCurrentDraft)!;
+    const entry = action.closest('.saved-cv-draft-entry')!;
+    expect(entry.querySelector('[aria-live], [role=status], [role=alert]')).toBeNull();
     action.focus(); action.click(); action.click(); await flush();
+    expect(entry.querySelector('[role=status]')?.textContent).toContain('Checking the original Word version');
     expect(view.call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(1);
     const input = view.host.querySelector<HTMLInputElement>('input')!;
     if (movement === 'later input') {
