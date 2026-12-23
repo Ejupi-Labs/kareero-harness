@@ -179,36 +179,39 @@ export function mountApplicationPacket(
     narrativeApproved: false,
     facts: [],
   });
-  function labelText(label: HTMLLabelElement, input: HTMLInputElement | HTMLTextAreaElement, text: string) {
-    if (!localListing) return doc.createTextNode(text);
-    // The accessible name refers only to the visible question, independently
-    // of the current text value, and focus can reveal the whole question.
-    const caption = el('span', text);
-    caption.id = 'application-packet-label-' + ++nextPacketLabel;
-    input.id = caption.id + '-control';
-    input.setAttribute('aria-labelledby', caption.id);
-    label.htmlFor = input.id;
-    label.dataset.focusContext = '';
-    return caption;
+  function question(text: string, input: HTMLInputElement | HTMLTextAreaElement, checkbox = false) {
+    const caption = el('label', text);
+    if (!localListing) {
+      if (checkbox) {
+        caption.className = 'vacancy-check';
+        caption.prepend(input);
+      } else caption.append(input);
+      return caption;
+    }
+    // Keep the sole native label separate from the live control. The enclosing
+    // focus context still includes both the caption and the answer.
+    input.id = 'application-packet-control-' + ++nextPacketLabel;
+    caption.htmlFor = input.id;
+    const row = el('div');
+    row.className = checkbox ? 'packet-question vacancy-check' : 'packet-question';
+    row.dataset.focusContext = '';
+    if (checkbox) row.append(input, caption);
+    else row.append(caption, input);
+    return row;
   }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
-    const l = el('label');
     const input = multi ? el('textarea') : el('input');
     input.value = value;
     input.maxLength = max;
     input.oninput = () => { edited(); set(input.value); };
-    l.append(labelText(l, input, label), input);
-    return l;
+    return question(label, input);
   }
   function tick(label: string, value: boolean, set: (b: boolean) => void) {
-    const l = el('label');
-    l.className = 'vacancy-check';
     const input = el('input');
     input.type = 'checkbox';
     input.checked = value;
     input.onchange = () => { edited(); set(input.checked); };
-    l.append(input, labelText(l, input, label));
-    return { l, input };
+    return { l: question(label, input, true), input };
   }
   function source(s: EvidenceSource) {
     if (s.manualObservation) return manualPreparationEvidence(doc, s);

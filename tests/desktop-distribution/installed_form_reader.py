@@ -145,6 +145,8 @@ def read_form(pid, generation):
     original_process(pid, generation)
     records = []
     observed = {}
+    tree_nodes = []
+    form_rows = []
     visited = 0
 
     def check_node(node):
@@ -178,28 +180,51 @@ def read_form(pid, generation):
             return ""
         return normalize(value)
 
-    def relation_text(node, depth=0):
+    def flags(node):
+        state = node.getState()
+        return sorted(flag for flag in STATES if state.contains(getattr(at, "STATE_" + flag)))
+
+    def form_control(role, states):
+        return role in FORM_ROLES and ("EDITABLE" in states or role == "check box" or "FOCUSABLE" in states)
+
+    def relation_text(node, control, seen, depth=0):
         check_node(node)
-        # A labelled-by target and its children are distinct accessible objects.
-        # Their properties must refer to the current editor too.
+        if node == control or node in seen or tree_nodes.count(node) != 1:
+            return ""
+        seen.append(node)
         node.clear_cache()
         if depth > 3 or node.childCount > 16:
             raise ValueError("reader-label")
-        values = [normalize(node.name), text(node)]
+        states = flags(node)
+        if "VISIBLE" not in states or "EDITABLE" in states or form_control(node.getRoleName(), states):
+            return ""
+        # A target can represent its caption through its name, its text, and
+        # its children. Only agree on one full caption, retaining the ordered
+        # contents of distinct children, including any repeated words.
+        children = []
         for index in range(node.childCount):
-            values.append(relation_text(node.getChildAtIndex(index), depth + 1))
-        return normalize(" ".join(dict.fromkeys(value for value in values if value)))
+            caption = relation_text(node.getChildAtIndex(index), control, seen, depth + 1)
+            if not caption:
+                return ""
+            children.append(caption)
+        values = [value for value in (normalize(node.name), text(node),
+                                      normalize(" ".join(children))) if value]
+        if not values or any(value != values[0] for value in values):
+            return ""
+        return values[0]
 
     def label(node):
-        values = []
+        targets = []
         for relation in node.getRelationSet():
             if relation.getRelationType() != at.RELATION_LABELLED_BY:
                 continue
             if not 0 <= relation.getNTargets() <= 12:
                 raise ValueError("reader-label")
             for index in range(relation.getNTargets()):
-                values.append(relation_text(relation.getTarget(index)))
-        return normalize(" ".join(values))
+                targets.append(relation.getTarget(index))
+        if len(targets) != 1:
+            return ""
+        return relation_text(targets[0], node, [])
 
     def walk(node, depth):
         nonlocal visited
@@ -207,28 +232,30 @@ def read_form(pid, generation):
         if visited > MAX_NODES or depth > 55:
             raise ValueError("reader-tree")
         check_node(node)
+        tree_nodes.append(node)
         role = node.getRoleName()
-        if role in FORM_ROLES:
+        if role in FORM_ROLES or role == "label":
             # Even a new observer can see cached properties from a replaced editor.
             # Refresh the owned object before independently reading its form evidence.
             node.clear_cache()
             role = node.getRoleName()
-        state = node.getState()
-        flags = sorted(flag for flag in STATES if state.contains(getattr(at, "STATE_" + flag)))
+        states = flags(node)
         name = normalize(node.name)
-        form_field = role in FORM_ROLES and ("EDITABLE" in flags or role == "check box" or "FOCUSABLE" in flags)
-        labelled_by = label(node) if form_field else ""
+        form_field = form_control(role, states)
         rect = None
         try:
             extents = node.queryComponent().getExtents(at.DESKTOP_COORDS)
             rect = [extents.x, extents.y, extents.width, extents.height]
         except errors:
-            if form_field and "FOCUSED" in flags:
+            if form_field and "FOCUSED" in states:
                 raise
         if role == "section" and node.childCount == 0:
             role = "section-text"
-        records.append(dict(name=name, labelled_by=labelled_by, role=role,
-                            text=text(node, required="EDITABLE" in flags), states=flags, rect=rect))
+        record = dict(name=name, labelled_by="", role=role,
+                      text=text(node, required="EDITABLE" in states), states=states, rect=rect)
+        records.append(record)
+        if form_field:
+            form_rows.append((node, record))
         for index in range(node.childCount):
             walk(node.getChildAtIndex(index), depth + 1)
 
@@ -241,6 +268,13 @@ def read_form(pid, generation):
         except (OSError, ValueError, IndexError):
             continue
         walk(root, 0)
+    for node, record in form_rows:
+        check_node(node)
+        node.clear_cache()
+        if (tree_nodes.count(node) == 1 and node.getRoleName() == record["role"]
+                and flags(node) == record["states"] and normalize(node.name) == record["name"]
+                and text(node, required="EDITABLE" in record["states"]) == record["text"]):
+            record["labelled_by"] = label(node)
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
             raise ValueError("reader-owner")
