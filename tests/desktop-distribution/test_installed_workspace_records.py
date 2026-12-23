@@ -1,7 +1,8 @@
 """Exercise the observable boundary between a desktop choice and its first store."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -60,6 +61,42 @@ class ReadFirstChoice(unittest.TestCase):
             self.write(self.config / Path(name).relative_to("configuration"), Path(name).name.encode())
         self.write(self.workspace / publication.DATABASE)
         self.write(self.workspace / "goals.sqlite3")
+
+    def browser(self):
+        for name in ("CacheStorage", "WebKitCache", "WebKitCache/Version 17", "WebKitCache/Version 17/Blobs", "mediakeys", "mediakeys/v1", "storage"):
+            (self.workspace / name).mkdir(mode=0o700)
+        for name in ("CacheStorage/salt", "WebKitCache/Version 17/salt", "mediakeys/v1/salt", "storage/salt"):
+            self.write(self.workspace / name, b"12345678")
+        with closing(sqlite3.connect(self.workspace / "hsts-storage.sqlite")) as db:
+            db.execute("CREATE TABLE soup_hsts_policies (id INTEGER PRIMARY KEY, host TEXT UNIQUE, max_age INTEGER, expiry INTEGER, include_subdomains INTEGER)")
+            db.commit()
+        (self.workspace / "hsts-storage.sqlite").chmod(0o600)
+
+    def test_continue_accepts_only_the_observed_browser_files(self):
+        with self.recording() as case:
+            self.workspace.mkdir(mode=0o700)
+            self.write(self.workspace / "goals.sqlite3")
+            self.browser()
+            case.after_exit(False)
+
+    def test_create_accepts_browser_files_and_rejects_a_hidden_store(self):
+        with self.recording() as case:
+            self.publish()
+            self.browser()
+            with patch.object(records, "verify_records", return_value=OPERATION), patch.object(publication, "closed_catalogue"):
+                case.after_exit(True)
+        # Exercise the same inventory rules against an extra hidden database.
+        self.write(self.workspace / "storage/materials.sqlite")
+        with self.assertRaises(observe.Refusal):
+            choice.workspace_inventory(self.workspace, observe.snapshot(self.workspace, os.getuid(), physical=True), os.getuid(), True)
+
+    def test_browser_roots_cannot_alias_stores_or_hide_extra_names(self):
+        with self.recording() as case:
+            self.workspace.mkdir(mode=0o700)
+            self.write(self.workspace / "goals.sqlite3")
+            (self.workspace / "CacheStorage").symlink_to(self.workspace / "goals.sqlite3")
+            with self.assertRaises(observe.Refusal):
+                case.after_exit(False)
 
     def test_create_reads_the_two_logs_origin_and_original_settled_database(self):
         with self.recording() as case:
