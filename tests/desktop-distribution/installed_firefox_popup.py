@@ -47,6 +47,16 @@ PICKER_REGISTRY = "firefox-file-picker-registry"
 PICKER_ROOTS = "firefox-file-picker-roots"
 PICKER_INCOMPLETE = "firefox-file-picker-incomplete"
 PICKER_CAPTION = "firefox-file-picker-caption"
+CAPTION_X_PROPERTY = PICKER_CAPTION + "-x-property"
+CAPTION_X_CONFLICT = PICKER_CAPTION + "-x-conflict"
+CAPTION_WINDOW_CHANGED = PICKER_CAPTION + "-window-changed"
+CAPTION_WINDOW_CONFLICT = PICKER_CAPTION + "-window-conflict"
+CAPTION_OUTER_CONFLICT = PICKER_CAPTION + "-outer-conflict"
+CAPTION_INNER = PICKER_CAPTION + "-inner"
+CAPTION_MISSING = PICKER_CAPTION + "-missing"
+CAPTION_UNKNOWN = PICKER_CAPTION + "-unknown"
+CAPTION_EXTENDED = PICKER_CAPTION + "-extended"
+CAPTION_CHANGED = PICKER_CAPTION + "-changed"
 PICKER_SHAPE = "firefox-file-picker-shape"
 PICKER_FOCUS = "firefox-file-picker-focus"
 PICKER_LOCATION = "firefox-file-picker-location"
@@ -67,11 +77,14 @@ def window_rows(reason="firefox-window-identity"):
     output = input_command("wmctrl", "-lp", reason=reason)
     rows = []
     for line in output.splitlines():
-        parts = line.split(None, 4)
-        require(len(parts) in (4, 5) and re.fullmatch(r"0x[0-9a-fA-F]+", parts[0]) is not None
+        parts = line.split(None, 3)
+        require(len(parts) == 4 and re.fullmatch(r"0x[0-9a-fA-F]+", parts[0]) is not None
                 and re.fullmatch(r"-?\d+", parts[2]) is not None, reason)
-        # wmctrl omits the final field for an untitled window. It still counts.
-        rows.append(parts if len(parts) == 5 else [*parts, ""])
+        machine, _, caption = parts[3].partition(" ")
+        require(machine and not any(character.isspace() for character in machine), reason)
+        # wmctrl uses a single separator after the machine. Preserve any
+        # additional characters in the title, even when it appears untitled.
+        rows.append([*parts[:3], machine, caption])
     return rows
 
 
@@ -95,16 +108,55 @@ def picker_properties(properties, reported_pid, pid, main):
     require("_NET_WM_WINDOW_TYPE_DIALOG" in atoms and "_NET_WM_WINDOW_TYPE_NORMAL" not in atoms, PICKER_OWNER)
     captions = []
     for prop in ("_NET_WM_NAME", "WM_NAME"):
-        lines = [line for line in properties.splitlines() if line.startswith(prop + "(") or line.startswith(prop + ":")]
-        require(len(lines) <= 1, PICKER_CAPTION)
+        lines = [line for line in properties.splitlines() if line.startswith(prop)]
+        require(len(lines) <= 1, CAPTION_X_PROPERTY)
         if lines:
             if re.fullmatch(re.escape(prop) + r":\s+(?:not found\.|no such atom on any window\.)", lines[0]):
                 continue
             caption = re.fullmatch(re.escape(prop) + r'\([^)]*\) = "([^"]*)"', lines[0])
-            require(caption is not None, PICKER_CAPTION)
+            require(caption is not None, CAPTION_X_PROPERTY)
             if caption.group(1):
                 captions.append(caption.group(1))
+    require(len(set(captions)) <= 1, CAPTION_X_CONFLICT)
     return tuple(captions)
+
+
+def approved_caption(caption):
+    if caption in FILE_TITLES:
+        return caption
+    # This distinction is diagnostic only. Both forms are refused.
+    raise CheckFailure(CAPTION_EXTENDED if any(title in caption for title in FILE_TITLES) else CAPTION_UNKNOWN)
+
+
+def x_caption(captions):
+    present = {caption for caption in captions if caption}
+    require(len(present) <= 1, CAPTION_X_CONFLICT)
+    return approved_caption(next(iter(present))) if present else None
+
+
+def dialog_browser(root, inner):
+    return root["role"] == "dialog" and inner is not None and inner["role"] == "file chooser"
+
+
+def picker_caption(root, inner, captions):
+    x_title = x_caption(captions)
+    outer = root.get("caption", root["name"])
+    accessible = [approved_caption(outer)] if outer else []
+    if inner is not None and inner["role"] == "dialog":
+        caption = inner.get("caption", inner["name"])
+        if caption:
+            accessible.append(approved_caption(caption))
+    require(len(set(accessible)) <= 1, CAPTION_OUTER_CONFLICT)
+    accessible_title = accessible[0] if accessible else None
+    if dialog_browser(root, inner):
+        require(x_title is not None and accessible_title is not None, CAPTION_MISSING)
+    require(x_title or accessible_title, CAPTION_MISSING)
+    require(not (x_title and accessible_title) or x_title == accessible_title, CAPTION_OUTER_CONFLICT)
+    title = x_title or accessible_title
+    if inner is not None and inner["role"] == "file chooser":
+        name = inner.get("caption", inner["name"])
+        require(name not in FILE_TITLES or name == title, CAPTION_INNER)
+    return title
 
 
 def raw_field_text(node):
@@ -314,15 +366,17 @@ def picker_chain(root, inner):
 
 
 def picker_identity(chooser):
-    root, _, _, inner = chooser
-    return picker_chain(root, inner)
+    root, _, _, inner, title = chooser
+    return picker_chain(root, inner), title
 
 
 def require_picker(chooser, identity):
     # Separate shape loss from a momentary lack of a usable location. A nested
     # observation must not silently become the older single-chooser shape.
     require(chooser is not None, PICKER_FOCUS)
-    require(picker_identity(chooser) == identity, PICKER_SHAPE)
+    chain, title = picker_identity(chooser)
+    require(chain == identity[0], PICKER_SHAPE)
+    require(title == identity[1], CAPTION_CHANGED)
 
 
 def intersects(row, viewport):
@@ -362,12 +416,14 @@ def accessible_picker(rows, captions, viewport, identity=None):
     elif choosers and dialogs:
         root, inner = sorted((choosers[0], dialogs[0]), key=lambda row: len(row["path"]))
         require(picker_descendant(inner, root), PICKER_SHAPE)
+        if dialog_browser(root, inner):
+            require("ACTIVE" in root["states"] and "ACTIVE" not in inner["states"], PICKER_SHAPE)
     else:
         root = choosers[0] if choosers else dialogs[0]
     chain = (root, inner) if inner is not None else (root,)
     native_paths = [row.get("native_path") for row in chain]
     require(all(native_paths) and len(set(native_paths)) == len(native_paths), PICKER_SHAPE)
-    require(identity is None or picker_chain(root, inner) == identity, PICKER_SHAPE)
+    require(identity is None or picker_chain(root, inner) == identity[0], PICKER_SHAPE)
     # Check the whole selected outer subtree before filtering out web rows or
     # nonshowing controls. Those nodes cannot lend authority to the native picker.
     subtree = [row for row in rows if descends(row, root)]
@@ -381,11 +437,8 @@ def accessible_picker(rows, captions, viewport, identity=None):
         # older single-chooser shape. Wait for the complete nested observation.
         return None
     require(not extra, PICKER_SHAPE)
-    # Only the outer window contributes a caption in the nested GTK case.
-    caption_rows = chain if dialogs else (root,)
-    native_captions = [row.get("caption", row["name"]) for row in caption_rows]
-    names = {caption for caption in (*captions, *native_captions) if caption}
-    require(len(names) == 1 and names <= set(FILE_TITLES), PICKER_CAPTION)
+    title = picker_caption(root, inner, captions)
+    require(identity is None or title == identity[1], CAPTION_CHANGED)
     # The outer GTK frame may include title and border extents outside the X
     # client. Individual file controls must fit, but the outer frame need not.
     rect = root.get("rect")
@@ -403,13 +456,13 @@ def accessible_picker(rows, captions, viewport, identity=None):
     if focused:
         require(VISIBLE <= focused[0]["states"] and
                 (inner is None or picker_descendant(focused[0], inner)), PICKER_FOCUS)
-    return root, content, focused[0] if focused else None, inner
+    return root, content, focused[0] if focused else None, inner, title
 
 
 def picker_location(chooser, viewport):
     if chooser is None:
         return None
-    _, content, focused, inner = chooser
+    _, content, focused, inner, _ = chooser
     fields = [row for row in content if row["role"] in ("entry", "text") and {"FOCUSABLE", "FOCUSED"} & row["states"]
               and ENABLED <= row["states"] and in_view(row, viewport)
               and row["name"] in LOCATION_NAMES and row.get("labelled_by", "") in LOCATION_NAMES
@@ -752,6 +805,9 @@ class FirefoxSession:
         require(after is not None and after[0] == target and self.x_focus(PICKER_OWNER) == (xid, xid), PICKER_OWNER)
         require(next(row[4] for row in after_rows if row[0] == self.window) == browser_caption, PICKER_OWNER)
         self.owned_generation(PICKER_OWNER)
+        require(candidate[4] == after[4], CAPTION_WINDOW_CHANGED)
+        require(not (captions and candidate[4]) or captions[0] == candidate[4], CAPTION_WINDOW_CONFLICT)
+        x_caption((*captions, candidate[4]))
         return target, (*captions, candidate[4], after[4]), browser_caption
 
     def wait_for_picker(self):
@@ -763,8 +819,10 @@ class FirefoxSession:
             time.sleep(0.1)
         raise CheckFailure("firefox-file-picker-dialog")
 
-    def observe_picker(self, target, identity=None):
+    def observe_picker(self, target, identity=None, until=None):
         deadline = time.monotonic() + 15
+        if until is not None:
+            deadline = min(deadline, until)
         while True:
             before = self.picker_owner(target)
             viewport = self.window_viewport(target, PICKER_OWNER)
@@ -776,8 +834,15 @@ class FirefoxSession:
             finally:
                 after = self.picker_owner(target)
                 require(before[2] == after[2], PICKER_OWNER)
+            before_title, after_title = x_caption(before[1]), x_caption(after[1])
+            require(not (before_title and after_title) or before_title == after_title, CAPTION_CHANGED)
+            if identity is not None:
+                require(all(not title or title == identity[1] for title in (before_title, after_title)), CAPTION_CHANGED)
             if failure is None:
-                return accessible_picker(rows, (*before[1], *after[1]), viewport, identity), viewport
+                chooser = accessible_picker(rows, (*before[1], *after[1]), viewport, identity)
+                if chooser is not None and dialog_browser(chooser[0], chooser[3]):
+                    require(before_title is not None and after_title is not None, CAPTION_MISSING)
+                return chooser, viewport
             # No partial records can authorize an input. Reobserve under the
             # same transient ownership and keep any previously pinned shape.
             if time.monotonic() >= deadline:
@@ -795,12 +860,12 @@ class FirefoxSession:
             time.sleep(0.12)
         raise CheckFailure(reason)
 
-    def wait_for_dismissal(self, target):
+    def wait_for_dismissal(self, target, identity):
         deadline = time.monotonic() + 15
+        main, xid = int(self.window, 16), int(target, 16)
         while time.monotonic() < deadline:
             candidate = picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window)
             if candidate is None:
-                main = int(self.window, 16)
                 if self.x_focus(PICKER_DISMISSAL) == (main, main):
                     try:
                         self.active()
@@ -811,6 +876,21 @@ class FirefoxSession:
                     return
             else:
                 require(candidate[0] == target, PICKER_DISMISSAL)
+                if candidate[4]:
+                    require(approved_caption(candidate[4]) == identity[1], CAPTION_CHANGED)
+                focus = self.x_focus(PICKER_DISMISSAL)
+                require(set(focus) <= {main, xid}, PICKER_DISMISSAL)
+                if focus == (xid, xid):
+                    try:
+                        self.observe_picker(target, identity, until=deadline)
+                    except CheckFailure as failed:
+                        # The expected dismissal may cross an accessibility
+                        # read. Preserve any observed title disagreement and
+                        # allow other interruptions only after positive absence.
+                        if failed.reason.startswith(PICKER_CAPTION):
+                            raise
+                        require(picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window) is None,
+                                failed.reason)
             time.sleep(0.1)
         raise CheckFailure(PICKER_DISMISSAL)
 
@@ -852,7 +932,7 @@ class FirefoxSession:
             require(location is not None and location.get("raw_text") == str(self.xpi), PICKER_READBACK)
             input_command("xdotool", "key", "--clearmodifiers", "Return", reason=PICKER_READBACK)
             stage = "dismissal"
-            self.wait_for_dismissal(target)
+            self.wait_for_dismissal(target, identity)
         except CheckFailure as failed:
             if failed.reason == PICKER_OWNER:
                 raise CheckFailure("firefox-file-picker-" + stage + "-owner") from None
