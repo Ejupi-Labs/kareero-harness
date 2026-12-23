@@ -60,6 +60,7 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
     root.hidden = !editor.available();
   }
   function close(restoreFocus: boolean) {
+    reader.cancelPending();
     ++generation; busy = false; applying = false; updateApply = undefined;
     panel.hidden = true; content.replaceChildren(); status.textContent = '';
     opener.hidden = false; opener.setAttribute('aria-expanded', 'false');
@@ -91,7 +92,12 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
     } else if (inside) pressed = key;
   }, { capture: true, signal });
   doc.addEventListener('keyup', event => { if (activationKey(event) === pressed) pressed = null; }, { signal });
-  doc.defaultView?.addEventListener('blur', () => { pressed = null; }, { signal });
+  doc.defaultView?.addEventListener('blur', () => { pressed = null; cancelInsertion(); }, { signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) cancelInsertion(); }, { signal });
+  doc.addEventListener('wheel', cancelInsertion, { capture: true, passive: true, signal });
+  doc.addEventListener('selectionchange', () => {
+    if (applying && doc.getSelection()?.isCollapsed === false) cancelInsertion();
+  }, { signal });
 
   function heading(label: string) {
     const node = text('h3', label); node.id = 'earlier-letter-heading'; node.tabIndex = -1; return node;
@@ -111,6 +117,7 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
     showLetters(true);
   }
   function stage(title: HTMLHeadingElement, ...nodes: HTMLElement[]) {
+    reader.cancelPending();
     ++generation; busy = applying = false; updateApply = undefined;
     status.textContent = ''; content.replaceChildren(title, ...nodes); title.focus();
   }
@@ -155,10 +162,11 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
       if (focus) (rows.children[first]?.querySelector('button') ?? (more.hidden ? title : more)).focus();
     }
     function failed(message: string) {
+      const focus = doc.activeElement === more;
       busy = false; more.hidden = true; retry.hidden = false;
       more.removeAttribute('aria-disabled'); retry.removeAttribute('aria-disabled');
       status.textContent = message;
-      if (doc.activeElement === more) retry.focus();
+      if (focus) retry.focus();
     }
   }
 
@@ -189,10 +197,11 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
       if (!response || response.choices.some(choice => !sameLetterOperation(choice.source.operation, source.operation) ||
           !validLetterRevision(choice.revision, source.operation) || !validWording(choice.input.wording) ||
           choice.input.expectedParent !== choice.revision.parent || changedLetterSlots(choice.input.wording, choice.revision.wording).length)) {
+        const focus = doc.activeElement === more;
         busy = false; more.hidden = true; retry.hidden = false;
         more.removeAttribute('aria-disabled'); retry.removeAttribute('aria-disabled');
         status.textContent = 'Saved wording revisions could not be confirmed.';
-        if (doc.activeElement === more) retry.focus();
+        if (focus) retry.focus();
         return;
       }
       const focus = doc.activeElement === more || doc.activeElement === retry;
@@ -220,7 +229,7 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
       if (!revision.wording[slot].trim()) continue;
       const section = doc.createElement('div'); section.className = 'earlier-letter-section';
       const label = doc.createElement('label'), box = doc.createElement('input'); box.type = 'checkbox';
-      selected.set(slot, box); label.append(box, doc.createTextNode(letterSlots[slot]));
+      selected.set(slot, box); label.append(box, doc.createTextNode(`Use this ${letterSlots[slot].toLowerCase()}`));
       const words = text('p', revision.wording[slot]); words.className = 'profile-text';
       section.append(label, words); group.append(section);
       box.addEventListener('change', () => { cancelInsertion(); updateSelection(); });

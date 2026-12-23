@@ -6,6 +6,7 @@ import type { HistoryPage, MaterialOperation, MaterialReview, MaterialService } 
 
 export type EarlierLetterChoice = { source: MaterialReview; revision: LetterRevision; input: LetterDraftInput };
 export type EarlierLetterReader = {
+  cancelPending(): void;
   list(before: string | null): Promise<{ letters: MaterialReview[]; nextBefore: string | null } | null>;
   revisions(source: MaterialReview, before: string | null): Promise<{ choices: EarlierLetterChoice[]; nextBefore: string | null } | null>;
   recheck(choice: EarlierLetterChoice): Promise<boolean>;
@@ -57,6 +58,10 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
   }
 
   return {
+    // A person can choose a row while the next page is still loading.
+    // Retain the last presented cursor and ignore the outstanding reply.
+    cancelPending() { catalogueSequence++; revisionSequence++; },
+
     async list(before) {
       if (before !== null && nextBefore !== before) return null;
       const sequence = ++catalogueSequence;
