@@ -1,0 +1,83 @@
+"""Bound the private observer and authorize form actions only on matching live fields."""
+
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+import installed_form_reader as reader
+import installed_packet_question as question
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def choice(name="Include a confirmed fact", **changes):
+    row = {"name": name, "labelled_by": name, "role": "check box", "text": "",
+           "rect": [10, 10, 200, 30],
+           "states": {"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE", "FOCUSED"}}
+    row.update(changes)
+    return row
+
+
+class FormReaderTests(unittest.TestCase):
+    def test_bounds_and_closed_private_reply(self):
+        row = choice(states=["VISIBLE", "FOCUSED"])
+        data = json.dumps([row]).encode()
+        self.assertEqual(reader.decode_rows(data)[0]["states"], {"VISIBLE", "FOCUSED"})
+        for invalid in (b"", b"[]", b"{?}", b"x" * (reader.MAX_REPLY + 1),
+                        json.dumps([dict(row, extra=True)]).encode(),
+                        json.dumps([dict(row, states=["unknown"])]).encode()):
+            with self.assertRaises((ValueError, TypeError)):
+                reader.decode_rows(invalid)
+
+    def test_child_receives_only_native_identity_and_is_reaped_on_success(self):
+        window = Mock()
+        window.process.pid = 123
+        window.generation = "42"
+        row = choice(states=["VISIBLE"])
+        child = Mock(pid=456)
+        child.wait.return_value = 0
+        child.poll.return_value = 0
+
+        def start(args, **kwargs):
+            self.assertEqual(args[:2], ["/usr/bin/python3", "-EsB"])
+            self.assertEqual(Path(args[2]).name, "installed_form_reader.py")
+            self.assertEqual(args[3:], ["123", "42"])
+            self.assertIsNotNone(kwargs["stdout"])
+            self.assertTrue(kwargs["start_new_session"])
+            kwargs["stdout"].write(json.dumps([row]).encode())
+            return child
+
+        with patch.object(reader.subprocess, "Popen", side_effect=start), \
+                patch.object(reader, "group_gone", return_value=True):
+            self.assertEqual(reader.fresh_snapshot(window, require)[0]["name"], row["name"])
+        self.assertEqual(window.active.call_count, 2)
+        self.assertEqual(child.wait.call_count, 1)
+
+    def test_offscreen_contribution_is_reached_before_visibility_is_required(self):
+        window = Mock()
+        target = choice()
+        other = choice("Other choice")
+        window.snapshot.side_effect = [[other], [target]]
+        window.focused_in_view.return_value = target
+        with patch.object(question.time, "sleep"):
+            self.assertIs(question.reach_field(window, target["name"], ("check box",), "packet-fact", require), target)
+        window.key.assert_called_once_with("Tab", "packet-fact-focus")
+        window.focused_in_view.assert_called_once_with(target["name"], ("check box",), "packet-fact-clipped")
+
+    def test_refuse_missing_conflicting_names_roles_states_and_duplicate_fields(self):
+        for rows, reason in (
+                ([choice(labelled_by="")], "relation"),
+                ([choice(name="", labelled_by="Include a confirmed fact")], "relation"),
+                ([choice(labelled_by="Another label")], "relation"),
+                ([choice(role="entry")], "role"),
+                ([choice(states={"FOCUSED", "VISIBLE"})], "state"),
+                ([choice(), choice()], "duplicate")):
+            window = Mock()
+            window.snapshot.return_value = rows
+            with patch.object(question.time, "sleep"), self.assertRaisesRegex(ValueError, "packet-fact-" + reason):
+                question.reach_field(window, "Include a confirmed fact", ("check box",), "packet-fact", require)
+            window.focused_in_view.assert_not_called()
