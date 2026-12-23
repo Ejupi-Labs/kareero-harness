@@ -484,7 +484,8 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
 // position and cancels presentation of an outstanding passive response.
 type OpenCurrentDraft = (binding: SavedBinding, action: HTMLButtonElement, current: () => boolean) => Promise<boolean>;
 
-export function savedCvReceiptControl(doc: Document, selection: Selection, current: () => boolean, openCurrentDraft?: OpenCurrentDraft) {
+export function savedCvReceiptControl(doc: Document, selection: Selection, current: () => boolean,
+  openCurrentDraft?: OpenCurrentDraft, canOpenCurrentDraft = () => true) {
   const panel = doc.createElement('div'), action = doc.createElement('button'), compare = doc.createElement('button');
   const { group: outcome, status } = namedResult(doc, 'savedCvResult');
   const { group: textOutcome, status: textStatus } = namedResult(doc, 'savedCvComparisonResult');
@@ -548,8 +549,8 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   draft.onclick = async event => {
     if (event.defaultPrevented || !openCurrentDraft || openingDraft || !owned() || !panel.contains(draftBlock) ||
         !selection.currentDraftBinding()) return;
-    if (!selection.draftReady()) {
-      draftFeedback.textContent = 'The current CV draft could not be opened while another check or setup is active. Finish that decision and choose again.';
+    if (!canOpenCurrentDraft() || !selection.draftReady()) {
+      draftFeedback.textContent = 'The current CV draft could not be opened while another check or setup is active. Finish that decision or wait for the read, then choose again.';
       return;
     }
     if (event.detail > 0 && doc.activeElement !== draft) draft.focus({ preventScroll: true });
@@ -561,10 +562,21 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     const reading = watchCvFileReader(draft, panel, parked(), true);
     request.signal.addEventListener('abort', reading.dispose, { once: true });
     const active = () => openingDraft === request && !request.signal.aborted && owned() && panel.contains(draftBlock);
-    const stillHere = () => active() && reading.waiting() === true && selection.draftReady();
+    const stillHere = () => active() && reading.waiting() === true && canOpenCurrentDraft() && selection.draftReady();
     try {
-      const binding = await selection.recheckCurrentDraft(stillHere, request.signal);
-      if (binding && stillHere() && await openCurrentDraft(binding, draft, stillHere)) return;
+      const result = await selection.recheckCurrentDraft(stillHere, request.signal);
+      if (result.state === 'unconfirmed' && active()) {
+        const handoff = reading.waiting() === true;
+        status.textContent = unconfirmed(`The current CV draft could not be opened. ${reasons[result.reason]}`);
+        inspectionRecordControl?.close(); inspectionRecordControl = undefined;
+        closeComparison(); compare.remove(); details?.remove(); details = undefined;
+        closeDraft();
+        if (handoff && owned()) {
+          action.focus({ preventScroll: true }); revealSavedCvControl(action, outcome);
+        }
+        return;
+      }
+      if (result.state === 'confirmed' && stillHere() && await openCurrentDraft(result.binding, draft, stillHere)) return;
       if (!active()) return;
       // A person who has moved elsewhere retains focus and their own reading.
       const held = reading.waitForRelease(draftFeedback, active);

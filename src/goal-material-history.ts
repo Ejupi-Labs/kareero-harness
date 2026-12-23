@@ -49,7 +49,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const recordedChoices = new Map<string, ReturnType<typeof choiceIdentity>>();
   const letterChoices = new Map<string, { review?: MaterialReview; refusal?: string }>();
   let disposed = false, catalogRead = 0, reviewRead = 0, displayedReview = 0, cursor: string | null = null;
-  let pendingSectionRead: number | undefined, pendingRefresh: number | undefined;
+  let pendingSectionRead: number | undefined, pendingRefresh: number | undefined, pendingCatalogRead: number | undefined;
+  const pendingRecoveryReads = new Set<() => boolean>();
   let lookupVersion = 0, requestedLookup: HTMLElement | undefined;
   let displayed: { review: MaterialReview; title: HTMLElement; status: HTMLElement } | null = null;
   let cvDetail: { id: string; status: HTMLElement; controls: HTMLElement;
@@ -180,6 +181,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement);
   host.replaceChildren(section);
   const currentHost = () => !disposed && host.isConnected && section.parentElement === host && !section.hidden;
+  const draftHandoffReady = () => currentHost() && !checkingReturn && pendingCatalogRead === undefined &&
+    pendingSectionRead === undefined && !Array.from(pendingRecoveryReads).some(current => current());
   const activeElement = () => currentHost() && doc.hasFocus() ? doc.activeElement : null;
   const reviewBinding = (row: Pick<MaterialReview, 'operation' | 'contentDigest'>) =>
     `${row.operation.operationId}:${row.operation.reviewDigest}:${row.contentDigest}`;
@@ -419,14 +422,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   async function openDraft(owner: NonNullable<typeof cvDetail>, original: SavedBinding, action: HTMLButtonElement, stillHere: () => boolean) {
-    if (!currentHost() || checkingReturn || draftEditor || cvDetail !== owner || !displayed ||
+    if (!draftHandoffReady() || draftEditor || cvDetail !== owner || !displayed ||
         original.lineage.kind !== 'draft' || !stillHere()) return false;
     const review = displayed.review, lineage = original.lineage, scope = bindingForReview(review);
     if (!exactOperation(original.review, review.operation) || !exactOperation(lineage.exportedReview, review.operation) ||
         original.fileVersionId !== review.document?.fileVersionId || lineage.revisionId !== review.operation.operationId) return false;
     const expected = { scope, draftId: lineage.draftId }, visit = ++draftVisit;
     const reading = captureDocumentScroll(doc);
-    const current = () => visit === draftVisit && currentHost() && cvDetail === owner && displayed?.review === review && stillHere();
+    const current = () => visit === draftVisit && draftHandoffReady() && cvDetail === owner && displayed?.review === review && stillHere();
     const reviewIsValid = (value: MaterialReview) => validHistoricalProjection(value, goalId) &&
       sameValue(bindingForReview(value), scope);
     const result = await drafts.read(scope.context, expected.draftId, review.operation);
@@ -525,7 +528,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const control = savedCvReceiptControl(doc, selection, () => currentHost() && cvDetail === owner &&
         owner.controls.contains(control.panel) && !heldFiles.has(id) && !receipts.held(id) &&
         pendingRefresh === undefined && pendingSectionRead === undefined,
-        (binding, action, active) => openDraft(owner, binding, action, active));
+        (binding, action, active) => openDraft(owner, binding, action, active), draftHandoffReady);
       cvDetail.receipt = control;
       controls.append(control.panel);
       target = control.action;
@@ -593,6 +596,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   async function loadPage(before: string | null) {
     cvDetail?.receipt?.close();
     const current = ++catalogRead;
+    pendingCatalogRead = current;
     retainedPageSelection?.abort();
     pendingRefresh = before === null ? current : undefined;
     if (before === null && pendingSectionRead === reviewRead) claimRecoveryIntent();
@@ -619,6 +623,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       if (!currentHost() || current !== catalogRead) return;
     }
     pendingRefresh = undefined;
+    pendingCatalogRead = undefined;
     more.removeAttribute('aria-disabled');
     if (result.outcome === 'available') {
       const { items, nextBefore } = result.value;
@@ -945,6 +950,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         claimRecoveryIntent();
         checking = true; check.setAttribute('aria-disabled', 'true');
         checkMessage.textContent = 'Checking the retained save…';
+        const pending = () => active(expected);
+        pendingRecoveryReads.add(pending);
         void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
           if (!active(expected)) return;
           checking = false; check.removeAttribute('aria-disabled');
@@ -958,7 +965,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
               ? 'No record was found for this exact save. You can check again.'
               : 'This retained save could not be read. You can check it again.';
           }
-        });
+        }).finally(() => pendingRecoveryReads.delete(pending));
       });
       check.setAttribute('aria-label', `Check this save ${save.request.requestId}`);
       panel.append(status, order, check, checkMessage);
@@ -972,7 +979,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       paging = true;
       if (before) trigger.setAttribute('aria-disabled', 'true');
       message.textContent = 'Reading retained CV saves…';
-      const result = await drafts.history({ ...anchor, before });
+      const pending = () => active(expected);
+      pendingRecoveryReads.add(pending);
+      const result = await drafts.history({ ...anchor, before }).finally(() => pendingRecoveryReads.delete(pending));
       if (!active(expected) || before !== cursor) return;
       paging = false;
       trigger.removeAttribute('aria-disabled');
@@ -1018,6 +1027,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   if (letter) void open(letter.original.operationId, heading);
   return { dispose() {
     disposed = true; draftVisit++; draftEditor?.dispose(); draftEditor = undefined;
+    pendingRecoveryReads.clear();
     cvDetail?.receipt?.close();
     host.querySelector(':scope > .history-current-draft')?.remove();
     retainedPageSelection?.abort(); retainedStatusSelection?.abort();
