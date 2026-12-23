@@ -47,23 +47,34 @@ fn schema_header(db: &Connection) -> Result<(i64, i64, i64), VacancyError> {
 }
 
 fn validate_schema(db: &Connection) -> Result<(), VacancyError> {
-    let sql: Option<String> = db.query_row(
-        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='closed_packet_operations'",
-        [], |r| r.get(0),
-    ).optional()?;
+    let sql: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='closed_packet_operations'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
     let index: i64 = db.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name='sqlite_autoindex_closed_packet_operations_1' AND tbl_name='closed_packet_operations' AND sql IS NULL",
         [], |r| r.get(0),
     )?;
     let integrity: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-    if schema_header(db)? != (APP, 1, 2) || sql.as_deref() != Some(SCHEMA) || index != 1 || integrity != "ok" {
+    if schema_header(db)? != (APP, 1, 2)
+        || sql.as_deref() != Some(SCHEMA)
+        || index != 1
+        || integrity != "ok"
+    {
         return Err(VacancyError::store());
     }
-    let mut statement = db.prepare("SELECT operation,goal,vacancy,digest FROM closed_packet_operations")?;
+    let mut statement =
+        db.prepare("SELECT operation,goal,vacancy,digest FROM closed_packet_operations")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let recorded = PacketOperation {
-            operation_id: row.get(0)?, goal_id: row.get(1)?, vacancy_id: row.get(2)?, digest: row.get(3)?,
+            operation_id: row.get(0)?,
+            goal_id: row.get(1)?,
+            vacancy_id: row.get(2)?,
+            digest: row.get(3)?,
         };
         validate_closure_identity(&recorded).map_err(|_| VacancyError::store())?;
     }
@@ -120,10 +131,17 @@ pub(super) fn record(root: &Path, operation: &PacketOperation) -> Result<(), Vac
     }
     let witness = StoreFile::bind(root, FILE, true).map_err(|_| VacancyError::store())?;
     #[cfg(not(unix))]
-    witness.rollback_header(created).map_err(|_| VacancyError::store())?;
-    let mut db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    witness
+        .rollback_header(created)
+        .map_err(|_| VacancyError::store())?;
+    let mut db = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
     #[cfg(unix)]
-    witness.rollback_header(&db, created).map_err(|_| VacancyError::store())?;
+    witness
+        .rollback_header(&db, created)
+        .map_err(|_| VacancyError::store())?;
     db.busy_timeout(Duration::from_millis(500))?;
     let mode: String = db.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
     if !mode.eq_ignore_ascii_case("delete") {
@@ -145,8 +163,15 @@ pub(super) fn record(root: &Path, operation: &PacketOperation) -> Result<(), Vac
     }
     validate_schema(&tx)?;
     if !lookup(&tx, operation)? {
-        tx.execute("INSERT INTO closed_packet_operations(operation,goal,vacancy,digest) VALUES(?,?,?,?)",
-            params![operation.operation_id, operation.goal_id, operation.vacancy_id, operation.digest])?;
+        tx.execute(
+            "INSERT INTO closed_packet_operations(operation,goal,vacancy,digest) VALUES(?,?,?,?)",
+            params![
+                operation.operation_id,
+                operation.goal_id,
+                operation.vacancy_id,
+                operation.digest
+            ],
+        )?;
     }
     if !lookup(&tx, operation)? {
         return Err(VacancyError::store());
@@ -156,6 +181,8 @@ pub(super) fn record(root: &Path, operation: &PacketOperation) -> Result<(), Vac
     db.close().map_err(|_| VacancyError::store())?;
     recheck(root, &witness)?;
     #[cfg(unix)]
-    fs::File::open(root).and_then(|directory| directory.sync_all()).map_err(|_| VacancyError::store())?;
+    fs::File::open(root)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|_| VacancyError::store())?;
     recheck(root, &witness)
 }

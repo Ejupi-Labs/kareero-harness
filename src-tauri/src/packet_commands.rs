@@ -1,7 +1,7 @@
 use crate::{
     application_packet::{
-        self, ClosePacketSave, PacketContext, PacketDraft, PacketOperation, PacketPreview, PacketReviews,
-        PacketVersion, VersionId,
+        self, ClosePacketSave, PacketContext, PacketDraft, PacketOperation, PacketPreview,
+        PacketReviews, PacketVersion, VersionId,
     },
     packet_export::{self, ExportedFiles},
     vacancies::{GetInput, VacancyError},
@@ -63,9 +63,13 @@ pub async fn close_unfinished_packet_save<R: Runtime>(
         return Err(invalid);
     };
     // Validate the entire envelope, including any extra outer anchors.
-    let envelope = body.as_object().filter(|map| map.len() == 1).ok_or(invalid)?;
-    let input: PacketOperation = serde_json::from_value(envelope.get("input").ok_or(invalid)?.clone())
-        .map_err(|_| invalid)?;
+    let envelope = body
+        .as_object()
+        .filter(|map| map.len() == 1)
+        .ok_or(invalid)?;
+    let input: PacketOperation =
+        serde_json::from_value(envelope.get("input").ok_or(invalid)?.clone())
+            .map_err(|_| invalid)?;
     let root = dir(window.app_handle())?;
     local(move || application_packet::close_unfinished_save(&root, input)).await
 }

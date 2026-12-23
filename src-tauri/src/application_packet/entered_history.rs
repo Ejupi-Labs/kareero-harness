@@ -196,7 +196,10 @@ const CLOSURES: &str = "application-packet-closures.sqlite3";
 
 fn cold_close(dir: &Path, operation: &PacketOperation, expected: &ClosePacketSave) {
     use std::process::{Command, Stdio};
-    let name = format!("{}::recheck_unfinished_save_in_a_fresh_process", module_path!());
+    let name = format!(
+        "{}::recheck_unfinished_save_in_a_fresh_process",
+        module_path!()
+    );
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", name.split_once("::").unwrap().1])
         .current_dir(dir)
@@ -206,7 +209,9 @@ fn cold_close(dir: &Path, operation: &PacketOperation, expected: &ClosePacketSav
         .unwrap();
     serde_json::to_writer(child.stdin.take().unwrap(), &(operation, expected)).unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed")
+    );
 }
 
 #[test]
@@ -215,8 +220,14 @@ fn recheck_unfinished_save_in_a_fresh_process() {
     let (operation, expected): (PacketOperation, ClosePacketSave) =
         serde_json::from_reader(std::io::stdin().lock()).unwrap();
     let dir = std::env::current_dir().unwrap();
-    assert_eq!(dir.parent().unwrap().canonicalize().unwrap(), std::env::temp_dir().canonicalize().unwrap());
-    assert_eq!(close_unfinished_save(&dir, operation.clone()).unwrap(), expected);
+    assert_eq!(
+        dir.parent().unwrap().canonicalize().unwrap(),
+        std::env::temp_dir().canonicalize().unwrap()
+    );
+    assert_eq!(
+        close_unfinished_save(&dir, operation.clone()).unwrap(),
+        expected
+    );
     let version = match expected {
         ClosePacketSave::Closed { .. } => None,
         ClosePacketSave::Saved { version } => Some(*version),
@@ -240,16 +251,20 @@ fn close_before_the_first_commit_stops_even_a_previously_cloned_review() {
     let late_operation = operation.clone();
     let (closed, late) = std::thread::scope(|scope| {
         let reviews = &reviews;
-        let writer = scope.spawn(move || reviews.save_checked(dir, late_operation, || {
-            reached.send(()).unwrap();
-            wait_resume.recv_timeout(Duration::from_secs(10)).unwrap();
-        }));
+        let writer = scope.spawn(move || {
+            reviews.save_checked(dir, late_operation, || {
+                reached.send(()).unwrap();
+                wait_resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+        });
         wait_reached.recv_timeout(Duration::from_secs(10)).unwrap();
         let closed = close_unfinished_save(dir, operation.clone());
         resume.send(()).unwrap();
         (closed, writer.join().unwrap())
     });
-    let expected = ClosePacketSave::Closed { operation: operation.clone() };
+    let expected = ClosePacketSave::Closed {
+        operation: operation.clone(),
+    };
     assert_eq!(closed.unwrap(), expected);
     assert_eq!(late.unwrap_err().code, "packet_save_closed");
     assert!(check(dir, &operation).unwrap().is_none());
@@ -271,10 +286,15 @@ fn close_after_commit_returns_the_original_without_creating_closure_storage() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
     let saved = entered_version(dir);
-    let expected = ClosePacketSave::Saved { version: Box::new(saved.clone()) };
+    let expected = ClosePacketSave::Saved {
+        version: Box::new(saved.clone()),
+    };
     let packet_path = dir.join("application-packets.sqlite3");
     let bytes = std::fs::read(&packet_path).unwrap();
-    assert_eq!(close_unfinished_save(dir, saved.operation.clone()).unwrap(), expected);
+    assert_eq!(
+        close_unfinished_save(dir, saved.operation.clone()).unwrap(),
+        expected
+    );
     cold_close(dir, &saved.operation, &expected);
     assert!(!dir.join(CLOSURES).exists());
     assert_eq!(std::fs::read(&packet_path).unwrap(), bytes);
@@ -285,7 +305,10 @@ fn close_after_commit_returns_the_original_without_creating_closure_storage() {
     let mut wrong = other.operation.unwrap();
     wrong.operation_id = saved.operation.operation_id;
     wrong.digest = saved.operation.digest;
-    assert_eq!(close_unfinished_save(dir, wrong).unwrap_err().code, "packet_conflict");
+    assert_eq!(
+        close_unfinished_save(dir, wrong).unwrap_err().code,
+        "packet_conflict"
+    );
     assert!(!dir.join(CLOSURES).exists());
     assert_eq!(std::fs::read(&packet_path).unwrap(), bytes);
 }
@@ -307,7 +330,12 @@ fn busy_packet_writer_cannot_be_bypassed_by_closure_and_earlier_versions_survive
     writer.execute_batch("ROLLBACK").unwrap();
     let second = reviews.save(dir, operation.clone()).unwrap();
     assert_eq!(second.version, 2);
-    assert_eq!(close_unfinished_save(dir, operation).unwrap(), ClosePacketSave::Saved { version: Box::new(second) });
+    assert_eq!(
+        close_unfinished_save(dir, operation).unwrap(),
+        ClosePacketSave::Saved {
+            version: Box::new(second)
+        }
+    );
     assert_eq!(check(dir, &first.operation).unwrap(), Some(first));
     assert!(!dir.join(CLOSURES).exists());
 }
@@ -323,24 +351,59 @@ fn malformed_scope_or_a_different_identity_cannot_close_a_save() {
     foreign.operation_id = operation.operation_id.clone();
     foreign.digest = operation.digest.clone();
     for changed in [
-        PacketOperation { goal_id: id(), ..operation.clone() },
-        PacketOperation { vacancy_id: id(), ..operation.clone() },
-        PacketOperation { vacancy_id: format!("manual:{}", id()), ..operation.clone() },
-        PacketOperation { operation_id: "AA000000-0000-4000-8000-000000000000".into(), ..operation.clone() },
-        PacketOperation { digest: "A".repeat(64), ..operation.clone() },
-        PacketOperation { digest: "0".repeat(63), ..operation.clone() },
+        PacketOperation {
+            goal_id: id(),
+            ..operation.clone()
+        },
+        PacketOperation {
+            vacancy_id: id(),
+            ..operation.clone()
+        },
+        PacketOperation {
+            vacancy_id: format!("manual:{}", id()),
+            ..operation.clone()
+        },
+        PacketOperation {
+            operation_id: "AA000000-0000-4000-8000-000000000000".into(),
+            ..operation.clone()
+        },
+        PacketOperation {
+            digest: "A".repeat(64),
+            ..operation.clone()
+        },
+        PacketOperation {
+            digest: "0".repeat(63),
+            ..operation.clone()
+        },
     ] {
         assert!(close_unfinished_save(dir, changed).is_err());
         assert!(!dir.join(CLOSURES).exists());
         assert!(!dir.join("application-packets.sqlite3").exists());
     }
-    let expected = ClosePacketSave::Closed { operation: operation.clone() };
-    let wrong = PacketOperation { digest: "0".repeat(64), ..operation.clone() };
-    assert_eq!(close_unfinished_save(dir, wrong.clone()).unwrap(), ClosePacketSave::Closed { operation: wrong });
-    assert_eq!(close_unfinished_save(dir, foreign.clone()).unwrap(), ClosePacketSave::Closed { operation: foreign });
-    assert_eq!(close_unfinished_save(dir, operation.clone()).unwrap(), expected);
+    let expected = ClosePacketSave::Closed {
+        operation: operation.clone(),
+    };
+    let wrong = PacketOperation {
+        digest: "0".repeat(64),
+        ..operation.clone()
+    };
+    assert_eq!(
+        close_unfinished_save(dir, wrong.clone()).unwrap(),
+        ClosePacketSave::Closed { operation: wrong }
+    );
+    assert_eq!(
+        close_unfinished_save(dir, foreign.clone()).unwrap(),
+        ClosePacketSave::Closed { operation: foreign }
+    );
+    assert_eq!(
+        close_unfinished_save(dir, operation.clone()).unwrap(),
+        expected
+    );
     let bytes = std::fs::read(dir.join(CLOSURES)).unwrap();
-    assert_eq!(reviews.save(dir, operation.clone()).unwrap_err().code, "packet_save_closed");
+    assert_eq!(
+        reviews.save(dir, operation.clone()).unwrap_err().code,
+        "packet_save_closed"
+    );
     assert_eq!(std::fs::read(dir.join(CLOSURES)).unwrap(), bytes);
     assert!(check(dir, &operation).unwrap().is_none());
 }
@@ -352,17 +415,37 @@ fn closing_a_different_identity_cannot_suppress_the_original_live_save() {
     let (reviews, preview) = entered_review(dir);
     let operation = preview.operation.unwrap();
     let (_, other) = entered_review(dir);
-    let foreign = PacketOperation { operation_id: operation.operation_id.clone(), digest: operation.digest.clone(), ..other.operation.unwrap() };
-    let wrong = PacketOperation { digest: "0".repeat(64), ..operation.clone() };
+    let foreign = PacketOperation {
+        operation_id: operation.operation_id.clone(),
+        digest: operation.digest.clone(),
+        ..other.operation.unwrap()
+    };
+    let wrong = PacketOperation {
+        digest: "0".repeat(64),
+        ..operation.clone()
+    };
     for other in [&wrong, &foreign] {
-        assert_eq!(close_unfinished_save(dir, other.clone()).unwrap(), ClosePacketSave::Closed { operation: other.clone() });
+        assert_eq!(
+            close_unfinished_save(dir, other.clone()).unwrap(),
+            ClosePacketSave::Closed {
+                operation: other.clone()
+            }
+        );
     }
     let bytes = std::fs::read(dir.join(CLOSURES)).unwrap();
     let saved = reviews.save(dir, operation.clone()).unwrap();
     assert_eq!(saved.version, 1);
-    assert_eq!(close_unfinished_save(dir, operation).unwrap(), ClosePacketSave::Saved { version: Box::new(saved) });
+    assert_eq!(
+        close_unfinished_save(dir, operation).unwrap(),
+        ClosePacketSave::Saved {
+            version: Box::new(saved)
+        }
+    );
     for other in [wrong, foreign] {
-        assert_eq!(close_unfinished_save(dir, other).unwrap_err().code, "packet_conflict");
+        assert_eq!(
+            close_unfinished_save(dir, other).unwrap_err().code,
+            "packet_conflict"
+        );
     }
     assert_eq!(std::fs::read(dir.join(CLOSURES)).unwrap(), bytes);
 }
@@ -376,13 +459,22 @@ fn damaged_closure_records_never_authorize_an_original_or_new_save() {
     close_unfinished_save(dir, operation.clone()).unwrap();
     let closure = dir.join(CLOSURES);
     let db = Connection::open(&closure).unwrap();
-    db.execute("UPDATE closed_packet_operations SET digest=?1 WHERE operation=?2", params!["malformed", operation.operation_id]).unwrap();
+    db.execute(
+        "UPDATE closed_packet_operations SET digest=?1 WHERE operation=?2",
+        params!["malformed", operation.operation_id],
+    )
+    .unwrap();
     assert!(close_unfinished_save(dir, operation.clone()).is_err());
     assert!(reviews.save(dir, operation.clone()).is_err());
-    let fresh = reviews.preview(dir, preview.reviewed.draft).unwrap().operation.unwrap();
+    let fresh = reviews
+        .preview(dir, preview.reviewed.draft)
+        .unwrap()
+        .operation
+        .unwrap();
     assert!(close_unfinished_save(dir, fresh.clone()).is_err());
     assert!(reviews.save(dir, fresh.clone()).is_err());
-    db.execute_batch("CREATE TABLE unrelated(note TEXT)").unwrap();
+    db.execute_batch("CREATE TABLE unrelated(note TEXT)")
+        .unwrap();
     drop(db);
     let bytes = std::fs::read(&closure).unwrap();
     assert!(close_unfinished_save(dir, fresh.clone()).is_err());
@@ -445,37 +537,67 @@ fn closure_database_requires_a_private_original_regular_file() {
 fn only_the_bundled_main_window_can_close_the_exact_packet_operation() {
     use serde_json::{Value, json};
     use std::process::Command;
-    use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-        ipc::{CallbackFn, InvokeBody}, test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
-        webview::InvokeRequest};
+    use tauri::{
+        Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+        ipc::{CallbackFn, InvokeBody},
+        test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
+        webview::InvokeRequest,
+    };
     const CHILD: &str = "KAREERO_SYNTHETIC_PACKET_CLOSURE_PROFILE";
     const COMMAND: &str = "close_unfinished_packet_save";
     const LOCAL: &str = "tauri://localhost";
     const DONE: &str = "Exact packet closure and main-window refusals checked.";
     let Some(directory) = std::env::var_os(CHILD) else {
         let temp = tempfile::tempdir().unwrap();
-        let name = format!("{}::only_the_bundled_main_window_can_close_the_exact_packet_operation", module_path!());
+        let name = format!(
+            "{}::only_the_bundled_main_window_can_close_the_exact_packet_operation",
+            module_path!()
+        );
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name.split_once("::").unwrap().1, "--show-output"])
-            .env(CHILD, temp.path()).env("XDG_DATA_HOME", temp.path()).output().unwrap();
+            .env(CHILD, temp.path())
+            .env("XDG_DATA_HOME", temp.path())
+            .output()
+            .unwrap();
         assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).lines().any(|line| line == DONE));
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line == DONE)
+        );
         return;
     };
     let directory = Path::new(&directory);
-    let app = mock_builder().invoke_handler(tauri::generate_handler![crate::packet_commands::close_unfinished_packet_save])
-        .build(tauri::generate_context!()).unwrap();
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![
+            crate::packet_commands::close_unfinished_packet_save
+        ])
+        .build(tauri::generate_context!())
+        .unwrap();
     let root = app.path().app_local_data_dir().unwrap();
     assert_eq!(root, directory.join(&app.config().identifier));
-    let build = |label| WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
-        .data_directory(directory.join("synthetic-webview-data")).build().unwrap();
+    let build = |label| {
+        WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+            .data_directory(directory.join("synthetic-webview-data"))
+            .build()
+            .unwrap()
+    };
     let main = build("main");
     let other = build("other");
     let invoke = |window: &WebviewWindow<MockRuntime>, url: &str, body| {
-        get_ipc_response(window, InvokeRequest {
-            cmd: COMMAND.into(), callback: CallbackFn(0), error: CallbackFn(1), url: url.parse().unwrap(),
-            body: InvokeBody::Json(body), headers: Default::default(), invoke_key: INVOKE_KEY.into(),
-        }).map(|body| body.deserialize::<Value>().unwrap())
+        get_ipc_response(
+            window,
+            InvokeRequest {
+                cmd: COMMAND.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
     };
     let (_, preview) = entered_review(&root);
     let op = preview.operation.unwrap();
@@ -484,15 +606,25 @@ fn only_the_bundled_main_window_can_close_the_exact_packet_operation() {
         (&other, LOCAL, exact.clone()),
         (&main, "https://example.invalid", exact.clone()),
         (&main, LOCAL, json!({"input":op, "path":"unrelated"})),
-        (&main, LOCAL, json!({"input":{"goalId":op.goal_id,"vacancyId":op.vacancy_id,"operationId":op.operation_id,"digest":op.digest,"extra":null}})),
+        (
+            &main,
+            LOCAL,
+            json!({"input":{"goalId":op.goal_id,"vacancyId":op.vacancy_id,"operationId":op.operation_id,"digest":op.digest,"extra":null}}),
+        ),
         (&main, LOCAL, json!({})),
     ] {
         assert!(invoke(caller, url, body).is_err());
         assert!(!root.join(CLOSURES).exists());
         assert!(!root.join("application-packets.sqlite3").exists());
     }
-    assert_eq!(invoke(&main, LOCAL, exact.clone()).unwrap(), json!({"status":"closed","operation":op}));
-    assert_eq!(invoke(&main, LOCAL, exact).unwrap(), json!({"status":"closed","operation":op}));
+    assert_eq!(
+        invoke(&main, LOCAL, exact.clone()).unwrap(),
+        json!({"status":"closed","operation":op})
+    );
+    assert_eq!(
+        invoke(&main, LOCAL, exact).unwrap(),
+        json!({"status":"closed","operation":op})
+    );
     assert!(check(&root, &op).unwrap().is_none());
     println!("{DONE}");
 }

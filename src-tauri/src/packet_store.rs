@@ -10,7 +10,10 @@ use crate::{
     vacancy_store::open_private_database,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{path::{Path, PathBuf}, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 const APP: i64 = 0x4b504b54;
@@ -191,7 +194,10 @@ impl PacketStore {
         )?)
     }
 
-    pub(crate) fn close_unfinished(&self, operation: PacketOperation) -> Result<ClosePacketSave, VacancyError> {
+    pub(crate) fn close_unfinished(
+        &self,
+        operation: PacketOperation,
+    ) -> Result<ClosePacketSave, VacancyError> {
         // An existing empty or malformed database is not absence. Only a genuinely
         // missing database may enter the ordinary first-creation path.
         let mut db = match self.connection(false)? {
@@ -214,7 +220,9 @@ impl PacketStore {
             if version.operation != operation {
                 return Err(VacancyError::new("packet_conflict"));
             }
-            ClosePacketSave::Saved { version: Box::new(version) }
+            ClosePacketSave::Saved {
+                version: Box::new(version),
+            }
         } else {
             if Self::existing_operation(&tx, &operation.operation_id)? {
                 return Err(VacancyError::new("packet_conflict"));
