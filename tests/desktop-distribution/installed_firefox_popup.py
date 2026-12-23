@@ -12,7 +12,7 @@ import pyatspi
 
 from installed_desktop_window import (
     ACCESS_ERRORS, BUTTONS, belongs, descendants_gone, force_group, get_text,
-    group_gone, in_view, input_command, normalize, owned_descendants, process_start,
+    group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
 from installed_inbox_check import CheckFailure, FIREFOX_STEPS, require
 
@@ -37,30 +37,103 @@ BUTTON_ROLES = BUTTONS + ("toggle button",)
 VISIBLE = {"VISIBLE", "SHOWING"}
 ENABLED = {"VISIBLE", "ENABLED", "SENSITIVE"}
 FILE_TITLES = ("Select Manifest File or Package (.xpi)", "Open File", "Open")
+PICKER_OWNER = "firefox-file-picker-owner"
+PICKER_ACCESSIBLE = "firefox-file-picker-accessible"
+PICKER_LOCATION = "firefox-file-picker-location"
+PICKER_READBACK = "firefox-file-picker-readback"
+PICKER_DISMISSAL = "firefox-file-picker-dismissal"
+LOCATION_NAMES = {"", "Location", "Location:"}
 
 
 def same_name(actual, expected):
     return actual == expected if isinstance(expected, str) else expected.fullmatch(actual) is not None
 
 
-def window_rows():
-    rows = input_command("wmctrl", "-lp", reason="firefox-window-identity")
-    return [row.split(None, 4) for row in rows.splitlines() if len(row.split(None, 4)) == 5]
+def window_rows(reason="firefox-window-identity"):
+    output = input_command("wmctrl", "-lp", reason=reason)
+    rows = []
+    for line in output.splitlines():
+        parts = line.split(None, 4)
+        require(len(parts) in (4, 5) and re.fullmatch(r"0x[0-9a-fA-F]+", parts[0]) is not None
+                and re.fullmatch(r"-?\d+", parts[2]) is not None, reason)
+        # wmctrl omits the final field for an untitled window. It still counts.
+        rows.append(parts if len(parts) == 5 else [*parts, ""])
+    return rows
 
 
-def firefox_tree(pid):
+def picker_window_row(rows, main):
+    mains = [row for row in rows if row[0] == main and row[4].endswith("Mozilla Firefox")]
+    require(len(mains) == 1 and len(rows) <= 2, PICKER_OWNER)
+    if len(rows) == 1:
+        return None
+    others = [row for row in rows if row[0] != main]
+    require(len(others) == 1, PICKER_OWNER)
+    return others[0]
+
+
+def picker_properties(properties, reported_pid, pid, main):
+    owners = re.findall(r"^_NET_WM_PID\(CARDINAL\) = (\d+)$", properties, re.M)
+    parents = re.findall(r"^WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)$", properties, re.M)
+    types = re.findall(r"^_NET_WM_WINDOW_TYPE\(ATOM\) = (.+)$", properties, re.M)
+    require(owners == [str(pid)] and reported_pid == str(pid) and len(parents) == len(types) == 1
+            and int(parents[0], 16) == int(main, 16), PICKER_OWNER)
+    atoms = {atom.strip() for atom in types[0].split(",")}
+    require("_NET_WM_WINDOW_TYPE_DIALOG" in atoms and "_NET_WM_WINDOW_TYPE_NORMAL" not in atoms, PICKER_OWNER)
+    captions = []
+    for prop in ("_NET_WM_NAME", "WM_NAME"):
+        lines = [line for line in properties.splitlines() if line.startswith(prop + "(") or line.startswith(prop + ":")]
+        require(len(lines) <= 1, PICKER_ACCESSIBLE)
+        if lines:
+            if re.fullmatch(re.escape(prop) + r":\s+(?:not found\.|no such atom on any window\.)", lines[0]):
+                continue
+            caption = re.fullmatch(re.escape(prop) + r'\([^)]*\) = "([^"]*)"', lines[0])
+            require(caption is not None, PICKER_ACCESSIBLE)
+            if caption.group(1):
+                captions.append(caption.group(1))
+    return tuple(captions)
+
+
+def raw_field_text(node):
+    """Use complete AT-SPI characters, preserving whitespace and line endings."""
+    try:
+        text = node.queryText()
+        length = text.characterCount
+        if not isinstance(length, int) or not 0 <= length <= 4096:
+            return None
+        value = text.getText(0, length)
+        return value if isinstance(value, str) and len(value) == length else None
+    except ACCESS_ERRORS:
+        return None
+
+
+def field_placeholder(node):
+    try:
+        attributes = node.getAttributes()
+        if isinstance(attributes, dict):
+            value = attributes.get("placeholder-text", "")
+            return value if isinstance(value, str) else ""
+        if isinstance(attributes, (list, tuple)):
+            return next((value.split(":", 1)[1] for value in attributes if isinstance(value, str)
+                         and value.startswith("placeholder-text:")), "")
+    except ACCESS_ERRORS:
+        pass
+    return ""
+
+
+def firefox_tree(pid, *, chooser_only=False):
     """Keep the document and native ancestry: browser page text cannot prove a popup claim."""
     records = []
     visited = 0
 
-    def walk(node, ancestors):
+    def walk(node, ancestors, path):
         nonlocal visited
         visited += 1
         require(visited <= 2200 and len(ancestors) <= 55, "firefox-accessibility")
         try:
-            role, name = node.getRoleName(), normalize(node.name or "")
+            role, raw_name = node.getRoleName(), node.name or ""
+            name = normalize(raw_name)
             state = node.getState()
-            row = {"role": role, "name": name, "ancestors": ancestors,
+            row = {"role": role, "name": name, "ancestors": ancestors, "path": path,
                    "states": {key for key in STATES if state.contains(getattr(pyatspi, "STATE_" + key))}}
             if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"]:
                 return
@@ -72,19 +145,32 @@ def firefox_tree(pid):
                     row["rect"] = None
                 row["text"] = get_text(node)
                 row["description"] = normalize(node.description or "")
+                if role in ("dialog", "file chooser"):
+                    row["caption"] = raw_name
+                if role in ("entry", "text") and "FOCUSED" in row["states"] and any(
+                        parent_role in ("dialog", "file chooser") for parent_role, _ in ancestors) and not any(
+                        parent_role == "document web" for parent_role, _ in ancestors):
+                    row["raw_text"] = raw_field_text(node)
+                    row["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
+                    row["placeholder"] = field_placeholder(node)
                 records.append(row)
             parents = (*ancestors, (role, name))
             for index in range(node.childCount):
-                walk(node.getChildAtIndex(index), parents)
+                walk(node.getChildAtIndex(index), parents, (*path, index))
         except ACCESS_ERRORS:
             return
 
     try:
         desktop = pyatspi.Registry.getDesktop(0)
+        matched = 0
         for index in range(desktop.childCount):
             app = desktop.getChildAtIndex(index)
-            if belongs(app.get_process_id(), pid):
-                walk(app, ())
+            owner = app.get_process_id()
+            matches = owner == pid if chooser_only else belongs(owner, pid)
+            if matches:
+                matched += 1
+                require(not chooser_only or matched == 1, PICKER_ACCESSIBLE)
+                walk(app, (), (index,))
     except ACCESS_ERRORS:
         return []
     return records
@@ -96,6 +182,60 @@ def within(rows, role, name):
 
 def native(rows):
     return [row for row in rows if not any(role == "document web" for role, _ in row["ancestors"])]
+
+
+def descends(row, root):
+    return len(row["path"]) > len(root["path"]) and row["path"][:len(root["path"])] == root["path"]
+
+
+def intersects(row, viewport):
+    rect = row.get("rect")
+    if not rect or min(rect[2:]) <= 0:
+        return False
+    x, y, width, height = rect
+    left, top, window_width, window_height = viewport
+    return x < left + window_width and y < top + window_height and x + width > left and y + height > top
+
+
+def accessible_picker(rows, captions, viewport):
+    visible = [row for row in native(rows) if VISIBLE <= row["states"] and row["role"] != "document web"]
+    choosers = [row for row in visible if row["role"] == "file chooser"]
+    dialogs = [row for row in visible if row["role"] == "dialog"]
+    require(len(choosers) <= 1 and len(dialogs) <= 1, PICKER_ACCESSIBLE)
+    if not choosers and not dialogs:
+        return None
+    root = choosers[0] if choosers else dialogs[0]
+    if choosers and dialogs:
+        require(descends(root, dialogs[0]) or descends(dialogs[0], root), PICKER_ACCESSIBLE)
+    native_captions = [row.get("caption", row["name"]) for row in (root, *dialogs)]
+    names = {caption for caption in (*captions, *native_captions) if caption}
+    require(len(names) == 1 and names <= set(FILE_TITLES), PICKER_ACCESSIBLE)
+    # The outer GTK frame may include title and border extents outside the X
+    # client. Individual file controls must fit, but the outer frame need not.
+    rect = root.get("rect")
+    if rect and min(rect[2:]) > 0 and not intersects(root, viewport):
+        return None
+    content = [row for row in visible if descends(row, root)]
+    if not choosers:
+        buttons = {row["name"] for row in content if row["role"] in BUTTONS and in_view(row, viewport)}
+        lists = [row for row in content if row["role"] in ("tree table", "table", "tree", "list")
+                 and intersects(row, viewport)]
+        if not {"Open", "Cancel"} <= buttons or not lists:
+            return None
+    focused = [row for row in (root, *content) if "FOCUSED" in row["states"]]
+    require(len(focused) <= 1, PICKER_ACCESSIBLE)
+    return (root, content, focused[0]) if focused else None
+
+
+def picker_location(chooser, viewport):
+    if chooser is None:
+        return None
+    _, content, focused = chooser
+    fields = [row for row in content if row["role"] in ("entry", "text") and {"FOCUSABLE", "FOCUSED"} & row["states"]
+              and ENABLED <= row["states"] and in_view(row, viewport)
+              and row["name"] in LOCATION_NAMES and row.get("labelled_by", "") in LOCATION_NAMES
+              and "search" not in (row["description"] + " " + row.get("placeholder", "")).casefold()]
+    return focused if len(fields) == 1 and fields[0] == focused else None
 
 
 def named(rows, name, roles):
@@ -265,21 +405,22 @@ class FirefoxSession:
             raise CheckFailure("firefox-window-identity") from None
         self.descendants.update(owned_descendants(self.process.pid))
 
-    def owned_windows(self):
-        self.identity()
-        return [row for row in window_rows() if row[2] == str(self.process.pid)]
+    def owned_windows(self, reason="firefox-window-identity"):
+        self.owned_generation(reason)
+        return [row for row in window_rows(reason) if row[2] == str(self.process.pid)]
 
-    def active(self, dialog=False):
+    def owned_generation(self, reason):
+        try:
+            self.identity()
+        except CheckFailure:
+            raise CheckFailure(reason) from None
+
+    def active(self):
         rows = self.owned_windows()
         mains = [row for row in rows if row[0] == self.window and row[4].endswith("Mozilla Firefox")]
         require(len(mains) == 1, "firefox-window-identity")
-        if dialog:
-            dialogs = [row for row in rows if row[0] != self.window and row[4] in FILE_TITLES]
-            require(len(rows) == 2 and len(dialogs) == 1, "firefox-file-picker")
-            target = dialogs[0][0]
-        else:
-            require(len(rows) == 1, "firefox-window-identity")
-            target = self.window
+        require(len(rows) == 1, "firefox-window-identity")
+        target = self.window
         current = input_command("xdotool", "getactivewindow", reason="firefox-window-identity").strip()
         require(current.isdigit() and int(current) == int(target, 16), "firefox-window-identity")
         return target
@@ -297,25 +438,29 @@ class FirefoxSession:
             time.sleep(0.1)
         raise CheckFailure("firefox-window-identity")
 
-    def snapshot(self, dialog=False):
-        target = self.active(dialog)
+    def snapshot(self):
+        target = self.active()
         rows = firefox_tree(self.process.pid)
-        require(self.active(dialog) == target, "firefox-window-identity")
+        require(self.active() == target, "firefox-window-identity")
         return rows
 
-    def viewport(self, dialog=False):
-        target = self.active(dialog)
-        info = input_command("xwininfo", "-id", target, reason="firefox-window-identity")
+    def window_viewport(self, target, reason):
+        info = input_command("xwininfo", "-id", target, reason=reason)
         patterns = (r"Absolute upper-left X:\s+(-?\d+)", r"Absolute upper-left Y:\s+(-?\d+)",
                     r"Width:\s+(\d+)", r"Height:\s+(\d+)")
         values = [re.search(pattern, info) for pattern in patterns]
-        require(all(values), "firefox-window-identity")
-        return tuple(int(match.group(1)) for match in values)
+        require(all(values), reason)
+        viewport = tuple(int(match.group(1)) for match in values)
+        require(viewport[2] > 0 and viewport[3] > 0, reason)
+        return viewport
 
-    def wait(self, predicate, reason, seconds=15, dialog=False):
+    def viewport(self):
+        return self.window_viewport(self.active(), "firefox-window-identity")
+
+    def wait(self, predicate, reason, seconds=15):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            rows = self.snapshot(dialog)
+            rows = self.snapshot()
             if rows:
                 result = predicate(rows)
                 if result:
@@ -323,22 +468,22 @@ class FirefoxSession:
             time.sleep(0.12)
         raise CheckFailure(reason)
 
-    def key(self, key, reason, dialog=False):
-        target = self.active(dialog)
+    def key(self, key, reason):
+        target = self.active()
         focus = input_command("xdotool", "getwindowfocus", reason=reason).strip()
         require(focus.isdigit() and int(focus) == int(target, 16), reason)
         input_command("xdotool", "key", "--clearmodifiers", key, reason=reason)
 
-    def type(self, value, reason, dialog=False):
-        target = self.active(dialog)
+    def type(self, value, reason):
+        target = self.active()
         focus = input_command("xdotool", "getwindowfocus", reason=reason).strip()
         require(focus.isdigit() and int(focus) == int(target, 16), reason)
         input_command("xdotool", "type", "--clearmodifiers", "--delay", "6", "--", str(value), reason=reason)
 
-    def click(self, row, reason, dialog=False):
-        require(in_view(row, self.viewport(dialog)), reason)
+    def click(self, row, reason):
+        require(in_view(row, self.viewport()), reason)
         x, y, width, height = row["rect"]
-        self.active(dialog)
+        self.active()
         input_command("xdotool", "mousemove", str(x + width // 2), str(y + height // 2), "click", "1", reason=reason)
 
     def start(self):
@@ -388,43 +533,108 @@ class FirefoxSession:
         self.wait(loaded, "firefox-addon-load", seconds=20)
         self.mark("firefox-paired-addon-loaded")
 
-    def load_file(self):
+    def x_focus(self, reason):
+        active = input_command("xdotool", "getactivewindow", reason=reason).strip()
+        focused = input_command("xdotool", "getwindowfocus", reason=reason).strip()
+        require(active.isdigit() and focused.isdigit(), reason)
+        return int(active), int(focused)
+
+    def picker_owner(self, expected=None, *, allow_pending=False):
+        rows = self.owned_windows(PICKER_OWNER)
+        candidate = picker_window_row(rows, self.window)
+        main = int(self.window, 16)
+        if candidate is None:
+            require(allow_pending and expected is None and self.x_focus(PICKER_OWNER) == (main, main), PICKER_OWNER)
+            return None
+        target = candidate[0]
+        require(expected is None or expected == target, PICKER_OWNER)
+        xid = int(target, 16)
+        before = self.x_focus(PICKER_OWNER)
+        if allow_pending and before != (xid, xid):
+            require(set(before) <= {main, xid}, PICKER_OWNER)
+            return None
+        require(before == (xid, xid), PICKER_OWNER)
+        props = input_command("xprop", "-id", target, "_NET_WM_PID", "_NET_WM_WINDOW_TYPE", "WM_TRANSIENT_FOR",
+                              "_NET_WM_NAME", "WM_NAME", reason=PICKER_OWNER)
+        owner = input_command("xdotool", "getwindowpid", target, reason=PICKER_OWNER).strip()
+        captions = picker_properties(props, owner, self.process.pid, self.window)
+        after = picker_window_row(self.owned_windows(PICKER_OWNER), self.window)
+        require(after is not None and after[0] == target and self.x_focus(PICKER_OWNER) == (xid, xid), PICKER_OWNER)
+        self.owned_generation(PICKER_OWNER)
+        return target, (*captions, candidate[4], after[4])
+
+    def wait_for_picker(self):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            rows = self.owned_windows()
-            if len(rows) == 2:
-                break
+            owned = self.picker_owner(allow_pending=True)
+            if owned:
+                return owned[0]
             time.sleep(0.1)
-        else:
-            raise CheckFailure("firefox-file-picker")
+        raise CheckFailure("firefox-file-picker-dialog")
 
-        def chooser(rows):
-            dialogs = [row for row in rows if row["role"] in ("dialog", "file chooser") and row["name"] in FILE_TITLES]
-            require(len(dialogs) <= 1, "firefox-file-picker")
-            return dialogs and in_view(dialogs[0], self.viewport(True))
+    def observe_picker(self, target):
+        before = self.picker_owner(target)
+        viewport = self.window_viewport(target, PICKER_OWNER)
+        try:
+            rows = firefox_tree(self.process.pid, chooser_only=True)
+        except CheckFailure:
+            raise CheckFailure(PICKER_ACCESSIBLE) from None
+        after = self.picker_owner(target)
+        return accessible_picker(rows, (*before[1], *after[1]), viewport), viewport
 
-        self.wait(chooser, "firefox-file-picker", dialog=True)
-        self.key("ctrl+l", "firefox-file-picker", True)
+    def wait_for_location(self, target, expected=None):
+        deadline = time.monotonic() + 15
+        reason = PICKER_LOCATION if expected is None else PICKER_READBACK
+        while time.monotonic() < deadline:
+            chooser, viewport = self.observe_picker(target)
+            location = picker_location(chooser, viewport)
+            if location is not None and (expected is None or location.get("raw_text") == expected):
+                return
+            time.sleep(0.12)
+        raise CheckFailure(reason)
 
-        def location(rows, expected=None):
-            choices = [row for row in rows if row["role"] in ("entry", "text")
-                       and "FOCUSED" in row["states"] and ENABLED <= row["states"]
-                       and in_view(row, self.viewport(True))]
-            require(len(choices) <= 1, "firefox-file-picker")
-            return choices and (expected is None or choices[0]["text"] == expected)
-
-        self.wait(location, "firefox-file-picker", dialog=True)
-        self.type(self.xpi, "firefox-file-picker", True)
-        self.wait(lambda rows: location(rows, str(self.xpi)), "firefox-file-picker", dialog=True)
-        self.key("Return", "firefox-file-picker", True)
+    def wait_for_dismissal(self, target):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            rows = self.owned_windows()
-            if len(rows) == 1:
-                self.active()
-                return
+            candidate = picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window)
+            if candidate is None:
+                main = int(self.window, 16)
+                if self.x_focus(PICKER_DISMISSAL) == (main, main):
+                    try:
+                        self.active()
+                    except CheckFailure:
+                        raise CheckFailure(PICKER_DISMISSAL) from None
+                    require(self.x_focus(PICKER_DISMISSAL) == (main, main), PICKER_DISMISSAL)
+                    self.owned_generation(PICKER_DISMISSAL)
+                    return
+            else:
+                require(candidate[0] == target, PICKER_DISMISSAL)
             time.sleep(0.1)
-        raise CheckFailure("firefox-file-picker")
+        raise CheckFailure(PICKER_DISMISSAL)
+
+    def load_file(self):
+        target = self.wait_for_picker()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            chooser, _ = self.observe_picker(target)
+            if chooser:
+                break
+            time.sleep(0.12)
+        else:
+            raise CheckFailure(PICKER_ACCESSIBLE)
+        input_command("xdotool", "key", "--clearmodifiers", "ctrl+l", reason=PICKER_LOCATION)
+
+        self.wait_for_location(target)
+        chooser, viewport = self.observe_picker(target)
+        require(picker_location(chooser, viewport) is not None, PICKER_LOCATION)
+        input_command("xdotool", "type", "--clearmodifiers", "--delay", "6", "--", str(self.xpi), reason=PICKER_LOCATION)
+
+        self.wait_for_location(target, str(self.xpi))
+        chooser, viewport = self.observe_picker(target)
+        location = picker_location(chooser, viewport)
+        require(location is not None and location.get("raw_text") == str(self.xpi), PICKER_READBACK)
+        input_command("xdotool", "key", "--clearmodifiers", "Return", reason=PICKER_READBACK)
+        self.wait_for_dismissal(target)
 
     def navigate_fixture(self):
         self.activate()
