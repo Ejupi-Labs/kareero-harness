@@ -34,3 +34,28 @@ have been retired and its bounded failure report validates against the
 same package. An uncertain cleanup, missing receipt or invalid result stops
 the job. Keep both results and fail the job if either journey fails. Never
 retry either save, share a profile or carry forward a previous result.
+
+## Verify the form after the editor replaces the listing
+
+For both the entered job and the Browser-created application, the active
+desktop owns the keyboard throughout. Read the actual form through the
+private accessibility session. Use a fresh, short-lived observer on the
+same bus for each field snapshot while filling this newly mounted form.
+It may only read the current desktop process and its descendants. Check
+the original executable, process generation and active window around the
+observation. Enforce time and size limits and complete reader retirement.
+Do not pass a requested label, expected text, desired focus or an input
+facility to the observer. No page script or direct field writes.
+
+Find the exact **Include** choice for the confirmed contribution. Require
+the visible question, one matching focused and enabled control, a complete
+unclipped target and agreeing accessible name and label before any input.
+Use ordinary keyboard traversal to bring an offscreen control into view.
+Require the same checked contribution after the single activation. Return
+to the motivation, verify the typed answer and deliberate approval, then
+read the original contribution in both wording fields. Keep all existing
+review, save, export and cold-return requirements. Refuse ambiguous,
+conflicting, stale or incomplete evidence. No fallback to a caption, field
+order or partial text. Report only fixed categories for a failed reader,
+identity, name, state, focus or confirmation. No application text, names,
+paths or accessibility tree in output.
