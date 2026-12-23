@@ -1,5 +1,5 @@
-//! Native first publication at the ordinary Linux name. Until the installed
-//! journey is qualified this entry is reachable only from the isolated actor.
+//! Native first publication at the ordinary Linux name. The optional
+//! first-use route shares the publisher, never the disposable actor.
 use super::{
     ordinary_records::{self, MaterialsEvidence, VerifiedPublication},
     *,
@@ -99,7 +99,7 @@ fn account_uid() -> Result<u32, Unconfirmed> {
     Ok(uid)
 }
 
-fn declared_base(path: &Path, declared: Option<&OsStr>) -> Result<(), Unconfirmed> {
+pub(super) fn declared_base(path: &Path, declared: Option<&OsStr>) -> Result<(), Unconfirmed> {
     // The directory resolver can ignore a relative XDG value. A different
     // resolved location must never silently become the proposed workspace.
     require(declared.is_none_or(|value| value.is_empty() || value == path.as_os_str()))
