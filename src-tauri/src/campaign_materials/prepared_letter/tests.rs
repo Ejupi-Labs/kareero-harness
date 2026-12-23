@@ -515,9 +515,11 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
         stored
     );
     assert_eq!(claimed(root, operation), frozen);
+    let after_save = present(&reopened, config, root, operation).unwrap();
+    assert_eq!(after_save.document.as_ref(), Some(&stored));
     let edited = exercise_personal_opening(&applicant, &request, &review, &stored, &frozen);
     active_document::look_for_preparation(root, config, &earlier, &first_intent, Some(&legacy_snapshot));
-    active_document::look_for_preparation(root, config, &request, &initial.intent, Some(&snapshot));
+    active_document::look_for_preparation(root, config, &request, &initial.intent, Some(&json!(after_save)));
     let old_replay = prepare(&reopened, config, root, &earlier, &first_intent).unwrap();
     assert_eq!(json!(old_replay), legacy_snapshot);
     assert!(save(&reopened, config, root, legacy_operation).is_err());

@@ -9,8 +9,7 @@ use crate::{
     application_packet::{Paragraph, ParagraphStyle},
     campaign_materials::{
         FactChoice, NarrativeChoice, Stored, draft_order,
-        local_letter::Slot as LocalSlot,
-        prepared_letter::{OriginalAccess, Projection},
+        prepared_letter::{OriginalAccess, Projection, document_paragraphs},
     },
     packet_export,
 };
@@ -52,51 +51,36 @@ impl Contents {
     }
 
     fn document(&self) -> Result<Vec<u8>, Error> {
-        let mut paragraphs = vec![Paragraph {
-            style: ParagraphStyle::Title,
-            text: self.title.clone(),
-        }];
-        let mut append = |text: &str| {
-            if !text.is_empty() {
-                paragraphs.extend(text.split('\n').map(|line| Paragraph {
-                    style: ParagraphStyle::Body,
-                    text: line.to_owned(),
-                }));
-            }
-        };
         let wording = &self.revision.wording;
-        append(&wording.opening);
-        append(&wording.motivation);
-        if let Some(local) = &self.local_letter {
-            if local.letter.role != self.title
-                || local.letter.passages[0].slot != LocalSlot::Application
-                || local.letter.passages[1].slot != LocalSlot::Evidence
-            {
+        let paragraphs = if let Some(local) = &self.local_letter {
+            if local.letter.role != self.title {
                 return Err(Error::StoreUnavailable);
             }
-            // The source-only fields identify the original selection, while
-            // the admitted local body contains each generated and source
-            // segment exactly once in its verified order.
-            for segment in local
-                .letter
-                .passages
-                .iter()
-                .flat_map(|passage| &passage.segments)
-            {
-                append(segment.text());
-            }
+            document_paragraphs(&local.letter, &wording.opening, &wording.motivation, &wording.closing)?
         } else {
+            let mut paragraphs = vec![Paragraph {
+                style: ParagraphStyle::Title,
+                text: self.title.clone(),
+            }];
+            let mut append = |text: &str| {
+                if !text.is_empty() {
+                    paragraphs.extend(text.split('\n').map(|line| Paragraph {
+                        style: ParagraphStyle::Body,
+                        text: line.to_owned(),
+                    }));
+                }
+            };
+            append(&wording.opening);
+            append(&wording.motivation);
             if let Some(narrative) = &self.narrative {
                 append(&narrative.excerpt);
             }
             for fact in &self.facts {
                 append(&fact.wording);
             }
-        }
-        append(&wording.closing);
-        if self.local_letter.is_some() && paragraphs.len() > 64 {
-            return Err(Error::ReviewUnavailable);
-        }
+            append(&wording.closing);
+            paragraphs
+        };
         let bytes = packet_export::doc_bytes(&paragraphs).map_err(|_| Error::StoreUnavailable)?;
         if bytes.len() > crate::campaign_materials::DOCX_LIMIT {
             return Err(Error::StoreUnavailable);

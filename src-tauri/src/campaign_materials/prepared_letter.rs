@@ -42,22 +42,66 @@ fn digest<T: Serialize>(value: &T) -> Result<String, Error> {
     evidence_digest(value).map_err(|_| Error::StoreUnavailable)
 }
 
-fn original_bytes(letter: &LocalLetter) -> Result<Vec<u8>, Error> {
+/// Use the same paragraph order for the reviewed original and its personal copy.
+/// First-generation files must retain their exact historical byte layout.
+pub(super) fn document_paragraphs(
+    letter: &LocalLetter, opening: &str, motivation: &str, closing: &str,
+) -> Result<Vec<Paragraph>, Error> {
+    use super::local_letter::{Segment, Slot, WriterVersion};
+    let [application, evidence] = &letter.passages;
+    if application.slot != Slot::Application || evidence.slot != Slot::Evidence {
+        return Err(Error::StoreUnavailable);
+    }
     let mut paragraphs = vec![Paragraph {
         style: ParagraphStyle::Title,
         text: letter.role.clone(),
     }];
-    for passage in &letter.passages {
-        for segment in &passage.segments {
-            paragraphs.extend(segment.text().split('\n').map(|line| Paragraph {
+    let mut append = |text: &str| {
+        if !text.is_empty() {
+            paragraphs.extend(text.split('\n').map(|line| Paragraph {
                 style: ParagraphStyle::Body,
                 text: line.to_owned(),
             }));
+        }
+    };
+    match letter.version {
+        WriterVersion::V1 => {
+            append(opening);
+            append(motivation);
+            for segment in application.segments.iter().chain(&evidence.segments) {
+                append(segment.text());
+            }
+            append(closing);
+        }
+        WriterVersion::V2 => {
+            let [Segment::Generated { text: greeting }, Segment::Generated { text: introduction }] = application.segments.as_slice() else {
+                return Err(Error::StoreUnavailable);
+            };
+            let Some((Segment::Generated { text: farewell }, body)) = evidence.segments.split_last() else {
+                return Err(Error::StoreUnavailable);
+            };
+            if body.is_empty() {
+                return Err(Error::StoreUnavailable);
+            }
+            append(if opening.trim().is_empty() { greeting } else { opening });
+            append(introduction);
+            if !motivation.trim().is_empty() {
+                append(motivation);
+            }
+            for segment in body {
+                append(segment.text());
+            }
+            append(if closing.trim().is_empty() { farewell } else { closing });
         }
     }
     if paragraphs.len() > 64 {
         return Err(Error::ReviewUnavailable);
     }
+    Ok(paragraphs)
+}
+
+fn original_bytes(letter: &LocalLetter) -> Result<Vec<u8>, Error> {
+    let paragraphs = document_paragraphs(letter, "", "", "")?;
     let bytes = packet_export::doc_bytes(&paragraphs).map_err(|_| Error::StoreUnavailable)?;
     if bytes.len() > DOCX_LIMIT {
         return Err(Error::ReviewUnavailable);
@@ -290,10 +334,25 @@ fn existing(root: &Path, request: &Request) -> Result<Option<Operation>, Error> 
     if !matches!(request.scope()?, Scope::Campaign(_)) || request.kind != Kind::Letter {
         return Err(Error::ReviewUnavailable);
     }
-    let Some(bound) = store(root, false)? else {
+    let Some(mut bound) = store(root, false)? else {
         return Ok(None);
     };
-    let result = operation_in_goal(&bound.db, &request.selection.goal_id, id)?;
+    let tx = bound.db.transaction().map_err(|_| Error::StoreUnavailable)?;
+    let result = operation_in_goal(&tx, &request.selection.goal_id, id)?;
+    if result.is_none() {
+        // A missing receipt is useful only if this operation is still free.
+        // Never invite a retry against another goal or another kind of file.
+        let occupied: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=?)",
+            [id.to_string()], |row| row.get(0),
+        ).map_err(|_| Error::StoreUnavailable)?;
+        if occupied {
+            return Err(Error::RequestConflict);
+        }
+        draft_order::wording::reject_admitted_key(&tx, id)?;
+        letter_draft::file_claims::require_unused_request(&tx, id)?;
+    }
+    tx.commit().map_err(|_| Error::StoreUnavailable)?;
     bound.recheck().map_err(|_| Error::StoreUnavailable)?;
     Ok(result)
 }
@@ -443,6 +502,33 @@ fn claim(
     })?;
     bound.recheck().map_err(|_| Error::StoreUnavailable)?;
     Ok((operation, true))
+}
+
+/// Look up this exact preparation without creating a review, authorizing Save,
+/// or requiring today's evidence for a letter already made by its owner.
+pub(crate) fn recover(
+    config: &Path,
+    root: &Path,
+    request: &Request,
+    intent: &Intent,
+) -> Result<Option<Review>, Error> {
+    if let Some(operation) = existing(root, request)? {
+        return replay(config, root, &operation, request, intent).map(Some);
+    }
+    let eligible = preparation::with_current(config, root, |guard| {
+        with_sources(root, request, |draft, expires_at| {
+            guard.verify_intent(intent, inputs(&draft))?;
+            require_current_authorization(Some(expires_at))?;
+            guard.recheck()
+        })
+    });
+    // The original call may have committed while we were checking. A matching
+    // immutable receipt remains recoverable even after a preference change.
+    if let Some(operation) = existing(root, request)? {
+        return replay(config, root, &operation, request, intent).map(Some);
+    }
+    eligible?;
+    Ok(None)
 }
 
 pub(crate) fn prepare(

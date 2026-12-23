@@ -27,11 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Version {
-    V1,
-}
+use super::local_letter::WriterVersion as Version;
 
 /// The renderer may echo this request-specific opaque expectation. It does
 /// not identify an applicant, establish authority or contain preference text.
@@ -131,11 +127,11 @@ impl Proof {
         intent: &Intent,
         inputs: Inputs<'_>,
     ) -> Result<(), Error> {
-        if &self.intent != intent || !digest_shape(&intent.expected) {
+        if &self.intent != intent || self.letter.version != intent.version || !digest_shape(&intent.expected) {
             return Err(Error::ReviewUnavailable);
         }
-        inputs.bound(&self.direction)?;
-        if inputs.compose(&self.direction)? != self.letter {
+        inputs.bound(&self.direction, intent.version)?;
+        if inputs.compose(&self.direction, intent.version)? != self.letter {
             return Err(Error::ReviewUnavailable);
         }
         Ok(())
@@ -310,7 +306,7 @@ struct BoundInput<'a> {
 }
 
 impl Inputs<'_> {
-    fn bound<'a>(&'a self, direction: &'a DirectionEvidence) -> Result<BoundInput<'a>, Error> {
+    fn bound<'a>(&'a self, direction: &'a DirectionEvidence, version: Version) -> Result<BoundInput<'a>, Error> {
         let request = self.request;
         let operation = request
             .operation_id
@@ -384,7 +380,7 @@ impl Inputs<'_> {
             return Err(Error::ReviewUnavailable);
         }
         Ok(BoundInput {
-            version: Version::V1,
+            version,
             operation,
             campaign,
             assessment: request.assessment_id,
@@ -398,8 +394,9 @@ impl Inputs<'_> {
         })
     }
 
-    fn compose(self, direction: &DirectionEvidence) -> Result<LocalLetter, Error> {
-        local_letter::compose(
+    fn compose(self, direction: &DirectionEvidence, version: Version) -> Result<LocalLetter, Error> {
+        local_letter::compose_version(
+            version,
             &self.request.language,
             &self.source.listing_title,
             &self.request.facts,
@@ -433,9 +430,9 @@ impl Guard<'_> {
     pub(crate) fn matches_applicant(&self, witness: &PendingWritingOwner) -> bool {
         self.recheck().is_ok() && witness.matches(self.owner) && self.recheck().is_ok()
     }
-    fn binding(&self, inputs: Inputs<'_>) -> Result<Intent, Error> {
+    fn binding(&self, inputs: Inputs<'_>, version: Version) -> Result<Intent, Error> {
         self.recheck()?;
-        let bound = inputs.bound(&self.direction)?;
+        let bound = inputs.bound(&self.direction, version)?;
         let bytes = serde_json::to_vec(&bound).map_err(|_| Error::StoreUnavailable)?;
         if bytes.len() > RECORD_LIMIT {
             return Err(Error::ReviewUnavailable);
@@ -445,10 +442,7 @@ impl Guard<'_> {
             .local_preparation_binding(&bytes)
             .map_err(|_| Error::ReviewUnavailable)?;
         self.recheck()?;
-        Ok(Intent {
-            version: Version::V1,
-            expected,
-        })
+        Ok(Intent { version, expected })
     }
 
     pub(crate) fn expect(&self, inputs: Inputs<'_>) -> Result<Expected, Error> {
@@ -457,18 +451,23 @@ impl Guard<'_> {
         }
         // Preflight determines applicability and binds the reviewed inputs.
         // The actual letter is produced only by a deliberately admitted call.
-        let intent = self.binding(inputs)?;
+        let intent = self.binding(inputs, Version::V2)?;
         let direction = self
             .direction
             .public(Language::from_tag(&inputs.request.language)?)?;
         Ok(Expected { intent, direction })
     }
 
-    pub(crate) fn admit(&self, intent: &Intent, inputs: Inputs<'_>) -> Result<Proof, Error> {
-        if self.mode != Mode::Current || &self.binding(inputs)? != intent {
+    pub(crate) fn verify_intent(&self, intent: &Intent, inputs: Inputs<'_>) -> Result<(), Error> {
+        if self.mode != Mode::Current || &self.binding(inputs, intent.version)? != intent {
             return Err(Error::StaleEvidence);
         }
-        let letter = inputs.compose(&self.direction)?;
+        Ok(())
+    }
+
+    pub(crate) fn admit(&self, intent: &Intent, inputs: Inputs<'_>) -> Result<Proof, Error> {
+        self.verify_intent(intent, inputs)?;
+        let letter = inputs.compose(&self.direction, intent.version)?;
         self.recheck()?;
         Ok(Proof {
             intent: intent.clone(),
@@ -480,7 +479,7 @@ impl Guard<'_> {
     fn verify(&self, proof: &Proof, inputs: Inputs<'_>) -> Result<PublicDirection, Error> {
         if self.mode != Mode::Historical
             || proof.direction != self.direction
-            || self.binding(inputs)? != proof.intent
+            || self.binding(inputs, proof.intent.version)? != proof.intent
         {
             return Err(Error::ReviewUnavailable);
         }
@@ -600,6 +599,9 @@ pub(crate) struct Guard<'a> {
 #[cfg(not(target_os = "linux"))]
 impl Guard<'_> {
     pub(crate) fn expect(&self, _inputs: Inputs<'_>) -> Result<Expected, Error> {
+        Err(Error::ReviewUnavailable)
+    }
+    pub(crate) fn verify_intent(&self, _intent: &Intent, _inputs: Inputs<'_>) -> Result<(), Error> {
         Err(Error::ReviewUnavailable)
     }
     pub(crate) fn admit(&self, _intent: &Intent, _inputs: Inputs<'_>) -> Result<Proof, Error> {

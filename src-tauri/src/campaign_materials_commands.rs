@@ -143,6 +143,11 @@ pub(crate) enum LocalAction {
     CheckLocalLetter {
         request: Box<Request>,
     },
+    #[serde(rename = "recover_local_letter")]
+    RecoverPreparation {
+        request: Box<Request>,
+        intent: Intent,
+    },
     PrepareLocalLetter {
         request: Box<Request>,
         intent: Intent,
@@ -154,6 +159,14 @@ pub(crate) enum LocalAction {
 pub(crate) enum MaterialReply {
     Review(Box<Review>),
     Expectation(Box<Expected>),
+    Recovery(RecoveredLocalLetter),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum RecoveredLocalLetter {
+    Found { review: Box<Review> },
+    Absent,
 }
 
 #[tauri::command]
@@ -177,6 +190,13 @@ pub(crate) async fn review_campaign_material<R: Runtime>(
                 LocalAction::CheckLocalLetter { request } => {
                     let expected = prepared_letter::expected(config, &path, &request)?;
                     Ok(MaterialReply::Expectation(Box::new(expected)))
+                }
+                LocalAction::RecoverPreparation { request, intent } => {
+                    let result = match prepared_letter::recover(config, &path, &request, &intent)? {
+                        Some(review) => RecoveredLocalLetter::Found { review: Box::new(review) },
+                        None => RecoveredLocalLetter::Absent,
+                    };
+                    Ok(MaterialReply::Recovery(result))
                 }
                 LocalAction::PrepareLocalLetter { request, intent } => {
                     let review =
