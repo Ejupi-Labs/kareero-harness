@@ -335,14 +335,36 @@ fn malformed_scope_or_a_different_identity_cannot_close_a_save() {
         assert!(!dir.join("application-packets.sqlite3").exists());
     }
     let expected = ClosePacketSave::Closed { operation: operation.clone() };
+    let wrong = PacketOperation { digest: "0".repeat(64), ..operation.clone() };
+    assert_eq!(close_unfinished_save(dir, wrong.clone()).unwrap(), ClosePacketSave::Closed { operation: wrong });
+    assert_eq!(close_unfinished_save(dir, foreign.clone()).unwrap(), ClosePacketSave::Closed { operation: foreign });
     assert_eq!(close_unfinished_save(dir, operation.clone()).unwrap(), expected);
     let bytes = std::fs::read(dir.join(CLOSURES)).unwrap();
-    let wrong = PacketOperation { digest: "0".repeat(64), ..operation.clone() };
-    assert_eq!(close_unfinished_save(dir, wrong).unwrap_err().code, "packet_conflict");
-    assert_eq!(close_unfinished_save(dir, foreign).unwrap_err().code, "packet_conflict");
     assert_eq!(reviews.save(dir, operation.clone()).unwrap_err().code, "packet_save_closed");
     assert_eq!(std::fs::read(dir.join(CLOSURES)).unwrap(), bytes);
     assert!(check(dir, &operation).unwrap().is_none());
+}
+
+#[test]
+fn closing_a_different_identity_cannot_suppress_the_original_live_save() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let (reviews, preview) = entered_review(dir);
+    let operation = preview.operation.unwrap();
+    let (_, other) = entered_review(dir);
+    let foreign = PacketOperation { operation_id: operation.operation_id.clone(), digest: operation.digest.clone(), ..other.operation.unwrap() };
+    let wrong = PacketOperation { digest: "0".repeat(64), ..operation.clone() };
+    for other in [&wrong, &foreign] {
+        assert_eq!(close_unfinished_save(dir, other.clone()).unwrap(), ClosePacketSave::Closed { operation: other.clone() });
+    }
+    let bytes = std::fs::read(dir.join(CLOSURES)).unwrap();
+    let saved = reviews.save(dir, operation.clone()).unwrap();
+    assert_eq!(saved.version, 1);
+    assert_eq!(close_unfinished_save(dir, operation).unwrap(), ClosePacketSave::Saved { version: saved });
+    for other in [wrong, foreign] {
+        assert_eq!(close_unfinished_save(dir, other).unwrap_err().code, "packet_conflict");
+    }
+    assert_eq!(std::fs::read(dir.join(CLOSURES)).unwrap(), bytes);
 }
 
 #[test]
@@ -354,18 +376,34 @@ fn damaged_closure_records_never_authorize_an_original_or_new_save() {
     close_unfinished_save(dir, operation.clone()).unwrap();
     let closure = dir.join(CLOSURES);
     let db = Connection::open(&closure).unwrap();
-    db.execute("UPDATE closed_packet_operations SET digest=?1 WHERE operation=?2", params!["0".repeat(64), operation.operation_id]).unwrap();
+    db.execute("UPDATE closed_packet_operations SET digest=?1 WHERE operation=?2", params!["malformed", operation.operation_id]).unwrap();
     assert!(close_unfinished_save(dir, operation.clone()).is_err());
     assert!(reviews.save(dir, operation.clone()).is_err());
+    let fresh = reviews.preview(dir, preview.reviewed.draft).unwrap().operation.unwrap();
+    assert!(close_unfinished_save(dir, fresh.clone()).is_err());
+    assert!(reviews.save(dir, fresh.clone()).is_err());
     db.execute_batch("CREATE TABLE unrelated(note TEXT)").unwrap();
     drop(db);
     let bytes = std::fs::read(&closure).unwrap();
-    let fresh = reviews.preview(dir, preview.reviewed.draft).unwrap().operation.unwrap();
     assert!(close_unfinished_save(dir, fresh.clone()).is_err());
     assert!(reviews.save(dir, fresh.clone()).is_err());
     assert!(check(dir, &operation).unwrap().is_none());
     assert!(check(dir, &fresh).unwrap().is_none());
     assert_eq!(std::fs::read(&closure).unwrap(), bytes);
+}
+
+#[test]
+fn an_existing_empty_packet_database_is_not_a_proof_of_no_save() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let (_, preview) = entered_review(dir);
+    let operation = preview.operation.unwrap();
+    let packet = dir.join("application-packets.sqlite3");
+    std::fs::File::create(&packet).unwrap();
+    assert!(check(dir, &operation).is_err());
+    assert!(close_unfinished_save(dir, operation).is_err());
+    assert!(!dir.join(CLOSURES).exists());
+    assert_eq!(std::fs::metadata(packet).unwrap().len(), 0);
 }
 
 #[cfg(unix)]
