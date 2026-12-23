@@ -222,7 +222,12 @@ def confirm_export(data, first, second, original, *, checks=(), assessment_saved
 
 
 def export_receipts(data, original):
-    """Return the ordered sizes and fingerprints of the verified original Word exports."""
+    """Return only the ordered sizes and fingerprints needed by the view."""
+    return verified_exports(data, original)[0]
+
+
+def verified_exports(data, original):
+    """Keep local directory and file identities private across the third launch."""
     try:
         root = Path(data)
         private_directory(root)
@@ -251,20 +256,22 @@ def export_receipts(data, original):
         private_directory(version)
         require([_read_file(version / name, MAX_WORD, 'export-state')[1] for name, _, _ in receipts] == records,
                 'export-state')
-        return tuple(receipts)
+        return tuple(receipts), (session.name, tuple(records))
     except (CheckFailure, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError,
             zipfile.BadZipFile, ET.ParseError):
         raise VerificationError('capture-or-word-pair-unconfirmed') from None
 
 
 def confirm_selection(data, first, second, original, expected_files, *, checks=(), assessment_saved_at=None,
-                      packet_saved_at=None):
+                      packet_saved_at=None, export_identity=None):
     """Verify one explicit choice of the saved packet and the unchanged original exports after exit."""
     try:
         root = Path(data)
         current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, selected=True)
         require(isinstance(original, CapturePacketSnapshot) and current == original, 'capture-record-drift')
-        actual_files = export_receipts(root, original)
+        actual_files, identity = verified_exports(root, original)
+        if export_identity is not None:
+            require(identity == export_identity, 'export-state')
         require(type(expected_files) is tuple and actual_files == expected_files and
                 all(type(file) is tuple and type(file[1]) is int for file in expected_files), 'export-receipts-changed')
     except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,

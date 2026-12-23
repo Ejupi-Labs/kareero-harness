@@ -85,6 +85,29 @@ DOCUMENT_STEPS = (*STEPS[:6], *PREPARE_STEPS, 'first-window-closed', 'first-reco
                   'original-records-and-word-pair-verified', 'scope-retired')
 
 
+ATTACHMENT_SCHEMA = 'installed-browser-attachments-v1'
+ATTACHMENT_VISIT = (
+    'attachment-goal-reopened', 'attachment-listing-still-selected', 'attachment-original-packet-reopened',
+    'attachment-word-pair-matched', 'attachment-session-choice-offered', 'attachment-session-pair-confirmed',
+    'attachment-no-account',
+)
+ATTACHMENT_STEPS = (*DOCUMENT_STEPS[:-1], 'third-window', *ATTACHMENT_VISIT, 'third-window-closed',
+                    'original-selection-and-files-verified', 'scope-retired')
+ATTACHMENT_FAILURES = DOCUMENT_FAILURES | {
+    'attachment-input', 'attachment-history', 'attachment-identity', 'attachment-word-pair', 'attachment-file-size',
+    'attachment-digest-control', 'attachment-file-digest', 'attachment-session-offer',
+    'attachment-session-confirmation', 'attachment-session-files', 'attachment-no-account',
+}
+
+
+def contract(documents, attachments):
+    if attachments:
+        return ATTACHMENT_SCHEMA, ATTACHMENT_STEPS, ATTACHMENT_FAILURES
+    if documents:
+        return DOCUMENT_SCHEMA, DOCUMENT_STEPS, DOCUMENT_FAILURES
+    return SCHEMA, STEPS, FAILURES
+
+
 class CheckFailure(Exception):
     def __init__(self, reason):
         super().__init__(reason)
@@ -271,15 +294,14 @@ def read_private_result(home):
         return read_json(data)
 
 
-def new_receipt(pins, *, documents=False):
-    return {'schema': DOCUMENT_SCHEMA if documents else SCHEMA, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
+def new_receipt(pins, *, documents=False, attachments=False):
+    schema, _, _ = contract(documents, attachments)
+    return {'schema': schema, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
             'observations': [], 'viewports': [], 'recordsSha256': None}
 
 
-def checked_result(data, pins, status, *, documents=False):
-    schema = DOCUMENT_SCHEMA if documents else SCHEMA
-    required = DOCUMENT_STEPS if documents else STEPS
-    failures = DOCUMENT_FAILURES if documents else FAILURES
+def checked_result(data, pins, status, *, documents=False, attachments=False):
+    schema, required, failures = contract(documents, attachments)
     if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(new_receipt(pins))
             or set(pins) != set(PIN_LENGTHS) or data['package'] != pins
             or not all(exact_hex(pins[k], length) for k, length in PIN_LENGTHS.items()) or data['schema'] != schema):
@@ -287,12 +309,12 @@ def checked_result(data, pins, status, *, documents=False):
     steps, views, digest = data['observations'], data['viewports'], data['recordsSha256']
     if not isinstance(steps, list) or steps != list(required[:len(steps)]):
         return None
-    if not isinstance(views, list) or len(views) != sum(s in steps for s in ('first-window', 'second-window')):
+    if not isinstance(views, list) or len(views) != sum(s in steps for s in ('first-window', 'second-window', 'third-window')):
         return None
     if not all(isinstance(v, dict) and set(v) == {'width', 'height'} and all(type(n) is int for n in v.values())
                and 600 <= v['width'] <= 1280 and 480 <= v['height'] <= 800 for v in views):
         return None
-    if documents and any(v != {'width': 960, 'height': 700} for v in views):
+    if (documents or attachments) and any(v != {'width': 960, 'height': 700} for v in views):
         return None
     if 'first-records-verified' in steps:
         if not exact_hex(digest, 64):
@@ -324,7 +346,7 @@ def native_reason(error, fallback):
     return reason if isinstance(reason, str) and reason in FAILURES else fallback
 
 
-def prove_documents(desktop, receiver, workspace, receipt):
+def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False):
     from installed_capture_records import confirm_export, snapshot
     from installed_capture_window import prepare, reopen
     from installed_inbox_receipts import A, B, VerificationError
@@ -360,9 +382,26 @@ def prove_documents(desktop, receiver, workspace, receipt):
         confirm_export(workspace, first, second, saved, checks=checks,
                        assessment_saved_at=seen, packet_saved_at=reopened)
         observed.append('original-records-and-word-pair-verified')
+
+        if attachments:
+            from installed_capture_records import confirm_selection, verified_exports
+            from installed_capture_window import review_attachments
+
+            files, identity = verified_exports(workspace, saved)
+            with desktop.launch() as third_window:
+                receipt['viewports'].append(third_window.viewport)
+                observed.append('third-window')
+                review_attachments(third_window, first, second, saved, files, observed.append)
+                third_window.close()
+            require(len(desktop.past_processes) == 3, 'window-identity')
+            observed.append('third-window-closed')
+            require(tuple(receiver.checks) == checks, 'receiver-exchange-ledger-mismatch')
+            confirm_selection(workspace, first, second, saved, files, checks=checks, export_identity=identity,
+                              assessment_saved_at=seen, packet_saved_at=reopened)
+            observed.append('original-selection-and-files-verified')
     except VerificationError as failed:
         reason = failed.args[0] if len(failed.args) == 1 else None
-        if not isinstance(reason, str) or reason not in DOCUMENT_FAILURES:
+        if not isinstance(reason, str) or reason not in contract(True, attachments)[2]:
             reason = native_reason(failed, 'capture-native-state-unconfirmed')
         raise CheckFailure(reason) from None
 
@@ -398,9 +437,9 @@ def prove_route(args, pins, receipt):
         raise CheckFailure(native_reason(failed, 'native-support')) from None
     observed.append('support-without-inbox')
 
-    if args.documents:
+    if args.documents or args.attachments:
         with Desktop(launcher, pins['desktopSha256']) as desktop:
-            prove_documents(desktop, receiver, workspace, receipt)
+            prove_documents(desktop, receiver, workspace, receipt, attachments=args.attachments)
         observed.append('scope-retired')
         receipt.update(outcome='PASS', reason='complete')
         return
@@ -450,7 +489,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in PIN_LENGTHS:
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--documents', action='store_true')
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument('--documents', action='store_true')
+    route.add_argument('--attachments', action='store_true')
     sub = parser.add_subparsers(dest='action', required=True)
     run = sub.add_parser('run')
     run.add_argument('archive', type=Path)
@@ -460,35 +501,36 @@ def main():
     report.add_argument('result', type=Path)
     report.add_argument('status', type=int)
     args = parser.parse_args()
+    options = dict(documents=args.documents, attachments=args.attachments)
+    _, _, failures = contract(**options)
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
     if args.action == 'summarize':
         result = None
         try:
-            result = checked_result(read_json(bounded_bytes(args.result, MAX_OUTPUT)), pins, args.status, documents=args.documents)
+            result = checked_result(read_json(bounded_bytes(args.result, MAX_OUTPUT)), pins, args.status, **options)
         except (ValueError, KeyError, TypeError, OSError, AssertionError, RuntimeError, CheckFailure):
             pass
         print(json.dumps(result or {'outcome': 'INCOMPLETE', 'reason': 'carrier-incomplete'}, sort_keys=True))
         return 0 if accepted(result) else 1
     if args.action == 'recover':
         try:
-            result = checked_result(read_private_result(registered_home()), pins, 0, documents=args.documents)
+            result = checked_result(read_private_result(registered_home()), pins, 0, **options)
             require(result is not None)
             print(json.dumps(result, sort_keys=True))
             return 0
         except Exception:
             return 2
-    receipt = new_receipt(pins, documents=args.documents)
+    receipt = new_receipt(pins, **options)
     try:
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
-        receipt['reason'] = failed.reason if isinstance(failed.reason, str) and failed.reason in (
-            DOCUMENT_FAILURES if args.documents else FAILURES) else 'unexpected-failure'
+        receipt['reason'] = failed.reason if isinstance(failed.reason, str) and failed.reason in failures else 'unexpected-failure'
     except Exception:
         receipt['reason'] = 'unexpected-failure'
     try:
-        require(checked_result(receipt, pins, 0, documents=args.documents) is not None)
+        require(checked_result(receipt, pins, 0, **options) is not None)
         write_private_result(registered_home(), receipt)
     except Exception:
         return 2

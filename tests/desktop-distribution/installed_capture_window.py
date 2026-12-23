@@ -497,7 +497,7 @@ def no_mail_form(rows):
 def verify_no_account(window):
     reason = "attachment-no-account"
     window.observe(ACCOUNT_GUIDANCE, reason=reason)
-    window.expect("Open Connections", reason=reason)
+    window.expect("Go to Connections", reason=reason)
     require(no_mail_form(window.snapshot()), reason)
 
 

@@ -206,5 +206,5 @@ jobs:
             tree=$(git rev-parse 'HEAD^{tree}')
             bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
             bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
-            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" documents
+            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" attachments
           fi

@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && ( $# != 5 || ${5:-} != documents ) ]]; then exit 2; fi
+if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments ) ) ]]; then exit 2; fi
 extra_sources=()
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
@@ -34,7 +34,7 @@ test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha" --receiverSha256 "$receiver_sha")
 
 if [[ $# == 5 ]]; then
-    pins+=(--documents)
+    pins+=("--$5")
     extra_sources=(installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py)
 fi
 
