@@ -47,31 +47,53 @@ selection. A detached visit or late reply cannot touch a later editor.
 Returning to Today remains distinct. Only saved facts and saved application
 versions promise recovery after the application exits.
 
-### Restore the questions after a profile visit
+### Finish a contribution inside the application
 
-In the installed window, a person can enter the first experience and
-return before confirming it. The original form must again have one
-readable name, contact, motivation and approval with their correct
-labels and values. The installed reader rejected a parent link on both
-manual and Browser returns. Avoid placing the old detached controls back
-into the accessibility tree. Render fresh controls from the one live
-application draft in the same visit, including when opening the profile
-fails. Discard references to the retired controls. Do not copy their values
-after replacement or use a late callback to update a newer visit.
+Before confirmation a person can enter the project description, return
+to their answers and come back with its source. Give that unfinished
+experience a truthful way back. Use **Resume career fact** when the
+live profile has an unfinished contribution. Use **Check saved fact**
+when its confirmation still needs attention. Otherwise offer **Add a
+career fact**. Show what remains available only while the app stays open.
+Do not infer progress from a prior click, a matching contribution, an
+empty result or the age of an outstanding request. Expose only the return
+state of the shared profile, never an extra copy of its text.
 
-Use the current first-fact controls for focus and the existing passive
-refresh. Preserve the selected posting and the original approval, text,
-unsaved answers, exact source and base without a second writable draft.
-Keep a later edit, selection or change of focus. A delayed or failed read
-must keep the same existing hold and recheck path. The retired Add control
-must not open anything. Keep held Enter from reopening the profile.
+Keep the job, source and the actual name, contact, motivation and approval
+controls mounted through the inline visit and the return. This supersedes
+the earlier requirement to rebuild those questions on Back. No detached
+controls may be reattached. Use one live fact editor adjacent to the
+experience question. Keep the person's place and announce what happened.
+While the profile owns the visit, suspend the application controls,
+remove them from keyboard interaction and reject stale edits, changes of
+posting, exports and other application actions, including from held keys.
+Keep the profile actions, Back and the normal escape to Today usable.
+Close and retire the profile controls before restoring the application.
+Opening errors return to the same answers with a new, usable prompt.
+Replaced controls, late callbacks and held Enter must never open a
+second editor or act on a different application.
 
-Check both source types on the mounted application, including an empty
-return, editing during a held reply, resuming the same contribution and
-explicit confirmation followed by one unchecked Include. Exercise the
-installed keyboard visits on the exact candidate without relaxing tree,
-ownership, input, receipt or file checks. A successful mounted visit alone
-does not establish the cause of the earlier installed rejection.
+When the existing return check finds confirmed evidence, update only
+the experience choices and affected availability. Preserve later focus,
+typing, selection and scroll. In the absence of later input, visibly
+focus the first unchecked Include, or the appropriate return action
+when the list is still empty. Keep the existing recheck for delayed
+results. A changed listing, conflicting save or stale receipt cannot
+unlock a selection. Return to the ordinary editor flow after confirmation
+with both inclusion and wording approval still explicit.
+
+Test both manual and Browser visits, including the same control identity
+through Back and confirmation, an untouched profile, a partially entered
+project, a pending confirmation, departure and failed opening. Verify
+the earlier anti-revival guarantees on the controls that really retire.
+Verify the actual resume action in the installed empty return and use
+it once to recover the contribution. Keep every original parent, owner,
+identity, exact value, focus, receipt, file and cold reopen check. The
+previous installed parent mismatch concerned the accessibility tree and
+does not establish which control was involved. Keep installed delivery
+open until that check passes. Compare the earlier and revised journey
+at compact and ordinary sizes, with keyboard, clear focus, dark theme
+and doubled text.
 
 ## Acceptance
 
