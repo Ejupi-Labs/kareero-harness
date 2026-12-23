@@ -2,6 +2,16 @@ use super::ordinary::preparation::{MissingNames, planned_directories};
 use super::*;
 
 #[test]
+fn an_explicit_location_cannot_fall_back_to_a_different_account_folder() {
+    let path = Path::new("/account/.config");
+    assert!(ordinary::declared_base(path, None).is_ok());
+    assert!(ordinary::declared_base(path, Some(path.as_os_str())).is_ok());
+    for name in ["relative", "/account/other", "/account/.config/"] {
+        assert!(ordinary::declared_base(path, Some(OsStr::new(name))).is_err());
+    }
+}
+
+#[test]
 fn shared_ordinary_parent_plan_names_each_directory_once_in_parent_order() {
     let home = Path::new("/synthetic/account");
     let config = home.join("shared/config/com.ejupilabs.kareero");
