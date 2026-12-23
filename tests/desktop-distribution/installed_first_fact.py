@@ -1,6 +1,6 @@
 """Observe an unchanged application and its first career fact through the real keyboard."""
 
-from installed_form_reader import form_observation
+from installed_form_reader import FIRST_FACT_READER_FAILURES, form_observation
 from installed_packet_question import field_candidates, field_choices, owns_keyboard
 
 
@@ -25,6 +25,7 @@ FAILURES = {"first-fact-identity", "first-fact-empty", "first-fact-return", "fir
 FAILURES.update("first-fact-field-" + field + suffix for field in FIELD_REASONS for suffix in (
     "", "-control", "-name", "-relation", "-role", "-state", "-duplicate", "-focus", "-clipped",
     "-already-selected", "-key", "-entry", "-readback"))
+FAILURES.update(FIRST_FACT_READER_FAILURES)
 ENTRIES = ("entry", "text")
 CHECKBOXES = ("check box",)
 
@@ -78,7 +79,7 @@ def empty_application(window, require, *, returned=False):
     if returned:
         window.observe(EMPTY_RETURN, reason='first-fact-return')
     window.expect(ADD, reason='first-fact-empty')
-    with form_observation(window):
+    with form_observation(window, diagnostic="first-fact-return-empty-reader" if returned else None):
         rows = window.snapshot()
         approval = exact_field(rows, APPROVAL, CHECKBOXES, require)
         checked_controls = [row for row in rows if row['role'] == 'check box' and 'VISIBLE' in row['states']]
@@ -93,8 +94,8 @@ def field_value(window, label, value, reason, require):
     require(node['text'] == value, reason + '-readback')
 
 
-def read_answers(window, motivation, require):
-    with form_observation(window):
+def read_answers(window, motivation, require, *, diagnostic=None):
+    with form_observation(window, diagnostic=diagnostic):
         verify_application_values(window.snapshot(), motivation, require)
         for label, value, suffix in ((NAME_QUESTION, NAME, 'name'), (CONTACT_QUESTION, CONTACT, 'contact'),
                                      (MOTIVATION_QUESTION, motivation, 'motivation')):
@@ -133,7 +134,7 @@ def first_fact(window, identity, goal, title, contribution, source, motivation, 
     window.click('Back to application', 'first-fact-return')
     empty_application(window, require, returned=True)
     identity()
-    read_answers(window, motivation, require)
+    read_answers(window, motivation, require, diagnostic="first-fact-return-answers-reader")
     mark(STAGES[3])
 
     identity()
