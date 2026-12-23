@@ -5,6 +5,7 @@ observations. The ledger, original file, kernel locks and retained review rows
 are checked independently of their reported boundary names.
 """
 
+from contextlib import ExitStack
 import ctypes
 import fcntl
 import os
@@ -250,16 +251,22 @@ def ledger(case, inventory, generation, binding=None, proof=None):
         rows = observe.rows(db, 'SELECT * FROM inspection_reservations ORDER BY ordinal', 1)
         if binding is None:
             require(singleton == [(1, generation, 0, None)] and not rows)
+            if LOCK in inventory:
+                require_valid_nonce(case)
             return None
         require(singleton == [(1, generation, 1, OPERATION)] and len(rows) == 1)
         child = inventory[publication.INSPECTION_CHILD]
         lock = inventory[LOCK]
         lock_witness = [[child.device, child.inode], [lock.device, lock.inode]]
-        raw = case.read(LOCK, 16)
-        require(len(raw) == 16)
-        nonce = str(uuid.UUID(bytes=raw))
-        require(observe.canonical_uuid(nonce))
-        return verify_row(rows[0], generation, binding, lock_witness, nonce, proof)
+        return verify_row(rows[0], generation, binding, lock_witness, require_valid_nonce(case), proof)
+
+
+def require_valid_nonce(case):
+    raw = case.read(LOCK, 16)
+    require(len(raw) == 16)
+    nonce = str(uuid.UUID(bytes=raw))
+    require(observe.canonical_uuid(nonce))
+    return nonce
 
 
 def observe_events(movement, case, allowed):
@@ -366,7 +373,15 @@ def guard_first(run, case, route, journey):
         writer.prepared()
         case.unchanged(confirmed_baseline)
         movement.quiet()
-        with ReservationActor(run, case, 'reserve') as winner:
+        with ExitStack() as actors:
+            # Both process creation orders are exercised. Each actor stays at
+            # its authenticated ready pause until the same winning proposal is held.
+            if route == 'campaign':
+                winner = actors.enter_context(ReservationActor(run, case, 'reserve'))
+                loser = actors.enter_context(ReservationActor(run, case, 'race-lose'))
+            else:
+                loser = actors.enter_context(ReservationActor(run, case, 'race-lose'))
+                winner = actors.enter_context(ReservationActor(run, case, 'reserve'))
             winner.reply()
             winner.materials('HELD')
             proof = winner.payload('reservation-before-commit', digest)
@@ -378,14 +393,13 @@ def guard_first(run, case, route, journey):
             require_actor_inode(winner, case, LEDGER, held[LEDGER])
             report['reservationOriginalLockChecks'] += 1
             observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: CLOSE, JOURNAL: SIDECAR, LOCK: LOCK_CREATION})
-            with ReservationActor(run, case, 'race-lose') as loser:
-                loser.reply()
-                loser.paused('reservation-refused')
-                require_actor_inode(winner, case, ORIGINAL, held[ORIGINAL])
-                require_actor_inode(winner, case, LOCK, held[LOCK], flock=True)
-                case.unchanged(held)
-                loser.finish()
-                case.unchanged(held)
+            loser.reply()
+            loser.paused('reservation-refused')
+            require_actor_inode(winner, case, ORIGINAL, held[ORIGINAL])
+            require_actor_inode(winner, case, LOCK, held[LOCK], flock=True)
+            case.unchanged(held)
+            loser.finish()
+            case.unchanged(held)
             report['reservationPeerRefusals'] += 1
             writer.begin('WRITER BLOCKED')
             case.unchanged(held)
