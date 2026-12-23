@@ -13,6 +13,8 @@ import {
 } from './local-packets';
 import type { AssessmentScope, EvidenceSource } from './local-assessments';
 
+let nextManualPacketLabel = 0;
+
 export function mountApplicationPacket(
   host: HTMLElement,
   scope: AssessmentScope,
@@ -70,13 +72,25 @@ export function mountApplicationPacket(
     narrativeApproved: false,
     facts: [],
   });
+  function labelText(label: HTMLLabelElement, input: HTMLInputElement | HTMLTextAreaElement, text: string) {
+    if (!scope.vacancyId.startsWith('manual:')) return doc.createTextNode(text);
+    // The accessible name refers only to the visible question, independently
+    // of the current text value, and focus can reveal the whole question.
+    const caption = el('span', text);
+    caption.id = 'manual-packet-label-' + ++nextManualPacketLabel;
+    input.id = caption.id + '-control';
+    input.setAttribute('aria-labelledby', caption.id);
+    label.htmlFor = input.id;
+    label.dataset.focusContext = '';
+    return caption;
+  }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
-    const l = el('label', label);
+    const l = el('label');
     const input = multi ? el('textarea') : el('input');
     input.value = value;
     input.maxLength = max;
     input.oninput = () => set(input.value);
-    l.append(input);
+    l.append(labelText(l, input, label), input);
     return l;
   }
   function tick(label: string, value: boolean, set: (b: boolean) => void) {
@@ -86,7 +100,7 @@ export function mountApplicationPacket(
     input.type = 'checkbox';
     input.checked = value;
     input.onchange = () => set(input.checked);
-    l.append(input, doc.createTextNode(label));
+    l.append(input, labelText(l, input, label));
     return { l, input };
   }
   function source(s: EvidenceSource) {
