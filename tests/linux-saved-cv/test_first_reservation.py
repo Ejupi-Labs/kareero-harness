@@ -1,5 +1,6 @@
 """Refusal controls for the independent native first-reservation observer."""
 
+from contextlib import closing
 import sqlite3
 import unittest
 import uuid
@@ -69,7 +70,7 @@ class FirstReservationControls(unittest.TestCase):
             return str(uuid.uuid4())
 
         for context_key in ('campaignId', 'pantaContextId'):
-            with self.subTest(context=context_key), sqlite3.connect(':memory:') as db:
+            with self.subTest(context=context_key), closing(sqlite3.connect(':memory:')) as db:
                 db.execute(publication.DATABASE_SCHEMA)
                 db.execute(published_save_records.MATERIALS_SCHEMA['cv_drafts'])
                 goal, context, draft, head, operation, token = (new_id() for _ in range(6))
