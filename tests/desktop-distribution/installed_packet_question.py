@@ -25,7 +25,7 @@ def reach_answer(window, roles, reason, require):
     # Start at the fact the applicant selected. Follow the actual keyboard
     # path back through Approval. No tab count or position authorizes typing.
     deadline = time.monotonic() + 15
-    named = editable = matched = wrong_role = conflict = False
+    named = editable = matched = wrong_role = conflict = other_focus = False
     reverse = False
     for attempt in range(25):
         rows = window.snapshot()
@@ -42,6 +42,7 @@ def reach_answer(window, roles, reason, require):
             if row["role"] in roles:
                 named |= name == QUESTION
                 editable |= REQUIRED <= row["states"]
+                other_focus |= name != QUESTION and REQUIRED | {"FOCUSED"} <= row["states"]
                 conflict |= QUESTION in (name, label) and bool(label and name and label != name)
             elif name == QUESTION and {"FOCUSABLE", "FOCUSED", "EDITABLE"} & row["states"]:
                 wrong_role = True
@@ -50,5 +51,5 @@ def reach_answer(window, roles, reason, require):
         window.key("shift+Tab" if reverse else "Tab", reason + "-focus")
         time.sleep(0.15)
     detail = ("relation" if conflict else "role" if wrong_role else "focus" if matched else
-              "state" if named else "name" if editable else "control")
+              "name" if other_focus else "state" if named else "name" if editable else "control")
     require(False, reason + "-" + detail)
