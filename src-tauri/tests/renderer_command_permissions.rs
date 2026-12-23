@@ -41,14 +41,46 @@ fn allow<'a>(manifests: &'a Value, permission: &str) -> impl Iterator<Item = &'a
         .map(|command| command.as_str().unwrap())
 }
 
-fn registered_main_commands() -> BTreeSet<&'static str> {
+// This checks the source inventory even on builds where the optional
+// commands are not compiled. Consume the complete condition before looking
+// for the comma after the command. An unfamiliar registration must fail.
+fn command_inventory(mut body: &str) -> Option<(BTreeSet<&str>, BTreeSet<&str>)> {
+    const CV: &str = r#"#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]"#;
+    let mut all = BTreeSet::new();
+    let mut optional = BTreeSet::new();
+    body = body.trim();
+    while !body.is_empty() {
+        let condition = body.strip_prefix(CV);
+        let entry = condition.unwrap_or(body);
+        let (path, rest) = entry.split_once(',').unwrap_or((entry, ""));
+        let path = path.trim();
+        for part in path.split("::") {
+            if !part.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                || !part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return None;
+            }
+        }
+        let name = path.rsplit("::").next()?;
+        if !all.insert(name) {
+            return None;
+        }
+        if condition.is_some() {
+            optional.insert(name);
+        }
+        body = rest.trim_start();
+    }
+    (!all.is_empty()).then_some((all, optional))
+}
+
+fn main_command_inventory() -> (BTreeSet<&'static str>, BTreeSet<&'static str>) {
     let (_, after_open) = HOST.split_once("tauri::generate_handler![").unwrap();
     let (body, _) = after_open.split_once("])").unwrap();
-    body.split(',')
-        .map(str::trim)
-        .filter(|handler| !handler.is_empty())
-        .map(|handler| handler.rsplit("::").next().unwrap())
-        .collect()
+    command_inventory(body).expect("Invalid or duplicate main-window command")
+}
+
+fn registered_main_commands() -> BTreeSet<&'static str> {
+    main_command_inventory().0
 }
 
 #[test]
