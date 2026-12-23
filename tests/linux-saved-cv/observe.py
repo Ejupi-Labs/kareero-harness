@@ -975,12 +975,15 @@ PUBLICATION_COUNTS = (
 
 def verify_retained(home, uid, retained, specimens):
     require(type(specimens) is set and len(specimens) == 59, "ORDINARY_COUNTS")
+    expected = {SCOPE_PREFIX + scope for scope in retained} | specimens
+    for path in home.iterdir():
+        require(path.name in expected, "ORDINARY_STATE")
+        expected.remove(path.name)
+    require(not expected, "ORDINARY_STATE")
     for name in specimens:
         require(name.startswith(PUBLICATION_PREFIX) and canonical_uuid(name.removeprefix(PUBLICATION_PREFIX)),
                 "ORDINARY_STATE")
         private_directory(home / name, uid)
-    expected = {SCOPE_PREFIX + scope for scope in retained} | specimens
-    require({path.name for path in home.iterdir()} == expected, "ORDINARY_STATE")
     for scope, inventory in retained.items():
         unchanged(inventory, snapshot(home / (SCOPE_PREFIX + scope), uid, physical=True))
 
