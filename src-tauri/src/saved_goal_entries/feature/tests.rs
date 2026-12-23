@@ -96,6 +96,45 @@ impl Fixture {
 }
 
 #[test]
+fn a_general_applicant_visitor_cannot_supply_a_private_assessment_action() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let direct = f.open(&entries, Some(&f.authority));
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let child = entries
+        .change_feature(&f.caller, direct, feature, false, &f.authority)
+        .unwrap();
+    // Even this permissive synthetic issuer only implements a plain selection.
+    for purpose in [
+        ApplicantPurpose::OpeningFacts,
+        ApplicantPurpose::OpeningReview,
+        ApplicantPurpose::OpeningCommit,
+        ApplicantPurpose::OpeningHistory,
+    ] {
+        let called = Cell::new(false);
+        let result = entries.with_feature_purpose_for(
+            &f.caller,
+            child,
+            feature,
+            purpose,
+            &f.authority,
+            |_| {
+                called.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!called.get());
+    }
+    entries
+        .with_feature_for(&f.caller, child, feature, &f.authority, |held| {
+            assert!(held.assessment_root().is_err());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn goal_and_person_agent_issue_only_their_typed_children_and_restore_a_fresh_matching_parent() {
     let f = Fixture::new();
     let entries = Entries::default();
@@ -523,6 +562,68 @@ pub(crate) fn assert_first_public_routes(
         let child = root
             .change_feature(&caller, parent, feature, false, issuer)
             .unwrap();
+        // A public read never borrows a private directory. Both person routes
+        // must reacquire the selected scope for each assessment purpose.
+        for (access, directory) in [
+            (purpose, false),
+            (ApplicantPurpose::OpeningFacts, false),
+            (ApplicantPurpose::OpeningReview, false),
+            (ApplicantPurpose::OpeningCommit, true),
+            (ApplicantPurpose::OpeningHistory, true),
+        ] {
+            let value = root
+                .compute_with_purpose(caller.clone(), child, feature, access, issuer, |held| {
+                    assert_eq!(held.applicant, expected);
+                    assert!(!held.assessment_history_allowed);
+                    assert_eq!(
+                        held.assessment_facts_allowed,
+                        matches!(
+                            access,
+                            ApplicantPurpose::OpeningFacts
+                                | ApplicantPurpose::OpeningReview
+                                | ApplicantPurpose::OpeningCommit
+                        )
+                    );
+                    assert_eq!(held.assessment_root().is_ok(), directory);
+                    if let Ok(file) = held.assessment_root() {
+                        let info = file.metadata().unwrap();
+                        assert!(info.is_dir());
+                        assert_ne!(info.ino(), held.original_profile.metadata().unwrap().ino());
+                    }
+                    Ok(access)
+                })
+                .unwrap();
+            assert!(value.purpose == access);
+            root.release_for(&caller, feature, value, issuer, |held, issued| {
+                assert!(issued == access);
+                assert_eq!(
+                    held.assessment_facts_allowed,
+                    matches!(
+                        access,
+                        ApplicantPurpose::OpeningFacts
+                            | ApplicantPurpose::OpeningReview
+                            | ApplicantPurpose::OpeningCommit
+                    )
+                );
+                assert_eq!(held.assessment_root().is_ok(), directory);
+                held.check_current()
+            })
+            .unwrap();
+        }
+        assert!(
+            root.with_feature_purpose_for(
+                &caller,
+                child,
+                SavedGoalFeature::FollowedCompanies,
+                ApplicantPurpose::OpeningCommit,
+                issuer,
+                |_| -> Result<(), Unavailable> {
+                    panic!("an opening decision reached a different feature")
+                }
+            )
+            .is_err()
+        );
+
         // A genuine competing SQLite process wins before computation, then
         // separately before release. Both failures retain the same live child.
         with_busy_campaign(profile, || {
@@ -776,6 +877,86 @@ pub(crate) fn assert_first_public_routes(
     }
 }
 
+/// Expose a genuine computed public opening reply before its release. Each call opens a
+/// fresh protected feature, runs the fixture's change after computation, and checks the wire.
+pub(crate) fn with_first_public_reply_fixture(
+    profile: &Path,
+    issuer: &dyn ApplicantAuthority,
+    expected: ApplicantSelection,
+    exercise: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut()) -> bool),
+) {
+    use crate::campaign::{
+        ComputedPublicRead, Error as CampaignError, complete_read, public_read_fixture,
+        public_read_fixture_bytes,
+    };
+    use serde_json::{Value, json};
+    let caller = Caller {
+        window: "main".into(),
+        profile: profile.to_owned(),
+    };
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let purpose = ApplicantPurpose::Feature(feature);
+    let (_, postings_before) = public_read_fixture(profile);
+    let goal = Uuid::new_v4();
+    GoalStore::new(profile)
+        .create_goal(CreateGoalInput {
+            id: goal.to_string(),
+            title: "Synthetic local role".to_owned(),
+            aim: None,
+        })
+        .unwrap();
+    let goals_before = std::fs::read(profile.join("goals.sqlite3")).unwrap();
+    let root = Entries::default();
+    exercise(&mut |between| {
+        let parent = root.begin_open().unwrap();
+        root.accept_goal_with_applicant(&caller, parent, goal, Some(issuer))
+            .unwrap();
+        let child = root
+            .change_feature(&caller, parent, feature, false, issuer)
+            .unwrap();
+        assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
+        let pending = root
+            .compute_read_for(caller.clone(), child, feature, issuer, |held| {
+                ComputedPublicRead::compute_json(
+                    held,
+                    json!({"action":"search","terms":"firmware","continuation":null}),
+                )
+            })
+            .unwrap();
+        assert!(
+            pending.value.is_ok(),
+            "a real opening page must compute before the pause"
+        );
+        between();
+        let wire = complete_read(
+            purpose,
+            root.release_read_for(&caller, feature, pending, issuer, |held, computed| {
+                computed.release(held)
+            }),
+        );
+        let withheld = match wire {
+            Err(CampaignError::StaleParent) => {
+                assert_eq!(root.get(&caller, child).unwrap().applicant, None);
+                true
+            }
+            Ok(wire) => {
+                assert_eq!(root.get(&caller, child).unwrap().applicant, Some(expected));
+                let page: Value = serde_json::from_str(&wire).unwrap();
+                assert_eq!(page["openings"].as_array().unwrap().len(), 20);
+                false
+            }
+            Err(other) => panic!("unexpected public opening reply: {other:?}"),
+        };
+        assert_eq!(public_read_fixture_bytes(profile).unwrap(), postings_before);
+        assert_eq!(
+            std::fs::read(profile.join("goals.sqlite3")).unwrap(),
+            goals_before
+        );
+        root.leave(&caller, child).unwrap();
+        withheld
+    });
+}
+
 /// The test child owns an actual SQLite exclusive lock on its marked disposable fixture.
 #[test]
 #[ignore = "launched by the ordinary public reader contention fixture"]
@@ -933,3 +1114,52 @@ fn a_missing_public_issuer_retires_only_the_exact_current_public_child() {
             .is_ok()
     );
 }
+
+#[test]
+fn a_missing_personal_issuer_retires_only_its_current_verified_opening_child() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let other = Caller {
+        window: "other".into(),
+        ..f.caller.clone()
+    };
+    for purpose in [
+        ApplicantPurpose::OpeningFacts,
+        ApplicantPurpose::OpeningReview,
+        ApplicantPurpose::OpeningCommit,
+        ApplicantPurpose::OpeningHistory,
+    ] {
+        let parent = f.open(&entries, Some(&f.authority));
+        let selected = entries.get(&f.caller, parent).unwrap().applicant;
+        entries
+            .retire_unavailable_read_issuer(&f.caller, parent, purpose)
+            .unwrap();
+        assert_eq!(entries.get(&f.caller, parent).unwrap().applicant, selected);
+        let child = entries
+            .change_feature(&f.caller, parent, feature, false, &f.authority)
+            .unwrap();
+        for (caller, stale) in [(&other, child), (&f.caller, parent)] {
+            entries
+                .retire_unavailable_read_issuer(caller, stale, purpose)
+                .unwrap();
+        }
+        assert_eq!(entries.get(&f.caller, child).unwrap().applicant, selected);
+        entries
+            .retire_unavailable_read_issuer(&f.caller, child, purpose)
+            .unwrap();
+        assert_eq!(entries.get(&f.caller, child).unwrap().applicant, None);
+        assert!(
+            entries
+                .with_feature_for::<()>(&f.caller, child, feature, &f.authority, |_| {
+                    panic!("retired child reached another feature visit")
+                })
+                .is_err()
+        );
+    }
+}
+
+mod personal_opening;
+pub(crate) use personal_opening::{
+    PersonalOpeningEvidence, assert_personal_opening_cycle, write_personal_opening_cycle,
+};

@@ -25,6 +25,10 @@ pub use verify::application_channel;
 mod advance;
 mod verify;
 #[cfg(all(test, target_os = "linux"))]
+pub(crate) use verify::public_openings::assessment::personal::{
+    ComputedPersonalOpening, personal_opening_fixture,
+};
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use verify::public_openings::entry::{
     ComputedPublicRead, add_public_read_fixture_opening, complete_read, public_read_fixture,
     public_read_fixture_bytes, read_error,
@@ -324,6 +328,10 @@ pub(crate) enum GoalCampaignSearch {
     CurrentVerifiedOpening {
         entry: Uuid,
         request: verify::public_opening_request::Read,
+    },
+    PersonalOpeningAssessment {
+        entry: Uuid,
+        request: verify::public_opening_request::Personal,
     },
     PreviouslyVerifiedOpenings {
         #[serde(rename = "goalId")]
@@ -1478,6 +1486,14 @@ where
     }
 }
 
+/// Retire volatile personal assessment material when its native entry departs.
+pub(crate) fn retire_personal_opening_reviews(child: Uuid) {
+    #[cfg(target_os = "linux")]
+    verify::public_openings::assessment::personal::retire_child(child);
+    #[cfg(not(target_os = "linux"))]
+    let _ = child;
+}
+
 #[tauri::command]
 pub(crate) async fn goal_campaign_search(
     app: tauri::AppHandle,
@@ -1488,6 +1504,16 @@ pub(crate) async fn goal_campaign_search(
         GoalCampaignSearch::CurrentVerifiedOpening { entry, request } => {
             #[cfg(target_os = "linux")]
             return verify::public_openings::entry::read(window, entry, request).await;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (window, entry, request);
+                return Err(Error::ReviewUnavailable);
+            }
+        }
+        GoalCampaignSearch::PersonalOpeningAssessment { entry, request } => {
+            #[cfg(target_os = "linux")]
+            return verify::public_openings::assessment::personal::dispatch(window, entry, request)
+                .await;
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = (window, entry, request);
@@ -1515,6 +1541,7 @@ async fn ordinary_goal_campaign_search(
     match input {
         // A goal ID from an older client cannot identify the current applicant or saved-goal entry.
         GoalCampaignSearch::CurrentVerifiedOpening { .. }
+        | GoalCampaignSearch::PersonalOpeningAssessment { .. }
         | GoalCampaignSearch::PreviouslyVerifiedOpenings { .. }
         | GoalCampaignSearch::PreviewPreviouslyVerifiedOpening { .. }
         | GoalCampaignSearch::ReviewPublicOpeningAssessment { .. }

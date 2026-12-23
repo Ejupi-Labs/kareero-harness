@@ -8,13 +8,15 @@
 
 ## Phase 1 — Setup and written gate
 
-- [ ] T001 Obtain the written independent gate for the exact specification, contract and acceptance cases. Reconcile #59, #62, #66, #67 and #51 integration contracts before application code. [Written gate](quickstart.md#independent-gates)
-- [ ] T002 Inventory current native discovery, history and delivery routes, including worker, retained result, portal, Companion and old-client entry. For each record authoritative proof, the required integration or hold, and how to observe the boundary. [Route inventory](research.md#equivalent-routes-to-disposition-before-exposure)
+- [x] T001 Obtain the written independent gate for the exact specification, contract and acceptance cases. Reconcile #59, #62, #66, #67 and #51 integration contracts before application code. [Written gate](quickstart.md#independent-gates)
+- [x] T002 Inventory current native discovery, history and delivery routes, including worker, retained result, portal, Companion and old-client entry. For each record authoritative proof, the required integration or hold, and how to observe the boundary. [Route inventory](research.md#equivalent-routes-to-disposition-before-exposure)
 
 ## Phase 2 — Foundational authority and bounded fixtures
 
 - [ ] T003 In `src-tauri/src/` adopt the shared saved-goal entry, enrollment and company identity bindings for the feature's main-window and native consumers. Scope registered permissions to the intended owner and expose bounded, typed results. Provide an ordinary unavailable outcome pending integration of any missing authority. [FR-002, FR-003, FR-013]
 - [ ] T004 Define the feature-owned additive store, committed decision date, exact operation outcomes and applicability lookup using existing native custody and transaction conventions. Agree with delivery and History owners on ordered claim and handoff, original accounting and outcome ownership, and proposal staleness. [FR-004, FR-008–FR-011, FR-013]
+- [ ] T004a Compare a queued proposal against current and intervening exclusions in the native feature. Keep ordinary access unavailable pending verified authority, storage and delivery integration. [Proposal history and controls](contracts/contact-proposal-history.md)
+- [ ] T004b Persist an employer exclusion and recover its original outcome after a missing reply. Verify exact reinstatement and policy history after a fresh process. Keep ordinary authority with the native owner. [Decision and recovery cases](contracts/original-decision-recovery.md)
 - [ ] T005 [P] In native tests use the saved-goal and worker fixture patterns for two applicants, two goals for A, verified employers, retained evidence and a prior application. Include the verified shared-domain namesakes and insufficient-cue controls. For each exercised route provide durable owner accounting readback, an actual sender-entry barrier before arrival, an independently counted synthetic receiver and separate held- and lost-reply controls. Record substituted dependencies. [AC-01–AC-08]
 
 ## Phase 3 — User Story 1 · Exclude the intended employer (P1)

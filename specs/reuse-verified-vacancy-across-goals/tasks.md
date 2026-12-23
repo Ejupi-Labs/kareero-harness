@@ -77,3 +77,29 @@ T001 precedes implementation. T002 precedes the guarded write and T003 precedes 
 - [ ] Reproduce the clipped top edge with a first-answer status above the search, then test both entry routes, group and label fallback, a fitting viewport and a later deliberate change.
 - [ ] Apply the [active edit placement rule](contracts/public-observation-reuse.md#keep-the-active-search-in-view-after-an-edit) only in the active verified search. Check focus, caret, composition, retirement and command counts.
 - [ ] Follow the [installed and mounted comparison](quickstart.md#verify-the-field-after-the-first-character) and verify speech, rendered edges, source return and no delayed movement on the exact candidate.
+
+## Save the assessment from the retained posting
+
+- [ ] T003a Confirm the [personal contract](contracts/public-observation-reuse.md#review-and-save-from-an-ordinary-linux-goal) and old reader compatibility. Add failing controls for typed permission, live review retirement, publication, scope, cold recovery and ordinary routes before each implementation.
+- [ ] T003b Hold the current first-applicant and goal scopes through a personal action. Preserve public-only behavior and refuse the unsupported company visitor. Bind live criteria, facts and confirmations, observe zero new transport and release only to the same entry.
+- [ ] T003c Commit one [personal decision](data-model.md#personal-decisions). Test both orders of competing changes, exact replay, rejection, expiry, guarded failure and read-only cold recovery. Reuse native matching. Keep old data and unrelated capabilities unchanged.
+- [ ] T004a Connect setup, review, explicit save, pending Check and Requirements and evidence in both ordinary entries. Test original focus and return, information hierarchy, corrections, fact selection, changed ownership and late answers.
+- [ ] T005a Complete the [two-goal comparison](quickstart.md#decide-twice-on-one-public-posting). Review exact native and renderer behavior independently before promotion. Preserve separate autonomous and platform qualifications.
+
+## Return from a personal assessment
+
+- [ ] T004b Add failing cases for the first keyboard destination after Save, Check and History in Direct and Agent. Cover parent identity, late replies, selection, return to results, repeated entry, original controls and read-only expansion.
+- [ ] T004c Keep the entry-specific return beside the confirmed outcome. Group supporting detail without losing evidence, earlier pending requests, wording, origin or the user's place. Check controls by keyboard and pointer.
+- [ ] T005b Compare real compact and regular views, doubled text and both themes. Reopen the original after a lost response and compare exact action counts. Verify installed status and spoken feedback separately.
+
+## Saved decisions in a person-operated session
+
+- [ ] T004d Exercise the ordinary session from a saved goal, through its source choices into saved history and back. Cover a reopened session, a second same-title goal, loss of access, pending work, an unavailable or empty reader and a late reply. Check the real entry boundary and exact command scope.
+- [ ] T004e Reuse the current reader and return to the same session and history control. Preserve the existing direct route and source order around the opening list.
+- [ ] T005c Verify the complete path by keyboard on the running renderer, including compact view. Record the separate installed, native restart and spoken results.
+
+## Require proof of an ordinary Linux recovery
+
+- [ ] Add failing fixture-driver tests for ambiguous builds, absent execution, unsafe setup, missing evidence, failures and incomplete conflict observations.
+- [ ] Reuse the locked library test executable in the disposable hosted job. Validate all three parent executions and preserve the default platform suites.
+- [ ] Review the workflow and driver independently, verify execution on the exact candidate and retain the separate installed and platform requirements.

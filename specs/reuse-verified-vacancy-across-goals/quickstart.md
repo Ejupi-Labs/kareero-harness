@@ -88,3 +88,37 @@ Use a separate set with a continuation. Check all eight answers, the last-page t
 2. Enter F and then the rest of Firmware. Check the first edit and the settled word. On a separate visit replace selected text, compose a term, paste and delete through empty. The same field retains focus and the expected value, caret and native selection. The old rows and answer retire. Only an explicit submission starts another search. When the form fits, the full label, field outline and button must stay visible. Check the four edges against actual pixels, including the top edge. A field whose top touches the client edge fails.
 3. Keep the same checks for a shorter viewport where only the label and field fit, then one where only the focused field fits. Compare normal text, 960 × 700 and both themes. A visible group stays in place. Try typing during a pending page and leaving by Tab, pointer, scrolling, hiding the window and returning to the parent. Confirm no later movement or unexpected speech. Preserve a new selection and a deliberate scroll.
 4. Submit explicitly by Return and by the search button. Verify one result, source and exact return to the selected posting. Keep separate evidence for the initial count, search by title, deliberate wheel position, focus restoration and the end of the last page.
+
+## Decide twice on one public posting
+
+Start with the approved two-goal firmware example. On the first active applicant’s Linux desktop, discover the other goal’s public posting. Keep the same-title control and a second applicant’s private data distinguishable.
+
+1. From the saved goal and separately from the person-operated session, open the exact posting. Confirm the original text, time, posting identity and destination. Compare stores and request counters. No assessment, profile lookup or acquisition on Preview.
+2. Choose **Review for this goal**. Set criteria locally, see the relevant clause and select the intended confirmed contribution. Include a separate no-fact run. Use **Review assessment**. Read the selected versions, origin of each finding and coverage limits. Check a numerical requirement before and after the precise completeness confirmation. Change a choice, go Back and reopen. A retired review cannot save.
+3. Save once. Count one decision for this destination, a preserved origin and no new provider, model, email or application actions. Check four years against three years, then an explicitly complete single year, an incomplete year and absent evidence. Verify cited differences and unexamined sources without fabricating a coverage result.
+4. Hold the reply across departure and exercise Check. Replay, double activation and a changed request cannot duplicate a decision. Switch goal and applicant. Test changed facts, later observation, expiry, disputed original stores, failures before and after publication and simultaneous changes in either order. Verify passive access cannot mutate or disclose another goal’s decision.
+5. Close the app. In a new process open **Requirements and evidence** from the original destination. Identify the same outcome, selected versions, citations, terms, plan and confirmations after the public source has aged out. Compare the other goal. Exercise empty and unavailable history, more than twenty results and a changed continuation. No automatic retry.
+6. Verify real keyboard and pointer travel, focus, named answers, selected text, reading order and both parent returns at 600 × 480 and regular size in both palettes, normal and enlarged text. Keep installed, spoken, storage, receiver and controlled-component evidence distinct.
+
+## Read the result and return to the same parent
+
+Use a long engineering goal and a saved firmware role, two criteria, a selected confirmed contribution and a long list of matching terms. On an isolated profile, run Direct with normal and doubled text and a person-operated Agent with a lost acknowledgement. Repeat at 960 × 700 and 600 × 480 across light and dark. Confirm exact operation, goal and result. For the lost reply, check only the original. Tab once from the requirements heading. Confirm a complete focused parent action with no intervening detail, clipping or horizontal scroll. Exercise its native click and keyboard activation separately. Reach the destination without scrolling past the posting. Reopen History, review the decision and repeat the return. Check the original evidence, disclosure and search results too.
+
+While the result is in flight, select the visible text, begin a different action, leave the view or switch to another application. Release the response. Confirm the later choice and position remain intact with one exit per destination. Include prior read-only receipts, uncertain and rejected outcomes. Confirm a return never triggers an extra save.
+
+## Find a saved decision in my session
+
+1. Save different decisions for two goals with identical titles. Restart. Open the first goal's Agent session, type a distinctive saved-vacancy query and select one result. Open the source choices. Verify that no personal history was fetched before the explicit choice.
+2. Open **Requirements and evidence for previously verified openings**. Select the saved decision, read its result and inspect its exact contributions. Check the first Tab and **Back to agent session**. Verify the same query, selected result, source choices and focused history action. Repeat for the other goal. Never show the first goal's decision there.
+3. Delay the history response. Return before it arrives, move focus and change the query. Release the response. Confirm that the newer work remains. Repeat with a revoked selection, an empty result, unreadable evidence and an uncertain earlier assessment. Check that the ordinary direct route still returns to the goal.
+4. Count feature entry, history reads and child release. Expect no search, review, Save, Check of an outstanding decision, external contact or budget effect from this route. Verify actual compact and doubled-text keyboard use separately from the isolated account restart.
+
+## Observe actual account entry on Linux
+
+In the hosted Linux check require these individual parents under `applicant_enrollment_review::owner::consent::tests::settlement`.
+
+1. `personal_opening::first_selected_person_saves_and_recovers_opening_assessments_under_both_goals` must select the first registered applicant, retain both goals’ decisions and preserve the original enrollment.
+2. `personal_opening_restart::retained_opening_receipts_reopen_after_the_original_process_has_exited` must wait for actual writer exit, run the fresh reader, check its recovered results and leave the parent's validated restart evidence inside this case only.
+3. `original_preparation::conflicting_names_withhold_the_pending_verified_opening_reply` must verify all six late names in both persistent and transient forms, and confirm the original state after each refusal.
+
+Each parent gets its own private `kareero-account-review-` directory under the fixture account's registered home, with `owned-test-case`, private data and configuration roots, the same synthetic `old-saved-item`, and isolated temporary paths. Set `KAREERO_ACCOUNT_REVIEW_CASE` for that parent only. Observe an explicit end signal from the parent in addition to the test result. Check that empty or duplicate selectors, success without the end signal, a missing or substituted restart record, a missed conflict and an unsafe home all fail. Never point a case at an existing profile.

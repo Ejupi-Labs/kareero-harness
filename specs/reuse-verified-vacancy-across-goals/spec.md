@@ -106,3 +106,33 @@ A cold entry from a session on the compact desktop spoke only **Previously verif
 From a goal or its session I can type a title or employer without the field sliding behind the top edge when the previous answer disappears. On a 600 × 480 desktop with doubled text, the **Title or employer** label, focused input and **Search verified openings** fit together. I need to see the same group after entering the first character, typing a longer word, replacing a selection or clearing my query. Editing alone never starts a search.
 
 Keep my text, caret, selection, composition and focus. If the full form is too tall, keep the label and focused field together when possible. Always prefer a complete focus outline when it fits. Once I move away or choose to read elsewhere, leave my new position alone.
+
+## Decide how this opening fits my current goal
+
+**FR-003 through FR-008.** From a saved goal or its person-operated Agent session on Linux, I can select an opening, review its requirements against my chosen criteria and confirmed facts, and save that assessment for the goal I am in. I can reach this decision without running another search or authorizing a model. I can compare the original posting with my assessment after a restart. No originating goal data supplies my choices.
+
+1. Open a retained listing. Show the role, employer, posting identity, time and original text. Name the destination. Offer **Review for this goal** separately from reading the source. Never load personal facts or create a review on preview.
+2. On deliberate setup let me enter local matching criteria, choose confirmed contributions and decide how to treat unknown requirements. Show which text is being compared and let me revise it. Never silently import a stored plan. I can also continue without selecting any facts. Distinguish an unavailable reader from an empty profile.
+3. **Review assessment** shows the exact criteria, selected evidence and observation together. An optional statement that the chosen facts cover all relevant experience is specific to one numerical requirement and starts off. A change to my choices requires another review. The only decision write is **Assess for [goal name]**. Explain that this saves a local judgment and does not apply.
+4. Show the local disposition, individual findings and cited facts. Keep unmatched clauses and sources not examined distinguishable from a negative result. Do not invent a source or claim another site was searched. On failure retain the original intent and present a useful recovery action. Never automatically repeat a save.
+5. On return through **Requirements and evidence** under the owning goal, show the original result, plan, exact supporting versions, confirmations and source even when no new assessment is possible. Check of an unconfirmed result can read only the original operation. See the [walkthrough](quickstart.md#decide-twice-on-one-public-posting).
+
+This is a personal decision on both surfaces. A running session does not delegate the decision. Browser listings, manual entries, unrelated companies, stored applications, autonomous action, provider calls, packets, sending and release remain unchanged.
+
+## Leave a saved assessment without losing the destination
+
+After a confirmed personal Save, a successful Check of the original request, or opening the exact personal decision in History, the person can read the outcome and go straight back to the parent. Keep one **Back to goal** or **Back to agent session** as appropriate to the entry. On an uninterrupted arrival the first Tab from the requirements heading reaches that return before the long evidence. Keep the saved goal, outcome and first action together in reading order. Preserve the separate route to search results where offered.
+
+Retain the requirements, matches, gaps and unresolved evidence. Keep the original posting, selected contribution identity and revision, criteria, coverage and policy available for inspection. Place the detailed explanation of how the comparison was made in a clearly named disclosure after the findings. Show the outcome without requiring expansion. Keep pre-save review, old records and public reads unchanged.
+
+## Reopen my assessment without leaving the session
+
+While operating an Agent session for a saved goal, I can choose **Requirements and evidence for previously verified openings** from the same source choices as **Previously verified openings**. Keep the two actions distinct. Offer the history action when the entry can request this reader. Opening the source choices alone reads no assessments. Let me open a saved decision for this goal after a fresh start without finding the posting again. Resolve only the saved evidence for the current applicant and goal. Do not start a search, prepare another assessment, settle an uncertain operation, send anything or grant ongoing authority.
+
+Keep a single **Back to agent session** and return to the same session with its source choices open, earlier search and selection intact. Restore keyboard focus to the history action on an uninterrupted return. A late reply cannot take focus back, reopen the history or expose another goal's data. Preserve separate empty, unreadable and unavailable states and the existing direct return to the owning goal.
+
+## Verify the ordinary Linux account after restart
+
+A saved assessment must remain readable for its own goal when the person starts Kareero again. The Linux check must prove it entered the actual first-applicant path. A test that returned before finding a case cannot qualify a release.
+
+Exercise a new unprivileged applicant with two same-title goals. Recover the exact saved decisions after the original writer exits and a second process starts. A conflicting name arriving during a pending reply must withhold that reply, including a name removed again before return. Preserve the earlier saved item, originals and the separation between goals. Use synthetic data with no live search, external submission, account credentials or model traffic.

@@ -6,6 +6,9 @@ import { mountApp } from './main';
 import { agentToolOutcome, createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
 import type { BrowserListing } from './browser-listings';
 import type { Goal } from './local-goals';
+import type { MatchingPlan } from './campaign-matching';
+import type { Fact } from './local-profile-facts';
+import type { HistoryRow, VerifiedAssessmentReceipt } from './verified-opening-assessment';
 import { createOnlineDiscovery, type Campaign, type ReviewRequest } from './local-online-discovery';
 import { createVacancyAdapter, type SavedVacancy, type Vacancy, type VacancyResult } from './vacancy-reads';
 import { draftFixture } from './campaign-cv-draft.test-fixture';
@@ -138,7 +141,392 @@ function edit(root: HTMLElement, id: string, value: string) {
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+const historyAction = 'Requirements and evidence for previously verified openings';
+const syntheticId = (n: number) => '123e4567-e89b-42d3-a456-' + String(n).padStart(12, '0');
+function savedOpeningDecision(goal: Goal, n: number) {
+  const fact: Fact = { id: syntheticId(n + 11), revision: syntheticId(n + 12), kind: 'employment',
+    contribution: `Confirmed calibration contribution ${n}.`, source: 'Personal work record', confirmedAt: '2026-03-05T12:00:00.000Z' };
+  const selected = { id: fact.id, revision: fact.revision };
+  const source = { identity: { authority: 'greenhouse' as const, tenant: 'sample-instruments', postingId: String(n) },
+    verificationId: syntheticId(n + 13), observedAt: 1760700000, responseSha256: 'a'.repeat(64),
+    contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64), sourceUrl: `https://example.test/jobs/${n}`,
+    apiUrl: `https://example.test/api/jobs/${n}`, title: `Instrument calibration role ${n}`, text: `Original calibration evidence ${n}.` };
+  const request = { review: { version: 1, operationId: syntheticId(n + 14), contextId: syntheticId(n + 15),
+    contextRevision: 1, reference: (n === 100 ? '1' : '2').repeat(64), completeness: [] }, reviewDigest: 'd'.repeat(64) };
+  const plan: MatchingPlan = { criteria: [{ key: 'calibration', label: 'Calibration evidence', mode: 'required',
+    rule: { kind: 'metadata', field: 'title', accepted: source.title,
+      values: { kind: 'choice', terms: [source.title], alternativeSeparator: null } } }],
+    selectedFacts: [selected], unknownEvidence: 'ask', coverage: { headings: [], obligationMarkers: [], contextSentences: [], noRequirementsSentences: [] } };
+  const row: HistoryRow = { goalId: goal.id, title: source.title, posting: source.identity.postingId, observedAt: source.observedAt, request, source };
+  const receipt: VerifiedAssessmentReceipt = { digest: 'e'.repeat(64), decision: { kind: 'public_opening_assessment', actor: 'person', goalId: goal.id,
+    request, observation: source, personal: { facts: [fact], assessedAt: source.observedAt + 1 }, assessment: {
+      assessmentId: request.review.operationId, binding: { goalId: goal.id, operationId: request.review.operationId,
+        contextId: request.review.contextId, contextRevision: 1, verificationId: source.verificationId }, status: 'needs_review', plan,
+      findings: [{ key: 'calibration', mode: 'required', finding: { criterion: 'Calibration evidence', expected: 'Confirmed calibration',
+        observed: fact.contribution, origin: 'Personal record', quote: null, outcome: 'unknown', reason: 'Check the original experience.', followUp: null },
+        citations: [{ kind: 'profile', quote: fact.contribution, fact: selected }] }], unresolvedCitations: [],
+    } } };
+  return { goal, row, receipt, fact, result: { ...vacancy, id: `saved-${n}`, title: `Saved result ${n}` } };
+}
+
+type HistoryFault = 'saved' | 'denied' | 'empty' | 'unreadable' | 'revoked' | 'lost' | 'crossed' | 'late' | 'pending' | 'pending-linked';
+function nativeSessionHistory(fault: HistoryFault = 'saved') {
+  const goals = [savedOpeningDecision({ ...earlier, title: 'Calibration technician' }, 100),
+    savedOpeningDecision({ ...latest, title: 'Calibration technician' }, 200)];
+  const saved = new Map(goals.map(data => [data.goal.id, data]));
+  const sessions = new Map(goals.map(data => [data.goal.id, empty(data.goal.id)]));
+  let serial = 5000;
+  const fresh = () => syntheticId(serial++);
+  type Entry = { id: string; goalId: string; role: 'direct' | 'agent' | 'history'; parentRole?: 'direct' | 'agent' };
+  let current: Entry | null = null;
+  function issue(goal: string, role: Entry['role'], parentRole?: Entry['parentRole']) {
+    current = { id: fresh(), goalId: goal, role, parentRole }; return current.id;
+  }
+  const timeline: [string, unknown][] = [];
+  const delayed = deferred();
+  const pending = fault === 'pending' || fault === 'pending-linked';
+  let linkedReceipt: VerifiedAssessmentReceipt | undefined;
+  const retained: Call = async (command, args) => {
+    timeline.push([command, args?.input]);
+    const input = args?.input as { id?: string; entry?: string; action?: string; request?: { action: string; original?: unknown; continuation?: unknown; criteria?: unknown; reference?: string; completeness?: unknown } };
+    if (command === 'open_saved_goal_entry') {
+      const data = saved.get(input.id!)!; expect(data).toBeDefined();
+      return { goal: data.goal, entry: issue(data.goal.id, 'direct') };
+    }
+    if (command === 'leave_saved_goal_entry') {
+      if (current?.id === input.entry) current = null;
+      return null;
+    }
+    expect(current?.id).toBe(input.entry);
+    if (command === 'enter_person_agent') {
+      expect(current?.role).toBe('direct'); const id = current!.goalId;
+      return { entry: issue(id, 'agent'), session: sessions.get(id) };
+    }
+    if (command === 'enter_verified_openings') {
+      const { goalId: id, role } = current!; expect(role).not.toBe('history');
+      return fault === 'denied' ? null : issue(id, 'history', role as 'agent' | 'direct');
+    }
+    if (command === 'return_from_verified_openings') {
+      expect(current?.role).toBe('history');
+      return issue(current!.goalId, current!.parentRole!);
+    }
+    if (command !== 'goal_campaign_search') throw new Error('Unexpected retained history operation ' + command);
+    expect(current?.role).toBe('history');
+    const data = saved.get(current!.goalId)!;
+    if (pending && input.action === 'current_verified_opening') {
+      const opening = { ...data.row.source, reference: data.row.request.review.reference, employer: 'Sample employer', originGoalLabel: null };
+      if (input.request?.action === 'search') {
+        expect(input.request).toEqual({ action: 'search', terms: '', continuation: null });
+        return { openings: [opening], next: null, unavailableSources: [] };
+      }
+      expect(input.request).toEqual({ action: 'preview', reference: opening.reference });
+      return { status: 'available', opening, observation: data.row.source };
+    }
+    expect(input.action).toBe('personal_opening_assessment');
+    if (pending && input.request?.action === 'review') {
+      expect(input.request.reference).toBe(data.row.request.review.reference); expect(input.request.completeness).toEqual([]);
+      if (fault === 'pending-linked') {
+        const { decision } = data.receipt;
+        linkedReceipt = { ...data.receipt, decision: { ...decision, personal: { facts: [], assessedAt: decision.personal!.assessedAt },
+          assessment: { ...decision.assessment, plan: input.request.criteria as MatchingPlan, findings: [] } } };
+      }
+      return { receipt: { ...data.row.request, observation: data.row.source, criteria: input.request.criteria }, facts: [] };
+    }
+    if (pending && input.request?.action === 'assess') {
+      expect(input.request.original).toEqual(data.row.request); throw 'write_outcome_unknown';
+    }
+    if (input.request?.action === 'history') {
+      expect(input.request).toEqual({ action: 'history', continuation: null });
+      if (fault === 'late') return delayed.promise;
+      return { rows: fault === 'empty' || fault === 'pending' ? [] : [fault === 'unreadable' ? { ...data.row, title: 'Unconfirmed title' } : data.row], next: null };
+    }
+    if (input.request?.action === 'check') {
+      expect(input.request).toEqual({ action: 'check', original: data.row.request });
+      if (fault === 'revoked') throw 'stale_parent';
+      if (fault === 'lost' || fault === 'pending') return null;
+      if (fault === 'pending-linked') return linkedReceipt;
+      if (fault === 'crossed') return goals.find(other => other !== data)!.receipt;
+      return data.receipt;
+    }
+    throw new Error('Unexpected history request ' + input.request?.action);
+  };
+  const ordinary = vi.fn<Call>(async (command, args) => {
+    const input = args?.input as { goalId: string; expectedRevision?: number; action?: { kind: string; terms?: string; vacancyId?: string } };
+    const state = sessions.get(input.goalId)!; expect(state).toBeDefined();
+    if (command === 'get_goal_agent_session') return state;
+    if (command !== 'update_goal_agent_session') throw new Error('Unexpected Agent command ' + command);
+    expect(input.expectedRevision).toBe(state.revision);
+    const result = saved.get(input.goalId)!.result;
+    if (input.action?.kind === 'search_saved_vacancies') {
+      const next = { ...state, revision: state.revision + 1, vacancies: [result] };
+      sessions.set(input.goalId, next); return next;
+    }
+    expect(input.action).toEqual({ kind: 'record_vacancy_search', vacancyId: result.id });
+    const next = { ...state, revision: state.revision + 1, context: { ...state.context, selectedVacancy: result, selectedVacancyId: result.id } };
+    sessions.set(input.goalId, next); return next;
+  });
+  function view() {
+    return setup(ordinary, undefined, { retainedInvoke: retained, makeId: fresh, adapter: {
+      today: async () => ({ ok: true, value: goals[1].goal }),
+      listSavedGoals: async () => ({ ok: true, value: { goals: [goals[0].goal], nextGoalId: null } }),
+      get: async id => ({ ok: true, value: saved.get(id)!.goal }),
+      create: async () => { throw new Error('Unexpected goal creation'); },
+    } });
+  }
+  return { goals, timeline, ordinary, view, delayed, saved, sessions, openEntry: () => current };
+}
+
+it('reopens the current same-titled goal’s personal decision from its ordinary Agent source choices', async () => {
+  const fixture = nativeSessionHistory();
+  const owns = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  try {
+    for (const data of fixture.goals) {
+      const view = fixture.view();
+      await view.open(data.goal.id);
+      const query = `saved query ${data.row.posting}`;
+      edit(view.root, 'agent-saved-terms', query);
+      view.button('Search saved vacancies').click(); await flush();
+      view.button('Use ' + data.result.title).click(); await flush();
+      expect(view.root.querySelector('.agent-assessment-identity')?.textContent).toContain(data.result.title);
+      const before = fixture.timeline.length;
+      const mutations = fixture.ordinary.mock.calls.filter(([name]) => name !== 'get_goal_agent_session');
+      const parent = fixture.openEntry()!.id;
+      view.button('Choose a source').click(); await flush();
+      expect(fixture.timeline).toHaveLength(before);
+      const choices = view.root.querySelector<HTMLElement>('#agent-search-sources')!;
+      expect([...choices.querySelectorAll('button')].map(b => b.textContent)).toEqual([
+        'Use saved vacancies', 'Previously verified openings', historyAction, 'Search online', 'Open Browser Inbox', 'Open Panta search',
+      ]);
+      const opener = view.button(historyAction); opener.focus(); opener.click(); await flush();
+      const child = fixture.openEntry()!.id;
+      expect(fixture.timeline.slice(before)).toEqual([
+        ['enter_verified_openings', { entry: parent }],
+        ['goal_campaign_search', { action: 'personal_opening_assessment', entry: child, request: { action: 'history', continuation: null } }],
+      ]);
+      expect(view.root.textContent).toContain('1 saved assessment.');
+      const historical = [...view.root.querySelectorAll('button')].filter(b => b.textContent?.startsWith('Read assessment ·'));
+      expect(historical).toHaveLength(1);
+      expect(historical[0].textContent).toContain(data.row.title);
+      const other = fixture.goals.find(value => value !== data)!;
+      expect(view.root.textContent).not.toContain(other.row.title);
+      const back = view.button('Back to agent session');
+      expect([...view.root.querySelectorAll('button')].filter(b => b.textContent === back.textContent)).toEqual([back]);
+      historical[0].focus(); historical[0].click(); await flush();
+      const heading = document.activeElement as HTMLElement;
+      expect(heading.textContent).toBe('Requirements and evidence for ' + data.goal.title);
+      expect(heading.nextElementSibling?.textContent).toBe('At assessment · Needs review');
+      expect(heading.nextElementSibling?.nextElementSibling).toBe(back);
+      expect(view.root.textContent).toContain(data.fact.contribution);
+      expect(view.root.textContent).toContain(data.fact.revision);
+      expect(view.root.textContent).not.toContain(other.fact.contribution);
+      expect(view.root.textContent).not.toContain(other.fact.revision);
+      expect(view.root.textContent).toContain(data.row.source.text);
+      back.focus(); back.click(); await flush();
+      expect(document.activeElement).toBe(view.button(historyAction));
+      expect(view.root.querySelector('#agent-search-sources')?.hasAttribute('hidden')).toBe(false);
+      expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe(query);
+      expect(view.root.querySelector('.agent-assessment-identity')?.textContent).toContain(data.result.title);
+      expect(view.root.textContent).toContain('Selected for this session');
+      expect(fixture.timeline.slice(before)).toEqual([
+        ['enter_verified_openings', { entry: parent }],
+        ['goal_campaign_search', { action: 'personal_opening_assessment', entry: child, request: { action: 'history', continuation: null } }],
+        ['goal_campaign_search', { action: 'personal_opening_assessment', entry: child, request: { action: 'check', original: data.row.request } }],
+        ['return_from_verified_openings', { entry: child }],
+      ]);
+      expect(fixture.ordinary.mock.calls.filter(([name]) => name !== 'get_goal_agent_session')).toEqual(mutations);
+      view.dispose(); await flush();
+    }
+  } finally { owns.mockRestore(); }
+});
+
+it.each(['denied', 'empty', 'unreadable', 'revoked', 'lost', 'crossed', 'late'] as const)(
+  'keeps the person-operated session and its exact history authority after %s', async fault => {
+    const fixture = nativeSessionHistory(fault); const view = fixture.view(); await view.open();
+    edit(view.root, 'agent-saved-terms', 'instrument history');
+    view.button('Choose a source').click();
+    const parent = fixture.openEntry()!.id, before = fixture.timeline.length;
+    const opener = view.button(historyAction); opener.focus(); opener.click(); await flush();
+    const child = fixture.openEntry()!.id;
+    const reads = () => fixture.timeline.slice(before).filter(([name]) => name === 'goal_campaign_search');
+    expect(reads()).toHaveLength(fault === 'denied' ? 0 : 1);
+    const row = () => [...view.root.querySelectorAll('button')].find(b => b.textContent?.startsWith('Read assessment ·'));
+    if (fault === 'denied') expect(view.root.textContent).toContain('This goal entry is no longer available.');
+    if (fault === 'empty') expect(view.root.textContent).toContain('No saved assessments for previously verified openings.');
+    if (fault === 'unreadable') expect(view.root.textContent).toContain('The original source for some saved assessments could not be confirmed.');
+    if (['revoked', 'lost', 'crossed'].includes(fault)) {
+      expect(row()).toBeDefined(); row()!.focus(); row()!.click(); await flush();
+      expect(reads()).toHaveLength(2);
+      expect(view.root.textContent).not.toContain(fixture.goals[1].fact.contribution);
+      if (fault === 'revoked') {
+        expect(view.root.textContent).toContain('This goal entry is no longer available.'); expect(row()).toBeUndefined();
+      } else expect(view.root.textContent).toContain('The original assessment could not be confirmed.');
+    } else expect(row()).toBeUndefined();
+    const back = view.button('Back to agent session'); back.focus(); back.click(); await flush();
+    expect(document.activeElement).toBe(view.button(historyAction));
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('instrument history');
+    expect(view.root.querySelector('#agent-search-sources')?.hasAttribute('hidden')).toBe(false);
+    expect(fixture.timeline.slice(before).filter(([name]) => name === 'return_from_verified_openings')).toEqual(fault === 'denied'
+      ? [] : [['return_from_verified_openings', { entry: child }]]);
+    if (fault === 'denied') expect(fixture.openEntry()!.id).toBe(parent);
+    if (fault === 'late') {
+      edit(view.root, 'agent-saved-terms', 'later reader query');
+      const terms = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!; terms.focus(); terms.setSelectionRange(2, 6);
+      fixture.delayed.resolve({ rows: [fixture.goals[0].row], next: null }); await flush();
+      expect(document.activeElement).toBe(terms);
+      expect(terms.value).toBe('later reader query'); expect(terms.selectionStart).toBe(2); expect(terms.selectionEnd).toBe(6);
+      expect(view.root.textContent).not.toContain(fixture.goals[0].row.title);
+    }
+    expect(fixture.timeline.slice(before).filter(([name]) => name === 'enter_verified_openings')).toEqual([
+      ['enter_verified_openings', { entry: parent }],
+    ]);
+    expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  },
+);
+
+it('does not restore the History opener after a later focus round trip during the session read', async () => {
+  const fixture = nativeSessionHistory(); const view = fixture.view(); await view.open();
+  edit(view.root, 'agent-saved-terms', 'instrument history'); view.button('Choose a source').click();
+  view.button(historyAction).click(); await flush();
+  const delayedSession = deferred(); fixture.ordinary.mockImplementationOnce(async () => delayedSession.promise);
+  view.button('Back to agent session').click(); await flush();
+  const heading = [...view.root.querySelectorAll<HTMLElement>('h1')].find(item => item.textContent === 'Agent session')!;
+  expect(document.activeElement).toBe(heading);
+  view.button('Back to goal').focus(); heading.focus();
+  delayedSession.resolve(fixture.sessions.get(goalId)); await flush();
+  expect(document.activeElement).toBe(heading);
+  expect(view.root.querySelector('#agent-search-sources')?.hasAttribute('hidden')).toBe(false);
+  expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('instrument history');
+  expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+});
+
+it.each(['repeat', 'modifier edge', 'delayed return'] as const)('does not reopen History on a held Return through %s', async mode => {
+  const fixture = nativeSessionHistory(); const view = fixture.view(); await view.open();
+  view.button('Choose a source').click(); view.button(historyAction).click(); await flush();
+  const reads = () => fixture.timeline.filter(([name]) => name === 'goal_campaign_search');
+  const press = (control: HTMLElement, key: string, type = 'keydown', repeat = false) => {
+    const event = new KeyboardEvent(type, { key, code: key === 'Enter' ? 'Enter' : key, bubbles: true, cancelable: true, repeat });
+    control.dispatchEvent(event); return event;
+  };
+  const back = view.button('Back to agent session'); back.focus();
+  const delayed = deferred();
+  if (mode === 'delayed return') fixture.ordinary.mockImplementationOnce(async () => delayed.promise);
+  expect(press(back, 'Enter').defaultPrevented).toBe(false); back.click(); await flush();
+  if (mode === 'delayed return') {
+    const heading = [...view.root.querySelectorAll<HTMLElement>('h1')].find(item => item.textContent === 'Agent session')!;
+    expect(document.activeElement).toBe(heading);
+    expect(press(heading, 'Enter', 'keydown', true).defaultPrevented).toBe(true);
+    delayed.resolve(fixture.sessions.get(goalId)); await flush();
+  }
+  const opener = view.button(historyAction);
+  expect(document.activeElement).toBe(opener);
+  if (mode === 'modifier edge') press(opener, 'Shift');
+  const repeat = press(opener, 'Enter', 'keydown', mode !== 'modifier edge');
+  // Model the native button activation only where the actual keyboard listener permits it.
+  if (!repeat.defaultPrevented) opener.click();
+  await flush();
+  expect(repeat.defaultPrevented).toBe(true);
+  expect(reads()).toHaveLength(1);
+  expect(document.activeElement).toBe(opener);
+  if (mode === 'modifier edge') press(opener, 'Shift', 'keyup');
+  const another = view.button('Search online'); another.focus();
+  expect(press(another, 'Enter', 'keydown', true).defaultPrevented).toBe(false);
+  opener.focus(); press(opener, 'Enter', 'keyup');
+  const fresh = press(opener, 'Enter'); expect(fresh.defaultPrevented).toBe(false); opener.click(); await flush();
+  expect(reads()).toHaveLength(2);
+  expect(fixture.timeline.filter(([name]) => name === 'enter_verified_openings')).toHaveLength(2);
+  expect(fixture.timeline.filter(([name]) => name === 'return_from_verified_openings')).toHaveLength(1);
+  expect(view.root.textContent).toContain('1 saved assessment.');
+  press(view.root.querySelector('h1')!, 'Enter', 'keyup');
+});
+
+it.each(['pending', 'pending-linked'] as const)('leaves the exact earlier uncertain personal assessment Check untouched by %s History', async mode => {
+  const fixture = nativeSessionHistory(mode); const data = fixture.goals[0];
+  const view = fixture.view(); await view.open(); view.button('Choose a source').click();
+  view.button('Previously verified openings').click(); await flush();
+  view.button('Review opening').click(); await flush(); view.button('Review for this goal').click();
+  const type = view.root.querySelector<HTMLSelectElement>('#matching-type-0')!;
+  type.value = 'title'; type.dispatchEvent(new Event('change', { bubbles: true }));
+  const accepted = [...view.root.querySelectorAll('label')].find(label => label.textContent?.includes('Accepted values'))!.querySelector('input')!;
+  accepted.value = data.row.title; accepted.dispatchEvent(new Event('input', { bubbles: true }));
+  view.button('Review assessment').click(); await flush();
+  view.button('Assess for ' + data.goal.title).click(); await flush();
+  const originalCheck = view.button('Check this assessment').getAttribute('aria-label');
+  expect(originalCheck).toContain(data.row.request.review.operationId);
+  view.button('Back to agent session').click(); await flush();
+  const before = fixture.timeline.length;
+  view.button(historyAction).click(); await flush();
+  const historyRequests = () => fixture.timeline.slice(before).filter(([name]) => name === 'goal_campaign_search');
+  expect(historyRequests()).toEqual([
+    ['goal_campaign_search', { action: 'personal_opening_assessment', entry: expect.any(String), request: { action: 'history', continuation: null } }],
+  ]);
+  if (mode === 'pending-linked') {
+    const row = [...view.root.querySelectorAll('button')].find(button => button.textContent?.startsWith('Read assessment ·'))!;
+    expect(row.textContent).toContain(data.row.request.review.operationId);
+    row.focus(); row.click(); await flush();
+    expect(view.root.textContent).toContain('Original assessment recovered.');
+    expect(historyRequests()).toEqual([
+      ['goal_campaign_search', { action: 'personal_opening_assessment', entry: expect.any(String), request: { action: 'history', continuation: null } }],
+      ['goal_campaign_search', { action: 'personal_opening_assessment', entry: expect.any(String), request: { action: 'check', original: data.row.request } }],
+    ]);
+  } else expect(view.root.textContent).toContain('No saved assessments for previously verified openings.');
+  view.button('Back to agent session').click(); await flush();
+  view.button('Previously verified openings').click(); await flush(); view.button('Review opening').click(); await flush();
+  const check = view.button('Check this assessment'); expect(check.getAttribute('aria-label')).toBe(originalCheck);
+  const requests = () => fixture.timeline.filter(([name]) => name === 'goal_campaign_search').map(([, input]) =>
+    (input as { request: { action: string; original?: unknown } }).request);
+  expect(requests().filter(req => req.action === 'review')).toHaveLength(1);
+  expect(requests().filter(req => req.action === 'assess')).toEqual([{ action: 'assess', original: data.row.request }]);
+  const earlierChecks = mode === 'pending-linked' ? [{ action: 'check', original: data.row.request }] : [];
+  expect(requests().filter(req => req.action === 'check')).toEqual(earlierChecks);
+  check.click(); await flush();
+  expect(requests().filter(req => req.action === 'check')).toEqual([...earlierChecks, { action: 'check', original: data.row.request }]);
+  expect(view.root.textContent).toContain(mode === 'pending-linked' ? 'Saved assessment for ' + data.goal.title : 'original assessment is unconfirmed');
+  expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+});
+
 describe('goal agent session through the normal desktop shell', () => {
+  it.each(['ready', 'denied', 'abandoned'] as const)('reads personal History only with the verified-opening child when %s', async outcome => {
+    const delayed = deferred();
+    const seen: [string, unknown][] = [];
+    const caller: Call = async (command, args) => {
+      seen.push([command, args?.input]);
+      if (command === 'open_saved_goal_entry') return { goal: earlier, entry: requestId };
+      if (command === 'enter_verified_openings') return outcome === 'denied' ? null : mandateId;
+      if (command === 'return_from_verified_openings') return operationId;
+      if (command === 'leave_saved_goal_entry') return null;
+      if (command === 'goal_campaign_search') return outcome === 'abandoned' ? delayed.promise : { rows: [], next: null };
+      throw new Error('Unexpected History command ' + command);
+    };
+    const view = setup(async command => { throw new Error(command); }, undefined, { retainedInvoke: caller });
+    await flush();
+    view.action('toggle-earlier-goals').click(); await flush();
+    view.action('open-earlier-goal').click(); await flush();
+    const personalReads = () => seen.filter(([name]) => name === 'goal_campaign_search');
+    expect(personalReads()).toEqual([]);
+    view.action('verified-opening-history').click(); await flush();
+    expect(seen.filter(([name]) => name === 'enter_verified_openings')).toEqual([
+      ['enter_verified_openings', { entry: requestId }],
+    ]);
+    expect(personalReads()).toEqual(outcome === 'denied' ? [] : [['goal_campaign_search', {
+      action: 'personal_opening_assessment', entry: mandateId, request: { action: 'history', continuation: null },
+    }]]);
+    if (outcome === 'abandoned') {
+      view.dispose();
+      delayed.resolve({ rows: [], next: null }); await flush();
+      expect(seen).toContainEqual(['leave_saved_goal_entry', { entry: mandateId }]);
+      expect(seen.some(([name]) => name === 'return_from_verified_openings')).toBe(false);
+      return;
+    }
+    expect(view.root.textContent).toContain(outcome === 'denied'
+      ? 'This goal entry is no longer available. Return to the goal to continue.' : 'No saved assessments for previously verified openings.');
+    view.button('Back to goal').click(); await flush();
+    expect(document.activeElement).toBe(view.action('verified-opening-history'));
+    expect(seen.filter(([name]) => name === 'return_from_verified_openings')).toEqual(
+      outcome === 'denied' ? [] : [['return_from_verified_openings', { entry: mandateId }]]);
+    expect(personalReads()).toHaveLength(outcome === 'denied' ? 0 : 1);
+    view.dispose();
+  });
+
   describe.each(['direct', 'agent'] as const)('native verified-opening entry from %s', surface => {
     it.each(['returned', 'denied', 'abandoned'] as const)('opens once and retains the correct owner when %s', async outcome => {
       const delayed = deferred();
@@ -168,7 +556,9 @@ describe('goal agent session through the normal desktop shell', () => {
         view.action('open-earlier-goal').click(); await flush();
       }
       const parent = surface === 'direct' ? requestId : applicationId;
-      expect(view.root.querySelector('[data-action=verified-opening-history]')).toBeNull();
+      const history = view.root.querySelector('[data-action=verified-opening-history]');
+      if (surface === 'direct') expect(history?.textContent).toBe('Requirements and evidence for previously verified openings');
+      else expect(history).toBeNull();
       view.button('Previously verified openings').click(); await flush();
       expect(timeline.filter(([name]) => name === 'enter_verified_openings')).toEqual([
         ['enter_verified_openings', { entry: parent }],

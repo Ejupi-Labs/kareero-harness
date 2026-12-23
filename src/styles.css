@@ -722,6 +722,18 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .verified-opening-citation { color: var(--muted); padding-block: .8rem 1.2rem; border-block-end: 1px solid var(--border); margin-block-end: 1.2rem; }
 .verified-opening-citation h3 { color: var(--ink); margin-block-end: .45rem; }
 .verified-opening-evidence blockquote { margin: .55rem 0 1.4rem; max-inline-size: 70ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.personal-opening-assessment { margin-block: 1.3rem 1.7rem; border-block-end: 1px solid var(--border); padding-block-end: 1.3rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.personal-opening-assessment > p { max-inline-size: 65ch; margin-block: .5rem; }
+.personal-opening-assessment :is(fieldset, label, input, select, button) { min-inline-size: 0; max-inline-size: 100%; }
+.personal-opening-assessment fieldset { margin-block: .85rem; padding: .8rem 1rem 1rem; }
+.personal-opening-assessment .field { margin-block-start: .8rem; }
+.personal-opening-assessment select { width: 100%; min-height: 2.75rem; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: .4rem; padding: .45rem .6rem; }
+.personal-opening-assessment .personal-assessment-fact { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .7rem; min-block-size: 2.75rem; font-weight: 400; }
+.personal-assessment-fact input { inline-size: 1.3rem; block-size: 1.3rem; margin-block-start: .15rem; padding: 0; accent-color: var(--action); }
+.personal-opening-assessment .actions { margin-block-start: 1rem; gap: .75rem; align-items: flex-start; }
+.personal-opening-assessment .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); }
+.personal-opening-assessment .personal-assessment-review > section > ul { padding-inline-start: 1.4rem; }
+.personal-opening-assessment .personal-assessment-review li { margin-block: .6rem; }
 .verified-openings > .button { margin-block-start: 1.7rem; }
 @media (max-width: 650px), (max-height: 500px) {
   .verified-openings > h1 { font-size: 1.45rem; line-height: 1.24; }

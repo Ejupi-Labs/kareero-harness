@@ -121,6 +121,10 @@ mod supported {
     }
 
     impl OriginalCampaign {
+        pub(super) fn current(&self) -> bool {
+            self.continuity.current()
+        }
+
         pub(super) fn pin(held: &HeldSavedGoal<'_>) -> std::result::Result<Self, Unavailable> {
             held.check_current()?;
             let original = Self::open(held.profile, held.original_profile)?;
@@ -201,6 +205,21 @@ mod supported {
                 Option<(&rusqlite::Connection, crate::store_file::Witness)>,
             ) -> std::result::Result<T, Unavailable>,
         ) -> std::result::Result<T, Unavailable> {
+            self.with_snapshot_checked(profile, original_profile, current, |original, _| {
+                project(original)
+            })
+        }
+
+        pub(super) fn with_snapshot_checked<T>(
+            &self,
+            profile: &Path,
+            original_profile: &File,
+            current: impl Fn() -> std::result::Result<(), Unavailable>,
+            project: impl FnOnce(
+                Option<(&rusqlite::Connection, crate::store_file::Witness)>,
+                &dyn Fn() -> std::result::Result<(), Unavailable>,
+            ) -> std::result::Result<T, Unavailable>,
+        ) -> std::result::Result<T, Unavailable> {
             let current = || {
                 if !self.continuity.current() {
                     return Err(Unavailable);
@@ -212,11 +231,15 @@ mod supported {
                 if !absent(original_profile) {
                     return Err(Unavailable);
                 }
-                let wire = project(None)?;
-                current()?;
-                if !absent(original_profile) {
-                    return Err(Unavailable);
-                }
+                let check = || {
+                    current()?;
+                    if !absent(original_profile) {
+                        return Err(Unavailable);
+                    }
+                    Ok(())
+                };
+                let wire = project(None, &check)?;
+                check()?;
                 return Ok(wire);
             };
             let root = original_profile.metadata().map_err(|_| Unavailable)?;
@@ -238,9 +261,12 @@ mod supported {
                 || current().is_ok(),
                 |db, verify| {
                     campaign::validate_campaign_store(db).map_err(|_| Unavailable)?;
-                    let wire = project(Some((db, witness)))?;
-                    verify().map_err(|_| Unavailable)?;
-                    current()?;
+                    let check = || {
+                        verify().map_err(|_| Unavailable)?;
+                        current()
+                    };
+                    let wire = project(Some((db, witness)), &check)?;
+                    check()?;
                     Ok(wire)
                 },
             )
@@ -249,6 +275,87 @@ mod supported {
     #[cfg(test)]
     mod scanner_tests {
         include!("public_opening_scanner_tests.rs");
+    }
+}
+
+/// Hold the actual original Campaign across a two-step personal review. No SQLite
+/// connection survives a user interaction; each use reads the pinned original.
+pub(super) struct PinnedAssessmentSource {
+    original: supported::OriginalCampaign,
+    reference: String,
+    pub(super) workspace: crate::store_file::Witness,
+    pub(super) observation: crate::vacancy_assessment::official_observation::OfficialObservation,
+}
+
+impl PinnedAssessmentSource {
+    pub(super) fn current(&self) -> bool {
+        self.original.current()
+            && super::positive_age(campaign::now(), self.observation.observed_at)
+    }
+
+    pub(super) fn reference(&self) -> &str {
+        &self.reference
+    }
+
+    pub(super) fn pin(held: &HeldSavedGoal<'_>, reference: String, at: i64) -> Result<Self> {
+        let original =
+            supported::OriginalCampaign::pin(held).map_err(|_| Error::ReviewUnavailable)?;
+        let (workspace, observation) = original
+            .with_snapshot_checked(
+                held.profile,
+                held.original_profile,
+                || held.check_current(),
+                |snapshot, _| {
+                    Ok(match snapshot {
+                        Some((db, workspace)) => super::assessment_observation(
+                            db,
+                            workspace,
+                            &held.goal.id,
+                            &reference,
+                            at,
+                        )
+                        .map(|observation| (workspace, observation)),
+                        None => Err(Error::StaleEvidence),
+                    })
+                },
+            )
+            .map_err(|_| Error::ReviewUnavailable)??;
+        Ok(Self {
+            original,
+            reference,
+            workspace,
+            observation,
+        })
+    }
+
+    pub(super) fn with_current<T>(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        at: i64,
+        action: impl FnOnce(&dyn Fn() -> std::result::Result<(), Unavailable>) -> Result<T>,
+    ) -> std::result::Result<Result<T>, Unavailable> {
+        self.original.with_snapshot_checked(
+            held.profile,
+            held.original_profile,
+            || held.check_current(),
+            |snapshot, check| {
+                Ok((|| {
+                    let (db, workspace) = snapshot.ok_or(Error::StaleEvidence)?;
+                    if workspace != self.workspace
+                        || super::assessment_observation(
+                            db,
+                            workspace,
+                            &held.goal.id,
+                            &self.reference,
+                            at,
+                        )? != self.observation
+                    {
+                        return Err(Error::StaleEvidence);
+                    }
+                    action(check)
+                })())
+            },
+        )
     }
 }
 

@@ -43,6 +43,48 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$fixture_root"
           export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
           cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+      - name: Reopen saved assessments as a fresh Linux applicant
+        timeout-minutes: 12
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$CHECK_ENVIRONMENT" = github-hosted
+          test "$(id -u)" != 0
+          driver=tests/desktop-distribution/applicant_assessment_check.py
+          python3 -ISB -m unittest discover -s tests/desktop-distribution -p test_applicant_assessment_check.py
+          binary="$(cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-run --message-format=json |
+            python3 -ISB "$driver" select)"
+
+          # Use a fresh registered home. The hosted runner's own home is never modified.
+          account=kareero-check
+          if getent passwd "$account" >/dev/null || getent group "$account" >/dev/null; then exit 1; fi
+          stage="$(sudo -n mktemp -d /var/lib/kareero-assessment.XXXXXXXXXX)"
+          [[ "$stage" =~ ^/var/lib/kareero-assessment\.[a-zA-Z0-9]{10}$ ]]
+          created=no
+          cleanup() {
+            if [[ "$created" == yes ]]; then
+              test "$(getent passwd "$account" | cut -d: -f6)" = "$stage/home"
+              sudo -n /usr/sbin/userdel "$account"
+            fi
+            sudo -n rm -rf --one-file-system -- "$stage"
+          }
+          trap cleanup EXIT
+          sudo -n /usr/sbin/useradd --system --no-create-home --no-log-init --user-group \
+            --home-dir "$stage/home" --shell /usr/sbin/nologin "$account"
+          created=yes
+          sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home"
+          sudo -n install -m 0550 -g "$account" "$binary" "$stage/assessment-tests"
+          sudo -n install -m 0440 -g "$account" "$driver" "$stage/check.py"
+          sudo -n chgrp "$account" "$stage"
+          sudo -n chmod 0750 "$stage"
+          # The service owns the entire process group, including the writer and reader.
+          sudo -n systemd-run --quiet --wait --pipe --collect --uid="$account" --gid="$account" \
+            --working-directory="$stage/home" --property=RuntimeMaxSec=480s --property=TimeoutStopSec=10s \
+            --property=KillMode=control-group --property=PrivateNetwork=yes --property=NoNewPrivileges=yes \
+            --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \
+            /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home" \
+            /usr/bin/python3 -ISB "$stage/check.py" prove
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v

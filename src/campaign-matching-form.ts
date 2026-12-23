@@ -1,13 +1,18 @@
 import { newCriterion, type CriterionDraft, type MatchingDraft, type MatchingPlan } from './campaign-matching';
 import type { Fact } from './local-profile-facts';
 
-export function matchingForm(doc: Document, draft: MatchingDraft, facts: Fact[] | null, update: (focus?: string) => void, loadFacts: () => void) {
+export function matchingForm(doc: Document, draft: MatchingDraft, facts: Fact[] | null, update: (focus?: string) => void, loadFacts: () => void,
+  localOnly = false) {
   const box = doc.createElement('fieldset');
-  const legend = doc.createElement('legend'); legend.textContent = 'Vacancy matching'; box.append(legend);
+  const legend = doc.createElement('legend'); legend.textContent = localOnly ? 'Matching criteria for this goal' : 'Vacancy matching'; box.append(legend);
   function label(parent: HTMLElement, name: string, input: HTMLElement) {
     const row = doc.createElement('label');
     const caption = doc.createElement('span'); caption.textContent = name;
-    row.className = 'field'; row.append(caption, input); parent.append(row);
+    row.className = 'field';
+    if (localOnly && input instanceof HTMLInputElement && input.type === 'checkbox') {
+      row.classList.add('personal-assessment-fact'); row.append(input, caption);
+    } else row.append(caption, input);
+    parent.append(row);
   }
   function select(parent: HTMLElement, name: string, value: string, items: [string, string][], change: (value: string) => void, id?: string) {
     const control = doc.createElement('select');
@@ -24,15 +29,18 @@ export function matchingForm(doc: Document, draft: MatchingDraft, facts: Fact[] 
     const control = doc.createElement('button'); control.type = 'button'; control.textContent = name; control.className = 'button button-secondary';
     control.addEventListener('click', run); parent.append(control); return control;
   }
-  const enable = doc.createElement('input'); enable.type = 'checkbox'; enable.checked = draft.enabled; enable.id = 'enable-vacancy-matching';
-  enable.addEventListener('change', () => { draft.enabled = enable.checked; update(enable.id); if (draft.enabled) loadFacts(); });
-  label(box, 'Assess vacancies against my criteria', enable);
+  if (!localOnly) {
+    const enable = doc.createElement('input'); enable.type = 'checkbox'; enable.checked = draft.enabled; enable.id = 'enable-vacancy-matching';
+    enable.addEventListener('change', () => { draft.enabled = enable.checked; update(enable.id); if (draft.enabled) loadFacts(); });
+    label(box, 'Assess vacancies against my criteria', enable);
+  }
   if (!draft.enabled) return box;
   draft.criteria.forEach((c, i) => {
     const group = doc.createElement('fieldset'); const title = doc.createElement('legend');
     title.textContent = 'Criterion ' + (i + 1); group.append(title); box.append(group);
     const nameId = 'matching-label-' + i, typeId = 'matching-type-' + i, formatId = 'matching-format-' + i;
-    input(group, 'Criterion name (optional)', c.label, v => c.label = v, false, nameId);
+    const requiresName = c.kind === 'employer' && c.format === 'number';
+    input(group, requiresName ? 'Criterion name' : 'Criterion name (optional)', c.label, v => c.label = v, requiresName, nameId);
     select(group, 'Importance', c.mode, [['required', 'Required'], ['preferred', 'Preferred']], v => c.mode = v as CriterionDraft['mode']);
     select(group, 'Compare', c.kind, [['condition','Working condition'], ['hours','Weekly hours'], ['skill','Skill or experience'],
       ['title', 'Job title'], ['organization', 'Employer name'], ['location', 'Location'],
@@ -65,10 +73,10 @@ export function matchingForm(doc: Document, draft: MatchingDraft, facts: Fact[] 
   });
   select(box, 'When required evidence is unknown', draft.unknownEvidence, [['ask', 'Keep for review'], ['skip', 'Skip the vacancy']],
     v => draft.unknownEvidence = v as MatchingDraft['unknownEvidence']);
-  select(box, 'Interpret unclear posting language', draft.interpretation, [['off', 'Use local evidence only'],
+  if (!localOnly) select(box, 'Interpret unclear posting language', draft.interpretation, [['off', 'Use local evidence only'],
     ['review', 'Ask the selected model for a proposal to review'], ['delegate', 'Allow corroborated model interpretations']],
     v => { draft.interpretation = v as MatchingDraft['interpretation']; update('interpretation-policy'); }, 'interpretation-policy');
-  if (draft.interpretation !== 'off') {
+  if (!localOnly && draft.interpretation !== 'off') {
     const info = doc.createElement('p'); info.textContent = 'The selected model receives verified posting text, the criteria in scope and the confirmed contributions you choose below.';
     box.append(info);
     input(box, 'Maximum model interpretations per campaign revision', draft.maxInterpretations, v => draft.maxInterpretations = v);
@@ -83,21 +91,28 @@ export function matchingForm(doc: Document, draft: MatchingDraft, facts: Fact[] 
   if (!facts?.length) {
     const info = doc.createElement('p'); info.textContent = facts ? 'No confirmed contributions are available. Requirements can remain unknown.' : 'Confirmed contributions have not been loaded.';
     contributions.append(info);
-    if (!facts) button(contributions, 'Load confirmed contributions', loadFacts);
+    if (!facts && !localOnly) button(contributions, 'Load confirmed contributions', loadFacts);
   }
+  if (localOnly) button(contributions, facts ? 'Refresh Career profile' : 'Use Career profile', loadFacts).dataset.personalFactsLoad = '';
   for (const f of facts ?? []) {
     const control = doc.createElement('input'); control.type = 'checkbox';
+    if (localOnly) { control.dataset.factId = f.id; control.dataset.factRevision = f.revision; }
     control.checked = draft.selectedFacts.some(ref => ref.id === f.id && ref.revision === f.revision);
     control.addEventListener('change', () => {
       draft.selectedFacts = draft.selectedFacts.filter(ref => ref.id !== f.id);
       if (control.checked) draft.selectedFacts.push({ id: f.id, revision: f.revision });
     });
-    label(contributions, f.contribution + ' — ' + f.source, control);
+    label(contributions, f.contribution + ' — ' + f.source + (localOnly ? ' · Confirmed ' + f.confirmedAt + ' · Revision ' + f.revision : ''), control);
   }
   return box;
 }
 
-export function matchingSummary(doc: Document, plan: MatchingPlan, facts: Fact[] | null, model?: string) {
+export function matchingCriterionName(plan: MatchingPlan, criterion: MatchingPlan['criteria'][number]) {
+  return plan.criteria.filter(item => item.label === criterion.label).length > 1
+    ? 'Criterion ' + (plan.criteria.indexOf(criterion) + 1) + ' · ' + criterion.label : criterion.label;
+}
+
+export function matchingSummary(doc: Document, plan: MatchingPlan, facts: Fact[] | null, model?: string, showConfirmation = false) {
   const group = doc.createElement('section');
   const title = doc.createElement('h3'); title.textContent = 'Matching criteria'; group.append(title);
   const list = doc.createElement('ul');
@@ -106,7 +121,7 @@ export function matchingSummary(doc: Document, plan: MatchingPlan, facts: Fact[]
   for (const c of plan.criteria) {
     const item = doc.createElement('li');
     const r = c.rule;
-    item.textContent = [c.label, c.mode, r.kind === 'employer' ? 'Employer requirement' : r.accepted].join(' · ');
+    item.textContent = [matchingCriterionName(plan, c), c.mode, r.kind === 'employer' ? 'Employer requirement' : r.accepted].join(' · ');
     const lines: string[] = [];
     if (r.kind === 'metadata') lines.push('Posting field: ' + r.field);
     else if (r.kind === 'offer') lines.push('Posting text: ' + r.phrases.map(describePhrase).join(' / '));
@@ -132,7 +147,7 @@ export function matchingSummary(doc: Document, plan: MatchingPlan, facts: Fact[]
   group.append(label);
   for (const ref of plan.selectedFacts) {
     const item = doc.createElement('li'), f = facts?.find(f => f.id === ref.id && f.revision === ref.revision);
-    item.textContent = (f ? f.contribution + ' — ' + f.source : ref.id) + ' · Revision ' + ref.revision; refs.append(item);
+    item.textContent = (f ? f.contribution + ' — ' + f.source + (showConfirmation ? ' · Confirmed ' + f.confirmedAt : '') : ref.id) + ' · Revision ' + ref.revision; refs.append(item);
   }
   if (plan.selectedFacts.length) group.append(refs);
   if (plan.semantic) {

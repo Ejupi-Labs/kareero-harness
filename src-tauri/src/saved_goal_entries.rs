@@ -117,12 +117,22 @@ pub(crate) struct EntryInput {
     entry: String,
 }
 
+impl Entry {
+    fn retire_personal_review(&self) {
+        if matches!(&self.route, Route::Feature(child) if child.is_verified_opening()) {
+            crate::campaign::retire_personal_opening_reviews(self.handle);
+        }
+    }
+}
+
 impl Entries {
     pub(crate) fn begin_open(&self) -> Result<Uuid, Unavailable> {
         let handle = Uuid::new_v4();
         let mut current = self.0.lock().map_err(|_| Unavailable)?;
         current.opening = Some(handle);
-        current.entry = None;
+        if let Some(entry) = current.entry.take() {
+            entry.retire_personal_review();
+        }
         Ok(handle)
     }
 
@@ -187,6 +197,7 @@ impl Entries {
                 .as_mut()
                 .filter(|entry| entry.handle == handle)
             {
+                entry.retire_personal_review();
                 entry.applicant = None;
                 return Ok(OpenedGoal {
                     goal: entry.opened.clone(),
@@ -249,6 +260,7 @@ impl Entries {
             .as_mut()
             .filter(|e| e.handle == handle && e.caller == *caller)
             .ok_or(Unavailable)?;
+        entry.retire_personal_review();
         entry.handle = next_handle;
         entry.route = next;
         Ok(entry.handle.to_string())
@@ -256,12 +268,11 @@ impl Entries {
 
     pub(crate) fn leave(&self, caller: &Caller, handle: Uuid) -> Result<(), Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
-        if state
+        if let Some(entry) = state
             .entry
-            .as_ref()
-            .is_some_and(|e| e.caller == *caller && e.handle == handle)
+            .take_if(|e| e.caller == *caller && e.handle == handle)
         {
-            state.entry = None;
+            entry.retire_personal_review();
         }
         Ok(())
     }
@@ -270,6 +281,9 @@ impl Entries {
         if window == "main"
             && let Ok(mut state) = self.0.lock()
         {
+            if let Some(entry) = state.entry.take() {
+                entry.retire_personal_review();
+            }
             *state = Current::default();
         }
     }

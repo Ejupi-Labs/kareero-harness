@@ -50,3 +50,11 @@ T001 gates executable work. T002 establishes the native proof contract for T003.
 - [ ] Review both contracts and the cross-goal walkthrough before implementation. Qualify new native holds against real settled records, controlled substitutions, selection changes and separate historical reads.
 - [ ] Connect only the main-window public reader. Verify denial of other purposes through actual native entry and command boundaries, in addition to the successful search and preview.
 - [ ] Run the [active selection comparisons](acceptance-matrix.md#linux-amendment--active-first-selection-during-a-local-read) and both installed parent routes. Record independent code, design and quality decisions and exact hosted checks. Keep later enrollment and writing requirements open.
+
+## Check the original preparation in the warm owner
+
+- [ ] Reproduce and qualify the unextended original whose warm Check disagrees with [the completed prefix](contracts/applicant-enrollment.md#bind-the-warm-affirmative-check-to-the-original-preparation). Review the amendment before making the production change. Preserve publication-failure behavior, exercised legacy compatibility and the existing public reader and refusal of unrelated actions. Repeat [the controlled comparison](quickstart.md#compare-the-completed-original-before-and-after-restart), relevant original and release tests and independent review.
+
+## Personal assessment authority
+
+- [ ] Verify the [new purposes](contracts/applicant-enrollment.md#personal-assessment-access-for-a-current-saved-goal) under the original first selection. Test withdrawn and replaced roots, missing evidence, late release, wrong child, old public/controlled permission, separate personal History and no unrelated grants. Pair the ordinary desktop proof with the [destination walkthrough](../reuse-verified-vacancy-across-goals/quickstart.md#decide-twice-on-one-public-posting).

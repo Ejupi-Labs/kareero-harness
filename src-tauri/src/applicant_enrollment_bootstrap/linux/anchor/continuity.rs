@@ -73,6 +73,12 @@ impl OriginalContinuity {
         };
         self.observe_changes(original, events)
     }
+    /// Watch an existing database whose ordinary readers may open writable
+    /// descriptors for journal recovery. A close alone does not change contents.
+    pub(crate) fn observe_database(&self, main: &File) -> Result<(), Unconfirmed> {
+        self.observe_changes(main, libc::IN_MODIFY)
+    }
+
     pub(super) fn observe_changes(&self, original: &File, events: u32) -> Result<(), Unconfirmed> {
         let mut state = self.0.lock().map_err(|_| Unconfirmed)?;
         let queue = state.as_ref().ok_or(Unconfirmed)?;
@@ -117,6 +123,73 @@ impl OriginalContinuity {
             return false;
         }
         true
+    }
+}
+
+/// Preserve the absence of exact names during a passive read and its reply.
+/// The independently opened parent descriptor carries no account or registry lock.
+#[derive(Clone)]
+pub(super) struct AbsentReadNames(Arc<Mutex<AbsentReadNamesState>>);
+
+struct AbsentReadNamesState {
+    parent: File,
+    names: &'static [&'static CStr],
+    events: Option<EventQueue>,
+}
+
+impl AbsentReadNames {
+    pub(super) fn observe(
+        parent: &File,
+        names: &'static [&'static CStr],
+    ) -> Result<Self, Unconfirmed> {
+        let parent = File::open(descriptor_path(parent))?;
+        let events = EventQueue::open()?;
+        events.watch(
+            &parent,
+            libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO
+                | libc::IN_MOVE_SELF
+                | libc::IN_DELETE_SELF
+                | libc::IN_ATTRIB,
+        )?;
+        let observed = Self(Arc::new(Mutex::new(AbsentReadNamesState {
+            parent,
+            names,
+            events: Some(events),
+        })));
+        observed.current().then_some(observed).ok_or(Unconfirmed)
+    }
+
+    pub(super) fn current(&self) -> bool {
+        self.0.lock().is_ok_and(|mut state| state.current())
+    }
+}
+
+impl AbsentReadNamesState {
+    fn current(&mut self) -> bool {
+        let Some(events) = self.events.as_mut() else {
+            return false;
+        };
+        let names = self.names;
+        let unchanged = |queue: &mut EventQueue| {
+            queue.drain(|_, name| {
+                if name.is_empty() || names.iter().any(|required| required.to_bytes() == name) {
+                    return Err(Unconfirmed);
+                }
+                Ok(())
+            })
+        };
+        let current = unchanged(events).is_ok()
+            && names
+                .iter()
+                .all(|name| observed_leaf(&self.parent, name).is_ok_and(|found| found.is_none()))
+            && unchanged(events).is_ok();
+        if !current {
+            self.events = None;
+        }
+        current
     }
 }
 
