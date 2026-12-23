@@ -387,10 +387,26 @@ impl Inbox {
         } else {
             Outcome::OccupiedDifferent
         };
-        let expired = op.as_ref().is_some_and(|o| {
-            !(0..86400).contains(&(now.unix_timestamp().saturating_sub(o.first_seen)))
-        });
-        let mut response = if expired && !matched {
+        let age = op
+            .as_ref()
+            .map(|o| now.unix_timestamp().saturating_sub(o.first_seen));
+        let expired = age.is_some_and(|seconds| !(0..86400).contains(&seconds));
+        // A later status may recover an exact commit whose observation is still linked.
+        let linked_status = if request.payload.is_none()
+            && !matched
+            && age.is_some_and(|seconds| seconds >= 86400)
+            && let Some((_, receipt)) = op.as_ref().and_then(|o| o.commit.as_ref())
+        {
+            let goal: Option<String> = tx.query_row(
+                "SELECT goal_id FROM listings WHERE receipt=?1",
+                [receipt],
+                |row| row.get(0),
+            )?;
+            goal.as_deref().is_some_and(valid_id)
+        } else {
+            false
+        };
+        let mut response = if expired && !matched && !linked_status {
             request.reply(Outcome::Unavailable)
         } else if let Some((exchange, receipt)) = op.as_ref().and_then(|o| o.commit.as_ref()) {
             let mut reply = request.reply(Outcome::RecordedForThisSend);
