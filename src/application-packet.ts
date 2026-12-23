@@ -28,6 +28,7 @@ import {
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
+import { focusWorkspaceControl } from './workspace-focus';
 
 let nextPacketLabel = 0;
 
@@ -979,7 +980,12 @@ export function mountApplicationPacket(
     if (context && !pending && !unreadable && !attachmentReview && (context.history.length || captured && choosing)) panel.append(historyPanel());
     panel.append(button('Back to listing', leaveListing));
     host.replaceChildren(panel);
-    if (focus) heading.focus();
+    if (focus) {
+      // Saving replaces the review at its bottom with the pending heading.
+      // Settle our own reveal before the visit starts tracking later scrolling.
+      if (pending) focusWorkspaceControl(heading);
+      else heading.focus();
+    }
   }
   async function load() {
     let loaded: PacketContext | undefined;
