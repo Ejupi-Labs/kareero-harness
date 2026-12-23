@@ -241,3 +241,118 @@ it('does not use a person Agent parent, and bounds waiting for a missing handle 
   handle.resolve(direct); await flush();
   expect(commands(data, 'read_panta_search_criteria')).toHaveLength(0);
 });
+
+it.each([
+  ['save', 'matching', false], ['save', 'competing', true],
+  ['remove', 'competing', false], ['remove', 'matching', true],
+] as const)('checks a published %s that rejects unavailable against a %s snapshot after close=%s', async (operation, outcome, closeBeforeReply) => {
+  const data = fixture(); data.records.set(goal.id, saved());
+  const view = mount(data); await view.open(operation === 'save' ? 'direct' : 'agent'); view.enter(second);
+  view.click('Saved criteria'); await flush();
+  view.click(operation === 'save' ? 'Save current criteria' : 'Remove saved criteria');
+  const response = deferred(); let publishedRequest = '';
+  const payload = operation === 'save' ? second : null;
+  data.retained.mockImplementationOnce(async (_command, args) => {
+    const input = args?.input as { requestId: string; expectedRevision: string; criteria: VacancyBrief | null };
+    publishedRequest = input.requestId;
+    data.records.set(goal.id, saved(input.criteria, goal.id, id(8), input.requestId));
+    await response.promise; throw 'unavailable';
+  });
+  view.click(operation === 'save' ? 'Confirm save' : 'Confirm removal'); await flush();
+  expect(commands(data, 'change_panta_search_criteria')).toEqual([['change_panta_search_criteria', { input: {
+    entry: operation === 'save' ? direct : search, goalId: goal.id, expectedRevision: id(6), requestId: publishedRequest, criteria: payload } }]]);
+  expect(data.records.get(goal.id)?.criteria).toEqual(payload);
+  const comparison = view.root.querySelector<HTMLElement>('#saved-panta-criteria')!;
+  expect(comparison.textContent).toContain('can still finish');
+  if (closeBeforeReply) {
+    view.click('Close');
+    expect(comparison.hidden).toBe(true);
+    expect(document.activeElement).toBe(view.button('Saved criteria'));
+  }
+  const terms = view.controls().terms; terms.focus(); terms.value = 'warehouse supervisor';
+  terms.dispatchEvent(new Event('input', { bubbles: true })); terms.setSelectionRange(2, 8);
+  response.resolve(null); await flush();
+  expect(document.activeElement).toBe(terms); expect(terms.selectionStart).toBe(2); expect(terms.selectionEnd).toBe(8);
+  if (!closeBeforeReply) expect(comparison.textContent).toContain('could not confirm');
+  if (outcome === 'competing') data.records.set(goal.id, saved(first, goal.id, id(9), id(11)));
+  if (closeBeforeReply) view.click('Saved criteria'); else view.click('Check saved criteria again');
+  await flush();
+  if (outcome === 'matching') {
+    expect(comparison.textContent).toContain('earlier change is confirmed');
+    expect(comparison.textContent).toContain(operation === 'save' ? second.terms : 'No saved criteria');
+  } else {
+    expect(comparison.textContent).toContain('earlier change is unconfirmed');
+    expect(comparison.textContent).toContain(first.terms);
+    view.click('Check saved criteria again'); await flush();
+    expect(comparison.textContent).toContain('earlier change is unconfirmed');
+  }
+  expect(view.values()).toEqual({ ...second, terms: 'warehouse supervisor' });
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  expect(providerOperations(data)).toEqual([]);
+});
+
+it('can close and reopen an issued change before its reply and verify the published request passively', async () => {
+  const data = fixture(); const view = mount(data); await view.open(); view.enter(first);
+  view.click('Saved criteria'); await flush(); view.click('Save current criteria');
+  const response = deferred();
+  data.retained.mockImplementationOnce(async (_command, args) => {
+    const input = args?.input as { requestId: string; criteria: VacancyBrief };
+    data.records.set(goal.id, saved(input.criteria, goal.id, id(8), input.requestId));
+    await response.promise; throw 'unavailable';
+  });
+  view.click('Confirm save'); await flush(); view.click('Close'); view.click('Saved criteria'); await flush();
+  const comparison = view.root.querySelector<HTMLElement>('#saved-panta-criteria')!;
+  expect(comparison.textContent).toContain('earlier change is confirmed');
+  expect(comparison.textContent).toContain(first.terms);
+  expect(comparison.textContent).not.toContain('Save current criteria');
+  response.resolve(null); await flush();
+  view.click('Check saved criteria again'); await flush();
+  expect(comparison.textContent).toContain('earlier change is confirmed');
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  expect(providerOperations(data)).toEqual([]);
+});
+
+it('does not present an unavailable issued change after leaving the person-operated Agent search entry', async () => {
+  const data = fixture(); const view = mount(data); await view.open('agent'); view.enter(first);
+  view.click('Saved criteria'); await flush(); view.click('Save current criteria');
+  const response = deferred();
+  data.retained.mockImplementationOnce(async (_command, args) => {
+    const input = args?.input as { requestId: string; criteria: VacancyBrief };
+    data.records.set(goal.id, saved(input.criteria, goal.id, id(8), input.requestId));
+    await response.promise; throw 'unavailable';
+  });
+  view.click('Confirm save'); await flush(); view.click('Back to agent session'); await flush();
+  expect(view.root.querySelector('#saved-panta-criteria')).toBeNull();
+  const before = document.activeElement;
+  response.resolve(null); await flush();
+  expect(document.activeElement).toBe(before);
+  expect(view.root.textContent).not.toContain('could not confirm the change');
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(1);
+  expect(providerOperations(data)).toEqual([]);
+});
+
+it('keeps pre-dispatch refusal unavailable and treats issued unavailable, invalid, timed-out and retired writes as unknown', async () => {
+  const call = vi.fn<Invoke>();
+  const unavailable = new RetainedSearchEntry(call, goal.id, Promise.resolve(null));
+  await expect(unavailable.changePantaCriteria('initial', id(10), first)).rejects.toBe('unavailable');
+  expect(call).not.toHaveBeenCalled();
+  const owner = new RetainedSearchEntry(call, goal.id, Promise.resolve(direct));
+  call.mockRejectedValueOnce('unavailable');
+  await expect(owner.readPantaCriteria()).rejects.toBe('unavailable');
+  call.mockRejectedValueOnce('unavailable');
+  await expect(owner.changePantaCriteria('initial', id(10), first)).rejects.toBe('unknown');
+  call.mockRejectedValueOnce({ code: 'stale' });
+  await expect(owner.changePantaCriteria(id(6), id(10), null)).rejects.toBe('unknown');
+  call.mockRejectedValueOnce('validation');
+  await expect(owner.changePantaCriteria(id(6), id(10), null)).rejects.toBe('validation');
+  vi.useFakeTimers();
+  const timedOut = deferred(); call.mockImplementationOnce(async () => timedOut.promise);
+  const pending = owner.changePantaCriteria(id(6), id(10), null);
+  const assertion = expect(pending).rejects.toBe('unknown');
+  await vi.advanceTimersByTimeAsync(10_001); await assertion;
+  timedOut.resolve(saved(null, goal.id, id(8), id(10))); await flush();
+  const late = deferred(); call.mockImplementationOnce(async () => late.promise);
+  const issued = owner.changePantaCriteria(id(6), id(10), null); await flush();
+  owner.close(); late.resolve(saved(null, goal.id, id(8), id(10)));
+  await expect(issued).rejects.toBe('unknown');
+});
