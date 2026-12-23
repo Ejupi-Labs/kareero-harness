@@ -23,6 +23,39 @@ CHECKS = {
     "fresh-reader": "KAREERO_ACCOUNT_CHECK fresh-reader receipts=3 originals=4",
     "late-names": "KAREERO_ACCOUNT_CHECK late-names refused=8 unrelated=4 originals=4",
 }
+COMMANDS = (
+    "strict_versioned_command_joins_the_literal_wire_corpus_without_opening_rejected_input",
+    "verified_genesis_and_multiple_reads_share_one_exact_pane",
+    "first_durable_pending_recovers_without_an_operation_identifier_or_second_save",
+    "lost_closed_reply_discovers_the_exact_change_and_keeps_old_receipts_passive",
+    "withdrawal_checks_its_own_source_and_add_starts_a_new_direction_after_conflict",
+    "early_and_delayed_attempt_retirement_cannot_displace_the_newer_pane",
+    "retirement_winning_before_native_open_admission_touches_no_store",
+    "retired_admitted_open_suppresses_its_late_reply_and_newer_open_qualifies",
+    "retirement_after_durable_commit_withholds_response_and_new_visit_discovers_it",
+    "same_label_selection_and_return_to_original_never_revive_a_visit",
+    "restored_original_route_does_not_readmit_a_pane_that_lost_continuity",
+    "document_replacement_invalidates_previous_visit_without_displacing_a_fresh_one",
+    "native_command_read_shares_custody_and_mutation_requires_exclusive_custody",
+)
+SETUP = (
+    "explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive",
+    "cancelled_and_existing_enrollment_never_authorize_writing_genesis",
+    "competing_check_and_withdrawal_between_holds_never_prepare_writing",
+    "writing_failure_preserves_fresh_enrollment_and_never_licenses_a_retry",
+)
+COEXISTENCE = (
+    "new_namespace_preserves_existing_assessments_and_other_authority_denials",
+    "new_namespace_keeps_the_existing_assessment_directory_capacity_boundary",
+)
+WRITING = PARENT + "writing_current_person::"
+CASES.update({name: WRITING + "writing_command::" + name for name in COMMANDS})
+CASES.update({name: WRITING + "store_initialization::" + name for name in (*SETUP, *COEXISTENCE)})
+CASES["writing-return"] = (WRITING + "writing_command::restart::"
+                           "lost_writing_reply_recovers_the_original_source_after_writer_exit")
+CHECKS.update({name: "KAREERO_WRITING_CHECK " + name for name in (*SETUP, *COEXISTENCE, *COMMANDS)})
+CHECKS["writing-return"] = "KAREERO_WRITING_CHECK fresh-reader confirmed=1 sources=1"
+WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
 APPLICATION = "com.ejupilabs.kareero"
 EVIDENCE = "personal-opening-restart-evidence.json"
@@ -77,7 +110,16 @@ def check_output(case, output):
     results = [line for line in lines if line.startswith("test result:")]
     require(len(results) == 1 and results[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
-    require([line for line in lines if line.startswith("KAREERO_ACCOUNT_CHECK ")] == [CHECKS[case]])
+    signals = [line for line in lines if line.startswith(("KAREERO_ACCOUNT_CHECK ", "KAREERO_WRITING_CHECK "))]
+    require(signals == [CHECKS[case]])
+    if case in COMMANDS or case in SETUP or case in COEXISTENCE:
+        require(lines.count("WRITING_CURRENT_PERSON_FIXTURE_ENTERED") == 1)
+    if case in COMMANDS or case in COEXISTENCE:
+        require(lines.count("STORE_WRITING_FIXTURE_ENTERED") == 1)
+    if case in COMMANDS or case == "writing-return":
+        require(lines.count("WRITING_COMMAND_FIXTURE_ENTERED") == 1)
+    if case in COMMANDS:
+        require(any(line.startswith("WRITING_COMMAND_BOUNDARY_REACHED action=") for line in lines))
     if case == "late-names":
         check_observations(lines)
 
@@ -138,14 +180,39 @@ def prepare_case(home, case):
     }
 
 
-def check_evidence(path):
+def read_record(path):
     try:
         meta = path.lstat()
     except FileNotFoundError:
         raise CheckFailed() from None
     require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
             and stat.S_IMODE(meta.st_mode) == 0o600 and 0 < meta.st_size <= 1024 * 1024)
-    data = json.loads(path.read_bytes())
+    return json.loads(path.read_bytes())
+
+
+def check_writing_record(path):
+    data = read_record(path)
+    require(set(data) == {"applicant", "change", "revision", "receipt", "writer_document",
+                          "writer_visit", "enrollment_hashes", "protected_hashes"})
+    require(set(data["applicant"]) == {"operationId", "applicantId", "enrollmentGeneration", "selectionGeneration"})
+    require(all(UUID(value).int != 0 for value in data["applicant"].values()))
+    document, visit = UUID(data["writer_document"]), UUID(data["writer_visit"])
+    require(document.int != 0 and visit.int != 0 and document != visit)
+    require(all(isinstance(data[key], dict) and data[key] for key in ("change", "revision")))
+    require(data["receipt"] == {"change": data["change"], "revision": data["revision"]})
+    originals = data["enrollment_hashes"]
+    require(isinstance(originals, list) and len(originals) == 5
+            and all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in originals))
+    protected = data["protected_hashes"]
+    require(isinstance(protected, dict) and protected)
+    for record in protected.values():
+        require(set(record) == {"device", "inode", "mode", "links", "sha256"})
+        require(all(type(record[key]) is int for key in ("device", "inode", "mode", "links")))
+        require(record["sha256"] is None or re.fullmatch(r"[a-f0-9]{64}", record["sha256"]))
+
+
+def check_evidence(path):
+    data = read_record(path)
     # The native reader validates receipt contents, byte hashes and original file identity.
     require(set(data) == {"goals", "receipts", "profile_hashes", "record_hashes"})
     require(isinstance(data["goals"], list) and len(data["goals"]) == 2
@@ -173,7 +240,8 @@ def prove_case(home, binary, case):
         selector = CASES[case]
         check_inventory(selector, invoke(binary, root, environment, ["--list", "--exact", selector]))
         evidence = root / EVIDENCE
-        require(not os.path.lexists(evidence))
+        writing = root / WRITING_EVIDENCE
+        require(not os.path.lexists(evidence) and not os.path.lexists(writing))
         with old.open("rb") as original:
             output = invoke(binary, root, environment, [selector, "--exact", "--show-output", "--test-threads=1"])
             check_output(case, output)
@@ -183,6 +251,10 @@ def prove_case(home, binary, case):
             check_evidence(evidence)
         else:
             require(not os.path.lexists(evidence))
+        if case == "writing-return":
+            check_writing_record(writing)
+        else:
+            require(not os.path.lexists(writing))
     require(not os.path.lexists(root) and not any(home.iterdir()))
 
 
