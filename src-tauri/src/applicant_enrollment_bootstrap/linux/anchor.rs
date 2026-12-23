@@ -1095,3 +1095,6 @@ impl AccountControlOwner {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod workspace_birth;
