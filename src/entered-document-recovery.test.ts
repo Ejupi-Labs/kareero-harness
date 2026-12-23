@@ -53,7 +53,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>) {
+function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, beforeCommit?: Promise<void>) {
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
   let review: Reviewed | undefined;
@@ -113,6 +113,7 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>) {
         expect(input).toEqual(operation);
         expect(committed).toBeNull();
         expect(review).toBeDefined();
+        if (beforeCommit) await beforeCommit;
         // The native receipt is durable before the delayed or lost acknowledgement.
         committed = { operation, version: 1, savedAt, reviewed: structuredClone(review!) };
         if (!acknowledgement) throw new Error('Acknowledgement unavailable');
@@ -484,5 +485,39 @@ it.each(surface)('closes the exact interrupted entered save and starts a fresh r
     expect(calls(command)).toHaveLength(0);
   expect(f.unexpectedEffects).toEqual([]);
   assertLocalOnly(packet(view));
+  await back();
+});
+
+it.each(surface)('opens the exact late winner during Close from %s without rereading current evidence', async entry => {
+  let commit!: () => void;
+  const f = fixture(undefined, undefined, new Promise<void>(resolve => { commit = resolve; }));
+  const first = f.mount();
+  await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+  await reviewEnteredPair(first);
+  await activate(button(packet(first), 'Save reviewed version'));
+  expect(f.saved).toBeNull();
+  first.retire();
+
+  const current = f.mount();
+  const back = await enter(current, entry, original);
+  await activate(button(packet(current), 'Check this save'));
+  expect(button(packet(current), 'Close unfinished save')).toBeTruthy();
+  f.loseCurrentFacts();
+  commit(); await flush();
+  expect(f.saved?.operation).toEqual(operation);
+  await activate(button(packet(current), 'Close unfinished save'));
+  expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: operation }]]);
+  expect(calls('get_packet_context')).toHaveLength(1);
+  expect(calls('save_application_packet')).toHaveLength(1);
+  expect(localStorage.getItem(storageKey(original))).toBeNull();
+  const saved = packet(current);
+  assertOriginalVisible(saved.textContent);
+  expect(saved.textContent).toContain(cvText);
+  expect(saved.textContent).toContain(letterText);
+  await activate(button(saved, 'Export Word documents'));
+  expect(calls('export_application_packet')).toEqual([['export_application_packet', { input: {
+    ...scopeFor(original), operationId: operation.operationId,
+  } }]]);
+  assertLocalOnly(packet(current));
   await back();
 });
