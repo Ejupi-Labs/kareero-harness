@@ -5,6 +5,8 @@ import { packetAdapter } from './local-packets';
 import { mountGoalManualListings } from './manual-listings';
 import { mountApplicationPacket } from './application-packet';
 import { createManualListings } from './local-manual-listings';
+import { createGoalAdapter } from './local-goals';
+import { mountApp } from './main';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
@@ -45,6 +47,50 @@ it('admits only goal-qualified canonical manual evidence in both editors', async
   const packet = packetAdapter(async () => ({ postings: [choice], facts: [], history: [] }));
   expect((await packet.context(scope)).postings).toEqual([choice]);
 });
+it('reveals the entire posting excerpt on the open goal without pulling a reader back after Tab', async () => {
+  const host = root();
+  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: enteredAt };
+  const adapter = createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal);
+  invoke.mockImplementation(async (command: string) => {
+    if (command === 'list_assessment_postings') return [choice];
+    if (command === 'list_vacancy_assessments') return [];
+    throw new Error('Unavailable on this device');
+  });
+  const mounted = mountApp(host, { adapter, entrance: false,
+    manualListingsAdapter: createManualListings(async () => ({ listings: [listing], nextAfterListingId: null })) });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await settle();
+    const group = host.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
+    group.open = true;
+    button(group, 'Assess for this goal').click();
+    await settle();
+    group.querySelector<HTMLInputElement>('[name=wantPlacement]')!.click();
+    const mode = group.querySelector<HTMLSelectElement>('[name=placementMode]')!;
+    mode.value = 'quote';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+    const field = group.querySelector<HTMLTextAreaElement>('[name=placementQuote]')!;
+    expect(field.matches(':disabled')).toBe(false);
+    // At 960 by 700 the focused entry began at y=597 and ended ten pixels below the client.
+    vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(86, window.innerHeight - 103, 789, 113));
+    scroll.mockClear();
+    field.focus();
+    await settle();
+    expect(document.activeElement).toBe(field);
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 20, behavior: 'instant' });
+    mode.focus();
+    await settle();
+    scroll.mockClear();
+    field.focus();
+    mode.focus();
+    await settle();
+    expect(document.activeElement).toBe(mode);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally { scroll.mockRestore(); mounted.dispose(); }
+});
+
 it('opens an assessment only on explicit shelf action and returns to the same control and listing', async () => {
   const host = root();
   invoke.mockImplementation(async (command: string) => {
