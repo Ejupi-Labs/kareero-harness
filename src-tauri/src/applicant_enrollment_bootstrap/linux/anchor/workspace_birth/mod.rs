@@ -16,6 +16,8 @@ mod ordinary_records;
 #[cfg(test)]
 mod ordinary_records_tests;
 #[cfg(test)]
+mod ordinary_preparation_tests;
+#[cfg(test)]
 mod ordinary_tests;
 mod records;
 mod tests;
