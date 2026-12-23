@@ -85,6 +85,22 @@ class FirefoxReceiptTests(unittest.TestCase):
         self.result['permissionReturn'] = None
         self.assertEqual(self.verify(self.result), self.result)
 
+    def test_permission_return_diagnostics_keep_the_native_offer_and_no_receipt(self):
+        native = self.result['observations'].index('firefox-native-grant-observed')
+        self.result.update(outcome='FAIL', observations=self.result['observations'][:native + 1],
+                           viewports=self.result['viewports'][:2], recordsSha256=None, permissionReturn=None)
+        reasons = ('firefox-permission-prompt-present', 'firefox-permission-popup-absent',
+                   'firefox-permission-off', 'firefox-permission-checking', 'firefox-permission-unavailable',
+                   'firefox-permission-allowed-offscreen', 'firefox-permission-unread-incomplete',
+                   'firefox-permission-evidence', 'firefox-permission-conflict')
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                failed = dict(self.result, reason=reason)
+                self.assertEqual(self.verify(failed), failed)
+                self.assertFalse(check.accepted(failed))
+                self.assertIsNone(self.verify(dict(failed, permissionReturn='fresh-read')))
+                self.assertIsNone(self.verify(dict(failed, reason=reason + ' private detail')))
+
 
 class FirefoxTransferTests(unittest.TestCase):
     def setUp(self):

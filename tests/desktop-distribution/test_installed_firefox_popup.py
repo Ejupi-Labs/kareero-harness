@@ -1,6 +1,8 @@
 """Synthetic refusal controls for the native Firefox UI observer."""
 
+from contextlib import contextmanager
 import importlib.util
+from itertools import chain, repeat
 from pathlib import Path
 import sys
 import types
@@ -1072,6 +1074,16 @@ class FirefoxPopupControls(unittest.TestCase):
             firefox.grant_prompt(choices + [choices[-1]], VIEW)
         self.assertIsNone(firefox.grant_prompt([*choices[:-1], dict(choices[-1], rect=(10, 600, 100, 25))], VIEW))
 
+    def test_permission_prompt_presence_recognizes_every_native_caption_role(self):
+        for role in ("label", "heading", "list item"):
+            with self.subTest(role=role):
+                choices = prompt()
+                choices[0]["role"] = role
+                self.assertEqual(firefox.grant_prompt(choices, VIEW), choices[-1])
+                self.assertTrue(firefox.prompt_present(choices))
+                self.assertFalse(firefox.prompt_present([dict(choices[0], ancestors=POPUP)]))
+                self.assertFalse(firefox.prompt_present([dict(choices[0], name=choices[0]["name"] + " other")]))
+
     def test_delivery_requires_one_exact_visible_receipt_and_settled_focus(self):
         result = row("Delivery result", "panel", description=firefox.RECEIPT)
         check = row("Check review status", "button", focused=True)
@@ -1107,18 +1119,53 @@ class FirefoxPopupControls(unittest.TestCase):
         session.popup_rows = Mock(return_value=(root, decision()))
         return session
 
-    def grant_session(self, returned):
+    @staticmethod
+    def absent_popup():
+        selected = row(firefox.TITLE, "page tab", ancestors=(("frame", "Mozilla Firefox"),))
+        selected["states"].add("SELECTED")
+        return [selected]
+
+    @staticmethod
+    def unread_allowed():
+        return [row("Read this listing", "button"), row("Local delivery is allowed.")]
+
+    @contextmanager
+    def permission_clock(self):
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with patch.object(firefox.time, "monotonic", side_effect=lambda: now[0]), \
+             patch.object(firefox.time, "sleep", side_effect=sleep):
+            yield now
+
+    def grant_sequence(self, *sequence):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.observations.extend(firefox.FIREFOX_STEPS[:5])
         root = row(firefox.POPUP, "document web", rect=VIEW)
         original = [row("Allow local delivery", "button"), *preview()]
-        session.snapshot = Mock(side_effect=[original, returned] + [returned] * 30)
-        session.popup_rows = Mock(side_effect=lambda rows: (root, rows))
+        session.snapshot = Mock(side_effect=chain([original], sequence, repeat(sequence[-1])))
+        session.popup_rows = Mock(side_effect=lambda rows: (None, []) if rows == self.absent_popup() else (root, rows))
+        session.fixture_selected = Mock(return_value=True)
         session.focus, session.key, session.click = Mock(), Mock(), Mock()
         session.wait = Mock(return_value=prompt()[-1])
+        session.open_popup = Mock()
         session.review = Mock(return_value=STAMP)
         session.read = Mock(return_value="2026-04-20T08:31:47.123Z")
         return session
+
+    def grant_session(self, returned):
+        return self.grant_sequence(returned)
+
+    def assert_no_post_grant_action(self, session):
+        session.read.assert_not_called()
+        session.review.assert_not_called()
+        session.focus.assert_called_once_with("Allow local delivery")
+        session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+        session.click.assert_called_once_with(prompt()[-1], "firefox-permission-prompt")
+        self.assertIsNone(session.permission_return)
+        self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:6]))
 
     def test_retained_grant_requires_the_decision_before_rescrolling(self):
         session = self.grant_session([*preview(), *decision()])
@@ -1130,22 +1177,128 @@ class FirefoxPopupControls(unittest.TestCase):
             returned = decision()
             returned[index]["rect"] = (10, 590, 100, 25)
             session = self.grant_session([*preview(), *returned])
-            with patch.object(firefox.time, "monotonic", side_effect=[0, 0, 17]), \
-                 patch.object(firefox.time, "sleep"):
-                with self.failure("firefox-destination"):
-                    session.grant(STAMP)
-            session.review.assert_not_called()
-            session.read.assert_not_called()
-            self.assertIsNone(session.permission_return)
+            with self.permission_clock(), self.failure("firefox-destination"):
+                session.grant(STAMP)
+            self.assert_no_post_grant_action(session)
 
     def test_recreated_unread_popup_requires_one_explicit_fresh_read(self):
-        unread = [row("Read this listing", "button"), row("Local delivery is allowed.")]
-        session = self.grant_session(unread)
+        session = self.grant_session(self.unread_allowed())
         self.assertEqual(session.grant(STAMP), session.read.return_value)
         self.assertEqual(session.permission_return, "fresh-read")
-        session.read.assert_called_once_with()
+        session.read.assert_called_once_with(granted=True)
         session.review.assert_not_called()
         session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+
+    def test_staged_unread_return_waits_for_the_complete_same_observation(self):
+        only_answer = [row("Local delivery is allowed.")]
+        only_read = [row("Read this listing", "button")]
+        incomplete = [row("Read this listing", "button", rect=(10, 590, 100, 25)), *only_answer]
+        session = self.grant_sequence(only_answer, only_read, incomplete, self.unread_allowed())
+        with self.permission_clock():
+            self.assertEqual(session.grant(STAMP), session.read.return_value)
+        self.assertEqual(session.snapshot.call_count, 5)
+        session.read.assert_called_once_with(granted=True)
+        session.review.assert_not_called()
+        session.open_popup.assert_not_called()
+        session.click.assert_called_once_with(prompt()[-1], "firefox-permission-prompt")
+
+    def test_a_reappearing_native_prompt_resets_continuous_popup_absence(self):
+        for role in ("label", "heading", "list item"):
+            with self.subTest(role=role):
+                shown = prompt()
+                shown[0]["role"] = role
+                absent = self.absent_popup()
+                session = self.grant_sequence(*([absent] * 4), shown, *([absent] * 5), self.unread_allowed())
+                with self.permission_clock():
+                    self.assertEqual(session.grant(STAMP), session.read.return_value)
+                session.open_popup.assert_not_called()
+                session.read.assert_called_once_with(granted=True)
+                session.click.assert_called_once()
+
+    def test_continuous_absence_permits_one_reopen_and_never_a_second(self):
+        absent = self.absent_popup()
+        session = self.grant_sequence(*([absent] * 7), [row("Local delivery is allowed.")], self.unread_allowed())
+        with self.permission_clock():
+            self.assertEqual(session.grant(STAMP), session.read.return_value)
+        session.open_popup.assert_called_once()
+        session.read.assert_called_once_with(granted=True)
+        session = self.grant_session(absent)
+        with self.permission_clock(), self.failure("firefox-permission-popup-absent"):
+            session.grant(STAMP)
+        session.open_popup.assert_called_once()
+        self.assert_no_post_grant_action(session)
+
+    def test_failed_grant_uses_only_the_current_exact_visible_answer(self):
+        off = "Local delivery is off. Choose Allow local delivery to enable Send."
+        unavailable = "Firefox delivery permission is unavailable. Reopen this popup to check again."
+        checking = "Checking Firefox delivery permission. You can still read this listing."
+        cases = (
+            (prompt(), "firefox-permission-prompt-present"),
+            ([row(off)], "firefox-permission-off"),
+            ([row("Local delivery is off. You can still read listings. Choose Allow local delivery to try again.")], "firefox-permission-off"),
+            ([row(unavailable)], "firefox-permission-unavailable"),
+            ([row(checking)], "firefox-permission-checking"),
+            ([row("Local delivery is allowed.", rect=(10, 590, 100, 25))], "firefox-permission-allowed-offscreen"),
+            ([row("Local delivery is allowed.")], "firefox-permission-unread-incomplete"),
+            ([row("Read this listing", "button"), row("Local delivery is allowed. Other text")], "firefox-permission-evidence"),
+            ([*self.unread_allowed(), row(off)], "firefox-permission-conflict"),
+            ([row("Local delivery is allowed.", text=off), row("Read this listing", "button")], "firefox-permission-conflict"),
+            ([*self.unread_allowed(), row("Read this listing", "button")], "firefox-permission-conflict"),
+        )
+        for returned, reason in cases:
+            with self.subTest(reason=reason):
+                session = self.grant_session(returned)
+                with self.permission_clock(), self.failure(reason):
+                    session.grant(STAMP)
+                session.open_popup.assert_not_called()
+                self.assert_no_post_grant_action(session)
+        session = self.grant_sequence([row("Local delivery is allowed.")], [row(checking)], [row(off)])
+        with self.permission_clock(), self.failure("firefox-permission-off"):
+            session.grant(STAMP)
+        self.assert_no_post_grant_action(session)
+
+    def test_a_retained_or_changed_preview_cannot_be_reinterpreted_as_fresh_unread(self):
+        partial = [row("Listing details", "heading"), row("Local delivery is allowed.")]
+        session = self.grant_sequence(partial, self.unread_allowed())
+        with self.permission_clock(), self.failure("firefox-permission-conflict"):
+            session.grant(STAMP)
+        self.assert_no_post_grant_action(session)
+        for changed in ([row("Another listing", "heading")],
+                        [row("The page changed. Open the listing you want and read it again.")]):
+            session = self.grant_session([*self.unread_allowed(), *changed])
+            with self.permission_clock(), self.failure("firefox-listing-mismatch"):
+                session.grant(STAMP)
+            self.assert_no_post_grant_action(session)
+        session = self.grant_session([*self.unread_allowed(), row("Previous send", "heading")])
+        with self.permission_clock(), self.failure("firefox-duplicate-send"):
+            session.grant(STAMP)
+        self.assert_no_post_grant_action(session)
+
+    def test_permission_prompt_is_not_evidence_for_a_different_selected_fixture(self):
+        session = self.grant_session(prompt())
+        session.fixture_selected.return_value = False
+        with self.permission_clock(), self.failure("firefox-fixture"):
+            session.grant(STAMP)
+        self.assert_no_post_grant_action(session)
+
+    def test_fresh_read_checks_the_answer_before_each_deliberate_input(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        root = row(firefox.POPUP, "document web", rect=VIEW)
+        ready = self.unread_allowed()
+        changed = [row("Read this listing", "button", focused=True),
+                   row("Checking Firefox delivery permission. You can still read this listing.")]
+        session.snapshot = Mock(side_effect=[ready, changed])
+        session.popup_rows = Mock(side_effect=lambda rows: (root, rows))
+        session.key = Mock()
+        session.wait = Mock()
+        with self.permission_clock(), self.failure("firefox-permission-checking"):
+            session.read(granted=True)
+        session.key.assert_called_once_with("Tab", "firefox-focus")
+        session.wait.assert_not_called()
+
+    def test_destination_refuses_a_current_contradictory_permission_answer(self):
+        returned = [*decision(), row("Local delivery is off. Choose Allow local delivery to enable Send.")]
+        self.assertFalse(firefox.visible_destination(returned, VIEW, returned[0]))
 
     def test_destination_requires_visible_address_and_warning_beside_send(self):
         for index in (2, 3, 4):
