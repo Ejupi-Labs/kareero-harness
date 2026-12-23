@@ -1,0 +1,37 @@
+"""Bound the separate installed Campaign evidence receipt and native fixture reply."""
+
+import json
+import sys
+import unittest
+
+if sys.platform == 'linux':
+    import installed_campaign_cv_visit as visit
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'The installed journey uses a disposable Linux service.')
+class VisitControls(unittest.TestCase):
+    def test_native_reply_requires_the_exact_successful_filtered_entry(self):
+        value = {'schema': 'installed-campaign-source-input-v1', 'goalId': 'synthetic'}
+        lines = ['running 1 test', f'test {visit.SELECTOR} ... ', json.dumps(value), 'ok',
+                 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 870 filtered out; finished in 0.21s']
+        self.assertEqual(visit.native_reply(('\n' + '\n'.join(lines) + '\n').encode(), 0), value)
+        for changed, code in ((lines, 1), (lines[:1] + lines[2:], 0), (lines[:-1], 0),
+                              (lines + [json.dumps(value)], 0), (lines[:2] + [json.dumps(value), json.dumps(value)] + lines[3:], 0),
+                              (lines[:-1] + [lines[-1].replace('1 passed', '0 passed')], 0)):
+            with self.assertRaises((ValueError, RuntimeError)):
+                visit.native_reply(('\n'.join(changed) + '\n').encode(), code)
+
+    def test_observations_cannot_skip_repeat_or_extend_a_phase(self):
+        observed = visit.Progress()
+        for phase in visit.PHASES:
+            observed.mark(phase)
+        self.assertEqual(tuple(observed.phases), visit.PHASES)
+        for names in ((visit.PHASES[1],), (visit.PHASES[0], visit.PHASES[0]), (*visit.PHASES, 'invented')):
+            observed = visit.Progress()
+            with self.assertRaises(RuntimeError):
+                for phase in names:
+                    observed.mark(phase)
+
+
+if __name__ == '__main__':
+    unittest.main()
