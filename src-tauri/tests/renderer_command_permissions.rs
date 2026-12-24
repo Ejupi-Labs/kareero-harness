@@ -179,25 +179,25 @@ fn personal_writing_permission_only_grants_the_local_linux_main_window() {
             let resolved = Resolved::resolve(&manifests, candidate, target).unwrap();
             assert!(resolved.has_app_acl);
             for command in [WRITING_COMMAND, EMAIL_COMMAND] {
-            assert!(!resolved.denied_commands.contains_key(command));
-            let grants = resolved.allowed_commands.get(command);
-            if target == Target::Linux {
-                let grants = grants.expect("Missing Linux grant");
-                assert_eq!(grants.len(), 1);
-                assert_eq!(grants[0].context, ExecutionContext::Local);
-                assert_eq!(
-                    grants[0]
-                        .windows
-                        .iter()
-                        .map(|pattern| pattern.as_str())
-                        .collect::<Vec<_>>(),
-                    ["main"]
-                );
-                assert!(grants[0].webviews.is_empty());
-                assert!(grants[0].scope_id.is_none());
-            } else {
-                assert!(grants.is_none(), "Unexpected grant on {target}");
-            }
+                assert!(!resolved.denied_commands.contains_key(command));
+                let grants = resolved.allowed_commands.get(command);
+                if target == Target::Linux {
+                    let grants = grants.expect("Missing Linux grant");
+                    assert_eq!(grants.len(), 1);
+                    assert_eq!(grants[0].context, ExecutionContext::Local);
+                    assert_eq!(
+                        grants[0]
+                            .windows
+                            .iter()
+                            .map(|pattern| pattern.as_str())
+                            .collect::<Vec<_>>(),
+                        ["main"]
+                    );
+                    assert!(grants[0].webviews.is_empty());
+                    assert!(grants[0].scope_id.is_none());
+                } else {
+                    assert!(grants.is_none(), "Unexpected grant on {target}");
+                }
             }
         }
     }
@@ -530,23 +530,34 @@ fn campaign_email_has_one_local_linux_main_read_and_no_other_grant() {
     assert_eq!(cap["local"], true);
     assert!(cap.get("remote").is_none() && cap.get("webviews").is_none());
     assert_eq!(cap["permissions"], serde_json::json!([EMAIL_PERMISSION]));
-    assert_eq!(allow(&manifests, EMAIL_PERMISSION).collect::<Vec<_>>(), [EMAIL_COMMAND]);
+    assert_eq!(
+        allow(&manifests, EMAIL_PERMISSION).collect::<Vec<_>>(),
+        [EMAIL_COMMAND]
+    );
     assert!(!permission_ids(&capabilities).contains(EMAIL_PERMISSION));
-    let grants = manifests["__app-acl__"]["permissions"].as_object().unwrap().keys()
+    let grants = manifests["__app-acl__"]["permissions"]
+        .as_object()
+        .unwrap()
+        .keys()
         .filter(|id| allow(&manifests, id).any(|command| command == EMAIL_COMMAND))
-        .map(String::as_str).collect::<Vec<_>>();
+        .map(String::as_str)
+        .collect::<Vec<_>>();
     assert_eq!(grants, [EMAIL_PERMISSION]);
     let handler = format!("#[cfg(target_os = \"linux\")]\nsaved_goal_entries::{EMAIL_COMMAND}");
     assert_eq!(
-        main_handler_entries().filter(|item| item.rsplit("::").next() == Some(EMAIL_COMMAND))
-        .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n")).collect::<Vec<_>>(),
+        main_handler_entries()
+            .filter(|item| item.rsplit("::").next() == Some(EMAIL_COMMAND))
+            .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n"))
+            .collect::<Vec<_>>(),
         [handler]
     );
     let command = EMAIL_COMMAND;
     let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
     let authority = context.runtime_authority_mut();
     assert_eq!(
-        authority.resolve_access(command, "main", "main", &Origin::Local).is_some(),
+        authority
+            .resolve_access(command, "main", "main", &Origin::Local)
+            .is_some(),
         cfg!(target_os = "linux")
     );
     for (window, webview) in [("other", "other"), ("other", "main")] {
