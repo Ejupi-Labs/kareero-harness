@@ -220,6 +220,13 @@ CASES["mail-reader"] = ACCEPTED_OWNER + "read_the_accepted_campaign_email_in_a_n
 CHECKS["mail-writer"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1 replies=2"
 CHECKS["mail-reader"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1 replies=2"
 ACCEPTED_EVIDENCE = "accepted-campaign-mail-evidence.json"
+# The second registered applicant uses ordinary History in the opt-in build.
+# The separate protected stores have no ordinary reply ledger.
+EMPLOYER_RETURN = ("restored-writer", "restored-reader")
+CASES["restored-writer"] = ACCEPTED_OWNER + "restore_the_selected_employer_after_recording_the_interview"
+CASES["restored-reader"] = ACCEPTED_OWNER + "return_to_the_original_interview_after_restoring_the_employer"
+CHECKS["restored-writer"] = CHECKS["mail-writer"] + " restored=1"
+CHECKS["restored-reader"] = CHECKS["mail-reader"] + " restored=1"
 REPORT_STEPS = {
     "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
                       "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
@@ -488,7 +495,9 @@ def check_output(case, output):
                 and lines.index("running 1 test") < lines.index(f"test {CASES[case]} ... ok"))
     else:
         require(signals == [CHECKS[case]])
-    if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *REPORT_STORAGE, *EMPLOYER_STORAGE,
+    if case in EMPLOYER_RETURN:
+        require([line for line in lines if any(signal in line for signal in CHECK_SIGNALS)] == [CHECKS[case]])
+    if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_RETURN, *REPORT_STORAGE, *EMPLOYER_STORAGE,
                 *COMPANY_CASES, *EXACT_OWNER_CASES):
         header = f"---- {CASES[case]} stdout ----"
         require(lines.count(header) == 1
@@ -501,7 +510,8 @@ def check_output(case, output):
             require(lines.index(header) < lines.index(WEBSITE_HANDOFF) < lines.index(CHECKS[case]))
         if case == SELECTED_EMPLOYER:
             require(lines.index(CHECKS[case]) < lines.index(COLD_EMPLOYER) < lines.index(results[0]))
-        if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_STORAGE, *COMPANY_CASES, *EXACT_OWNER_CASES):
+        if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_RETURN,
+                    *EMPLOYER_STORAGE, *COMPANY_CASES, *EXACT_OWNER_CASES):
             require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
             require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
                     == [f"test {CASES[case]} ... ok"])
@@ -849,6 +859,12 @@ def invoke(binary, directory, environment, arguments):
         limit = 360
     elif arguments == editor:
         limit = 240
+    elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
+            arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
+        # The writer follows one employer, excludes it, restores it, and
+        # reopens the original application at each decision.
+        limit = 360 if arguments[0] == CASES["restored-writer"] else 120
+        return employer_visit([str(binary), *arguments], directory, environment, limit)
     elif arguments[1:] == ["--exact", "--show-output", "--test-threads=1"]:
         case = next((name for name in RETIRED_VISITS if CASES[name] == arguments[0]), None)
         if case in COMPOUND_EMPLOYER_CASES:
@@ -953,7 +969,7 @@ def prove_all_cases(home, binary):
     original_home = home.lstat()
     company_failed = False
     for case in CASES:
-        if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *OPTED_IN_CASES):
+        if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_RETURN, *OPTED_IN_CASES):
             continue
         print("Checking", case, flush=True)
         try:
@@ -1032,6 +1048,13 @@ def prove_opening_cases(home, binary):
         require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
         print("Checking", case, flush=True)
         prove_case(home, binary, case)
+        print(CHECKS[case], flush=True)
+    check_home_identity(home, os.geteuid(), identity)
+    print("Checking original interview after employer reinstatement", flush=True)
+    prove_history_return(home, binary, EMPLOYER_RETURN, ACCEPTED_EVIDENCE, check_accepted_mail_record,
+                         "Restored employer application restart")
+    check_home_identity(home, os.geteuid(), identity)
+    for case in EMPLOYER_RETURN:
         print(CHECKS[case], flush=True)
 
 
