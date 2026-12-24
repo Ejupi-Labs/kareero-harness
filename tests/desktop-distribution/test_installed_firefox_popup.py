@@ -2810,21 +2810,29 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertNotIn("private text", repr(rows))
 
     def test_recognizes_the_stock_caption_lists_and_inner_permission_buttons(self):
-        rows = self.stock_permission_rows()
-        state, offer = firefox.permission_offer(rows, VIEW, PID, detailed=True)
-        self.assertEqual(state, "live")
-        self.assertEqual(offer.target["native_path"], rows[9]["native_path"])
-        self.assertEqual(firefox.permission_offer(rows, VIEW, PID, offer), (state, offer))
-        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
-        session.observe_permission = Mock(side_effect=[(state, offer), (state, offer)])
-        with self.permission_clock(), patch.object(firefox, "input_command") as send:
-            self.assertEqual(session.wait_permission_offer(1), offer)
-        send.assert_not_called()
+        for host in ("empty-panel", "same-label"):
+            with self.subTest(host=host):
+                rows = self.stock_permission_rows()
+                if host == "empty-panel":
+                    wrapper = self.native_menu_row(rows, "/wrapper/allow")
+                    wrapper.update(name="", text="", role="panel")
+                    rows[9]["ancestors"] = (*wrapper["ancestors"], ("panel", ""))
+                    self.extension_structure(rows)
+                state, offer = firefox.permission_offer(rows, VIEW, PID, detailed=True)
+                self.assertEqual(state, "live")
+                self.assertEqual(offer.target["native_path"], rows[9]["native_path"])
+                self.assertEqual(firefox.permission_offer(rows, VIEW, PID, offer), (state, offer))
+                session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+                session.observe_permission = Mock(side_effect=[(state, offer), (state, offer)])
+                with self.permission_clock(), patch.object(firefox, "input_command") as send:
+                    self.assertEqual(session.wait_permission_offer(1), offer)
+                send.assert_not_called()
 
     def test_stock_prompt_never_joins_another_permission_or_detached_button(self):
         for change, detail in (("named-root", "root"), ("split-caption", "wording-conflict"),
                                ("foreign-list", "permissions"), ("extra-permission", "permissions"),
                                ("extra-permission-text", "permissions"),
+                               ("host-caption", "wording-conflict"), ("host-marks", "duplicates"),
                                ("independent-allow", "duplicates"), ("overlap", "overlap"),
                                ("second-root", "notifications"), ("outside", "fragments")):
             with self.subTest(change=change):
@@ -2845,6 +2853,13 @@ class FirefoxPopupControls(unittest.TestCase):
                     rows.append(dict(row("Another permission", "static",
                                          ancestors=(*item["ancestors"], ("list item", item["name"]))),
                                      path=(*item["path"], 0), owner=PID, native_path="/unexpected-text"))
+                elif change == "host-caption":
+                    wrapper = self.native_menu_row(rows, "/wrapper/allow")
+                    wrapper.update(name="Cancel", text="Cancel")
+                    rows[9]["ancestors"] = (*wrapper["ancestors"], ("button", "Cancel"))
+                elif change == "host-marks":
+                    wrapper = self.native_menu_row(rows, "/wrapper/allow")
+                    wrapper["permission_marks"] = frozenset({"button-host", "allow", "deny"})
                 elif change == "independent-allow":
                     rows.append(dict(rows[9], path=(0, 0, 1, 7), native_path="/other-allow",
                                      ancestors=rows[3]["ancestors"]))
