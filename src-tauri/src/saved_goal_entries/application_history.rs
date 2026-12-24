@@ -408,13 +408,9 @@ fn read_personal_report(
     })
 }
 
-/// The staged Linux handler borrows the same original selection as the
-/// personal history view without joining the complete History command.
+/// Borrow the original personal history selection for this read alone.
+/// The combined History command keeps its independent all-channel checks.
 #[cfg(target_os = "linux")]
-#[expect(
-    dead_code,
-    reason = "registration follows independent ordinary-owner verification"
-)]
 #[tauri::command]
 pub(crate) fn read_prior_campaign_email(
     window: WebviewWindow,

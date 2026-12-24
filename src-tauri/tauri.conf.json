@@ -12,7 +12,7 @@
   "app": {
     "windows": [],
     "security": {
-      "capabilities": ["main-window", "personal-writing-linux"],
+      "capabilities": ["main-window", "personal-writing-linux", "prior-campaign-email-linux"],
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'",
       "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
     }

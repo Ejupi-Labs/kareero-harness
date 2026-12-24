@@ -122,7 +122,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const adapter = options.adapter ?? createGoalAdapter();
   const makeId = options.makeId ?? newGoalId;
   const doc = root.ownerDocument;
-  const hostWindow = doc.defaultView as (Window & { __KAREERO_WRITING_PREFERENCES__?: unknown }) | null;
+  const hostWindow = doc.defaultView as (Window & {
+    __KAREERO_WRITING_PREFERENCES__?: unknown;
+    __KAREERO_CAMPAIGN_EMAIL_HISTORY__?: unknown;
+  }) | null;
+  const campaignEmailHistory = options.campaignEmailHistory ??
+    (hostWindow?.__KAREERO_CAMPAIGN_EMAIL_HISTORY__ === 1 && isTauri());
   // The host marker advertises the command. Applicant authority is verified by native reads.
   const writingInvoke = options.writingPreferenceInvoke ?? (!options.writingPreferences &&
     hostWindow?.__KAREERO_WRITING_PREFERENCES__ === 1 && isTauri() ? invoke : undefined);
@@ -443,7 +448,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         page.from.entry = entry;
         route = page.from;
         render('campaign-shortlist-heading', restorePosting === true ? { historyReturn: page.posting } : {});
-      }, options.priorApplicationReports, options.retainedInvoke, options.previousReportSaves, options.campaignEmailHistory);
+      }, options.priorApplicationReports, options.retainedInvoke, options.previousReportSaves, campaignEmailHistory);
       return;
     }
     if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
