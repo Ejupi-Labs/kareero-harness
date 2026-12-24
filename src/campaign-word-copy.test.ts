@@ -103,6 +103,42 @@ it('abandons late chooser authority on Back and checks after an uncertain Save w
   expect(wordCopy.mock.calls.at(-1)).toEqual([finish, { input: { reference, letterIndex: null, action: 'check', ticket } }]);
 });
 
+it('preserves later focus and does not finish a chooser after a held or superseding action', async () => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let release: ((response: unknown) => void) | undefined;
+  const wordCopy = vi.fn<Invoke>(async command => {
+    if (command === review) return { state: 'ready', reference, letterIndex: null };
+    if (command === choose) return new Promise(resolve => { release = resolve; });
+    throw new Error('Unowned choice must never finish');
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  const opener = f.button(offer)!;
+  opener.focus();
+  opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  opener.click();
+  const saveButton = await vi.waitFor(() => {
+    const node = f.button(save);
+    expect(node?.getAttribute('aria-disabled')).toBe('false');
+    return node!;
+  });
+  saveButton.focus();
+  const repeated = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  saveButton.dispatchEvent(repeated);
+  expect(repeated.defaultPrevented).toBe(true);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+  saveButton.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+  saveButton.click();
+  const checkButton = f.button(check)!;
+  checkButton.focus();
+  checkButton.click();
+  release?.({ state: 'chosen', reference, letterIndex: null, action: 'save', ticket });
+  await vi.waitFor(() => expect(f.root.textContent).toContain('Folder choice ended'));
+  expect(document.activeElement).toBe(checkButton);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose]);
+});
+
 it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leaked native metadata', async () => {
   enable();
   const { confirmed } = savedPacketCvFixture(), reference = confirmed.reference;
