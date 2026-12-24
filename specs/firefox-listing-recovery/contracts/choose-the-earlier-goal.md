@@ -529,3 +529,36 @@ physical Allow click, independent visible extension answer, exact reviewed
 listing and destination, and one deliberate Send. Prove refusal before
 any input for conflicting controls and check the whole paired desktop
 visit, including cold recovery in the chosen goal.
+
+## Distinguish an empty native notification with no layout
+
+In the paired visit the native surface had already passed the empty name,
+content, action, visibility and focus checks before its bounds were refused.
+Firefox's [Linux component implementation](https://github.com/mozilla-firefox/firefox/blob/main/accessible/atk/nsMaiInterfaceComponent.cpp)
+leaves all four fields at minus one both for an empty layout and when it
+cannot find its internal object. The [accessibility client](https://gnome.pages.gitlab.gnome.org/at-spi2-core/coverage/atspi/atspi-component.c.html)
+can also start with those values. The tuple alone proves nothing.
+
+For the single anonymous, never clicked native notification only, keep
+normal typed bounds or establish a distinct, exact no-layout baseline.
+For the latter require a direct Component inventory, two successful
+matching reads of exactly four integer minus ones around the independent
+live object checks, a stable registration, owning process, native path,
+ancestry and visible frame with positive bounds. Recheck the same native
+role, state, empty name, text, description, actions and child and interface
+inventory. Withhold on an exception, stale object, missing Component,
+malformed or partial negative dimensions, mismatch or ambiguity. Retain
+that exact classification and enclosing frame in both complete pre-open
+observations and at each existing comparison through the original popup
+and any return to the empty state. A status or object change cannot be
+settled by matching an unrelated empty container.
+
+An empty slot is never an Allow offer, answer, click target or Send
+authorization. Retain all live positive geometry, wording, focused action,
+independent answer, single-click and single-Send requirements. Apply no
+new rule to web content, selectors or real controls. Start with failing
+native tree acquisition tests, including wrong owner, object loss, partial
+or negative bounds, stale or failed read and changed frames. Preserve
+closed distinctions for failed reads and invalid or conflicting bounds.
+Publish no coordinates or private browser data. Verify the complete
+installed journey through the chosen goal on a fresh isolated profile.
