@@ -1,0 +1,8 @@
+[[permission]]
+identifier = "allow-campaign-word-copy"
+description = "Review exact saved Word originals, choose a local folder and finish its single-use Save or Check."
+commands.allow = [
+    "review_campaign_word_copy",
+    "choose_campaign_word_copy_folder",
+    "finish_campaign_word_copy",
+]
