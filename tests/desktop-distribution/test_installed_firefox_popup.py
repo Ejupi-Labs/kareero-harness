@@ -3146,6 +3146,23 @@ class FirefoxPopupControls(unittest.TestCase):
                 for end in (index - 1, index + 1):
                     self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:end]))))
 
+        for kind in ("witness", "unrelated-action", "focus", "name-timeout"):
+            with self.subTest(choice_failure=kind):
+                reason = "firefox-permission-offer-choice-" + kind
+                current = dict(receipt, reason=reason)
+                self.assertEqual(checked(current), current)
+                self.assertFalse(check.accepted(current))
+                self.assertIsNone(checked(dict(current, reason=reason + " private value")))
+                self.assertIsNone(checked(dict(current, permissionReturn="retained")))
+                self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:index - 1]))))
+                after_offer = dict(current, observations=list(check.FIREFOX_VISIT[:index + 1]))
+                if kind in ("witness", "unrelated-action"):
+                    self.assertEqual(checked(after_offer), after_offer)
+                else:
+                    self.assertIsNone(checked(after_offer))
+                self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:index + 2]),
+                                               permissionReturn="retained")))
+
         reason = ("firefox-permission-offer-paired-diagnostic:"
                   "duplicate:retained:inside:eligible:eligible:root")
         paired = dict(receipt, reason=reason)
@@ -3660,6 +3677,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 values += ["tag:moz-button", f"class:popup-notification-{side}-button"]
             if "inner-button" in marks:
                 values += ["tag:button", "id:main-button"]
+                native.queryAction.return_value.nActions = 1
+                native.queryAction.return_value.getName.return_value = "press"
             native.getAttributes.return_value = values
             return native
 
@@ -3824,9 +3843,6 @@ class FirefoxPopupControls(unittest.TestCase):
         hosts = [panel.getChildAtIndex(index) for index in range(panel.childCount)
                  if "tag:moz-button" in panel.getChildAtIndex(index).getAttributes()]
         deny, allow = [host.getChildAtIndex(0) for host in hosts]
-        for choice in (deny, allow):
-            choice.queryAction.return_value.nActions = 1
-            choice.queryAction.return_value.getName.return_value = "press"
         return question, deny, allow
 
     def test_the_same_two_inner_names_can_finish_one_passive_offer(self):
@@ -3863,12 +3879,84 @@ class FirefoxPopupControls(unittest.TestCase):
                     choice.queryAction.return_value.doAction.assert_not_called()
 
     def test_missing_inner_names_do_not_allow_recovery_from_a_contradictory_sample(self):
-        for change in ("unread", "unexpected-name", "unrelated-action", "focus", "complete-regression"):
+        cases = {
+            "unread": "choice-witness",
+            "unexpected-name": "choice-witness",
+            "unrelated-action": "choice-unrelated-action",
+            "second-action": "choice-unrelated-action",
+            "substituted-action": "changed",
+            "focus": "choice-focus",
+            "complete-regression": "changed",
+        }
+        for change, reason in cases.items():
             with self.subTest(change=change):
-                question, deny, allow = self.permission_question_with_readable_inner_actions()
+                question, _, allow = self.permission_question_with_readable_inner_actions()
                 if change != "complete-regression":
                     allow.name = ""
                 actions = allow.queryAction.return_value
+                with self.permission_clock(), \
+                        self.materialized_permission_session(question, pregrant=True) as session, \
+                        patch.object(firefox, "input_command") as send:
+                    observe = session.observe_permission
+                    samples = []
+
+                    def observe_changed_sample():
+                        if len(samples) == 1:
+                            if change == "unread":
+                                allow.name = None
+                            elif change == "unexpected-name":
+                                allow.name = "Deny"
+                            elif change == "unrelated-action":
+                                actions.getName.return_value = "open"
+                            elif change == "substituted-action":
+                                actions.getName.return_value = "click"
+                            elif change == "second-action":
+                                actions.nActions = 2
+                            elif change == "focus":
+                                session.x_focus.return_value = (int(MAIN, 16), 1)
+                            else:
+                                allow.name = ""
+                        elif len(samples) == 2:
+                            allow.name = "Allow"
+                            actions.nActions = 1
+                            actions.getName.return_value = "press"
+                            session.x_focus.return_value = (int(MAIN, 16), int(MAIN, 16))
+                        result = observe()
+                        samples.append(result[0])
+                        return result
+
+                    with patch.object(session, "observe_permission", side_effect=observe_changed_sample), \
+                            self.failure("firefox-permission-offer-" + reason):
+                        session.wait_permission_offer(1)
+                    self.assertEqual(len(samples), 2)
+                    self.assertFalse(session.permission_click_started)
+                    send.assert_not_called()
+                actions.doAction.assert_not_called()
+
+    def test_a_waiting_inner_name_does_not_authorize_a_changed_native_question(self):
+        for change in ("missing-host", "crossed-hosts", "late-action", "changed-copy", "replaced-choice"):
+            with self.subTest(change=change):
+                question, deny, allow = self.permission_question_with_readable_inner_actions()
+                allow.name = ""
+                panel = question.getChildAtIndex(0)
+                children = [panel.getChildAtIndex(index) for index in range(panel.childCount)]
+                deny_host, allow_host = [child for child in children if "tag:moz-button" in child.getAttributes()]
+
+                def change_question():
+                    if change == "missing-host":
+                        allow_host.getAttributes.return_value = []
+                    elif change == "crossed-hosts":
+                        deny_host.getChildAtIndex.side_effect = lambda _: allow
+                        allow_host.getChildAtIndex.side_effect = lambda _: deny
+                    elif change == "late-action":
+                        children.append(native_node("button", "Other", {"VISIBLE", "SHOWING", "ENABLED"}))
+                        panel.childCount = len(children)
+                        panel.getChildAtIndex.side_effect = children.__getitem__
+                    elif change == "changed-copy":
+                        deny.description = "Other"
+                    else:
+                        allow.path += "_replacement"
+
                 with self.permission_clock(), \
                         self.materialized_permission_session(question, pregrant=True) as session, \
                         patch.object(firefox, "input_command") as send:
@@ -3879,20 +3967,7 @@ class FirefoxPopupControls(unittest.TestCase):
                         result = observe()
                         samples.append(result[0])
                         if len(samples) == 1:
-                            if change == "unread":
-                                allow.name = None
-                            elif change == "unexpected-name":
-                                allow.name = "Deny"
-                            elif change == "unrelated-action":
-                                actions.getName.return_value = "open"
-                            elif change == "focus":
-                                session.x_focus.return_value = (int(MAIN, 16), 1)
-                            else:
-                                allow.name = ""
-                        elif len(samples) == 2:
-                            allow.name = "Allow"
-                            actions.getName.return_value = "press"
-                            session.x_focus.return_value = (int(MAIN, 16), int(MAIN, 16))
+                            change_question()
                         return result
 
                     with patch.object(session, "observe_permission", side_effect=observe_then_change), \
@@ -3901,7 +3976,6 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual(len(samples), 2)
                     self.assertFalse(session.permission_click_started)
                     send.assert_not_called()
-                actions.doAction.assert_not_called()
 
     def test_an_unresolved_inner_name_has_a_bounded_passive_timeout(self):
         question, _, allow = self.permission_question_with_readable_inner_actions()
