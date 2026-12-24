@@ -2917,6 +2917,26 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual(state.split(":")[-2], diagnostic)
                 send.assert_not_called()
 
+    def test_anonymous_panels_refuse_passive_wording_outside_the_proved_question_fragments(self):
+        for nested in (True, False):
+            for text in ("Other extension requests additional settings", "• Read all website data",
+                         "• " + firefox.PERMISSION_ITEMS[0]):
+                with self.subTest(nested=nested, words=text):
+                    session, _, rows = self.anonymous_paired_stock_permission(nested=nested)
+                    panel = (next(item for item in rows if item["native_path"] == "/nested-question")
+                             if nested else rows[2])
+                    extra = dict(row(text, "static", ancestors=(*panel["ancestors"], (panel["role"], panel["name"]))),
+                                 owner=PID, native_path="/unexpected-wording", permission_marks_complete=True,
+                                 permission_attributes="complete-unmarked", path=(*panel["path"], 7))
+                    rows.append(extra)
+                    self.extension_structure(rows)
+                    with patch.object(firefox, "input_command") as send:
+                        state, offer = session.observe_permission(rows)
+                    self.assertIsNone(offer)
+                    self.assertEqual(state.split(":")[-2], "wording-conflict")
+                    self.assertNotIn(text, state)
+                    send.assert_not_called()
+
     def test_anonymous_paired_panel_rechecks_markers_before_click_and_before_departure(self):
         session, baseline, rows = self.anonymous_paired_stock_permission(nested=True)
         state, offer = session.observe_permission(rows)
