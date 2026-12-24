@@ -219,6 +219,92 @@ fn attributes_the_rail_company_link_in_the_adjacent_instruction_sentence() {
 }
 
 #[test]
+fn retains_the_attributed_hospitality_excerpt_without_admitting_a_channel() {
+    const HOSPITALITY: &str = "https://alder-hospitality.example/about";
+    let organization = json!({
+        "@context":"https://schema.org", "@type":"Organization",
+        "name":"Alder Works", "url":HOSPITALITY, "identifier":"alder-hospitality",
+        "department":{"@type":"Organization","name":"Hospitality"}
+    });
+    let body = html(
+        &organization,
+        "<h1>Alder Works</h1><h2>Hospitality</h2>",
+        "<p>For general enquiries, contact hello@alder-hospitality.example.</p><p>For this vacancy, contact jobs@alder-hospitality.example.</p>",
+    );
+    let found = parse_page(
+        body.as_bytes(),
+        HOSPITALITY,
+        &checked_url(HOSPITALITY).unwrap(),
+        1,
+    )
+    .unwrap();
+    assert_eq!(
+        found.excerpt,
+        "For general enquiries, contact hello@alder-hospitality.example."
+    );
+    assert!(found.channel.is_none());
+}
+
+#[test]
+fn compares_publisher_and_date_at_a_fragment_only_document_identity() {
+    assert!(
+        checked_url("https://alder.example/teams/rail/careers?language=en#careers-page").is_none()
+    );
+    let document = json!({"@context":"https://schema.org","@graph":[organization(),{
+        "@type":"WebPage", "@id":"#careers-page",
+        "publisher":{"@id":"https://alder.example/teams/rail#organization"},
+        "datePublished":"2026-03-01"
+    }]});
+    let body = html(&document, "<h1>Alder Works</h1>", "");
+    assert_eq!(
+        parse(&body).unwrap().publisher_date.as_deref(),
+        Some("2026-03-01")
+    );
+
+    let mut conflicting = document.clone();
+    conflicting["@graph"][1]["publisher"]["name"] = json!("Another publisher");
+    let mut two_dates = document.clone();
+    two_dates["@graph"].as_array_mut().unwrap().push(json!({
+        "@type":"WebPage", "url":FINAL, "datePublished":"2026-03-02"
+    }));
+    let mut two_documents = document;
+    two_documents["@graph"][1]["url"] = json!("https://other.example/careers");
+    for value in [conflicting, two_dates, two_documents] {
+        assert!(matches!(
+            parse(&html(&value, "<h1>Alder Works</h1>", "")),
+            Err(ReadError::Unattributable)
+        ));
+    }
+}
+
+#[test]
+fn rejects_questions_quotes_and_retired_or_closed_application_instructions() {
+    for markup in [
+        "<p>Do we accept unsolicited applications at jobs@alder.example?</p><p>No, we are closed.</p>",
+        "<p>We accept unsolicited applications at jobs@alder.example?</p>",
+        "<p>We used to say: Send your unsolicited application to jobs@alder.example.</p>",
+        "<p>Unsolicited applications are accepted at jobs@alder.example?</p>",
+        "<p>“Send your unsolicited application to jobs@alder.example.”</p>",
+        "<p><q>Send your unsolicited application to jobs@alder.example.</q></p>",
+        "<blockquote><p>Send your unsolicited application to jobs@alder.example.</p></blockquote>",
+        "<p><del>Send your unsolicited application to jobs@alder.example.</del></p>",
+        "<p>Send your unsolicited application to jobs@alder.example.</p><p>No, we are closed.</p>",
+        "<p>We welcome unsolicited applications. Send your CV to jobs@alder.example?</p>",
+        "<p>We welcome unsolicited applications. “Send your CV to jobs@alder.example.”</p>",
+    ] {
+        assert!(parse(&page(markup)).unwrap().channel.is_none(), "{markup}");
+    }
+    let direct = parse(&page(
+        "<p>Please send your unsolicited application to jobs@alder.example.</p>",
+    ))
+    .unwrap();
+    assert_eq!(
+        direct.channel.unwrap().destination,
+        "mailto:jobs@alder.example"
+    );
+}
+
+#[test]
 fn retains_the_exact_affirmative_unsolicited_passage_and_destination() {
     for (markup, destination, scope, excerpt) in [
         (
