@@ -9,7 +9,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
         JOURNAL as COMPANY_JOURNAL, MAIN, MAX_BYTES, SHM, WAL,
         follow::{
             SavedCompany, SourceCheckCut, SourceCheckResponse, SourceEvidence, apply_source_check,
-            require_source_evidence,
+            require_source_evidence, retry_available,
         },
         initialize_company_store, namespace_name, no_other_company_namespace,
         qualify_company_store,
@@ -115,6 +115,35 @@ impl OriginalCompanyWriter<'_> {
         effect: impl FnOnce(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<(), PrivateStoreUnavailable>,
         confirm: impl Fn(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<T, PrivateStoreUnavailable>,
     ) -> Result<T, Unconfirmed> {
+        self.write_follow(follow, current_goal, None, effect, confirm)
+    }
+
+    pub(crate) fn retry_company_follow<T>(
+        self,
+        follow: &ConfirmedFollow,
+        expected: &ShelfAttestation,
+        refused_before_effect: &Cell<bool>,
+        current_goal: &dyn Fn(&ApplicantSelection, Uuid) -> bool,
+        effect: impl FnOnce(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<(), PrivateStoreUnavailable>,
+        confirm: impl Fn(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<T, PrivateStoreUnavailable>,
+    ) -> Result<T, Unconfirmed> {
+        self.write_follow(
+            follow,
+            current_goal,
+            Some((expected, refused_before_effect)),
+            effect,
+            confirm,
+        )
+    }
+
+    fn write_follow<T>(
+        self,
+        follow: &ConfirmedFollow,
+        current_goal: &dyn Fn(&ApplicantSelection, Uuid) -> bool,
+        retry: Option<(&ShelfAttestation, &Cell<bool>)>,
+        effect: impl FnOnce(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<(), PrivateStoreUnavailable>,
+        confirm: impl Fn(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<T, PrivateStoreUnavailable>,
+    ) -> Result<T, Unconfirmed> {
         let selection = self.selection();
         let Self {
             mut registry,
@@ -132,6 +161,9 @@ impl OriginalCompanyWriter<'_> {
         }
         let guard = WritingDirectory::hold(&registry, evidence, owner.writing_child, &current)?;
         let initial = guard.attestation(&registry, settlement)?;
+        if retry.is_some_and(|(expected, _)| expected != &initial) {
+            return Err(Unconfirmed);
+        }
         let (ready, creation) = match initial {
             ShelfAttestation::Unextended => {
                 let started = Lifecycle::start(
@@ -159,7 +191,7 @@ impl OriginalCompanyWriter<'_> {
                 let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
                 (ready, Some(created))
             }
-            ShelfAttestation::NeverUsed { namespace } => {
+            ShelfAttestation::NeverUsed { namespace, .. } => {
                 // A previous migration can qualify the namespace for a
                 // later explicit Follow. It cannot replay the earlier
                 // frozen request that stopped after migration.
@@ -186,16 +218,27 @@ impl OriginalCompanyWriter<'_> {
                 pair: &pair,
                 owner_current: &owner_current,
             };
-            let prior = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
+            let (prior, blocked) = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
                 qualify_company_store(rows, &ready)?;
+                if retry.is_some() {
+                    return Ok((None, !retry_available(rows, &ready, follow)?));
+                }
                 if request_exists(rows, follow)? {
                     require_outcome(rows, follow, false)?;
-                    Ok(Some(confirm(rows, &ready, fresh)?))
+                    Ok((Some(confirm(rows, &ready, fresh)?), false))
                 } else {
-                    Ok(None)
+                    Ok((None, false))
                 }
             })
             .map_err(|_| Unconfirmed)?;
+            if blocked {
+                if let Some((_, refused_before_effect)) = retry {
+                    if pair.current() && owner_current() {
+                        refused_before_effect.set(true);
+                    }
+                }
+                return Err(Unconfirmed);
+            }
             if let Some(original) = prior {
                 return Ok(original);
             }

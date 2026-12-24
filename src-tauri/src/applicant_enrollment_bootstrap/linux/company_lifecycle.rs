@@ -319,7 +319,11 @@ pub(super) struct CompanyContext<'a> {
 pub(crate) enum ShelfAttestation {
     Unavailable,
     Unextended,
-    NeverUsed { namespace: Uuid },
+    NeverUsed {
+        namespace: Uuid,
+        migration_operation: Uuid,
+        migration_intent: [u8; 32],
+    },
     Ready(Box<ReadyShelf>),
 }
 
@@ -406,6 +410,8 @@ impl CompanyContext<'_> {
                 }
                 Ok(ShelfAttestation::NeverUsed {
                     namespace: Uuid::from_bytes(last.namespace.0),
+                    migration_operation: Uuid::from_bytes(last.migration_operation.0),
+                    migration_intent: last.migration_intent.0,
                 })
             }
             Event::Ready => {

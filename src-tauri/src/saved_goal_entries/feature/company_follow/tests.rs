@@ -256,6 +256,7 @@ impl ApplicantAuthority for TestOwner {
                 location: self.original_path.clone(),
                 original: &self.witness,
                 attestation: ShelfAttestation::Unextended,
+                review_continuity: self.continuity.clone(),
             },
             purpose,
         })
@@ -363,7 +364,7 @@ pub(crate) fn assert_direct_company_follow(
         window: "main".into(),
         profile: profile.to_owned(),
     };
-    let enter = |goal| {
+    let enter = |entries: &Entries, goal| {
         let handle = entries.begin_open().unwrap();
         entries
             .accept_goal_with_applicant(&caller, handle, goal, Some(issuer))
@@ -379,7 +380,7 @@ pub(crate) fn assert_direct_company_follow(
             .unwrap()
     };
     let transports = Cell::new(0);
-    let review = |child| {
+    let review = |entries: &Entries, child| {
         let pending = entries
             .begin_company_lookup_for(&caller, child, issuer, URL.into())
             .unwrap();
@@ -393,24 +394,120 @@ pub(crate) fn assert_direct_company_follow(
             .finish_company_lookup_for(&caller, child, issuer, pending, reply)
             .unwrap()
     };
-    let first_child = enter(goal);
-    let first_review = review(first_child);
+    let first_child = enter(&entries, goal);
+    let first_review = review(&entries, first_child);
     assert!(first_review.first_use);
     let token = first_review.review;
     // Keep the accepted inner result out of the caller's response. Check
     // must independently read the exact receipt without replaying the write.
+    use std::{fs::File, os::fd::AsRawFd};
+    let reader = File::open(config).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(reader.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+        0
+    );
+    let visited = std::cell::Cell::new(false);
+    assert!(
+        with_original_company_writer(config, profile, |_| {
+            visited.set(true);
+            Ok(())
+        })
+        .is_err()
+    );
+    assert!(!visited.get());
+    assert!(
+        entries
+            .submit_company_follow_for(config, &caller, first_child, issuer, token, REASON.into())
+            .is_err()
+    );
+    entries
+        .with_locked_entry(&caller, first_child, |entry| {
+            let visit = entry.company_visit.lock().unwrap();
+            let record = visit.record(token)?;
+            assert_eq!(record.follow.reason(), REASON);
+            assert!(record.disposition == AttemptDisposition::Stopped);
+            Ok(())
+        })
+        .unwrap();
+    drop(reader);
+    assert!(
+        entries
+            .submit_company_follow_for(config, &caller, first_child, issuer, token, REASON.into())
+            .is_err()
+    );
+    let choice = || match entries
+        .deliberate_company_follow_check(&caller, first_child, issuer, token)
+        .unwrap()
+    {
+        FollowCheck::NotSaved(Some(retry)) => retry,
+        _ => panic!("a settled original refusal can offer a retry"),
+    };
+    let deadline = |replace| {
+        entries
+            .with_locked_entry(&caller, first_child, |entry| {
+                let mut visit = entry.company_visit.lock().unwrap();
+                let record = visit.record_mut(token)?;
+                Ok(std::mem::replace(&mut record.ticket.expires, replace))
+            })
+            .unwrap()
+    };
+    let original_deadline = deadline(Instant::now());
+    assert!(matches!(
+        entries
+            .deliberate_company_follow_check(&caller, first_child, issuer, token)
+            .unwrap(),
+        FollowCheck::NotSaved(None)
+    ));
+    deadline(original_deadline);
+    let first_visit = FollowVisit {
+        caller: &caller,
+        child: first_child,
+        token,
+    };
+    let stale = choice();
+    let retry = choice();
+    assert_ne!(stale, retry);
+    for (proof, reason) in [(stale, REASON), (retry, REASON.trim())] {
+        assert!(
+            entries
+                .submit_company_follow_attempt(
+                    config,
+                    first_visit,
+                    issuer,
+                    FollowSubmission {
+                        reason,
+                        retry: Some(proof)
+                    },
+                )
+                .is_err()
+        );
+    }
+    let retry_input = || FollowSubmission {
+        reason: REASON,
+        retry: Some(retry),
+    };
+    // Finish the actual writer and drop its reply before the native command
+    // can independently settle the receipt. The attempt must still be held.
     let lost = entries
-        .commit_company_follow_for(config, &caller, first_child, token, REASON)
+        .execute_company_follow_attempt(config, first_visit, issuer, retry_input())
         .unwrap()
         .unwrap();
+    assert!(
+        entries
+            .submit_company_follow_attempt(config, first_visit, issuer, retry_input())
+            .is_err()
+    );
     assert!(
         entries
             .begin_company_lookup_for(&caller, first_child, issuer, URL.into())
             .is_err()
     );
-    let saved = entries
-        .check_company_follow_for(&caller, first_child, issuer, token)
-        .unwrap();
+    let FollowCheck::Receipt(saved) = entries
+        .deliberate_company_follow_check(&caller, first_child, issuer, token)
+        .unwrap()
+    else {
+        panic!("Check must recover the committed original");
+    };
     assert!(same_receipt(&saved, &lost));
     assert_eq!(saved.goal, goal);
     assert!(matches!(saved.outcome, follow::FollowOutcome::Saved));
@@ -431,8 +528,9 @@ pub(crate) fn assert_direct_company_follow(
         .submit_company_follow_for(config, &caller, first_child, issuer, token, REASON.into())
         .unwrap();
     assert!(same_receipt(&saved, &repeated));
+    println!("\nKAREERO_COMPANY_SHELF_CHECK exact retry refusal=1 recovered=1");
     assert_eq!(transports.get(), 1);
-    let duplicate_token = review(first_child).review;
+    let duplicate_token = review(&entries, first_child).review;
     let duplicate = entries
         .submit_company_follow_for(
             config,
@@ -450,7 +548,7 @@ pub(crate) fn assert_direct_company_follow(
     assert_eq!(duplicate.association, saved.association);
     assert_eq!(duplicate.observation, saved.observation);
     assert_ne!(duplicate.request, saved.request);
-    let other_child = enter(other_goal);
+    let other_child = enter(&entries, other_goal);
     assert!(
         entries
             .check_company_follow_for(&caller, first_child, issuer, token)
@@ -461,22 +559,159 @@ pub(crate) fn assert_direct_company_follow(
             .check_company_follow_for(&caller, other_child, issuer, token)
             .is_err()
     );
-    let other_token = review(other_child).review;
-    let other = entries
-        .submit_company_follow_for(
-            config,
+    let other_token = review(&entries, other_child).review;
+    let reader = File::open(config).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(reader.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+        0
+    );
+    let other_reason = "A reason for the other goal";
+    assert!(
+        entries
+            .submit_company_follow_for(
+                config,
+                &caller,
+                other_child,
+                issuer,
+                other_token,
+                other_reason.into()
+            )
+            .is_err()
+    );
+    drop(reader);
+    entries
+        .with_company_review_owner(
             &caller,
             other_child,
             issuer,
-            other_token,
-            "A reason for the other goal".into(),
+            ApplicantPurpose::CompanyFollowCheck,
+            |_, root, _, _, _| {
+                let ShelfAttestation::Ready(ready) = &root.attestation else {
+                    panic!("the first goal's committed store must still be Ready");
+                };
+                let first = ready.first_provisioning();
+                let original_unused = ShelfAttestation::NeverUsed {
+                    namespace: first.namespace,
+                    migration_operation: first.migration_operation,
+                    migration_intent: first.migration_intent,
+                };
+                assert!(allows_retry_lifecycle(&original_unused, &root.attestation));
+                assert!(!allows_retry_lifecycle(&root.attestation, &original_unused));
+                assert!(!allows_retry_lifecycle(
+                    &root.attestation,
+                    &ShelfAttestation::Unextended
+                ));
+                Ok(())
+            },
         )
         .unwrap();
+    let check_other =
+        || entries.deliberate_company_follow_check(&caller, other_child, issuer, other_token);
+    let FollowCheck::NotSaved(Some(other_retry)) = check_other().unwrap() else {
+        panic!("a company followed on the other goal cannot consume this goal's key");
+    };
+
+    let winner = Entries::default();
+    let winner_child = enter(&winner, other_goal);
+    let winner_token = review(&winner, winner_child).review;
+    let other = winner
+        .submit_company_follow_for(
+            config,
+            &caller,
+            winner_child,
+            issuer,
+            winner_token,
+            "The later winner's unchanged reason".into(),
+        )
+        .unwrap();
+    assert!(
+        entries
+            .submit_company_follow_attempt(
+                config,
+                FollowVisit {
+                    caller: &caller,
+                    child: other_child,
+                    token: other_token
+                },
+                issuer,
+                FollowSubmission {
+                    reason: other_reason,
+                    retry: Some(other_retry)
+                },
+            )
+            .is_err()
+    );
+    assert!(
+        entries
+            .submit_company_follow_for(
+                config,
+                &caller,
+                other_child,
+                issuer,
+                other_token,
+                other_reason.into()
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        check_other().unwrap(),
+        FollowCheck::NotSaved(None)
+    ));
+    let purpose = ApplicantPurpose::CompanyFollowCheck;
+    let (pending, frozen) = entries
+        .with_company_review_owner(
+            &caller,
+            other_child,
+            issuer,
+            purpose,
+            |entry, root, _, held, _| {
+                let frozen = entry.company_visit.lock().unwrap().submitted(other_token)?;
+                // This projection fails if the competing retry left even a duplicate receipt.
+                let pending = PendingFollowRetry::read(root, other_goal, held, &frozen)?;
+                Ok((pending, frozen))
+            },
+        )
+        .unwrap();
+    let released = entries
+        .with_company_review_owner(
+            &caller,
+            other_child,
+            issuer,
+            purpose,
+            |_, root, _, held, _| pending.release(root, other_goal, held, &frozen),
+        )
+        .unwrap();
+    assert!(!released.finish().unwrap());
+    println!("\nKAREERO_COMPANY_SHELF_CHECK exact retry winner=1 extra_receipt=0");
     assert!(matches!(other.outcome, follow::FollowOutcome::Saved));
     assert_eq!(other.goal, other_goal);
     assert_eq!(saved.company, other.company);
     assert_ne!(saved.association, other.association);
     assert_ne!(saved.observation, other.observation);
     assert_ne!(saved.request, other.request);
-    assert_eq!(transports.get(), 3);
+    assert_eq!(transports.get(), 4);
+}
+
+#[test]
+fn retry_lifecycle_does_not_restore_an_earlier_namespace_phase() {
+    let empty = ShelfAttestation::Unextended;
+    let never_used = ShelfAttestation::NeverUsed {
+        namespace: Uuid::new_v4(),
+        migration_operation: Uuid::new_v4(),
+        migration_intent: [5; 32],
+    };
+    let other_namespace = ShelfAttestation::NeverUsed {
+        namespace: Uuid::new_v4(),
+        migration_operation: Uuid::new_v4(),
+        migration_intent: [9; 32],
+    };
+    assert!(allows_retry_lifecycle(&empty, &empty));
+    assert!(allows_retry_lifecycle(&empty, &never_used));
+    assert!(allows_retry_lifecycle(&never_used, &never_used));
+    assert!(!allows_retry_lifecycle(&never_used, &empty));
+    assert!(!allows_retry_lifecycle(&never_used, &other_namespace));
+    assert!(!allows_retry_lifecycle(
+        &empty,
+        &ShelfAttestation::Unavailable
+    ));
 }

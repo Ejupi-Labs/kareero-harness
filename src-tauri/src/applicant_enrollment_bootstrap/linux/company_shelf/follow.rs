@@ -472,6 +472,72 @@ fn identity_for_proof(
     }
 }
 
+fn association_for(
+    rows: &PreparedRows<'_>,
+    follow: &ConfirmedFollow,
+    label: &CompanyLabel,
+) -> Result<(Option<Uuid>, Option<(Uuid, Uuid)>)> {
+    let observation = follow.observation();
+    let established = identity_for_proof(rows, &observation.source_proof, label)?;
+    let winning_association = if let Some(company) = established {
+        let existing: Option<Vec<u8>> = rows
+            .query_row(
+                "SELECT id FROM followed_company_follows WHERE goal=?1 AND company=?2",
+                params![
+                    follow.goal().as_bytes().as_slice(),
+                    company.as_bytes().as_slice()
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        existing
+            .map(uuid)
+            .transpose()?
+            .map(|association| (company, association))
+    } else {
+        None
+    };
+    Ok((established, winning_association))
+}
+
+/// Qualify a negative decision independently of the ordinary duplicate path.
+pub(in super::super) fn retry_available(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    follow: &ConfirmedFollow,
+) -> Result<bool> {
+    require_owner(ready, follow)?;
+    let labels = projection::read(rows, ready, follow.goal())?;
+    if RecordedOutcome::by_request(rows, follow.request(), None)?.is_some()
+        || matches_first_binding(ready, follow)?
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    let label = projection::reviewed_company_label(follow.observation())?;
+    let (identity, association) = association_for(rows, follow, &label)?;
+    if let Some((company, association)) = association {
+        verify_winner(rows, ready, follow.goal(), company, association)?;
+        return Ok(false);
+    }
+    if labels.contains(&label) {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(labels.len() < projection::ACTIVE_GOAL_LIMIT as usize
+        && projection::has_follow_capacity(rows, identity.is_none())?)
+}
+
+pub(crate) fn save_retry(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    follow: &ConfirmedFollow,
+    fresh: bool,
+) -> Result<()> {
+    if !fresh && !retry_available(rows, ready, follow)? {
+        return Err(PrivateStoreUnavailable);
+    }
+    save(rows, ready, follow, fresh)
+}
+
 /// Persist the exact reviewed Follow or the distinct already-followed decision
 /// under the original held transaction. An error rolls back all new rows.
 pub(crate) fn save(
@@ -494,25 +560,7 @@ pub(crate) fn save(
     }
     let observation = follow.observation();
     let label = projection::reviewed_company_label(observation)?;
-    let established = identity_for_proof(rows, &observation.source_proof, &label)?;
-    let winning_association = if let Some(company) = established {
-        let existing: Option<Vec<u8>> = rows
-            .query_row(
-                "SELECT id FROM followed_company_follows WHERE goal=?1 AND company=?2",
-                params![
-                    follow.goal().as_bytes().as_slice(),
-                    company.as_bytes().as_slice()
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        existing
-            .map(uuid)
-            .transpose()?
-            .map(|association| (company, association))
-    } else {
-        None
-    };
+    let (established, winning_association) = association_for(rows, follow, &label)?;
     let receipt = if let Some((company, association)) = winning_association {
         let (winner, _) = verify_winner(rows, ready, follow.goal(), company, association)?;
         FollowReceipt {
