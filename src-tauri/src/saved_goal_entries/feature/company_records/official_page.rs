@@ -146,7 +146,6 @@ impl Entries {
 
 /// A native review of the exact displayed detail. The evidence projection is
 /// inert and callers must repeat admission before using it for an effect.
-#[allow(dead_code)] // The controlled exclusion owner connects this supplier separately.
 pub(crate) struct SavedEmployerReview {
     caller: Caller,
     key: EvidenceKey,
@@ -156,12 +155,15 @@ pub(crate) struct SavedEmployerReview {
 }
 
 impl SavedEmployerReview {
-    #[allow(dead_code)]
     pub(crate) fn evidence(&self) -> &follow::VerifiedEmployerEvidence {
         &self.evidence
     }
 
-    pub(super) fn require_live(
+    pub(in crate::saved_goal_entries::feature) fn official_domain(&self) -> &str {
+        &self.shown.saved().label().official_domain
+    }
+
+    pub(in crate::saved_goal_entries::feature) fn require_live(
         &self,
         visit: &CompanyVisit,
         caller: &Caller,
@@ -195,7 +197,24 @@ impl CompanyRecords {
 }
 
 impl Entries {
-    #[allow(dead_code)]
+    pub(in crate::saved_goal_entries::feature) fn selected_employer<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        entry: Uuid,
+        evidence: Uuid,
+    ) -> Result<SavedEmployerReview, Unavailable> {
+        let caller = Caller::from_window(window)?;
+        let company = self.with_company_records(&caller, entry, |records| {
+            let SourceSelection::Ready(key, _) = &records.source else {
+                return Err(Unavailable);
+            };
+            (key.entry == entry && key.evidence == evidence)
+                .then_some(key.company)
+                .ok_or(Unavailable)
+        })?;
+        self.review_saved_employer(window, entry, company, evidence)
+    }
+
     pub(crate) fn review_saved_employer<R: tauri::Runtime>(
         &self,
         window: &WebviewWindow<R>,
@@ -244,7 +263,6 @@ impl CompanyVisit {
     /// The caller already holds original applicant, navigation, goal and
     /// company read custody. Reuse those rows and this visit; do not reopen
     /// the original owner or either pager while admitting an exclusion.
-    #[allow(dead_code)]
     pub(crate) fn require_saved_employer_at_admission(
         &self,
         review: &SavedEmployerReview,

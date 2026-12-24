@@ -390,6 +390,31 @@ impl ReleasedCompanyRead {
     }
 }
 
+/// Check the displayed employer in the held original files, close its read
+/// snapshot and keep observing both files through the consumer's transaction.
+/// No second SQLite snapshot runs inside this read.
+pub(crate) fn with_verified_employer<T>(
+    root: &CompanyWritingRoot<'_>,
+    owner_current: &dyn Fn() -> Result<(), Unavailable>,
+    verify: impl FnOnce(&private_sqlite::PreparedRows<'_>, &ReadyShelf) -> Result<(), Unavailable>,
+    visit: impl FnOnce(&dyn Fn() -> bool) -> Result<T, Unavailable>,
+) -> Result<T, Unavailable> {
+    let ShelfAttestation::Ready(ready) = &root.attestation else {
+        return Err(Unavailable);
+    };
+    owner_current()?;
+    let original = CompanyPair::open(root, ready, owner_current).map_err(|_| Unavailable)?;
+    let pair = original.prepared().map_err(|_| Unavailable)?;
+    read_prepared_pair(pair, &original, |rows| Ok(verify(rows, ready)))
+        .map_err(|_| Unavailable)??;
+    let current = || original.current() && root.review_continuity.current();
+    if !current() {
+        return Err(Unavailable);
+    }
+    let outcome = visit(&current)?;
+    current().then_some(outcome).ok_or(Unavailable)
+}
+
 struct CompanyPair<'a> {
     root: &'a CompanyWritingRoot<'a>,
     ready: &'a ReadyShelf,

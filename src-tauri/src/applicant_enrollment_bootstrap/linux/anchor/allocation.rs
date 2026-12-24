@@ -666,6 +666,7 @@ struct VerifiedFirstActive<'a> {
     root_name: String,
     receipt: EnrollmentReceipt,
     applicant_label: String,
+    workspace_code: String,
     current: &'a dyn Fn() -> bool,
     continuity: Arc<dyn ApplicantContinuity>,
     company_root: Option<CompanyWritingRoot<'a>>,
@@ -807,6 +808,7 @@ fn with_verified_first_active<T>(
         root_name: writing_name,
         receipt: result.active,
         applicant_label: result.presentation.display_name,
+        workspace_code: result.presentation.workspace_code,
         current: &current,
         continuity,
         company_root,
@@ -955,6 +957,7 @@ pub(crate) struct HeldWritingOwner<'a> {
     pub(crate) directory: &'a File,
     pub(crate) receipt: &'a EnrollmentReceipt,
     pub(super) applicant_label: &'a str,
+    workspace_code: &'a str,
     pub(crate) original: &'a ObjectWitness,
     pub(super) access: WritingAccess,
     pub(super) principal: u32,
@@ -970,6 +973,13 @@ pub(crate) struct HeldWritingOwner<'a> {
 }
 
 impl HeldWritingOwner<'_> {
+    /// Names for review only. Neither display value can resolve an account.
+    pub(crate) fn review_labels(&self) -> Result<(&str, &str), Unavailable> {
+        self.current()
+            .then_some((self.workspace_code, self.applicant_label))
+            .ok_or(Unavailable)
+    }
+
     /// Bind one active document view to the already held profile, never to
     /// the naming path alone. This is not a reusable grant.
     pub(crate) fn profile_identity(&self) -> Option<(u64, u64)> {
@@ -1044,6 +1054,7 @@ fn lend_writing_owner<T>(
         directory: &directory,
         receipt: &first.receipt,
         applicant_label: &first.applicant_label,
+        workspace_code: &first.workspace_code,
         original: first.root_original,
         access,
         principal: context.principal,
