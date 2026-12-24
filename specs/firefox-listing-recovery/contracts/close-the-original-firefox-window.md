@@ -75,3 +75,11 @@ incomplete acquisition, extra tabs and stale or late results. Prove the
 exact failure site cannot trigger another key. Preserve the existing
 safe direct exit on tree teardown, zero status and complete retirement.
 No further permission choice, delivery or browser preference change.
+
+## Let the original Firefox finish a verified quit request
+
+The [installed paired visit](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/51602133516/job/159493241236) reached all 35 observations through reopening the original listing and confirming unchanged records. The after-request tab selection refusal then stopped the visit. It does not show whether Firefox had begun shutting down, had selected another tab or had produced a question.
+
+- Preserve every ownership, foreground, tab inventory, permission and panel check before the one Ctrl+Q. Give the same process up to two seconds inside the existing twenty second exit deadline to exit directly before reading another accessibility tree. No further input during this interval.
+- If the verified browser is still alive, keep the full prompt and confirmation gates. Before any prompt has been identified, a complete, validated original tree with no remaining selected tab can only lead to a terminal process wait. Require the exact original native tab inventory or loss of the original selected tab during teardown. Never permit a replacement, another selected tab, a new tab or dialog, a pending permission, a changed owner or an ambiguous question to take this route. Require the original selected object and title if still presented. Reject substitution or selection change while confirming a question. No Return, additional query or new key after entering the terminal wait.
+- Test direct exit, a delayed normal exit after selection loss, a real question after the grace period, a question changing between reads, a changed focus, extra, hidden and replacement tabs, missing selection on either side, deadline, abnormal status and surviving descendants. Keep a fixed selection refusal for a timed out terminal wait. Only the original process exiting with status zero and full group and descendant retirement can qualify. Preserve the final unpair and record checks. No extra transfer, tab close, browser setting or product changes.
