@@ -8,7 +8,7 @@ use crate::{
         GuardedDeliveryOutcome,
     },
     gmail_handoff::MailHandoff,
-    greenhouse::{self, VerifyOutcome, VerifyRequest},
+    greenhouse::{self, ReportedPage, VerifyOutcome, VerifyRequest},
     vault::{SecretRef, Vault},
 };
 use std::{path::Path, sync::Mutex, time::SystemTime};
@@ -112,6 +112,16 @@ impl Receiver {
             return VerifyOutcome::Refused;
         }
         greenhouse::verify_over_loopback(&request, self.port).await
+    }
+
+    pub async fn verify_posting_with_page(
+        &self,
+        request: VerifyRequest,
+    ) -> (VerifyOutcome, Option<ReportedPage>) {
+        if request.source_url != SOURCE {
+            return (VerifyOutcome::Refused, None);
+        }
+        greenhouse::verify_page_over_loopback(&request, self.port).await
     }
 
     pub async fn verify_account(&self) -> Result<()> {
