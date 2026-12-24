@@ -86,17 +86,26 @@ REPORT_STORAGE = (
 )
 CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
 CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})
-REPORT_RETURN = ("report-writer", "report-reader")
+REPORT_RETURN = ("report-writer", "report-reader", "report-editor", "report-verifier")
 CASES["report-writer"] = REPORT_OWNER + "save_reports_from_the_actual_selected_goal"
 CASES["report-reader"] = REPORT_OWNER + "read_reports_from_the_actual_selected_goal_in_a_new_process"
+CASES["report-editor"] = REPORT_OWNER + "change_one_report_on_the_actual_selected_goal"
+CASES["report-verifier"] = REPORT_OWNER + "read_the_original_and_its_changes_in_a_new_process"
 CHECKS["report-writer"] = "KAREERO_PERSONAL_APPLICATION_CHECK writer originals=2 namesakes=1"
 CHECKS["report-reader"] = "KAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1"
+CHECKS["report-editor"] = "KAREERO_PERSONAL_APPLICATION_CHECK editor originals=2 revisions=3 namesakes=1"
+CHECKS["report-verifier"] = "KAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1"
 REPORT_STEPS = {
     "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
                       "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
                       "second_offer", "second_save", "retained_pair", "namesake", "unrelated", "handoff"),
     "report-reader": ("handoff", "applicant", "history", "retained_pair", "first_check", "second_check",
                       "namesake", "unrelated", "complete"),
+    "report-editor": ("handoff", "applicant", "history", "originals", "correction_offer",
+                      "correction_save", "correction_check", "withdrawal_offer", "withdrawal_check",
+                      "earlier_correction", "namesake", "unrelated", "complete"),
+    "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
+                        "originals", "namesake", "unrelated", "complete"),
 }
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
@@ -378,7 +387,7 @@ def check_report_record(path):
 
 def prove_report_return(home, binary):
     # Publish only a fixed diagnostic after disposing of the owned case. The
-    # caller still releases both success records together, after this returns.
+    # caller releases all four success records together, after this returns.
     failures = (OSError, CheckFailed, subprocess.SubprocessError, ValueError, TypeError, KeyError)
     stage = "launch failed"
     diagnostic = None
@@ -424,11 +433,15 @@ def prove_report_return(home, binary):
                     check_report_record(handoff)
                     with handoff.open("rb") as pending:
                         snapshot = pending.read()
-                        run("report-reader")
-                        stage = "reader handoff failed"
-                        require(os.path.samestat(os.fstat(pending.fileno()), handoff.lstat()))
-                        check_report_record(handoff)
-                        require(handoff.read_bytes() == snapshot)
+                        # Each process exits before the next starts. The original
+                        # handoff contains no corrections. The final process must
+                        # recover them from this application's native History.
+                        for role in REPORT_RETURN[1:]:
+                            run(role)
+                            stage = role.removeprefix("report-") + " handoff failed"
+                            require(os.path.samestat(os.fstat(pending.fileno()), handoff.lstat()))
+                            check_report_record(handoff)
+                            require(handoff.read_bytes() == snapshot)
             except failures:
                 diagnostic = stage
             stage = "cleanup failed"
