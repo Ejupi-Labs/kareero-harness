@@ -133,6 +133,58 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             )
             self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, expected, ''))
 
+    def test_only_the_deliberate_word_export_runs_the_additional_save(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
+        settings = workflow.split('      saved_search_word_export:', 1)[1].split('permissions:', 1)[0]
+        self.assertIn('type: boolean', settings)
+        self.assertIn('default: false', settings)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.saved_search_word_export == true", workflow)
+        decision = workflow.split('case "$entered" in 0|42) ;; *) exit "$entered" ;; esac', 1)[1].split(
+            'bash tests/desktop-distribution/run_installed_inbox.sh', 1)[0]
+        for passive, export, expected in [('false', 'true', 'saved-search-word-export'),
+                                          ('true', 'false', 'saved-search'),
+                                          ('false', 'false', 'first-fact-attachment-handback'),
+                                          ('true', 'true', None)]:
+            run = subprocess.run(['bash', '--noprofile', '--norc', '-c', decision + 'echo "$route"'],
+                env={'SAVED_SEARCH': passive, 'SAVED_SEARCH_WORD_EXPORT': export, 'PATH': '/usr/bin:/bin'},
+                capture_output=True, text=True, timeout=5)
+            if expected is None:
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(run.stdout, '')
+            else:
+                self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, expected, ''))
+
+    def test_only_the_reviewed_save_receipt_proves_the_second_copy_and_the_same_return(self):
+        options = dict(saved_search_word_export=True)
+        route = check.new_receipt(self.pins, **options)
+        schema, steps, failures = check.contract(False, False, **options)
+        _, passive, earlier_failures = check.contract(False, False, saved_search=True)
+        self.assertEqual(schema, 'installed-browser-saved-search-word-export-v1')
+        self.assertEqual(route['schema'], schema)
+        at = passive.index('saved-search-word-pair-matched') + 1
+        self.assertEqual(steps, (*passive[:at], 'reviewed-word-save-activated', 'reviewed-word-folder-confirmed',
+                                 *passive[at:-1], 'reviewed-word-files-verified', 'scope-retired'))
+        self.assertEqual(failures - earlier_failures, {'reviewed-word-save', 'reviewed-word-folder'})
+        viewport = {'width': 960, 'height': 700}
+        route.update(outcome='PASS', reason='complete', observations=list(steps),
+                     viewports=[viewport] * 4, recordsSha256='b' * 64)
+        self.assertEqual(check.checked_result(route, self.pins, 0, **options), route)
+        self.assertIsNone(check.checked_result(route, self.pins, 0, saved_search=True))
+        self.assertIsNone(check.checked_result({**route, 'observations': list(passive)}, self.pins, 0, **options))
+        self.assertIsNone(check.checked_result({**route, 'folder': 'private'}, self.pins, 0, **options))
+        self.assertIsNone(check.checked_result({**route, 'viewports': [viewport] * 3}, self.pins, 0, **options))
+        with self.assertRaises(ValueError):
+            check.contract(False, False, saved_search=True, **options)
+        for index in (at, at + 1, len(steps) - 2):
+            for bad in (steps[:index] + steps[index+1:], steps[:index+1] + steps[index:]):
+                self.assertIsNone(check.checked_result({**route, 'observations': list(bad)}, self.pins, 0, **options))
+        for reason, offset in (('reviewed-word-save', at), ('reviewed-word-folder', at + 1)):
+            for position in (offset - 1, offset, offset + 1):
+                stopped = {**route, 'reason': reason, 'observations': list(steps[:position]), 'outcome': 'FAIL'}
+                result = check.checked_result(stopped, self.pins, 0, **options)
+                self.assertEqual(result, stopped if position == offset else None)
+                self.assertFalse(check.accepted(result))
+
     def test_saved_search_requires_the_same_three_visits_followed_by_the_other_and_original_results(self):
         options = dict(saved_search=True)
         route = check.new_receipt(self.pins, **options)

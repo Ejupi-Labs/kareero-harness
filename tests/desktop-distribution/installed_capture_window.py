@@ -761,7 +761,148 @@ def verify_search_selection(window, first, second, original):
     require(matches(window.snapshot()), reason)
 
 
-def review_saved_search(window, first, second, original, expected_files, mark):
+REVIEWED_SAVE = "Save both Word files"
+REVIEWED_RESULT = "Saved CV.docx and Cover letter.docx in a new local folder."
+REVIEWED_FOLDER = "Folder path for this visit"
+REVIEWED_WORD_REASONS = {"reviewed-word-save", "reviewed-word-folder"}
+
+
+def reviewed_folder_projection(rows, viewport, *, allow_clipped=False):
+    reason = "reviewed-word-folder"
+    labels = [row for row in rows if REVIEWED_FOLDER in text_values(row) and "VISIBLE" in row["states"]]
+    headings = [row for row in labels if row["role"] == "heading"]
+    fields = [row for row in labels if row["role"] in ENTRIES]
+    require(len(headings) == len(fields) == 1, reason)
+    field = fields[0]
+    require({"VISIBLE", "FOCUSABLE", "ENABLED", "SENSITIVE"} <= field["states"]
+            and "EDITABLE" not in field["states"], reason)
+    path = field["text"]
+    require(re.fullmatch(r"/(?:[A-Za-z0-9._ -]+/)*application-exports/packet-[A-Za-z0-9]+/Version 1", path)
+            and not {".", ".."}.intersection(path.split("/")) and len(path) <= 1024, reason)
+    if not in_view(field, viewport) or not in_view(headings[0], viewport):
+        require(allow_clipped, reason)
+        return None
+    return field
+
+
+def focused_reviewed_save(window, chosen, other, original):
+    from installed_desktop_window import input_command
+
+    reason = "reviewed-word-save"
+    packet_identity(window, chosen, other, "Review Word attachments", reason=reason)
+    require(packet_time(window) == original.packet_time, reason)
+    window.focus(REVIEWED_SAVE, BUTTONS, reason)
+    focused = window.focused_in_view(REVIEWED_SAVE, BUTTONS, reason)
+    rows = window.snapshot()
+    matches = [row for row in rows if REVIEWED_SAVE in text_values(row) and "VISIBLE" in row["states"]]
+    require(len(matches) == 1 and matches[0]["role"] in BUTTONS and
+            {"FOCUSED", "FOCUSABLE", "VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"} <= matches[0]["states"]
+            and matches[0]["rect"] == focused["rect"] and in_view(matches[0], window.client())
+            and not foreign_receipt_visible(rows, other)
+            and any("Saved operation · " + original.packet_operation in text_values(row)
+                    and "VISIBLE" in row["states"] for row in rows), reason)
+    active = input_command("xdotool", "getwindowfocus", reason=reason).strip()
+    require(active.isdecimal() and int(active) == int(window.window, 16), reason)
+
+
+def raw_reviewed_folder(window, expected):
+    # The ordinary snapshot normalizes whitespace. Read the bounded complete
+    # value from the live native text object before accepting the projection.
+    import installed_desktop_window as desktop
+
+    reason = "reviewed-word-folder"
+    deadline = time.monotonic() + 5
+    owner = window.process.pid
+    found = []
+    visited = 0
+    at = desktop.pyatspi
+
+    def walk(node, depth):
+        nonlocal visited
+        visited += 1
+        require(node is not None and depth <= 50 and visited <= 2200
+                and time.monotonic() < deadline and desktop.belongs(node.get_process_id(), owner), reason)
+        node.clear_cache()
+        role = node.getRoleName()
+        state = node.getState()
+        if role in ENTRIES and state.contains(at.STATE_VISIBLE):
+            relations = [item for item in node.getRelationSet()
+                         if item.getRelationType() == at.RELATION_LABELLED_BY]
+            targets = [relation.getTarget(index) for relation in relations
+                       for index in range(min(relation.getNTargets(), 8))]
+            labels = [label for label in targets if label is not None and label.name == REVIEWED_FOLDER]
+            if labels or node.name == REVIEWED_FOLDER:
+                require(len(relations) == len(targets) == len(labels) == 1 and
+                        relations[0].getNTargets() == 1 and desktop.belongs(labels[0].get_process_id(), owner)
+                        and state.contains(at.STATE_SHOWING) and state.contains(at.STATE_FOCUSABLE)
+                        and not state.contains(at.STATE_EDITABLE), reason)
+                text = node.queryText()
+                count = text.characterCount
+                require(type(count) is int and 0 < count <= 1024, reason)
+                first = text.getText(0, count)
+                require(type(first) is str and len(first) == count and first == expected, reason)
+                require(text.characterCount == count and text.getText(0, count) == first, reason)
+                found.append(first)
+        count = node.childCount
+        require(type(count) is int and 0 <= count <= 2200 - visited, reason)
+        for index in range(count):
+            walk(node.getChildAtIndex(index), depth + 1)
+        require(node.childCount == count, reason)
+
+    window.active()
+    try:
+        display = at.Registry.getDesktop(0)
+        count = display.childCount
+        require(type(count) is int and 0 < count <= 64, reason)
+        roots = [root for index in range(count) if (root := display.getChildAtIndex(index)) is not None
+                 and desktop.belongs(root.get_process_id(), owner)]
+        require(len(roots) == 1 and roots[0].get_process_id() == owner, reason)
+        walk(roots[0], 0)
+        require(display.childCount == count, reason)
+    except desktop.ACCESS_ERRORS:
+        require(False, reason)
+    window.active()
+    require(len(found) == 1 and time.monotonic() < deadline, reason)
+    return found[0]
+
+
+def read_reviewed_folder(window, other, original):
+    reason = "reviewed-word-folder"
+
+    def review(rows):
+        visible = {value for row in rows if "VISIBLE" in row["states"] for value in text_values(row)}
+        require(not foreign_receipt_visible(rows, other) and "Review Word attachments" in visible
+                and "Saved operation · " + original.packet_operation in visible, reason)
+        require(not any(value.startswith(("Kareero could not confirm the export.",
+                                          "The reviewed Word files changed",
+                                          "The files may already exist.")) for value in visible), reason)
+        return REVIEWED_RESULT in visible
+
+    window.wait(review, reason)
+    found = []
+
+    def collect(rows, viewport):
+        require(review(rows), reason)
+        field = reviewed_folder_projection(rows, viewport, allow_clipped=True)
+        if field is not None:
+            found.append(raw_reviewed_folder(window, field["text"]))
+
+    window.scan(collect, lambda: bool(found), reason)
+    rows = window.snapshot()
+    require(review(rows) and reviewed_folder_projection(rows, window.client())["text"] == found[0], reason)
+    return found[0]
+
+
+def save_reviewed_word_files(window, first, second, original, mark):
+    focused_reviewed_save(window, second, first, original)
+    window.key("Return", "reviewed-word-save")
+    mark("reviewed-word-save-activated")
+    folder = read_reviewed_folder(window, first, original)
+    mark("reviewed-word-folder-confirmed")
+    return folder
+
+
+def review_saved_search(window, first, second, original, expected_files, mark, *, save_word_files=False):
     """Fourth cold launch: deliberately search once and return to the original goal."""
     validate_attachment_input(second, original, expected_files)
     require(first.title == second.title and all(getattr(first, field) != getattr(second, field)
@@ -810,6 +951,7 @@ def review_saved_search(window, first, second, original, expected_files, mark):
     require(packet_time(window) == original.packet_time, files)
     read_attachment_pair(window, original, expected_files)
     mark("saved-search-word-pair-matched")
+    folder = save_reviewed_word_files(window, first, second, original, mark) if save_word_files else None
 
     window.click("Back to saved version", "saved-search-return")
     window.expect("Review Word attachments", reason="saved-search-return")
@@ -833,3 +975,4 @@ def review_saved_search(window, first, second, original, expected_files, mark):
     window.observe(GOAL, "Saved on this device", reason="saved-search-return")
     mark("saved-search-goal-returned")
     mark("saved-search-agent-selection-preserved")
+    return folder

@@ -288,6 +288,41 @@ def attachment_tree():
 
 
 class CapturedAttachmentControls(unittest.TestCase):
+    def test_reviewed_export_requires_one_complete_visible_read_only_path(self):
+        path = "/home/synthetic/application-exports/packet-Ab123/Version 1"
+        folder = record("Folder path for this visit", role="entry", text=path,
+                        states={"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE"})
+        rows = [record("Saved CV.docx and Cover letter.docx in a new local folder.", role="status bar"),
+                record("Folder path for this visit", role="heading"), folder]
+        self.assertEqual(capture.reviewed_folder_projection(rows, None), folder)
+        for changed in (
+                [*rows, folder], rows[:2] + [dict(folder, states=folder["states"] | {"EDITABLE"})],
+                rows[:2] + [dict(folder, states=folder["states"] - {"SHOWING"})],
+                rows[:2] + [dict(folder, text=path.replace("Version 1", "Version 2"))],
+                rows[:2] + [dict(folder, text="file://" + path)],
+                rows[:1] + [folder]):
+            with self.assertRaises(CheckFailure):
+                capture.reviewed_folder_projection(changed, None)
+
+    def test_reviewed_export_uses_one_key_and_marks_confirmation_after_readback(self):
+        driver, mark = Mock(), Mock()
+        found = "/home/synthetic/application-exports/packet-Ab123/Version 1"
+        for agrees in (True, False):
+            with self.subTest(agrees=agrees), patch.multiple(capture,
+                    focused_reviewed_save=Mock(),
+                    read_reviewed_folder=Mock(side_effect=None if agrees else CheckFailure("reviewed-word-folder"),
+                                              return_value=found)):
+                driver.key.reset_mock()
+                mark.reset_mock()
+                if agrees:
+                    self.assertEqual(capture.save_reviewed_word_files(driver, FIRST, SECOND, ORIGINAL, mark), found)
+                else:
+                    with self.assertRaises(CheckFailure):
+                        capture.save_reviewed_word_files(driver, FIRST, SECOND, ORIGINAL, mark)
+                driver.key.assert_called_once_with("Return", "reviewed-word-save")
+                self.assertEqual(mark.call_args_list, [call("reviewed-word-save-activated"),
+                    *([call("reviewed-word-folder-confirmed")] if agrees else [])])
+
     def test_attachment_comparison_associates_ordered_full_words_and_bytes_with_each_name(self):
         rows = attachment_tree()
         all_marks = {(name, label) for name, _, _ in FILES for label in ("name", "size", "digest", 0, 1)}
@@ -427,6 +462,29 @@ class CapturedAttachmentControls(unittest.TestCase):
                     if fail is None:
                         self.assertEqual(clicked, actions)
                     driver.type.assert_called_once_with('Search terms for saved vacancies', 'laboratoire', 'saved-search-query')
+
+    def test_saved_search_export_marker_stays_between_matching_pair_and_return(self):
+        driver, mark = Mock(), Mock()
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        driver.snapshot.return_value = [record("Open saved version 1")]
+        folder = "/home/synthetic/application-exports/packet-Ab123/Version 1"
+        def saved(*args):
+            mark("reviewed-word-save-activated")
+            mark("reviewed-word-folder-confirmed")
+            return folder
+        with patch.multiple(capture, earlier_goal=Mock(), read_search_listing=Mock(),
+                            search_results_ready=Mock(return_value=True), packet_identity=Mock(), read_packet=Mock(),
+                            packet_time=Mock(return_value=TIME), read_attachment_pair=Mock(), verify_search_selection=Mock(),
+                            save_reviewed_word_files=Mock(side_effect=saved)):
+            result = capture.review_saved_search(driver, FIRST, second, ORIGINAL, FILES, mark, save_word_files=True)
+        self.assertEqual(result, folder)
+        steps = [event.args[0] for event in mark.call_args_list]
+        index = steps.index("saved-search-word-pair-matched")
+        self.assertEqual(steps[index:index + 4], [
+            "saved-search-word-pair-matched", "reviewed-word-save-activated",
+            "reviewed-word-folder-confirmed", "saved-search-version-returned",
+        ])
+        self.assertEqual([step for step in steps if not step.startswith("reviewed-word-")], list(SEARCH_STEPS))
 
     def test_only_the_additional_mode_continues_after_no_account(self):
         second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
