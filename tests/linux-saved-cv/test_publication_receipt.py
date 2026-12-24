@@ -79,6 +79,53 @@ class PublicationReceiptTests(unittest.TestCase):
             result = receipt.main()
         return result, json.loads(output.getvalue())
 
+    def publish_supervised(self, observed, progress, *, phase="OBSERVATION", status=0, cleanup="confirmed"):
+        self.path.write_text(json.dumps(observed))
+        trace = self.path.with_name("scope.log")
+        trace.write_bytes(progress)
+        argv = ["receipt.py", str(self.path), "a" * 40, "b" * 40, "e" * 64, phase, str(status), str(trace), cleanup]
+        with patch.object(receipt.sys, "argv", argv), redirect_stdout(StringIO()) as output:
+            result = receipt.main()
+        return result, json.loads(output.getvalue())
+
+    def test_timeout_and_earlier_refusal_survive_independent_cleanup_failure_without_credit(self):
+        from test_visit_progress import STEPS, TRANSITION, wire
+        for cleanup in ("confirmed", "unconfirmed"):
+            for step in (STEPS[2], STEPS[TRANSITION], STEPS[-1]):
+                with self.subTest(cleanup=cleanup, step=step):
+                    prefix = wire(STEPS[:STEPS.index(step) + 1])
+                    status, result = self.publish_supervised(self.complete, prefix, phase="LIMIT", status=124, cleanup=cleanup)
+                    self.assertEqual((status, result["outcome"], result["refusal"], result["cleanup"]),
+                                     (1, "INCOMPLETE", "LIMIT", cleanup))
+                    self.assertEqual(result["progress"], {"phase": step[0], "ordinal": step[1]})
+                    self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+        failed = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal="RESERVATION_LOCK")
+        status, result = self.publish_supervised(failed, wire(STEPS[:TRANSITION]), status=1, cleanup="unconfirmed")
+        self.assertEqual((status, result["refusal"], result["cleanup"]), (1, "RESERVATION_LOCK", "unconfirmed"))
+        self.assertEqual(result["progress"], {"phase": "first-reservation", "ordinal": 4})
+        self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+        status, result = self.publish_supervised(failed, b"private path\n", status=1, cleanup="unconfirmed")
+        self.assertEqual((status, result["refusal"], result["progress"]), (1, "RESERVATION_LOCK", None))
+        self.assertNotIn("private path", str(result))
+
+    def test_supervised_success_requires_the_actual_receipt_full_progress_and_confirmed_cleanup(self):
+        from test_visit_progress import STEPS, wire
+        status, result = self.publish_supervised(self.complete, wire())
+        self.assertEqual((status, result), (0, dict(self.complete, workflow="Checks", candidate="a" * 40, tree="b" * 40)))
+        for complete, trace, status, cleanup in (
+                (self.complete, b"", 0, "confirmed"),
+                (self.complete, wire(STEPS[:-1]), 0, "confirmed"),
+                (self.complete, wire() + b"trailing text\n", 0, "confirmed"),
+                (self.complete, wire(digest="f" * 64), 0, "confirmed"),
+                (dict(self.complete, laterSaveCases=7), wire(), 0, "confirmed"),
+                (self.complete, wire(), 1, "confirmed"),
+                (self.complete, wire(), 0, "unconfirmed")):
+            with self.subTest(trace_length=len(trace), cleanup=cleanup, status=status):
+                observed_status, observed = self.publish_supervised(complete, trace, status=status, cleanup=cleanup)
+                self.assertEqual((observed_status, observed["outcome"]), (1, "INCOMPLETE"))
+                self.assertTrue(all(observed[key] == 0 for key in receipt.CURRENT_COUNTS))
+        self.assertEqual(self.publish_supervised(self.complete, wire(), cleanup="unconfirmed")[1]["refusal"], "CLEANUP")
+
     def test_require_the_new_exercise_in_addition_to_the_original_observations(self):
         status, result = self.publish(self.complete)
         self.assertEqual(status, 0)
