@@ -226,6 +226,8 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
                 | ApplicantPurpose::CompanyShelf
                 | ApplicantPurpose::CompanyReview
                 | ApplicantPurpose::CompanyFollowCheck
+                | ApplicantPurpose::SavedEmployerDecision
+                | ApplicantPurpose::EmployerDecisionHistory
                 | ApplicantPurpose::OpeningFacts
                 | ApplicantPurpose::OpeningReview
                 | ApplicantPurpose::OpeningCommit
@@ -290,11 +292,23 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             ApplicantPurpose::CompanyShelf => allocation::DirectoryAccess::CompanyShelf,
             ApplicantPurpose::CompanyReview => allocation::DirectoryAccess::CompanyReview,
             ApplicantPurpose::CompanyFollowCheck => allocation::DirectoryAccess::CompanyFollowCheck,
+            ApplicantPurpose::SavedEmployerDecision => {
+                allocation::DirectoryAccess::SavedEmployerDecision
+            }
+            ApplicantPurpose::EmployerDecisionHistory => {
+                allocation::DirectoryAccess::EmployerDecisionHistory
+            }
             _ => return self.with_hold(profile, goal, visit),
         };
-        with_returning_control(
+        let mode = if access.exclusion() {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_SH
+        };
+        with_account_control(
             &self.config,
             profile,
+            mode,
             |original, settlement, ancestry, control_names| {
                 allocation::with_first_active(
                     original,

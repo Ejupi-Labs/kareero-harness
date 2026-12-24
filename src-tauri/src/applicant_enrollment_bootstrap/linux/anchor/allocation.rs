@@ -611,6 +611,27 @@ pub(super) enum DirectoryAccess {
     CompanyShelf,
     CompanyReview,
     CompanyFollowCheck,
+    SavedEmployerDecision,
+    EmployerDecisionHistory,
+}
+
+impl DirectoryAccess {
+    pub(super) fn exclusion(self) -> bool {
+        matches!(
+            self,
+            Self::SavedEmployerDecision | Self::EmployerDecisionHistory
+        )
+    }
+
+    fn reads_company(self) -> bool {
+        matches!(
+            self,
+            Self::CompanyShelf
+                | Self::CompanyReview
+                | Self::CompanyFollowCheck
+                | Self::SavedEmployerDecision
+        )
+    }
 }
 
 fn company_owner_binding(
@@ -659,10 +680,20 @@ fn with_verified_first_active<T>(
     settlement: &settlement::HeldSettlement,
     ancestry: &OriginalContinuity,
     control_names: &AbsentReadNames,
-    company_access: bool,
+    access: DirectoryAccess,
     visit: impl FnOnce(VerifiedFirstActive<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    let read = PreparedRegistryRead::admit(outer)?;
+    // Close the registry snapshot before lending the selected goal. Retain the
+    // cooperating account, settlement and registry locks through the decision.
+    let exclusive = access.exclusion();
+    let _settlement_lock = exclusive.then(|| settlement.lock_exclusive()).transpose()?;
+    let read = if exclusive {
+        PreparedRegistryRead::admit_original(outer, RegistryAccess::ExistingCompany)?
+    } else {
+        PreparedRegistryRead::admit(outer)?
+    };
+    let _registry_lock = exclusive.then(|| lock_original(&read.main)).transpose()?;
+    let company_access = access.reads_company();
     let evidence = settlement.evidence();
     if read.preparation.prefix_digest != evidence.preparation_digest {
         return Err(Unconfirmed);
@@ -803,6 +834,7 @@ pub(super) fn with_first_active(
         first: VerifiedFirstActive<'a>,
         assessment_root: Option<&'a File>,
         report_context: Option<WritingContext<'a>>,
+        exclusion_context: Option<WritingContext<'a>>,
         company_review: bool,
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
@@ -845,23 +877,32 @@ pub(super) fn with_first_active(
             })
             .map_err(|_| Unavailable)
         }
+        fn with_exclusion_owner(
+            &self,
+            access: WritingAccess,
+            visit: &mut dyn FnMut(&HeldWritingOwner<'_>) -> Result<(), Unavailable>,
+        ) -> Result<(), Unavailable> {
+            let context = self.exclusion_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, access, |owner| {
+                visit(owner).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
     }
     with_verified_first_active(
         outer,
         settlement,
         ancestry,
         control_names,
-        matches!(
-            access,
-            DirectoryAccess::CompanyShelf
-                | DirectoryAccess::CompanyReview
-                | DirectoryAccess::CompanyFollowCheck
-        ),
+        access,
         |first| {
             let held = FirstSelection {
                 assessment_root: (access == DirectoryAccess::PersonalDecision)
                     .then_some(first.root),
                 report_context: (access == DirectoryAccess::PersonalReport)
+                    .then(|| WritingContext::new(outer, settlement)),
+                exclusion_context: access
+                    .exclusion()
                     .then(|| WritingContext::new(outer, settlement)),
                 company_review: matches!(
                     access,
@@ -1034,14 +1075,21 @@ pub(super) fn with_protected_writing<T>(
     access: WritingAccess,
     visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    with_verified_first_active(outer, settlement, ancestry, control_names, false, |first| {
-        lend_writing_owner(
-            &first,
-            WritingContext::new(outer, settlement),
-            access,
-            visit,
-        )
-    })
+    with_verified_first_active(
+        outer,
+        settlement,
+        ancestry,
+        control_names,
+        DirectoryAccess::None,
+        |first| {
+            lend_writing_owner(
+                &first,
+                WritingContext::new(outer, settlement),
+                access,
+                visit,
+            )
+        },
+    )
 }
 
 fn preparation_digest(log: &File) -> Result<[u8; 32], Unconfirmed> {

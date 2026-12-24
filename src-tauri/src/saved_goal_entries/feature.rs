@@ -61,6 +61,17 @@ pub(crate) trait HeldApplicantSelection {
     ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
+    /// Lend the independently held writing owner for one explicit employer decision or history visit.
+    #[cfg(target_os = "linux")]
+    fn with_exclusion_owner(
+        &self,
+        _access: crate::applicant_enrollment_bootstrap::linux::anchor::WritingAccess,
+        _visit: &mut dyn FnMut(
+            &crate::applicant_enrollment_bootstrap::linux::anchor::HeldWritingOwner<'_>,
+        ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
 }
 
 /// A pending response may retain a deny-only witness, but never a selection
@@ -119,6 +130,10 @@ pub(crate) enum ApplicantPurpose {
     #[cfg(target_os = "linux")]
     CompanyFollowCheck,
     PriorApplicationHistory,
+    #[cfg(target_os = "linux")]
+    SavedEmployerDecision,
+    #[cfg(target_os = "linux")]
+    EmployerDecisionHistory,
 }
 
 /// The callback borrows the native selection fence for its entire action.
@@ -149,6 +164,8 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
                 ApplicantPurpose::CompanyShelf
                     | ApplicantPurpose::CompanyReview
                     | ApplicantPurpose::CompanyFollowCheck
+                    | ApplicantPurpose::SavedEmployerDecision
+                    | ApplicantPurpose::EmployerDecisionHistory
             )
         {
             return Err(Unavailable);
