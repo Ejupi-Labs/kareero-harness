@@ -6,7 +6,7 @@ import { mountApp } from './main';
 import { openPersonGoal } from './retained-search-entry';
 
 const id = (n: number) => `123e4567-e89b-42d3-a456-${String(n).padStart(12, '0')}`;
-const goal: Goal = { id: id(1), title: 'Coastal survey', aim: null, createdAt: '2026-03-01T10:00:00Z' };
+const goal: Goal = { id: id(1), title: 'Coastal survey', aim: null, createdAt: '2026-03-01T10:00:00.000Z' };
 const campaignId = id(2), assessmentId = id(3), namesakeId = id(4), parent = id(5), child = id(6), restored = id(7);
 const command = 'return_from_personal_application_history';
 const ordinary = 'return_from_prior_application_history';
