@@ -502,6 +502,32 @@ def inner_permission_action(node):
     return None
 
 
+def inner_permission_text(node):
+    """Keep the complete interface and raw text evidence for an inner choice."""
+    try:
+        interfaces = node.get_interfaces()
+        if not isinstance(interfaces, (tuple, list)) or not all(type(item) is str for item in interfaces):
+            return None
+        names = frozenset(item.removeprefix("org.a11y.atspi.") for item in interfaces)
+        if (len(names) != len(interfaces) or "Accessible" not in names
+                or not all(name.isascii() and name.isalpha() and name[0].isupper() for name in names)):
+            return None
+        if "Text" not in names:
+            return names, None
+        text = node.queryText()
+        count = text.characterCount
+        if type(count) is not int or not 0 <= count <= 14000:
+            return None
+        value = text.getText(0, count)
+        if type(value) is str and len(value) == count:
+            after = text.characterCount
+            if type(after) is int and after == count:
+                return names, value
+    except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
+        pass
+    return None
+
+
 def permission_menu_action(node, *, read_delegated, diagnose):
     try:
         actions = node.queryAction()
@@ -825,7 +851,12 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
                     raise
                 geometry_failed = True
                 row["rect"] = None
-            row["text"] = get_text(node)
+            if "permission_choice_name" in row and VISIBLE <= row["states"]:
+                proof = inner_permission_text(node)
+                row["permission_choice_text"] = proof
+                row["text"] = normalize(proof[1] or "") if proof is not None else ""
+            else:
+                row["text"] = get_text(node)
             row["description"] = normalize(node.description or "")
             if role in ("dialog", "file chooser"):
                 row["caption"] = raw_name
@@ -1732,6 +1763,8 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
     stock = has_permission_mark(root, "notification") or pair is not None and pair.panel is not None
     if baseline is not None and pair is None and native_identity(root)[1:] != baseline[0].identity[1:]:
         return refusal("paired-baseline")
+    if any(row.get("permission_choice_text", ()) is None for row in chrome if picker_descendant(row, root)):
+        return FIREFOX_PERMISSION_CHOICE_PREFIX + "witness", None
     # A marked root does not supply the shell proof from the independent panel
     # check. Keep its menu-free route but refuse any unbound native menu.
     menu = pair.menu if pair is not None else None
@@ -1898,7 +1931,8 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
     # harmless non-overlapping link must survive the independent reread.
     retained = sorted(scope, key=lambda row: row["path"])
     evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"],
-                      row["text"], row["description"], row.get("permission_marks"), row.get("permission_attributes"))
+                      row["text"], row["description"], row.get("permission_marks"), row.get("permission_attributes"),
+                      row.get("permission_choice_text"))
                      for row in (root, *retained))
     choices = tuple((native_identity(row), row["permission_choice_name"], row["permission_choice_action"])
                     for row in panel_choices)
@@ -2262,7 +2296,8 @@ def permission_panel(rows, question, tree, pid, viewport, *, allow_delegated_men
         words = caption_values(inner)
         if delegated:
             name = inner.get("permission_choice_name")
-            require(ENABLED <= inner["states"] and words <= {label}, choice_reason)
+            require(inner.get("permission_choice_text") is not None
+                    and ENABLED <= inner["states"] and words <= {label}, choice_reason)
             if name != label:
                 require(name == "" and allow_pending_names
                         and all(len(marks[mark]) == 1 for mark in ("permissions", "collection", "caption")), choice_reason)
