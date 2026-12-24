@@ -139,8 +139,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 40)
-        self.assertEqual(len(set(CASES.values())), 40)
+        self.assertEqual(len(CASES), 48)
+        self.assertEqual(len(set(CASES.values())), 48)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -196,6 +196,38 @@ class AssessmentChecks(unittest.TestCase):
                         check_output(case, bad)
             with self.assertRaises(CheckFailed):
                 check_output("two-goals", self.result("two-goals") + signal)
+
+    def test_company_setup_must_reach_each_committed_step_under_the_original_applicant(self):
+        owner = "applicant_enrollment_review::owner::consent::tests::settlement::company_shelf::writer::"
+        cases = (
+            "explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it",
+            "rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays",
+            "settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss",
+            "withdraw_after_company_migration_start",
+            "withdraw_after_company_migration_settlement",
+            "withdraw_after_company_provisioning_start",
+            "withdraw_after_company_directory_creation",
+            "withdraw_after_company_main_creation",
+        )
+        self.assertEqual(driver.COMPANY_WRITES, cases)
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertEqual(CASES[case], owner + case)
+                marker = "KAREERO_COMPANY_WRITE_CHECK " + case
+                self.assertEqual(CHECKS[case], marker)
+                output = self.result(case)
+                check_output(case, output)
+                missing = output.replace(marker, "")
+                for bad in (missing, missing + marker, output + marker,
+                            output.replace(" stdout ----", " other ----"),
+                            output.replace(marker, CHECKS["company-reader"]),
+                            output.replace(marker, marker + " incomplete"),
+                            output + "\ntest extra ... ok\n", output + "\n---- extra stdout ----\n",
+                            output + "\n" + progress("report-editor")[0]):
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, bad)
+                with self.assertRaises(CheckFailed):
+                    check_output("company-reader", self.result("company-reader") + marker)
 
     def test_application_check_observes_each_isolated_owner_and_all_four_processes(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::personal_reports::"
