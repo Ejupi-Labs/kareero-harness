@@ -30,6 +30,8 @@ use uuid::Uuid;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod original_history;
 pub(crate) mod saved_cv;
+#[cfg(target_os = "linux")]
+mod word_copy_folder;
 
 const FILE: &str = "campaign-document-packets.sqlite3";
 const APP: i64 = 0x4b434450;

@@ -12,6 +12,10 @@ use crate::{
 use serde::de::DeserializeOwned;
 use std::collections::HashSet;
 
+#[cfg(target_os = "linux")]
+#[path = "word_copy.rs"]
+pub(crate) mod word_copy;
+
 const REQUEST_LIMIT: usize = 512 * 1024;
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 const SOURCES: [&str; 3] = [FILE, campaign_materials::FILE, career_documents::FILE];
@@ -28,7 +32,7 @@ pub(crate) enum Reason {
     WorkspaceUnavailable,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
     goal_id: Uuid,
@@ -36,7 +40,7 @@ struct Entry {
     vacancy_id: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Reference {
     packet: Receipt,
