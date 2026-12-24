@@ -427,3 +427,6 @@ pub(crate) fn publish_previous_report_saves(
     held.check_current()?;
     reply.ok_or(Unavailable)
 }
+
+#[cfg(test)]
+mod return_tests;
