@@ -53,6 +53,7 @@ impl CompanyCheckStatus {
     }
 }
 
+#[derive(Eq, PartialEq)]
 pub(crate) struct CompanyDetail {
     pub(crate) reason: String,
     pub(crate) original: ReviewedObservation,
@@ -63,6 +64,7 @@ pub(crate) struct CompanyDetail {
 
 /// A native history cursor that remembers the exact verified original
 /// observation and row scope. It cannot authorize opening another company.
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct CompanyObservation {
     id: Uuid,
     scope: [u8; 32],
@@ -186,6 +188,13 @@ fn read_observation(
 ) -> Result<CompanyObservation> {
     let observation = projection::read_reviewed_observation(rows, id, linked.id, linked.company)?;
     projection::check_reviewed_observation(&observation)?;
+    // A valid passage from an unrelated company must never be shown as
+    // instructions for this one, even if its own body digest is intact.
+    if super::identity_for_proof(rows, &observation.source_proof, &linked.label)?
+        != Some(linked.company)
+    {
+        return Err(PrivateStoreUnavailable);
+    }
     let evidence = projection::evidence_digest(
         &observation,
         *id.as_bytes(),
