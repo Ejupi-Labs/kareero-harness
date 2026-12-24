@@ -12,6 +12,21 @@ const MAX_HANDOFF: u64 = 4 * 1024;
 #[test]
 #[ignore = "requires a fresh isolated registered applicant"]
 fn save_the_accepted_campaign_email_from_the_selected_goal() {
+    run_writer(false);
+    println!("\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1 replies=2");
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+#[test]
+#[ignore = "the separate employer return requires its own registered applicant"]
+fn restore_the_selected_employer_after_recording_the_interview() {
+    run_writer(true);
+    println!(
+        "\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1 replies=2 restored=1"
+    );
+}
+
+fn run_writer(restore_employer: bool) {
     let (profile, config) =
         isolated_application_paths().expect("marked isolated Linux account case");
     let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
@@ -46,7 +61,7 @@ fn save_the_accepted_campaign_email_from_the_selected_goal() {
     let writing = settled_writing(&profile, &config);
     assert_unused_report_storage(&profile, &config, &writing);
 
-    let evidence = write_accepted_campaign_mail(&profile, &config);
+    let evidence = write_accepted_campaign_mail(&profile, &config, restore_employer);
     let bytes = serde_json::to_vec(&evidence).expect("accepted handoff is serializable");
     assert!((1..=MAX_HANDOFF as usize).contains(&bytes.len()));
     let mut file = fs::OpenOptions::new()
@@ -60,12 +75,26 @@ fn save_the_accepted_campaign_email_from_the_selected_goal() {
     File::open(case).unwrap().sync_all().unwrap();
     drop(file);
     assert!(fs::read(profile.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
-    println!("\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1 replies=2");
 }
 
 #[test]
 #[ignore = "launched in a fresh process after the registered accepted writer exits"]
 fn read_the_accepted_campaign_email_in_a_new_process() {
+    run_reader(false);
+    println!("\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1 replies=2");
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+#[test]
+#[ignore = "the separate employer return requires its own registered applicant"]
+fn return_to_the_original_interview_after_restoring_the_employer() {
+    run_reader(true);
+    println!(
+        "\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1 replies=2 restored=1"
+    );
+}
+
+fn run_reader(restore_employer: bool) {
     let (profile, config) =
         isolated_application_paths().expect("marked isolated Linux account case");
     let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
@@ -111,8 +140,7 @@ fn read_the_accepted_campaign_email_in_a_new_process() {
         serde_json::from_slice(&handoff).unwrap_or_else(|_| panic!("malformed accepted handoff"));
     assert!(bytes(&open()) == handoff);
     assert!(fs::read(profile.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
-    read_accepted_campaign_mail(&profile, &config, &evidence);
+    read_accepted_campaign_mail(&profile, &config, &evidence, restore_employer);
     assert!(bytes(&original) == handoff && bytes(&open()) == handoff);
     assert!(fs::read(profile.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
-    println!("\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1 replies=2");
 }
