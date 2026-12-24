@@ -281,23 +281,27 @@ pub(crate) fn offer_prior_application_report(
             issuer.as_ref(),
             |held, posting, original, selected| {
                 with_report_owner(selected, WritingAccess::Read, |owner| {
-                    report_store::with_existing(owner, |pair, custody| {
-                        let projection = read_personal_reports(
-                            pair.as_ref().map(report_store::ReportPair::read),
-                            custody,
-                            held,
-                            posting,
-                        )
-                        .map_err(|_| Unconfirmed)?;
-                        let request_id = original
-                            .form
-                            .offer_fresh(held, posting, &projection)
+                    report_store::with_existing_scoped(
+                        owner,
+                        &|| held.check_current().is_ok(),
+                        |pair, custody| {
+                            let projection = read_personal_reports(
+                                pair.as_ref().map(report_store::ReportPair::read),
+                                custody,
+                                held,
+                                posting,
+                            )
                             .map_err(|_| Unconfirmed)?;
-                        serialized(ReportFormOffer {
-                            request_id,
-                            posting: posting.reference(held.goal),
-                        })
-                    })
+                            let request_id = original
+                                .form
+                                .offer_fresh(held, posting, &projection)
+                                .map_err(|_| Unconfirmed)?;
+                            serialized(ReportFormOffer {
+                                request_id,
+                                posting: posting.reference(held.goal),
+                            })
+                        },
+                    )
                 })
             },
         )
@@ -327,20 +331,24 @@ pub(crate) fn read_personal_application_reports(
             issuer.as_ref(),
             |held, posting, original, selected| {
                 with_report_owner(selected, WritingAccess::Read, |owner| {
-                    report_store::with_existing(owner, |pair, custody| {
-                        let mut projection = read_personal_reports(
-                            pair.as_ref().map(report_store::ReportPair::read),
-                            custody,
-                            held,
-                            posting,
-                        )
-                        .map_err(|_| Unconfirmed)?;
-                        original
-                            .form
-                            .limit_offer_to_current(held, posting, &mut projection)
+                    report_store::with_existing_scoped(
+                        owner,
+                        &|| held.check_current().is_ok(),
+                        |pair, custody| {
+                            let mut projection = read_personal_reports(
+                                pair.as_ref().map(report_store::ReportPair::read),
+                                custody,
+                                held,
+                                posting,
+                            )
                             .map_err(|_| Unconfirmed)?;
-                        serialized(projection)
-                    })
+                            original
+                                .form
+                                .limit_offer_to_current(held, posting, &mut projection)
+                                .map_err(|_| Unconfirmed)?;
+                            serialized(projection)
+                        },
+                    )
                 })
             },
         )
@@ -371,13 +379,19 @@ fn check_personal_report(
 ) -> Result<tauri::ipc::Response, Unavailable> {
     request.validate_for(held, posting)?;
     with_report_owner(selected, WritingAccess::Read, |owner| {
-        report_store::with_existing(owner, |pair, custody| {
-            let result = match pair {
-                Some(pair) => read_recorded_original(pair.read(), custody, held, posting, request),
-                None => ReportResult::Unconfirmed,
-            };
-            serialized(result)
-        })
+        report_store::with_existing_scoped(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                let result = match pair {
+                    Some(pair) => {
+                        read_recorded_original(pair.read(), custody, held, posting, request)
+                    }
+                    None => ReportResult::Unconfirmed,
+                };
+                serialized(result)
+            },
+        )
     })
 }
 
@@ -427,32 +441,40 @@ fn save_personal_report(
         return check_personal_report(held, posting, selected, request);
     }
     with_report_owner(selected, WritingAccess::Write, |owner| {
-        let existing = report_store::with_existing(owner, |pair, custody| {
-            if let Some(pair) = pair {
-                return save_to_pair(pair, custody, held, posting, &original.form, request)
-                    .map(Some);
-            }
-            // Even the first-use path must establish current affirmative
-            // empty storage and report admission before consuming the witness.
-            let empty =
-                read_personal_reports(None, custody, held, posting).map_err(|_| Unconfirmed)?;
-            if !empty.new_report_offered() {
-                return Err(Unconfirmed);
-            }
-            Ok(None)
-        })?;
+        let existing = report_store::with_existing_scoped(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                if let Some(pair) = pair {
+                    return save_to_pair(pair, custody, held, posting, &original.form, request)
+                        .map(Some);
+                }
+                // Even the first-use path must establish current affirmative
+                // empty storage and report admission before consuming the witness.
+                let empty =
+                    read_personal_reports(None, custody, held, posting).map_err(|_| Unconfirmed)?;
+                if !empty.new_report_offered() {
+                    return Err(Unconfirmed);
+                }
+                Ok(None)
+            },
+        )?;
         if let Some(response) = existing {
             return Ok(response);
         }
-        report_store::prepare_first_then(owner, |pair, custody| {
-            if !matches!(
-                initialize_original(pair.write()?, custody, held, posting),
-                private_sqlite::PreparedPairResult::CommittedCandidate(())
-            ) {
-                return serialized(ReportResult::Unconfirmed);
-            }
-            save_to_pair(pair, custody, held, posting, &original.form, request)
-        })
+        report_store::prepare_first_then(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                if !matches!(
+                    initialize_original(pair.write()?, custody, held, posting),
+                    private_sqlite::PreparedPairResult::CommittedCandidate(())
+                ) {
+                    return serialized(ReportResult::Unconfirmed);
+                }
+                save_to_pair(pair, custody, held, posting, &original.form, request)
+            },
+        )
     })
 }
 

@@ -180,14 +180,17 @@ impl SpentWitness {
             .ok_or(Unconfirmed)
     }
 
-    fn consume(record: &RecordView<'_>) -> Result<Self, Unconfirmed> {
+    fn consume(record: &RecordView<'_>, live: &dyn Fn() -> bool) -> Result<Self, Unconfirmed> {
         let owner = record.owner;
         let mut creation = ExpectedDirectoryCreation::observe_file(owner.control_parent, SPENT)?;
-        if !record.current() || !absent(owner.control_parent, SPENT) {
+        if !live() || !record.current() || !absent(owner.control_parent, SPENT) {
             return Err(Unconfirmed);
         }
         let file = create_empty(owner.control_parent, SPENT)?;
         creation.confirm()?;
+        if !live() {
+            return Err(Unconfirmed);
+        }
         let identity = ObjectWitness::original(&file, false)?;
         if identity == record.identity.record {
             return Err(Unconfirmed);
@@ -195,7 +198,7 @@ impl SpentWitness {
         let original = OriginalContinuity::new()?;
         original.observe(&file, false)?;
         let name = NamespaceContinuity::observe(owner.control_parent, &[SPENT])?;
-        if !record.record_current() || !original.current() || !name.current() {
+        if !live() || !record.record_current() || !original.current() || !name.current() {
             return Err(Unconfirmed);
         }
         let bytes = spent_line(&record.identity, &identity)?;
@@ -209,7 +212,7 @@ impl SpentWitness {
             content,
         };
         creation.confirm()?;
-        if !record.record_current() || !witness.current(owner.control_parent) {
+        if !live() || !record.record_current() || !witness.current(owner.control_parent) {
             return Err(Unconfirmed);
         }
         Ok(witness)
@@ -356,22 +359,24 @@ impl<'a> RecordView<'a> {
         self.record_current() && consumption && self.record_current()
     }
 
-    fn consume(&mut self) -> Result<ObjectWitness, Unconfirmed> {
-        let witness = SpentWitness::consume(self)?;
+    fn consume(&mut self, live: &dyn Fn() -> bool) -> Result<ObjectWitness, Unconfirmed> {
+        let witness = SpentWitness::consume(self, live)?;
         let identity = witness.identity.clone();
         self.consumption = Consumption::Spent(witness);
-        self.current().then_some(identity).ok_or(Unconfirmed)
+        (live() && self.current())
+            .then_some(identity)
+            .ok_or(Unconfirmed)
     }
 
-    fn append(&mut self, next: OwnerRecord) -> Result<(), Unconfirmed> {
-        if !self.current() {
+    fn append(&mut self, next: OwnerRecord, live: &dyn Fn() -> bool) -> Result<(), Unconfirmed> {
+        if !live() || !self.current() {
             return Err(Unconfirmed);
         }
         let line = next.line()?;
         self.content = append_owner(&self.file, self.owner.control_parent, &self.bytes, &line)?;
         self.bytes.extend(line);
         self.identity = next;
-        self.current().then_some(()).ok_or(Unconfirmed)
+        (live() && self.current()).then_some(()).ok_or(Unconfirmed)
     }
 }
 
@@ -482,6 +487,7 @@ struct PairObjects<'a> {
 }
 
 pub(crate) struct ReportCustody<'a> {
+    entry_current: &'a dyn Fn() -> bool,
     record: &'a RecordView<'a>,
     names: NamespaceContinuity,
     objects: Option<PairObjects<'a>>,
@@ -489,7 +495,7 @@ pub(crate) struct ReportCustody<'a> {
 
 impl ReportCustody<'_> {
     fn current(&self) -> bool {
-        if !self.record.current() || !self.names.current() {
+        if !(self.entry_current)() || !self.record.current() || !self.names.current() {
             return false;
         }
         let owner = self.record.owner;
@@ -514,7 +520,7 @@ impl ReportCustody<'_> {
             }
             _ => false,
         };
-        joined && self.names.current() && self.record.current()
+        joined && self.names.current() && self.record.current() && (self.entry_current)()
     }
 }
 
@@ -567,14 +573,27 @@ impl ReportWritingNamespace for ReportCustody<'_> {
 
 /// No initialization or recovery occurs here. The exact unused witness can
 /// supply a supported empty projection, and a committed record must rejoin both files.
+#[cfg(test)]
 pub(crate) fn with_existing<T>(
     owner: &HeldWritingOwner<'_>,
     visit: impl FnOnce(Option<ReportPair<'_>>, &ReportCustody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
+    with_existing_scoped(owner, &|| true, visit)
+}
+
+pub(crate) fn with_existing_scoped<T>(
+    owner: &HeldWritingOwner<'_>,
+    live: &dyn Fn() -> bool,
+    visit: impl FnOnce(Option<ReportPair<'_>>, &ReportCustody<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    if !live() {
+        return Err(Unconfirmed);
+    }
     let record = RecordView::open(owner, false)?;
     let names = NamespaceContinuity::observe(owner.directory, NAMES)?;
     if matches!(record.identity.phase, Phase::Unused) {
         let custody = ReportCustody {
+            entry_current: live,
             record: &record,
             names,
             objects: None,
@@ -622,6 +641,7 @@ pub(crate) fn with_existing<T>(
         write_journal: write_journal.as_ref(),
     };
     let custody = ReportCustody {
+        entry_current: live,
         record: &record,
         names,
         objects: Some(PairObjects {
@@ -644,9 +664,10 @@ pub(crate) fn with_existing<T>(
 /// The pair commitment and this creation observation remain held through `visit`.
 pub(crate) fn prepare_first_then<T>(
     owner: &HeldWritingOwner<'_>,
+    live: &dyn Fn() -> bool,
     visit: impl FnOnce(ReportPair<'_>, &ReportCustody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    if !matches!(owner.access, WritingAccess::Write) {
+    if !live() || !matches!(owner.access, WritingAccess::Write) {
         return Err(Unconfirmed);
     }
     let mut record = RecordView::open(owner, true)?;
@@ -657,12 +678,12 @@ pub(crate) fn prepare_first_then<T>(
     let mut main_creation = ExpectedDirectoryCreation::observe_file(owner.directory, MAIN)?;
     let mut journal_creation = ExpectedDirectoryCreation::observe_file(owner.directory, JOURNAL)?;
     let sidecars = NamespaceContinuity::observe(owner.directory, &[WAL, SHM])?;
-    if !record.current() || !absent_before.current() || !report_names_absent(owner) {
+    if !live() || !record.current() || !absent_before.current() || !report_names_absent(owner) {
         return Err(Unconfirmed);
     }
-    let spent = record.consume()?;
-    record.append(record.identity.with_phase(Phase::Reserved { spent }))?;
-    if !record.current() || !absent_before.current() || !report_names_absent(owner) {
+    let spent = record.consume(live)?;
+    record.append(record.identity.with_phase(Phase::Reserved { spent }), live)?;
+    if !live() || !record.current() || !absent_before.current() || !report_names_absent(owner) {
         return Err(Unconfirmed);
     }
     let main = create_empty(owner.directory, MAIN)?;
@@ -672,7 +693,8 @@ pub(crate) fn prepare_first_then<T>(
     main_creation.confirm()?;
     main.sync_all()?;
     owner.directory.sync_all()?;
-    if !record.current()
+    if !live()
+        || !record.current()
         || !originals.current()
         || !sidecars.current()
         || !absent(owner.directory, JOURNAL)
@@ -687,7 +709,8 @@ pub(crate) fn prepare_first_then<T>(
     owner.directory.sync_all()?;
     let names = NamespaceContinuity::observe(owner.directory, NAMES)?;
     let current = || {
-        names.current()
+        live()
+            && names.current()
             && originals.current()
             && sidecars.current()
             && named(owner.directory, MAIN, false, &main_id)
@@ -711,11 +734,12 @@ pub(crate) fn prepare_first_then<T>(
         record
             .identity
             .complete(main_id.clone(), journal_id.clone())?,
+        live,
     )?;
     if !record.current() || !current() {
         return Err(Unconfirmed);
     }
-    let value = with_existing(owner, |pair, custody| {
+    let value = with_existing_scoped(owner, live, |pair, custody| {
         visit(pair.ok_or(Unconfirmed)?, custody)
     })?;
     main_creation.confirm()?;
@@ -728,5 +752,5 @@ pub(crate) fn prepare_first_then<T>(
 
 #[cfg(test)]
 pub(crate) fn prepare_first(owner: &HeldWritingOwner<'_>) -> Result<(), Unconfirmed> {
-    prepare_first_then(owner, |_, _| Ok(()))
+    prepare_first_then(owner, &|| true, |_, _| Ok(()))
 }
