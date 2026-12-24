@@ -108,6 +108,8 @@ COMPANY_WRITES = (
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
 SOURCE_OWNER = COMPANY_OWNER + "writer::source_check::"
+NAMED_PAGE = "only_the_current_detail_can_update_the_original_official_page"
+WEBSITE_HANDOFF = "KAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0"
 SOURCE_PROCESS_CASES = (
     "source_check_rejects_stale_evidence_held_by_another_process",
     "first_source_check_can_commit_before_a_later_check",
@@ -118,8 +120,7 @@ SOURCE_CHECKS = {
     "source_check_rejects_an_intervening_writer_even_when_its_status_is_identical":
         "KAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1",
     **{name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in SOURCE_PROCESS_CASES},
-    "only_the_current_detail_can_update_the_original_official_page":
-        "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
+    NAMED_PAGE: "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
 }
 CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASES else "") + name
               for name in SOURCE_CHECKS})
@@ -167,6 +168,7 @@ COMPANY_FIXTURE_SOURCE = "src/applicant_enrollment_review/owner/consent/tests/se
 # Only these checked fixture files can supply a bounded line number. Keep
 # checkout paths, compiler output, payloads and process IDs private.
 COMPANY_PANIC_SOURCES = {
+    "src/saved_goal_entries/feature/company_records/tests.rs": ("company-website", 1024, (NAMED_PAGE,)),
     "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct",)),
     COMPANY_FIXTURE_SOURCE + ".rs": ("company-fixture", 512, COMPANY_CASES),
     COMPANY_FIXTURE_SOURCE + "/projection.rs": ("company-projection", 1024, ("company-reader",)),
@@ -347,6 +349,8 @@ def check_output(case, output):
         check_local_letter_entry(case, lines, results[0])
     elif case == "company-direct":
         require(signals == [*FOLLOW_RETRY, CHECKS[case]])
+    elif case == NAMED_PAGE:
+        require(signals == [WEBSITE_HANDOFF, CHECKS[case]])
     else:
         require(signals == [CHECKS[case]])
     if case in REPORT_RETURN or case in REPORT_STORAGE or case in COMPANY_CASES:
@@ -357,6 +361,8 @@ def check_output(case, output):
         if case == "company-direct":
             require(lines.index(header) < lines.index(FOLLOW_RETRY[0])
                     < lines.index(FOLLOW_RETRY[1]) < lines.index(CHECKS[case]))
+        if case == NAMED_PAGE:
+            require(lines.index(header) < lines.index(WEBSITE_HANDOFF) < lines.index(CHECKS[case]))
         if case in REPORT_RETURN or case in COMPANY_CASES:
             require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
             require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
@@ -694,6 +700,8 @@ def prove_all_cases(home, binary):
             if case == "company-direct":
                 for signal in FOLLOW_RETRY:
                     print(signal, flush=True)
+            if case == NAMED_PAGE:
+                print(WEBSITE_HANDOFF, flush=True)
             print(CHECKS[case], flush=True)
     print("Checking personal application restart", flush=True)
     prove_report_return(home, binary)
