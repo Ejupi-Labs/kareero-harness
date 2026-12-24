@@ -4,6 +4,7 @@ import { samePosting, validReport, type PostingReference, type ApplicantReport, 
 
 type Returned = Extract<Awaited<ReturnType<PreviousReportSaves['read']>>, { kind: 'available' }>;
 export type PersonalReports = Returned & { reports: ApplicantReport[] };
+export type PersonalOriginal = PersonalReports['originals'][number];
 
 function fields(value: unknown, keys: string[]) {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -65,7 +66,40 @@ function personalView(raw: unknown, posting: PostingReference): PersonalReports 
     receipts.delete(report.reportId);
     lastId = report.reportId;
   }
-  return !receipts.size ? view : null;
+  return !receipts.size ? structuredClone(view) : null;
+}
+
+function sameReport(left: ApplicantReport, right: ApplicantReport) {
+  return left.reportId === right.reportId && left.origin === right.origin && left.revision === right.revision &&
+    left.savedAt === right.savedAt && left.changedAt === right.changedAt && left.reportedChannel === right.reportedChannel &&
+    left.applicationDate === right.applicationDate && left.withdrawn === right.withdrawn;
+}
+
+export function sameOriginalReceipt(left: OriginalReportReceipt, right: OriginalReportReceipt) {
+  return left.requestId === right.requestId && samePosting(left.posting, right.posting) && sameReport(left.report, right.report);
+}
+
+/** An updated complete personal read cannot displace an original already proved in this visit. */
+export function reconcilesPersonalReports(previous: PersonalReports, next: PersonalReports, receipt?: OriginalReportReceipt) {
+  if (!samePosting(previous.posting, next.posting)) return false;
+  const originals = new Map(next.originals.map(original => [original.requestId, original]));
+  const current = new Map(next.reports.map(report => [report.reportId, report]));
+  for (const original of previous.originals) {
+    const matching = originals.get(original.requestId);
+    if (!matching || matching.saveNumber !== original.saveNumber || matching.reportedChannel !== original.reportedChannel ||
+      matching.applicationDate !== original.applicationDate) return false;
+    if (original.state === 'committed_original' && (matching.state !== 'committed_original' ||
+      !sameOriginalReceipt(original.receipt, matching.receipt))) return false;
+    if (original.state === 'proved_absent' && matching.state !== 'proved_absent') return false;
+  }
+  for (const report of previous.reports) {
+    const matching = current.get(report.reportId);
+    if (!matching || matching.savedAt !== report.savedAt || matching.revision! < report.revision! ||
+      (matching.revision === report.revision ? !sameReport(report, matching) : Date.parse(matching.changedAt!) < Date.parse(report.changedAt!))) return false;
+  }
+  if (!receipt) return true;
+  const original = originals.get(receipt.requestId);
+  return original?.state === 'committed_original' && sameOriginalReceipt(original.receipt, receipt);
 }
 
 export function personalApplicationReports(call: Invoke, posting: PostingReference) {
@@ -76,7 +110,7 @@ export function personalApplicationReports(call: Invoke, posting: PostingReferen
   async function observe(command: 'save_prior_application_report' | 'check_prior_application_report',
     entry: string, request: ReportRequest) {
     const raw = await call(command, { input: { entry, request } });
-    if (firstReceipt(raw as OriginalReportReceipt, posting, request)) return raw as OriginalReportReceipt;
+    if (firstReceipt(raw as OriginalReportReceipt, posting, request)) return structuredClone(raw as OriginalReportReceipt);
     if (fields(raw, ['kind'])) {
       const kind = (raw as { kind: unknown }).kind;
       if (kind === 'proved_absent') return { kind } as const;
@@ -84,8 +118,14 @@ export function personalApplicationReports(call: Invoke, posting: PostingReferen
     }
     return { kind: 'unavailable' } as const;
   }
+  async function offer(entry: string) {
+    const raw = await call('offer_prior_application_report', { input: { entry } });
+    const candidate = raw as { requestId: string; posting: PostingReference };
+    return fields(candidate, ['requestId', 'posting']) && isGoalId(candidate.requestId) && refersTo(candidate.posting, posting)
+      ? candidate.requestId : null;
+  }
   return {
-    read,
+    read, offer,
     save: (entry: string, request: ReportRequest) => observe('save_prior_application_report', entry, request),
     check: (entry: string, request: ReportRequest) => observe('check_prior_application_report', entry, request),
   };
