@@ -956,6 +956,58 @@ for (const entry of surface) {
       await back();
     });
 
+  it('retains the confirmed ' + entry + ' receipt while its recovery record is temporarily unreadable', async () => {
+    const f = fixture();
+    const first = f.mount();
+    await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    first.retire();
+
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    let readUnavailable = false;
+    const get = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
+      if (readUnavailable && key === storageKey(original)) throw new Error('Recovery read unavailable');
+      return get.call(this, key);
+    });
+    const cleanup = interceptRecoveryRemoval(() => {
+      readUnavailable = true;
+      throw new Error('Recovery removal unavailable');
+    });
+    await activate(button(packet(view), 'Check this save'));
+    expect(packet(view).textContent).not.toContain(cvText);
+    expect(packet(view).textContent).not.toContain(letterText);
+    expect(packet(view).textContent).not.toContain('Export Word documents');
+    assertNoSaveDecisions(view);
+
+    readUnavailable = false;
+    await activate(button(packet(view), 'Read save status again'));
+    assertConfirmedCopy(view, f.saved!);
+
+    f.setCheckReply(() => null);
+    await activate(button(packet(view), 'Check this save'));
+    assertConfirmedCopy(view, f.saved!);
+    expect(recoveryMarker()).toEqual(operation);
+
+    f.setCheckReply(saved => ({
+      ...saved!,
+      reviewed: { ...saved!.reviewed, documents: { ...saved!.reviewed.documents, cv: [{ style: 'body', text: 'Different content' }] } },
+    }));
+    await activate(button(packet(view), 'Check this save'));
+    assertConfirmedCopy(view, f.saved!);
+    expect(packet(view).textContent).not.toContain('Different content');
+    expect(recoveryMarker()).toEqual(operation);
+    expect(cleanup.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+    expect(calls('check_application_packet_save')).toEqual(Array.from({ length: 3 }, () =>
+      ['check_application_packet_save', { input: operation }]));
+    expect(calls('close_unfinished_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+    assertSingleSave(f);
+    await back();
+  });
+
   it('refuses to export the confirmed ' + entry + ' copy after another operation takes its slot', async () => {
     const f = fixture(Promise.resolve());
     const view = f.mount();
