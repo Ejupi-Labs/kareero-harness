@@ -139,6 +139,75 @@ it('preserves later focus and does not finish a chooser after a held or supersed
   expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose]);
 });
 
+it.each(['Enter', 'NumpadEnter', 'Space', 'pointer', 'accessibility'] as const)(
+  'hands off the folder chooser once after deliberate %s activation', async device => {
+    enable();
+    const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+    const wordCopy = vi.fn<Invoke>(async command => command === review
+      ? { state: 'ready', reference, letterIndex: null } : { state: 'cancelled' });
+    const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+    await f.open();
+    await f.press(offer);
+    const control = await vi.waitFor(() => {
+      const current = f.button(save);
+      expect(current?.getAttribute('aria-disabled')).toBe('false');
+      return current!;
+    });
+    control.focus();
+    if (device === 'pointer') {
+      control.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    } else if (device === 'accessibility') {
+      control.click();
+    } else {
+      const key = device === 'Space' ? ' ' : 'Enter';
+      const options = { key, code: device, bubbles: true, cancelable: true };
+      control.dispatchEvent(new KeyboardEvent('keydown', options));
+      if (device !== 'Space') control.click();
+      const repeat = new KeyboardEvent('keydown', { ...options, repeat: true });
+      control.dispatchEvent(repeat);
+      expect(repeat.defaultPrevented).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+      control.dispatchEvent(new KeyboardEvent('keyup', options));
+      if (device === 'Space') control.click();
+    }
+    await vi.waitFor(() => expect(f.root.textContent).toContain('Folder choice cancelled'));
+    expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose]);
+  });
+
+it.each(['Back', 'focus away and back', 'new reader visit'] as const)(
+  'abandons the held keyboard choice on %s before release', async activity => {
+    enable();
+    const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+    const wordCopy = vi.fn<Invoke>(async command => command === review
+      ? { state: 'ready', reference, letterIndex: null } : { state: 'cancelled' });
+    const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+    await f.open();
+    await f.press(offer);
+    const control = await vi.waitFor(() => {
+      const current = f.button(save);
+      expect(current?.getAttribute('aria-disabled')).toBe('false');
+      return current!;
+    });
+    const options = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+    control.focus();
+    control.dispatchEvent(new KeyboardEvent('keydown', options));
+    control.click();
+    expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+    if (activity === 'focus away and back') {
+      f.button(check)!.focus();
+      control.focus();
+    } else if (activity === 'Back') {
+      await f.press(back);
+    } else {
+      await f.press('Back to packet');
+      await f.readOriginal();
+    }
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', options));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+  });
+
 it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leaked native metadata', async () => {
   enable();
   const { confirmed } = savedPacketCvFixture(), reference = confirmed.reference;
