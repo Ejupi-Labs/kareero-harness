@@ -139,8 +139,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 48)
-        self.assertEqual(len(set(CASES.values())), 48)
+        self.assertEqual(len(CASES), 50)
+        self.assertEqual(len(set(CASES.values())), 50)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -162,6 +162,8 @@ class AssessmentChecks(unittest.TestCase):
     def test_company_shelf_reaches_the_registered_owner_and_preserves_earlier_work(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::company_shelf::"
         expected = {
+            "company-direct": ("review_an_official_source_and_recover_its_actual_follow_from_the_selected_goal",
+                               "direct saved=1 returned=1"),
             "company-existing": ("existing_writing_and_report_effects_keep_their_original_owner_after_company_extension",
                                  "existing originals=2 revisions=3"),
             "company-settled": ("previously_settled_applicant_has_direct_company_navigation_without_a_company_write",
@@ -208,6 +210,7 @@ class AssessmentChecks(unittest.TestCase):
             "withdraw_after_company_provisioning_start",
             "withdraw_after_company_directory_creation",
             "withdraw_after_company_main_creation",
+            "actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt",
         )
         self.assertEqual(driver.COMPANY_WRITES, cases)
         for case in cases:

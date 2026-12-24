@@ -352,3 +352,27 @@ fn previously_settled_applicant_has_direct_company_navigation_without_a_company_
 }
 
 mod writer;
+
+#[test]
+fn review_an_official_source_and_recover_its_actual_follow_from_the_selected_goal() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    confirm_with_original_writing(&location, &config);
+    let native = FirstApplicantAuthority::new(config.clone());
+    let saved_goal = || {
+        let id = Uuid::new_v4();
+        crate::goal_store::GoalStore::new(&location)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: id.to_string(),
+                title: "Look for engineering work in Torino".into(),
+                aim: None,
+            })
+            .unwrap();
+        id
+    };
+    let goal = saved_goal();
+    let other = saved_goal();
+    crate::saved_goal_entries::assert_direct_company_follow(&location, &native, goal, other);
+    println!("\nKAREERO_COMPANY_SHELF_CHECK direct saved=1 returned=1");
+}
