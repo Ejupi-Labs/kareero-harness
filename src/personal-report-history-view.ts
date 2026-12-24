@@ -1,13 +1,18 @@
 import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
 import { reconcilesPersonalReports, type personalApplicationReports, type PersonalOriginal, type PersonalReports } from './personal-application-reports';
-import { calendarDate, channelLabels, type ApplicantReport, type Channel, type PostingReference, type ReportRequest } from './prior-application-history-page';
+import { calendarDate, channelLabels, type ApplicantReport, type CampaignEmailResult, type Channel,
+  type PostingReference, type ReportRequest } from './prior-application-history-page';
 import type { OriginalReportReceipt } from './previous-report-saves';
 import { samePersonalRevision, type ReportChangeAction, type ReportChangeRequest, type ReportChangeReceipt,
   type ReportChanges, type ReportRevision } from './personal-report-changes';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
 type ReportPort = ReturnType<typeof personalApplicationReports>;
+type CampaignEmailPort = {
+  read(child: string): Promise<CampaignEmailResult | null>;
+  withdraw(): void;
+};
 type Committed = Extract<PersonalOriginal, { state: 'committed_original' }>;
 type Form = {
   node: HTMLFormElement; actions: HTMLElement; channel: HTMLSelectElement; date: HTMLInputElement; save: HTMLButtonElement; check: HTMLButtonElement;
@@ -30,7 +35,7 @@ type Inspection = { card: ReportCard; invoking: HTMLButtonElement; node: HTMLEle
 /** The ordinary personal section has one list of receipts and one deliberate reporting action. */
 export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElement, leave: HTMLButtonElement,
   posting: PostingReference, entry: SavedGoalFeatureEntry<'prior_application_history'>, port: ReportPort, changes: ReportChanges,
-  initial: PersonalReports, signal: AbortSignal, currentPosting: () => Promise<boolean>) {
+  initial: PersonalReports, signal: AbortSignal, currentPosting: () => Promise<boolean>, campaignEmail?: CampaignEmailPort) {
   const doc = section.ownerDocument;
   const live = () => !signal.aborted && section.isConnected;
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
@@ -74,7 +79,21 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   const limit = make('p', '', 'personal-history-limit');
   const listing = make('div', '', 'personal-history-entries');
   list.append(make('h2', 'Reported by you'), counts, limit, listing);
-  const attempts = make('p', 'Applications sent through Kareero are unavailable.', 'personal-history-attempts');
+  const emailStatus = campaignEmail ? make('div') : null;
+  let attempts: HTMLElement;
+  if (emailStatus) {
+    const email = make('section', '', 'personal-history-email');
+    const heading = make('h2', 'Campaign email');
+    heading.id = 'personal-history-email-heading';
+    email.setAttribute('aria-labelledby', heading.id);
+    emailStatus.setAttribute('role', 'status');
+    emailStatus.setAttribute('aria-atomic', 'true');
+    emailStatus.append(make('p', 'Reading Campaign email history…'));
+    email.append(heading, emailStatus, make('p', 'Other application channels are unavailable in this view.', 'personal-history-other-channels'));
+    attempts = email;
+  } else {
+    attempts = make('p', 'Applications sent through Kareero are unavailable.', 'personal-history-attempts');
+  }
   section.replaceChildren(header, identity, action, list, attempts);
   section.removeAttribute('aria-busy');
   if (originalFocus && !doc.getSelection()?.toString()) originalFocus.focus({ preventScroll: true });
@@ -153,6 +172,41 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     try { return await waitForNativeResponse(entry.useCurrent(work), 10_000); }
     catch { return null; }
   }
+  async function showCampaignEmail(result: HTMLElement, email: CampaignEmailPort) {
+    while (live()) {
+      // The selected words may be released before the native result settles.
+      // In either order disclose only a fresh read of the same child.
+      let wasReading = selectionIn([result]);
+      const observe = () => { if (selectionIn([result])) wasReading = true; };
+      doc.addEventListener('selectionchange', observe, { signal });
+      let answer: CampaignEmailResult | null;
+      try {
+        answer = await native(child => email.read(child));
+        if (!live()) return;
+        const authorized = await currentPosting();
+        if (!live()) return;
+        if (!authorized) { email.withdraw(); return; }
+        while (live() && selectionIn([result])) {
+          wasReading = true;
+          await waitOutside([result]);
+        }
+      } finally { doc.removeEventListener('selectionchange', observe); }
+      if (!live()) return;
+      if (wasReading) continue;
+
+      if (answer?.status === 'uncertain') {
+        result.replaceChildren(make('p', 'Delivery uncertain'));
+        fields(result, [['Attempt reference', answer.reference], ['Reviewed vacancy', answer.preview]]);
+        result.append(make('p', 'No confirmed delivery receipt'));
+      } else {
+        result.replaceChildren(make('p', answer?.status === 'proved_empty'
+          ? 'No Campaign email attempt recorded for this posting.'
+          : 'Campaign email history unavailable'));
+      }
+      return;
+    }
+  }
+
   function currentFields(parent: HTMLElement, report: ApplicantReport) {
     const records: [string, string][] = [['Reported channel', channelLabels[report.reportedChannel]],
       ['Application date', report.applicationDate ?? 'Unknown'], ['Report saved', report.savedAt]];
@@ -304,6 +358,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     }
   }
   renderHistory(); renderAction();
+  if (emailStatus && campaignEmail) void showCampaignEmail(emailStatus, campaignEmail);
 
   async function refresh(receipt?: OriginalReportReceipt, accept?: (next: PersonalReports) => Promise<boolean>, stillCurrent = live) {
     const affected = [list, pendingSlot, provisional];

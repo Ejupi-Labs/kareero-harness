@@ -486,9 +486,9 @@ function priorHistoryFixture(goalId = bakeryId) {
     control('Record a prior application').click();
     await vi.waitFor(() => expect(control('Save application report').hasAttribute('aria-disabled')).toBe(false));
   }
-  async function mountDefaultTransport() {
+  async function mountDefaultTransport(campaignEmailHistory = false) {
     mockIPC((command, args) => call(command, args as Record<string, unknown>));
-    const app = mountApp(host, { entrance: false });
+    const app = mountApp(host, { entrance: false, campaignEmailHistory });
     await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
     host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
     await vi.waitFor(() => expect(historyAction(0)).toBeTruthy());
@@ -1143,6 +1143,7 @@ function personalHistory() {
     ...(saves[index].length < 20 ? { newReport: 'offered' } : {}),
   });
   const read = vi.fn(async (index: number): Promise<unknown> => result(index));
+  const email = vi.fn(async (_index: number): Promise<unknown> => { throw new Error('Unavailable'); });
   const check = vi.fn(async (index: number, request: ReportRequest): Promise<unknown> =>
     result(index).originals.find(o => o.requestId === request.requestId)?.receipt ?? { kind: 'unconfirmed' });
   view.call.mockImplementation(async (command, args) => {
@@ -1155,13 +1156,14 @@ function personalHistory() {
     const index = rows.get(input?.entry);
     if (index !== undefined && index >= 0) {
       if (command === 'read_personal_application_reports') return read(index);
+      if (command === 'read_prior_campaign_email') return email(index);
       if (command === 'save_prior_application_report') return writes(index, input.entry, input.request);
       if (command === 'check_prior_application_report') return check(index, input.request);
       if (command === 'return_from_prior_application_history') rows.delete(input.entry);
     }
     return ordinary(command, args);
   });
-  return { ...view, writes, check, saves, read, result };
+  return { ...view, writes, check, saves, read, result, email };
 }
 
 function personalChanges() {
@@ -1236,6 +1238,235 @@ function personalChanges() {
   return { ...f, identity, original, revisions, current, snapshot, changesRead: read, changesOffer: offer,
     changesSave: save, changesCheck: check, card, action, text, active, openChange };
 }
+
+const campaignEmailReference = savedId(799);
+const uncertainEmail = (posting: PostingReference, reference = campaignEmailReference) => ({
+  status: 'uncertain', posting, reference, preview: posting.title, receipt: null,
+});
+const campaignEmailPanel = (host: HTMLElement) => host.querySelector<HTMLElement>('.personal-history-email')!;
+
+it('Campaign email in personal History shows the original uncertainty beside the separate personal receipt', async () => {
+  const f = personalChanges();
+  f.email.mockImplementation(async index => index === 0 ? uncertainEmail(f.reference(index))
+    : { status: 'proved_empty', posting: f.reference(index) });
+  const app = await f.mountDefaultTransport(true);
+  const control = f.historyAction(0);
+  expect(control.tagName).toBe('BUTTON');
+  control.focus(); expect(document.activeElement).toBe(control);
+  await f.open(0);
+  await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain('Delivery uncertain'));
+  const panel = campaignEmailPanel(f.host), title = panel.querySelector('h2')!;
+  expect(title.textContent).toBe('Campaign email');
+  expect(panel.getAttribute('aria-labelledby')).toBe(title.id);
+  expect(panel.querySelectorAll('[role="status"]')).toHaveLength(1);
+  expect(panel.textContent).toContain(campaignEmailReference);
+  expect(panel.textContent).toContain(f.reference(0).title);
+  expect(panel.textContent).toContain('No confirmed delivery receipt');
+  expect(panel.textContent).toContain('Other application channels are unavailable in this view.');
+  expect(panel.querySelector('button, a, input, form')).toBeNull();
+  const entry = f.call.mock.results[f.call.mock.calls.findIndex(([name]) => name === 'enter_prior_application_history')].value;
+  expect(f.call.mock.calls.filter(([name]) => name === 'read_prior_campaign_email'))
+    .toEqual([['read_prior_campaign_email', { input: { entry: await entry } }]]);
+  expect(f.card().textContent).toContain('Original report receipt');
+
+  await f.openChange('Correct report');
+  const channel = f.card().querySelector<HTMLSelectElement>('select')!;
+  channel.value = 'other'; channel.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(f.active(f.text('Save correction'))).toBe(true));
+  f.text('Save correction').click();
+  await vi.waitFor(() => expect(f.card().textContent).toContain('Last report change2026-03-02T12:00:00Z'));
+  f.text('Back to report').click();
+  await f.openChange('Withdraw report');
+  await vi.waitFor(() => expect(f.active(f.text('Confirm withdrawal'))).toBe(true));
+  f.text('Confirm withdrawal').click();
+  await vi.waitFor(() => expect(f.card().textContent).toContain('Report withdrawn'));
+  expect(campaignEmailPanel(f.host)).toBe(panel);
+  expect(panel.textContent).toContain(campaignEmailReference);
+  expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
+  f.control('Back to Campaign shortlist').click();
+  await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+  await f.open(1);
+  await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain('No Campaign email attempt recorded for this posting.'));
+  expect(f.host.textContent).not.toContain(campaignEmailReference);
+  app.dispose();
+});
+
+it('Campaign email in personal History is off by default and leaves full History independent', async () => {
+  const f = personalHistory();
+  f.email.mockImplementation(async index => uncertainEmail(f.reference(index)));
+  const app = await f.mountDefaultTransport();
+  await f.open(0);
+  expect(f.host.textContent).toContain('Applications sent through Kareero are unavailable.');
+  expect(campaignEmailPanel(f.host)).toBeNull();
+  expect(f.email).not.toHaveBeenCalled();
+  app.dispose();
+
+  const full = personalHistory();
+  full.historyPage.mockImplementation(async (_entry, _after, index) => ({
+    posting: full.reference(index), reports: [nativeReport(1)], attempts: [attempt], continuation: null,
+  }));
+  const complete = await full.mountDefaultTransport(true);
+  full.historyAction(0).click();
+  await vi.waitFor(() => expect(full.host.textContent).toContain(attempt.reference));
+  expect(campaignEmailPanel(full.host)).toBeNull();
+  expect(full.email).not.toHaveBeenCalled();
+  expect(full.read).not.toHaveBeenCalled();
+  complete.dispose();
+});
+
+it.each([
+  { name: 'unsupported result', change: { status: 'submitted' } },
+  { name: 'missing receipt', change: { receipt: undefined } },
+  { name: 'plausible receipt', change: { receipt: 'Synthetic delivery receipt' } },
+  { name: 'extra private field', change: { recipient: 'synthetic@example.test' } },
+  { name: 'wrong UUID version', change: { reference: '123e4567-e89b-12d3-a456-000000000799' } },
+  { name: 'uppercase UUID', change: { reference: campaignEmailReference.toUpperCase() } },
+  { name: 'substituted preview', change: { preview: 'A different reviewed vacancy' } },
+  { name: 'preview containing a control', change: { preview: 'Assistant\n' } },
+  { name: 'extra empty fields', change: { status: 'proved_empty' } },
+  { name: 'crossed adopted posting', crossed: true },
+  { name: 'extra posting field', extraPosting: true },
+  { name: 'mail refusal', refused: true },
+])('Campaign email in personal History holds $name without invalidating the personal form', async sample => {
+  const f = personalHistory();
+  f.email.mockImplementation(async index => {
+    if (sample.refused) throw new Error('Unavailable');
+    const exact = uncertainEmail(f.reference(index));
+    if (sample.crossed) return { ...exact, posting: f.reference(1) };
+    if (sample.extraPosting) return { ...exact, posting: { ...exact.posting, private: 'Synthetic internal field' } };
+    return { ...exact, ...sample.change };
+  });
+  const app = await f.mountDefaultTransport(true);
+  await f.open(0);
+  await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain('Campaign email history unavailable'));
+  expect(campaignEmailPanel(f.host).textContent).not.toContain(campaignEmailReference);
+  expect(campaignEmailPanel(f.host).textContent).not.toContain('No Campaign email attempt recorded');
+  expect(campaignEmailPanel(f.host).textContent).toContain('Other application channels are unavailable in this view.');
+  await f.openOfferedForm();
+  f.host.querySelector<HTMLSelectElement>('select')!.value = 'email';
+  f.control('Save application report').click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Application report saved'));
+  expect(f.writes).toHaveBeenCalledTimes(1);
+  expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
+  app.dispose();
+});
+
+it('Campaign email in personal History times out independently from a later exact report Check', async () => {
+  const f = personalHistory();
+  let release!: () => void;
+  f.email.mockImplementationOnce(async index => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return uncertainEmail(f.reference(index));
+  });
+  const save = f.writes.getMockImplementation()!;
+  f.writes.mockImplementationOnce(async (...args) => { await save(...args); throw new Error('Lost personal Save reply'); });
+  const app = await f.mountDefaultTransport(true);
+  vi.useFakeTimers();
+  try {
+    f.historyAction(0).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(campaignEmailPanel(f.host).textContent).toContain('Campaign email history unavailable');
+    f.control('Record a prior application').click();
+    await vi.advanceTimersByTimeAsync(0);
+    f.control('Save application report').click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.host.textContent).toContain('Couldn’t confirm this save. Check this report.');
+    const check = f.control('Check this report');
+    check.focus(); check.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const [index, , request] = f.writes.mock.calls[0];
+    expect(f.check).toHaveBeenCalledExactlyOnceWith(index, request);
+    expect(f.host.textContent).toContain('Application report saved');
+    release(); await vi.advanceTimersByTimeAsync(0);
+    expect(campaignEmailPanel(f.host).textContent).toContain('Campaign email history unavailable');
+    expect(f.host.textContent).not.toContain(campaignEmailReference);
+    expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
+  } finally { vi.useRealTimers(); app.dispose(); }
+});
+
+it('Campaign email in personal History rereads after a result selection without moving focus or changing an unsaved report', async () => {
+  const f = personalHistory();
+  let release!: () => void;
+  f.email.mockImplementationOnce(async index => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return uncertainEmail(f.reference(index));
+  }).mockImplementation(async index => uncertainEmail(f.reference(index), savedId(800)));
+  const app = await f.mountDefaultTransport(true);
+  await f.open(0); await f.openOfferedForm();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const input = f.host.querySelector<HTMLInputElement>('input[type=date]')!;
+  input.focus(); input.value = '2024-02-29';
+  const notice = campaignEmailPanel(f.host).querySelector('[role="status"]')!;
+  const selection = document.getSelection()!;
+  const range = document.createRange(); range.selectNodeContents(notice);
+  selection.removeAllRanges(); selection.addRange(range);
+  document.dispatchEvent(new Event('selectionchange'));
+  const words = selection.toString();
+  expect(words).toContain('Reading Campaign email');
+  release();
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
+  expect(selection.toString()).toBe(words);
+  expect(f.host.textContent).not.toContain(campaignEmailReference);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain(savedId(800)));
+  expect(f.email.mock.calls).toEqual([[0], [0]]);
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe('2024-02-29');
+  expect(f.host.textContent).not.toContain(campaignEmailReference);
+  expect(f.writes).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each(['owner lost', 'posting changed'] as const)(
+  'Campaign email in personal History withdraws the private view when the %s during reading', async changed => {
+    const f = personalChanges();
+    let release!: () => void;
+    f.email.mockImplementationOnce(async index => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return uncertainEmail(f.reference(index));
+    });
+    const app = await f.mountDefaultTransport(true);
+    await f.open(0);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(f.card().textContent).toContain('Original report receipt');
+    if (changed === 'owner lost') f.postingRead.mockRejectedValue(new Error('Unavailable'));
+    else f.postingRead.mockResolvedValue(f.reference(1));
+    release();
+    await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
+    expect(f.card()).toBeNull();
+    expect(campaignEmailPanel(f.host)).toBeNull();
+    expect(f.host.textContent).not.toContain(campaignEmailReference);
+    expect(f.control('Back to Campaign shortlist')).toBeTruthy();
+    expect(f.writes).not.toHaveBeenCalled();
+    app.dispose();
+  },
+);
+
+it('Campaign email in personal History ignores a late namesake result after Back', async () => {
+  const f = personalHistory();
+  let release!: () => void;
+  f.email.mockImplementation(async index => {
+    if (index === 1) return { status: 'proved_empty', posting: f.reference(index) };
+    await new Promise<void>(resolve => { release = resolve; });
+    return uncertainEmail(f.reference(index));
+  });
+  const app = await f.mountDefaultTransport(true);
+  await f.open(0);
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  f.control('Back to Campaign shortlist').click();
+  await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+  await f.open(1);
+  await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain('No Campaign email attempt recorded for this posting.'));
+  const back = f.control('Back to Campaign shortlist'); back.focus();
+  release(); await new Promise<void>(resolve => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(back);
+  expect(f.host.textContent).not.toContain(campaignEmailReference);
+  expect(f.email.mock.calls).toEqual([[0], [1]]);
+  app.dispose();
+});
 
 it('corrects and withdraws one recorded application, preserving its original receipt and reading every attributable change', async () => {
   const f = personalChanges();
