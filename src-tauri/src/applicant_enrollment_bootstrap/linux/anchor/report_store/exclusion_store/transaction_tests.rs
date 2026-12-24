@@ -1,0 +1,196 @@
+use super::*;
+use crate::{
+    applicant_enrollment_review::local_letter_test_owner,
+    employer_exclusion::native_decisions::{
+        DecisionScopeChoice, ReceiptOutcome, VerifiedEmployerEvidence, prepared,
+    },
+};
+use std::cell::RefCell;
+use time::OffsetDateTime;
+
+fn entry(goal: Uuid) -> Entry {
+    Entry {
+        goal,
+        entry: Uuid::new_v4(),
+    }
+}
+
+fn employer() -> EmployerLabel {
+    EmployerLabel {
+        company_name: "Synthetic Rail Cooperative".into(),
+        domain: "rail.example".into(),
+    }
+}
+
+fn time() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(2_000).unwrap()
+}
+
+#[test]
+fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision() {
+    let Some(fixture) = local_letter_test_owner::initialized() else {
+        return;
+    };
+    let goal = Uuid::new_v4();
+    let first = entry(goal);
+    let company = Uuid::new_v4();
+    let opening = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Read,
+        |owner| {
+            assert!(shelf(owner, first, &|| true, None)?.rows.is_empty());
+            with_account(owner, first, &|| true, |authority| {
+                prepared::freeze_exclusion(
+                    authority,
+                    |account| {
+                        Some(VerifiedEmployerEvidence {
+                            account: *account,
+                            company,
+                            association: Uuid::new_v4(),
+                            observation: Uuid::new_v4(),
+                            observed_at: OffsetDateTime::UNIX_EPOCH,
+                            cue: "Synthetic Rail Cooperative, Utrecht".into(),
+                        })
+                    },
+                    DecisionScopeChoice::ThisGoal,
+                )
+                .map_err(|_| Unconfirmed)
+            })
+        },
+    )
+    .unwrap();
+    let requests = fixture
+        .config
+        .join("applicant-enrollment/employer-exclusions.requests");
+    assert!(!requests.exists());
+    let retained = RefCell::new(Vec::new());
+    let original = opening.as_bytes();
+    let deliberate = || DeliberateDecision {
+        request: &opening,
+        employer: employer(),
+        review: &|bytes| bytes == original,
+        retain: &|bytes| {
+            retained.replace(bytes.to_vec());
+            true
+        },
+    };
+    with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| {
+            assert!(
+                submit(
+                    owner,
+                    first,
+                    &|| true,
+                    DeliberateDecision {
+                        review: &|_| false,
+                        ..deliberate()
+                    },
+                    || panic!("a withdrawn review entered the writer"),
+                )
+                .is_err()
+            );
+            assert!(!requests.exists());
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    let result = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| submit(owner, first, &|| true, deliberate(), time),
+    )
+    .unwrap();
+    let CheckOutcome::Recorded {
+        receipt,
+        employer: recorded,
+    } = result
+    else {
+        panic!("the deliberate original must be returned after passive recovery");
+    };
+    assert_eq!(receipt.outcome, ReceiptOutcome::Excluded);
+    assert_eq!(recorded, employer());
+    assert_eq!(retained.borrow().as_slice(), original);
+
+    let returned = entry(goal);
+    let after_commit = std::fs::read(&requests).unwrap();
+    let closure = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Read,
+        |owner| {
+            let other_goal = entry(Uuid::new_v4());
+            assert!(shelf(owner, other_goal, &|| true, None)?.rows.is_empty());
+            assert!(
+                originals(owner, other_goal, &|| true, None)?
+                    .originals
+                    .is_empty()
+            );
+            assert!(matches!(
+                check(owner, other_goal, &|| true, original),
+                Ok(CheckOutcome::Unconfirmed)
+            ));
+            let page = originals(owner, returned, &|| true, None)?;
+            assert_eq!(page.originals.len(), 1);
+            assert_eq!(page.originals[0].request, original);
+            let shelf = shelf(owner, returned, &|| true, None)?;
+            assert_eq!(shelf.rows.len(), 1);
+            assert_eq!(shelf.rows[0].employer, employer());
+            with_account(owner, returned, &|| true, |authority| {
+                prepared::freeze_reinstatement(authority, &shelf.rows[0].decision)
+                    .map_err(|_| Unconfirmed)
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&requests).unwrap(), after_commit);
+
+    let close = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| {
+            submit(
+                owner,
+                returned,
+                &|| true,
+                DeliberateDecision {
+                    request: &closure,
+                    employer: employer(),
+                    review: &|bytes| bytes == closure.as_bytes(),
+                    retain: &|_| true,
+                },
+                || OffsetDateTime::from_unix_timestamp(2_001).unwrap(),
+            )
+        },
+    )
+    .unwrap();
+    let CheckOutcome::Recorded { receipt, .. } = close else {
+        panic!("the exact reinstatement must be returned after passive recovery");
+    };
+    assert_eq!(receipt.outcome, ReceiptOutcome::Reinstated);
+
+    with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Read,
+        |owner| {
+            let latest = entry(goal);
+            let CheckOutcome::Recorded { receipt, .. } = check(owner, latest, &|| true, original)?
+            else {
+                panic!("cold Check did not recover the original");
+            };
+            assert_eq!(receipt.outcome, ReceiptOutcome::Excluded);
+            assert!(!receipt.decision.active);
+            assert_eq!(receipt.decision.closure_request(), Some(closure.as_bytes()));
+            assert_eq!(originals(owner, latest, &|| true, None)?.originals.len(), 2);
+            Ok(())
+        },
+    )
+    .unwrap();
+}
