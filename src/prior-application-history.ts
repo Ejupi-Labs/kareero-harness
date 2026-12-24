@@ -2,6 +2,7 @@ import { previousReportSaves, registeredPreviousReportSaves, type PreviousReport
 import { invoke } from '@tauri-apps/api/core';
 import { personalApplicationReports, type PersonalReports } from './personal-application-reports';
 import { mountPersonalReportHistory } from './personal-report-history-view';
+import type { HistoryReplyHandoff } from './campaign-history-replies';
 import { personalReportChanges } from './personal-report-changes';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
@@ -56,7 +57,7 @@ export function appendPriorApplicationSummaries(row: HTMLElement, reports: Appli
 export function mountPriorApplicationHistory(
   host: HTMLElement, posting: PostingReference, entry: SavedGoalFeatureEntry<'prior_application_history'> | undefined,
   back: (restorePosting?: boolean) => void, reports?: PriorApplicationReports, call: Invoke = invoke, originalSaves?: PreviousReportSaves,
-  campaignEmailHistory = false,
+  campaignEmailHistory = false, replyHistory?: { handoff?: HistoryReplyHandoff; originalAcceptance?: string },
 ) {
   const doc = host.ownerDocument;
   const personal = personalApplicationReports(call, posting);
@@ -391,6 +392,8 @@ export function mountPriorApplicationHistory(
             readReplies: async (child, reference) => checkedCampaignHistoryReplies(
               await call('read_prior_campaign_replies', { input: { entry: child } }), posting, reference),
             withdraw: withdrawPersonalHistory,
+            openReply: replyHistory?.handoff,
+            originalAcceptance: replyHistory?.originalAcceptance,
           } : undefined);
       }
       return;
@@ -463,7 +466,9 @@ export function mountPriorApplicationHistory(
       const message = after ? moreStatus : status;
       presentOutsideSelection([message], () => {
         loading = false;
-        message.textContent = after ? 'More reported applications are unavailable. Try again.' : 'Application history unavailable';
+        message.textContent = after ? 'More reported applications are unavailable. Try again.'
+        : replyHistory?.originalAcceptance ? 'Original application history unavailable for this posting.'
+        : 'Application history unavailable';
         if (after) more.removeAttribute('aria-disabled');
         reportRows.removeAttribute('aria-busy');
         section.removeAttribute('aria-busy');

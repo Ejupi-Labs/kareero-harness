@@ -12,6 +12,7 @@ type Options = {
   makeId(): string;
   usable(): boolean;
   canCheck(): boolean;
+  readOnlyAtLimit?: boolean;
   run(request: ReplyRequest, check: boolean): Promise<AgentResult>;
   redraw(): void;
 };
@@ -53,6 +54,7 @@ export function createReplyHistory(host: HTMLElement, options: Options) {
     const full = (state.reportedReplies?.length ?? 0) >= replyLimit;
     entry.panel.update({
       ...info, reports, canRetry,
+      recordUnavailable: options.readOnlyAtLimit === true && (full || !reports),
       busy: recovery ? !options.canCheck() : !options.usable() || full,
       message: !recovery && full && info.phase === 'idle' ? 'This goal has reached its saved reply limit.' : info.message,
     });

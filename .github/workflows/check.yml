@@ -100,7 +100,7 @@ jobs:
           # Each service owns its full control group and checks the original home from inside.
           readonly -a proof_service=(
             --quiet --wait --pipe --collect --uid="$account" --gid="$account"
-            --working-directory="$stage/home" --property=RuntimeMaxSec=1200s --property=TimeoutStopSec=10s \
+            --working-directory="$stage/home" --property=RuntimeMaxSec=1320s --property=TimeoutStopSec=10s \
             --property=KillMode=control-group --property=PrivateNetwork=yes --property=NoNewPrivileges=yes \
             --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home"
             /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home"

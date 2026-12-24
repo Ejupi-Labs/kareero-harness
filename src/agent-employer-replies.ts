@@ -11,6 +11,7 @@ export type ReplyPanelState = {
   message: string;
   busy: boolean;
   canRetry: boolean;
+  recordUnavailable?: boolean;
   confirmedId?: string;
 };
 
@@ -258,7 +259,7 @@ export function createReplyPanel(
     const current = phase();
     const waiting = awaitingReply();
     const available = draft() !== null;
-    record.hidden = composing || !confirmedApplication;
+    record.hidden = composing || !confirmedApplication || state.recordUnavailable === true;
     form.hidden = !composing;
     record.setAttribute('aria-expanded', String(composing));
     block(save, !available || !confirmedApplication || state.reports === null || state.busy || waiting);
