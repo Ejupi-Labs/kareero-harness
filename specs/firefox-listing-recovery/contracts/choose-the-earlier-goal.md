@@ -3,7 +3,7 @@
 ## Inputs
 
 Use the default installed Linux x86-64 package from this checkout and the
-[reviewed extension](https://github.com/Ejupi-Labs/kareero-browser-extension/tree/ecac59e0ff92a88ddde30b94bdc04d70b9c086da).
+[reviewed extension](https://github.com/Ejupi-Labs/kareero-browser-extension/tree/d56b32d5f2e4c8de960e006acbff6c52eab3ccf6).
 This revision keeps the destination and delivery warning visible on return
 from a transfer grant. The permission change itself must never send a job.
 On Ubuntu, a packaged launcher may refer to a separate native Firefox
@@ -41,7 +41,7 @@ incomplete. Do not change the browser settings to make the check pass.
    Choose Review later. Verify focus returns to its entry and quit normally.
 3. Reopen the same installation. Verify the pending item. Choose the earlier
    goal, check it in both the selector and destination, link once and verify
-   the confirmation. Quit normally.
+   the confirmation. Follow the [original application and return](open-the-linked-firefox-application.md). Quit normally.
 4. Reopen again. Inspect the same Browser item under the earlier goal. Verify
    no corresponding item under the newer goal. Quit and compare the closed
    records with the earlier observations. Remove the owned pairing and retire
