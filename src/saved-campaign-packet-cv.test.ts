@@ -301,3 +301,146 @@ it('a later Back or selection retires original and comparison replies without ch
   expect(document.activeElement).toBe(back); expect(selection.toString()).toBe('Back to packet');
   expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(endpoints);
 });
+
+const candidateCheck = 'manage_goal_packet_candidate';
+const draftRead = 'read_campaign_cv_draft';
+const draftAction = 'Compare with current draft';
+
+async function openDraftReader(variant: 'earlier' | 'active' = 'earlier') {
+  const { records, earlier, reference, matched } = fixture();
+  const review = records[0], saved = { ...reference, memberIndex: 0 };
+  const order = review.draft.request.facts.map(({ id, revision }) => ({ id, revision }));
+  const first = draftFixture(earlier, draftIdentity, 1, order);
+  first.review = structuredClone(review);
+  first.binding.scope.publication = review.draft.eligibility.observationRevision;
+  const edited = draftFixture(earlier, draftIdentity, 2, [...order].reverse(), first.head);
+  edited.binding.scope.publication = first.binding.scope.publication;
+  edited.review = structuredClone(records[1]);
+  const draft = edited.review.draft;
+  draft.facts.reverse(); draft.request.facts.reverse();
+  draft.paragraphs = [...draft.paragraphs.slice(0, 2), ...draft.paragraphs.slice(2).reverse()];
+  edited.review.state = 'reviewed'; edited.review.document = null;
+  const candidate = { version: 1, status: 'candidate', goalId: earlier.selection.goalId,
+    campaignId: earlier.campaignId, assessmentId: earlier.assessmentId, title: 'Warehouse role', organization: null,
+    officialIdentity: draftIdentity, candidateDigest: 'f'.repeat(64) };
+  const answers: { draft: unknown; listing: unknown } = { draft: first, listing: candidate };
+  const data = mount((name, args) => {
+    if (name === read && (args.input as typeof reference).memberIndex === 0)
+      return { state: 'confirmed', reference: saved, review };
+    if (name === compare) return { ...matched, reference: saved, review };
+    if (name === candidateCheck) return answers.listing;
+    if (name === draftRead) return answers.draft;
+  }, variant);
+  await flush();
+  press(action(data.host, variant === 'earlier' ? 'View saved packet' : 'Open review')); await flush();
+  const opener = readers(data.host)[0];
+  press(opener); await flush();
+  const panel = data.host.querySelector<HTMLElement>('[data-saved-packet-cv-reader]')!;
+  const button = action(panel, draftAction);
+  expect(button).toBeTruthy();
+  const outcome = () => panel.querySelector<HTMLElement>('[data-draft-comparison]');
+  const names = () => data.call.mock.calls.map(([name]) => name);
+  return { ...data, panel, opener, button: button!, outcome, names, answers, first, edited, saved, review };
+}
+
+it.each(['earlier', 'active'] as const)('compares the %s packet with the exact current draft on request and rechecks after editing', async variant => {
+  const { host, panel, opener, button, outcome, names, answers, first, edited, saved, review, call, channel, earlier } =
+    await openDraftReader(variant);
+  const choices = () => [...host.querySelectorAll<HTMLInputElement>('input')].map(node => [node.value, node.checked]);
+  const before = choices();
+  expect(names()).not.toContain(draftRead);
+  expect(panel.querySelector('details')?.open).toBe(false);
+  expect(panel.textContent).toContain(review.document.fileVersionId);
+  press(action(panel, 'Compare saved text')); await flush();
+  const paragraph = panel.querySelector<HTMLElement>('[data-saved-cv-paragraph]')!;
+  expect(paragraph.textContent).toBe('Warehouse role');
+  expect(names()).not.toContain(draftRead);
+  const start = names().length;
+  press(button);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('Same wording and order · Revision 1'));
+  expect(names().slice(start)).toEqual([read, candidateCheck, draftRead, compare, read, draftRead, candidateCheck]);
+  expect(call.mock.calls[start][1]).toEqual({ input: saved });
+  expect(call.mock.calls[start + 5][1]).toEqual({ input: { context: earlier, draftId: first.binding.draftId, review: review.operation } });
+  expect(outcome()?.textContent).toContain('Equivalent spelling in Word');
+  expect(outcome()?.textContent).toContain('CV variant.docx · Version ' + review.document.fileVersionId);
+  expect(outcome()?.textContent).toContain('Unsaved edits');
+  expect(outcome()?.contains(document.activeElement)).toBe(true);
+  expect(paragraph.isConnected).toBe(true);
+  press(action(panel, 'Close comparison'));
+  expect(outcome()).toBeNull(); expect(document.activeElement).toBe(button);
+  expect(choices()).toEqual(before);
+  answers.draft = edited;
+  press(button);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('2 sections changed · Revision 2'));
+  expect(outcome()?.querySelectorAll('[data-compared-section]')).toHaveLength(2);
+  expect(outcome()?.textContent).toContain('Order changed');
+  expect(outcome()?.textContent).toContain('Saved Word · Paragraph 3');
+  expect(outcome()?.textContent).toContain('Current draft · Paragraph 4');
+  const end = names().length;
+  press(action(panel, 'Back to packet')); await flush();
+  expect(document.activeElement).toBe(opener);
+  expect(names()).toHaveLength(end); expect(choices()).toEqual(before);
+  expect(channel).not.toHaveBeenCalled();
+});
+
+it('preserves the historical wording through an unlinked file, a stale draft and a deliberate fresh comparison', async () => {
+  const { answers, panel, names, button, outcome, first } = await openDraftReader();
+  press(action(panel, 'Compare saved text')); await flush();
+  const words = panel.querySelector('.saved-cv-text')!;
+  answers.draft = null;
+  const start = names().length; press(button);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('No saved draft is linked'));
+  expect(names().slice(start)).toEqual([read, candidateCheck, draftRead]);
+  answers.draft = { ...first, root: { ...first.root, operationId: id(877) } };
+  press(action(panel, 'Close comparison')); press(button);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('Could not verify the current draft'));
+  expect(outcome()?.textContent).not.toContain('Same wording');
+  expect(panel.querySelector('.saved-cv-text')).toBe(words);
+  answers.draft = first;
+  press(action(panel, 'Close comparison')); press(button);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('Same wording and order'));
+});
+
+it.each(['Back', 'scroll', 'selection', 'another member', 'deadline'] as const)(
+  'stops the current draft check without a Word read after %s', async reason => {
+    const { answers, first, panel, host, button, outcome, names } = await openDraftReader();
+    const held = deferred(); answers.draft = held.response;
+    vi.useFakeTimers();
+    press(button); await vi.advanceTimersByTimeAsync(1);
+    expect(names().at(-1)).toBe(draftRead);
+    if (reason === 'Back') press(action(panel, 'Back to packet'));
+    else if (reason === 'another member') press(readers(host)[1]);
+    else if (reason === 'scroll') panel.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+    else if (reason === 'deadline') await vi.advanceTimersByTimeAsync(10_000);
+    else {
+      document.getSelection()!.selectAllChildren(panel.querySelector('h3')!);
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    await flush();
+    const focused = document.activeElement, count = names().length;
+    held.deliver(first); await vi.advanceTimersByTimeAsync(10_001);
+    expect(document.activeElement).toBe(focused);
+    expect(names()).toHaveLength(count); expect(names()).not.toContain(compare);
+    if (reason === 'deadline') expect(outcome()?.textContent).toContain('Could not verify the current draft');
+    else expect(outcome()).toBeNull();
+    if (reason === 'selection') expect(document.getSelection()?.toString()).toBe('Original saved CV');
+  });
+
+it('finishes one draft read through repeated activation and a held second press', async () => {
+  const { answers, first, button, outcome, names } = await openDraftReader();
+  const held = deferred(); answers.draft = held.response;
+  press(button);
+  await vi.waitFor(() => expect(names().at(-1)).toBe(draftRead));
+  const key = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true });
+  button.dispatchEvent(key); expect(key.defaultPrevented).toBe(true);
+  const pointer = { pointerType: 'mouse', isPrimary: true, button: 0, pointerId: 31, bubbles: true, cancelable: true };
+  button.dispatchEvent(new PointerEvent('pointerdown', pointer));
+  held.deliver(first);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('Same wording and order'));
+  const ready = outcome(), count = names().length;
+  button.dispatchEvent(new PointerEvent('pointerup', pointer));
+  button.dispatchEvent(new PointerEvent('click', { ...pointer, detail: 1 }));
+  await flush();
+  expect(outcome()).toBe(ready); expect(names()).toHaveLength(count);
+  expect(names().filter(name => name === draftRead)).toHaveLength(2);
+});
