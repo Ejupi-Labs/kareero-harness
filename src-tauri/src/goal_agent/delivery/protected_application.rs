@@ -116,7 +116,7 @@ pub(crate) fn history(held: &HeldSavedGoal<'_>) -> Result<Session> {
     held.check_campaign_application()
         .map_err(|_| held_error())?;
     let result = database::read(held.profile, |db| {
-        let session = store::load(db, &held.goal.id)?;
+        let session = db.session(&held.goal.id)?;
         binding::validate(db, held, &session)?;
         Ok(session)
     })?;
@@ -556,7 +556,7 @@ impl Ready {
             .ok_or_else(unavailable)?;
         with_protection(held, target, |protection| {
             database::write(held.profile, |tx, current| {
-                let mut session = store::load(&tx, &held.goal.id)?;
+                let mut session = tx.session(&held.goal.id)?;
                 binding::validate(&tx, held, &session)?;
                 let app = application(&session, &self.original.id)?;
                 let proof = binding::original(&tx, held, app)?;
@@ -677,7 +677,7 @@ pub(crate) fn prevention(
     held.check_campaign_application()
         .map_err(|_| held_error())?;
     database::read(held.profile, |db| {
-        let state = store::load(db, &held.goal.id)?;
+        let state = db.session(&held.goal.id)?;
         binding::validate(db, held, &state)?;
         let app = application(&state, application_id)?;
         let proof = binding::original(db, held, app)?;

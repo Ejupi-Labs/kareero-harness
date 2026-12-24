@@ -1,11 +1,14 @@
+use super::super::{Store, claim, ensure_mandates, verified_application_history_version};
 use super::*;
 use crate::goal_agent::{
     delivery::{delivery_key, review_digest},
+    employer_replies,
     types::{
         Application, ApplicationReview, DeliveryReceipt, DeliveryStatus, EmployerResponse,
         UpdateAction, UpdateInput, new_id,
     },
 };
+use rusqlite::params;
 use std::fs;
 
 fn ordinary_reply(store: &Store<'_>, goal: &str) -> UpdateInput {
@@ -181,6 +184,18 @@ fn original_history_and_the_controlled_profile_never_adopt_one_another() {
         })
         .unwrap();
     }
+    write(root, |tx, current| {
+        let mut candidate = tx.session(&goal)?;
+        candidate.reported_replies = Some(Vec::new());
+        assert!(tx.write_state(&candidate).is_err());
+        candidate.reported_replies = None;
+        candidate.employer_reply_count = 1;
+        assert!(tx.write_state(&candidate).is_err());
+        current()?;
+        tx.rollback()?;
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(fs::read(&path).unwrap(), bytes);
 
     let ordinary_dir = tempfile::tempdir().unwrap();
