@@ -1,4 +1,5 @@
 //! One live official-page action under the exact saved Direct detail.
+use super::super::company_follow::{OfficialSourceRead, read_selected_page};
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::company_shelf::{
     EvidenceWatch, follow::SourceEvidence,
@@ -7,7 +8,6 @@ use crate::applicant_enrollment_bootstrap::linux::{
     anchor::with_original_source_writer,
     company_shelf::follow::{CompanyCheckStatus, SourceCheckCut, SourceCheckResponse},
 };
-use super::super::company_follow::{OfficialSourceRead, read_selected_page};
 use provider_connections::company_source::{self, ReadError};
 use std::{
     cell::Cell,

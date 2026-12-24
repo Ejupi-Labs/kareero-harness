@@ -535,7 +535,8 @@ impl Entries {
         let recheck = |key, observation| {
             let pending = entries.begin_official_check(&main, key).unwrap();
             let response =
-                block_on(entries.observe_official_page(&pending, ready(Ok((observation, None))))).unwrap();
+                block_on(entries.observe_official_page(&pending, ready(Ok((observation, None)))))
+                    .unwrap();
             let reply = entries
                 .finish_official_check(&main, pending, response)
                 .unwrap();
