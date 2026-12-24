@@ -164,6 +164,72 @@ describe('reviewing the sources of the original packet CV', () => {
     } finally { scroll.scrollTop = before; }
   });
 
+  it('reveals the requested heading and distant source while keeping a reversed selection in the comparison', async () => {
+    const f = mount(false);
+    await f.open();
+    await f.press('Compare saved text');
+    await vi.waitFor(() => expect(f.root.textContent).toContain('Text matches'));
+    const words = f.root.querySelector('[data-saved-cv-paragraph]')!.firstChild!;
+    const opener = f.button(reviewLabel)!;
+    opener.focus();
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(words, 3, words, 0);
+    document.dispatchEvent(new Event('selectionchange'));
+    const scroll = document.scrollingElement ?? document.documentElement;
+    const before = scroll.scrollTop;
+    const top = (node: HTMLElement) => node.tagName === 'H4' ? 840 : 2380;
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+      if (!this.matches('[data-packet-cv-sources] :is(h4,h5)')) return rect.call(this);
+      const y = top(this) - scroll.scrollTop;
+      return { top: y, bottom: y + 34, height: 34, left: 0, right: 200, width: 200 } as DOMRect;
+    });
+    const check = (node: HTMLElement) => {
+      expect(document.activeElement).toBe(node);
+      expect(node.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+      expect(node.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([words, 3, words, 0]);
+    };
+    vi.stubGlobal('innerHeight', 340);
+    try {
+      scroll.scrollTop = 90;
+      opener.click();
+      await vi.waitFor(() => expect(f.sources()).toBeTruthy());
+      const panel = f.sources()!;
+      check(panel.querySelector('h4')!);
+      const jump = Array.from(panel.querySelectorAll('nav a')).at(-1) as HTMLAnchorElement;
+      jump.click();
+      check(Array.from(panel.querySelectorAll('h5')).at(-1)!);
+      await f.press(backLabel);
+      expect(document.activeElement).toBe(opener);
+      expect(scroll.scrollTop).toBe(90);
+    } finally { geometry.mockRestore(); vi.unstubAllGlobals(); scroll.scrollTop = before; }
+  });
+
+  it.each([true, false])('retires a read when the retained range is cleared, event already delivered %s', async fired => {
+    const f = mount(false);
+    await f.open();
+    await f.press('Compare saved text');
+    await vi.waitFor(() => expect(f.root.textContent).toContain('Text matches'));
+    const opener = f.button(reviewLabel)!;
+    opener.focus();
+    document.getSelection()!.selectAllChildren(f.root.querySelector('[data-saved-cv-paragraph]')!);
+    document.dispatchEvent(new Event('selectionchange'));
+    let deliver!: (value: unknown) => void;
+    f.reads.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+    opener.click();
+    await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
+    document.getSelection()!.removeAllRanges();
+    if (fired) document.dispatchEvent(new Event('selectionchange'));
+    deliver(f.confirmed);
+    await vi.waitFor(() => expect(f.root.textContent).toContain('To try again, choose Review sources.'));
+    expect(f.root.textContent).not.toContain('Checking the original CV sources');
+    expect(f.sources()).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    await f.press(reviewLabel);
+    await vi.waitFor(() => expect(f.sources()).toBeTruthy());
+  });
+
   it.each(['missing original', 'equal-byte sibling', 'changed revision'] as const)(
     'requires a fresh exact original after a %s response', async failure => {
       const f = mount(false);
