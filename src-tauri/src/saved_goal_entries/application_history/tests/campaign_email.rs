@@ -1,6 +1,7 @@
 //! The channel response cannot claim a delivery or disclose private mail.
 use super::*;
 use crate::goal_agent::campaign_history::OriginalCampaignMail;
+use crate::prior_application_history::original_campaign_email_body;
 use serde_json::json;
 
 fn posting() -> PostingReference {
