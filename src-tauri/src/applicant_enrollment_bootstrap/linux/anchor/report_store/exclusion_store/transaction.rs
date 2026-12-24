@@ -60,11 +60,13 @@ pub(crate) struct OriginalPage {
     pub next: Option<usize>,
 }
 
+type ReviewCheck<'a> = &'a dyn Fn(&[u8]) -> bool;
+
 pub(crate) struct DeliberateDecision<'a> {
     pub request: &'a FrozenRequest,
     pub employer: EmployerLabel,
     /// Compare the exact still-held Review. This callback grants no file custody.
-    pub review: &'a dyn Fn(&[u8]) -> bool,
+    pub review: ReviewCheck<'a>,
     /// Bind Check to these exact bytes before any effect. The independent
     /// request file provides durability even if this caller loses its reply.
     pub retain: &'a dyn Fn(&[u8]) -> bool,
@@ -86,7 +88,7 @@ struct Authority<'a> {
     account: Account,
     custody: &'a Custody<'a>,
     requests: Option<&'a Requests<'a>>,
-    review: Option<&'a dyn Fn(&[u8]) -> bool>,
+    review: Option<ReviewCheck<'a>>,
 }
 
 impl HeldAccount for Authority<'_> {
