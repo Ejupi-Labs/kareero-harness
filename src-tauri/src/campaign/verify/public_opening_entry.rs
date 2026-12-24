@@ -34,6 +34,16 @@ fn with_discovery<T>(
     action(None)
 }
 
+fn page_owner(held: &HeldSavedGoal<'_>) -> PageOwner {
+    PageOwner {
+        child: held.child_generation,
+        parent_generation: held.parent_generation,
+        applicant: held.applicant.applicant_id,
+        enrollment_generation: held.applicant.enrollment_generation,
+        selection_generation: held.applicant.selection_generation,
+    }
+}
+
 fn project(
     held: &HeldSavedGoal<'_>,
     request: &Read,
@@ -45,13 +55,7 @@ fn project(
     {
         return Err(Error::ReviewUnavailable);
     }
-    let owner = PageOwner {
-        child: held.child_generation,
-        parent_generation: held.parent_generation,
-        applicant: held.applicant.applicant_id,
-        enrollment_generation: held.applicant.enrollment_generation,
-        selection_generation: held.applicant.selection_generation,
-    };
+    let owner = page_owner(held);
     let mut binding = None;
     let mut source = || -> Result<Option<super::Snapshot>> {
         let discovery = decisions.map(|policy| Discovery { owner, policy });
@@ -348,29 +352,16 @@ impl PinnedAssessmentSource {
     }
 
     pub(super) fn pin(held: &HeldSavedGoal<'_>, reference: String, at: i64) -> Result<Self> {
-        // Fresh review must share the decision lock with personal publication.
-        if cfg!(feature = "protected-employer-discovery") {
-            return Err(Error::ReviewUnavailable);
-        }
         let original =
             supported::OriginalCampaign::pin(held).map_err(|_| Error::ReviewUnavailable)?;
-        let (workspace, observation) = original
-            .with_snapshot_checked(
-                held.profile,
-                held.original_profile,
-                || held.check_current(),
-                |snapshot, _| {
-                    Ok(match snapshot {
-                        Some((db, workspace)) => super::assessment_observation(
-                            db,
-                            workspace,
-                            &held.goal.id,
-                            &reference,
-                            at,
-                        )
-                        .map(|observation| (workspace, observation)),
-                        None => Err(Error::StaleEvidence),
-                    })
+        let (workspace, observation) = AssessmentAccess::Visit(held)
+            .resolve(
+                &original,
+                &reference,
+                at,
+                |workspace, observation, check| {
+                    check().map_err(|_| Error::ReviewUnavailable)?;
+                    Ok((workspace, observation))
                 },
             )
             .map_err(|_| Error::ReviewUnavailable)??;
@@ -384,32 +375,133 @@ impl PinnedAssessmentSource {
 
     pub(super) fn with_current<T>(
         &self,
-        held: &HeldSavedGoal<'_>,
+        access: AssessmentAccess<'_>,
         at: i64,
         action: impl FnOnce(&dyn Fn() -> std::result::Result<(), Unavailable>) -> Result<T>,
     ) -> std::result::Result<Result<T>, Unavailable> {
-        self.original.with_snapshot_checked(
-            held.profile,
-            held.original_profile,
-            || held.check_current(),
-            |snapshot, check| {
-                Ok((|| {
-                    let (db, workspace) = snapshot.ok_or(Error::StaleEvidence)?;
-                    if workspace != self.workspace
-                        || super::assessment_observation(
-                            db,
-                            workspace,
-                            &held.goal.id,
-                            &self.reference,
-                            at,
-                        )? != self.observation
-                    {
-                        return Err(Error::StaleEvidence);
-                    }
-                    action(check)
-                })())
+        access.resolve(
+            &self.original,
+            &self.reference,
+            at,
+            |workspace, observation, check| {
+                if workspace != self.workspace || observation != self.observation {
+                    return Err(Error::StaleEvidence);
+                }
+                action(check)
             },
         )
+    }
+}
+
+/// A first save already holds the original writer. Only Facts and Review
+/// borrow a fresh passive owner. Neither kind of access escapes this call.
+#[derive(Clone, Copy)]
+pub(super) enum AssessmentAccess<'a> {
+    Visit(&'a HeldSavedGoal<'a>),
+    #[cfg(feature = "protected-employer-discovery")]
+    Publication(
+        &'a HeldSavedGoal<'a>,
+        &'a crate::saved_goal_entries::HeldAssessmentPublication<'a>,
+    ),
+}
+
+impl AssessmentAccess<'_> {
+    fn resolve<T>(
+        self,
+        original: &supported::OriginalCampaign,
+        reference: &str,
+        at: i64,
+        action: impl FnOnce(
+            crate::store_file::Witness,
+            crate::vacancy_assessment::official_observation::OfficialObservation,
+            &dyn Fn() -> std::result::Result<(), Unavailable>,
+        ) -> Result<T>,
+    ) -> std::result::Result<Result<T>, Unavailable> {
+        let held = match self {
+            Self::Visit(held) => held,
+            #[cfg(feature = "protected-employer-discovery")]
+            Self::Publication(held, _) => held,
+        };
+        let read = |policy: Option<&dyn EmployerDecisions>,
+                    current: &dyn Fn() -> std::result::Result<(), Unavailable>| {
+            original.with_snapshot_checked(
+                held.profile,
+                held.original_profile,
+                || {
+                    held.check_current()?;
+                    current()
+                },
+                |snapshot, check| {
+                    Ok((|| {
+                        let (db, workspace) = snapshot.ok_or(Error::StaleEvidence)?;
+                        let Some(policy) = policy else {
+                            let observation = super::assessment_observation(
+                                db,
+                                workspace,
+                                &held.goal.id,
+                                reference,
+                                at,
+                            )?;
+                            return action(workspace, observation, check);
+                        };
+                        let discovery = Discovery {
+                            owner: page_owner(held),
+                            policy,
+                        };
+                        let groups = super::publication_groups(db)?;
+                        let snapshot = super::project_groups(
+                            &groups,
+                            workspace,
+                            held.goal.clone(),
+                            at,
+                            None,
+                            Some(discovery),
+                        )?;
+                        let expected =
+                            snapshot.discovery_binding.ok_or(Error::ReviewUnavailable)?;
+                        let listing = snapshot
+                            .listings
+                            .into_iter()
+                            .find(|row| row.opening.reference == reference)
+                            .ok_or(Error::StaleEvidence)?;
+                        // A former page seal cannot authorize a different tied
+                        // publication. Re-evaluate the exact in-memory evidence
+                        // when the clock changes, including at the final link.
+                        let checked_at = std::cell::Cell::new(at);
+                        let still_eligible = || {
+                            check()?;
+                            let now = campaign::now();
+                            if checked_at.get() != now {
+                                let actual = discovery
+                                    .qualify(held.goal, &groups, now)
+                                    .map_err(|_| Unavailable)?;
+                                if actual.binding != expected {
+                                    return Err(Unavailable);
+                                }
+                                checked_at.set(now);
+                                check()?;
+                            }
+                            Ok(())
+                        };
+                        still_eligible().map_err(|_| Error::ReviewUnavailable)?;
+                        let outcome = action(workspace, listing.observation, &still_eligible);
+                        still_eligible().map_err(|_| Error::ReviewUnavailable)?;
+                        outcome
+                    })())
+                },
+            )
+        };
+        #[cfg(feature = "protected-employer-discovery")]
+        match self {
+            Self::Visit(_) => {
+                held.with_current_employer_decisions(|policy, check| read(Some(policy), check))
+            }
+            Self::Publication(_, grant) => {
+                grant.with_decisions(|policy, check| read(Some(policy), check))
+            }
+        }
+        #[cfg(not(feature = "protected-employer-discovery"))]
+        read(None, &|| Ok(()))
     }
 }
 
