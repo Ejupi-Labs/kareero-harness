@@ -294,6 +294,7 @@ fn existing_writing_and_report_effects_keep_their_original_owner_after_company_e
         WritingStoreState::Settled { .. }
     ));
     assert!(fs::read(&control).unwrap().starts_with(&prefix));
+    println!("\nKAREERO_COMPANY_SHELF_CHECK existing originals=2 revisions=3");
 }
 
 #[test]
@@ -332,4 +333,5 @@ fn previously_settled_applicant_has_direct_company_navigation_without_a_company_
         )
         .unwrap();
     assert_eq!(original_bytes(&config), before);
+    println!("\nKAREERO_COMPANY_SHELF_CHECK settled passive=1");
 }

@@ -422,4 +422,5 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     write_extension(&control, &prefix, &malformed[..malformed.len() - 1]);
     fixture_registry_edit(&registry, "CREATE TABLE unsupported (value INTEGER)");
     assert!(read_returning(&config, &location, |_| ()).is_err());
+    println!("\nKAREERO_COMPANY_SHELF_CHECK reader scoped=1");
 }
