@@ -70,8 +70,6 @@ const FOLLOWED_COMPANY_FOLLOW_OUTCOMES: &str = "CREATE TABLE followed_company_fo
     FOREIGN KEY (original_observation, association, company) REFERENCES followed_company_observations (id, association, company)
 ) STRICT";
 
-const FOLLOWED_COMPANY_ONE_ORIGINAL_SAVE: &str = "CREATE UNIQUE INDEX followed_company_one_original_save ON followed_company_follow_outcomes (association) WHERE outcome = 'saved'";
-
 const TABLES: [(&str, &str); 5] = [
     ("followed_company_store", FOLLOWED_COMPANY_STORE),
     ("followed_company_identities", FOLLOWED_COMPANY_IDENTITIES),
@@ -103,7 +101,7 @@ pub(super) fn initialize(
     for (_, definition) in TABLES {
         rows.execute(definition, [])?;
     }
-    rows.execute(FOLLOWED_COMPANY_ONE_ORIGINAL_SAVE, [])?;
+    rows.create_original_follow_index()?;
     let inserted = rows.execute(
         "INSERT INTO followed_company_store (slot,signature,version,scope,applicant,enrollment)
          VALUES (1,'kareero-followed-companies',1,?1,?2,?3)",
@@ -143,7 +141,7 @@ pub(super) fn require(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavail
         [],
         |row| row.get(0),
     )?;
-    if index != FOLLOWED_COMPANY_ONE_ORIGINAL_SAVE {
+    if index != PreparedRows::ORIGINAL_FOLLOW_INDEX {
         return Err(PrivateStoreUnavailable);
     }
     let generated = [

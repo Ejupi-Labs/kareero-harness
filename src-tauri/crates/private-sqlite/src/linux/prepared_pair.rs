@@ -48,8 +48,35 @@ pub enum PreparedPairResult<T> {
 
 /// The domain can bind values and read rows in one already-owned transaction.
 /// Only the facility can complete the transaction or change the connection.
-pub struct PreparedRows<'a>(&'a Connection);
+pub struct PreparedRows<'a>(&'a Connection, Option<&'a AtomicBool>);
+
+struct IndexFill<'a>(&'a AtomicBool);
+
+impl Drop for IndexFill<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl PreparedRows<'_> {
+    /// The schema verifier must require this exact definition on every reopen.
+    pub const ORIGINAL_FOLLOW_INDEX: &'static str = "CREATE UNIQUE INDEX followed_company_one_original_save ON followed_company_follow_outcomes (association) WHERE outcome = 'saved'";
+
+    /// SQLite checks REINDEX while preparing the initial CREATE INDEX even
+    /// on an empty table. Only this fixed statement can request its one fill.
+    pub fn create_original_follow_index(&self) -> Result<(), PrivateStoreUnavailable> {
+        let permit = self.1.ok_or(PrivateStoreUnavailable)?;
+        if permit.swap(true, Ordering::SeqCst) {
+            return Err(PrivateStoreUnavailable);
+        }
+        let _scope = IndexFill(permit);
+        self.0.execute(Self::ORIGINAL_FOLLOW_INDEX, [])?;
+        if permit.load(Ordering::SeqCst) {
+            return Err(PrivateStoreUnavailable);
+        }
+        Ok(())
+    }
+
     pub fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
         self.0.execute(sql, params)
     }
@@ -238,8 +265,23 @@ pub fn write_prepared_pair<T>(
             "PRAGMA main.synchronous=FULL; PRAGMA main.journal_size_limit=-1; BEGIN EXCLUSIVE",
         )?;
         connection.scope.verify(db, &mut || true)?;
-        db.authorizer(Some(domain_write))?;
-        let candidate = change(&PreparedRows(db));
+        let index_fill = Arc::new(AtomicBool::new(false));
+        let active = Arc::clone(&index_fill);
+        db.authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Reindex {
+                    index_name: "followed_company_one_original_save",
+                }
+            ) && context.database_name == Some("main")
+                && context.accessor.is_none()
+                && active.swap(false, Ordering::SeqCst)
+            {
+                return Authorization::Allow;
+            }
+            domain_write(context)
+        }))?;
+        let candidate = change(&PreparedRows(db, Some(&index_fill)));
         db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
         connection.scope.verify(db, &mut || true)?;
         if db.is_autocommit() {
@@ -278,7 +320,7 @@ pub fn read_prepared_pair<T>(
         .query_row("PRAGMA main.schema_version", [], |row| row.get(0))?;
     connection.scope.verify(&connection.db, &mut || true)?;
     connection.db.authorizer(Some(domain_read))?;
-    let result = read(&PreparedRows(&connection.db))?;
+    let result = read(&PreparedRows(&connection.db, None))?;
     connection
         .db
         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
