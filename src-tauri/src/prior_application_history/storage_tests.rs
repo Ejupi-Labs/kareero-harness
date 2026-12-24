@@ -983,37 +983,44 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                     .reports
                     .is_empty()
             };
-            let settle = |id| {
-                settle_unconfirmed_report(
+            let prepare = |id| {
+                serde_json::to_value(prepare_report_retry(
                     &namespace,
                     &lease,
+                    form,
                     namespace.pair(&write),
                     namespace.pair(&read),
-                    id,
-                )
+                    &ReportRequest {
+                        request_id: id,
+                        ..request.clone()
+                    },
+                    1,
+                ))
+                .unwrap()
             };
 
             let before = file_bytes(&store);
             assert!(empty_history());
             assert!(matches!(check(), ReportResult::Unconfirmed));
             assert!(matches!(claim(), Ok(ReportAdmission::ReadOriginal)));
-            assert!(
-                form.offer_fenced_retry(
+            assert!(matches!(
+                retry_report(
                     &namespace,
-                    held,
-                    posting,
+                    &lease,
+                    form,
+                    namespace.pair(&write),
                     namespace.pair(&read),
-                    request.request_id,
-                )
-                .is_err()
-            );
-            assert!(matches!(settle(Uuid::new_v4()), ReportResult::Unconfirmed));
+                    &request,
+                    1,
+                    Uuid::new_v4(),
+                ),
+                ReportResult::Unavailable
+            ));
+            assert_eq!(prepare(Uuid::new_v4())["kind"], "unavailable");
             assert_eq!(file_bytes(&store), before);
 
-            assert!(matches!(
-                settle(request.request_id),
-                ReportResult::ProvedAbsent
-            ));
+            let offered = prepare(request.request_id);
+            assert_eq!(offered["kind"], "retry_offered");
             assert!(matches!(check(), ReportResult::ProvedAbsent));
             assert!(empty_history());
             assert!(matches!(
@@ -1036,15 +1043,7 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                     "reportedChannel": "email", "applicationDate": "2028-02-29", "receipt": null,
                 }])
             );
-            let old_consent = form
-                .offer_fenced_retry(
-                    &namespace,
-                    held,
-                    posting,
-                    namespace.pair(&read),
-                    request.request_id,
-                )
-                .unwrap();
+            let old_consent: Uuid = serde_json::from_value(offered["consentId"].clone()).unwrap();
             (request, old_consent, held.child_generation)
         },
         |held, posting, original, (request, old_consent, earlier_child)| {
@@ -1060,23 +1059,32 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                 read_recorded_original(namespace.pair(&read), &namespace, held, posting, submitted)
             };
             let retry = |consent, submitted: &ReportRequest| {
-                form.retry_fenced_report(
+                retry_report(
                     &namespace,
                     &lease,
+                    form,
                     namespace.pair(&write),
                     namespace.pair(&read),
-                    consent,
                     submitted,
+                    1,
+                    consent,
                 )
             };
-            let offer = || {
-                form.offer_fenced_retry(
+            let prepare = || {
+                serde_json::to_value(prepare_report_retry(
                     &namespace,
-                    held,
-                    posting,
+                    &lease,
+                    form,
+                    namespace.pair(&write),
                     namespace.pair(&read),
-                    request.request_id,
-                )
+                    &request,
+                    1,
+                ))
+                .unwrap()
+            };
+            let consent_of = |response: Value| {
+                assert_eq!(response["kind"], "retry_offered");
+                serde_json::from_value::<Uuid>(response["consentId"].clone()).unwrap()
             };
 
             let fenced = file_bytes(&store);
@@ -1085,9 +1093,9 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                 retry(old_consent, &request),
                 ReportResult::Unavailable
             ));
-            let consent = offer().unwrap();
+            let consent = consent_of(prepare());
             assert_ne!(consent, old_consent);
-            assert_eq!(offer().unwrap(), consent);
+            assert_eq!(consent_of(prepare()), consent);
             assert!(matches!(
                 retry(old_consent, &request),
                 ReportResult::Unavailable
@@ -1134,7 +1142,7 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
             let committed = file_bytes(&store);
             assert_eq!(json!(check(&request)), receipt);
             assert_eq!(json!(retry(consent, &request)), receipt);
-            assert!(offer().is_err());
+            assert_eq!(prepare(), receipt);
             assert!(
                 form.claim_fixture_request(
                     held,
@@ -1305,15 +1313,51 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
                     ));
                     assert_eq!(file_bytes(&profile.join(directory)), before_replacement);
                 }
-                assert!(matches!(
-                    retained.record(
+                if number == 20 {
+                    let before_twentieth = json!(read_personal());
+                    assert!(before_twentieth.get("newReport").is_none());
+                    let offered = json!(prepare_report_retry(
                         &namespace,
                         &lease,
+                        form,
                         namespace.pair(&write),
-                        namespace.pair(&read)
-                    ),
-                    ReportResult::CommittedOriginal { .. }
-                ));
+                        namespace.pair(&read),
+                        &request,
+                        20,
+                    ));
+                    assert_eq!(offered["kind"], "retry_offered");
+                    let consent = serde_json::from_value(offered["consentId"].clone()).unwrap();
+                    let receipt = json!(retry_report(
+                        &namespace,
+                        &lease,
+                        form,
+                        namespace.pair(&write),
+                        namespace.pair(&read),
+                        &request,
+                        20,
+                        consent,
+                    ));
+                    assert_eq!(receipt["kind"], "committed_original");
+                    assert_eq!(
+                        json!(retained.record(
+                            &namespace,
+                            &lease,
+                            namespace.pair(&write),
+                            namespace.pair(&read),
+                        )),
+                        receipt
+                    );
+                } else {
+                    assert!(matches!(
+                        retained.record(
+                            &namespace,
+                            &lease,
+                            namespace.pair(&write),
+                            namespace.pair(&read)
+                        ),
+                        ReportResult::CommittedOriginal { .. }
+                    ));
+                }
                 requests.push(request);
             }
             let before_extra = file_bytes(&profile.join(directory));
@@ -1589,7 +1633,7 @@ fn explicit_report_resolution_preserves_writer_order_and_rolls_back_a_spent_fenc
 {
     for original_wins in [true, false] {
         let (_scratch, profile, owner) = personal_report_fixture();
-        with_fixture_report_form(&profile, &owner, 0, |held, posting, form, _| {
+        let (original, posting_reference) = with_fixture_report_form(&profile, &owner, 0, |held, posting, form, _| {
             let namespace = FixtureNamespace::new(&profile, "report-writer", held.applicant);
             namespace.create_pair();
             let read = namespace.files(false);
@@ -1668,7 +1712,7 @@ fn explicit_report_resolution_preserves_writer_order_and_rolls_back_a_spent_fenc
                 assert_eq!(prepare(&request, 1), receipt);
                 assert_eq!(counts(), (1, 1, 1, 0, 0));
                 assert_eq!(previous()[0]["receipt"], receipt);
-                return;
+                return (request, json!(posting.reference(held.goal)));
             }
 
             let offered = prepare(&request, 1);
@@ -1706,6 +1750,31 @@ fn explicit_report_resolution_preserves_writer_order_and_rolls_back_a_spent_fenc
             assert_eq!(counts(), (1, 1, 1, 1, 1));
             assert_eq!(previous()[0]["saveNumber"], 1);
             assert_eq!(previous()[0]["receipt"], receipt);
+            (request, json!(posting.reference(held.goal)))
         }).unwrap();
+        let before_namesake = file_bytes(&profile.join("report-writer"));
+        with_fixture_report_form(&profile, &owner, 1, |held, posting, form, _| {
+            let other = json!(posting.reference(held.goal));
+            assert_eq!(other["title"], posting_reference["title"]);
+            assert_ne!(other["sourceUrl"], posting_reference["sourceUrl"]);
+            let namespace = FixtureNamespace::new(&profile, "report-writer", held.applicant);
+            let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            assert_eq!(
+                json!(prepare_report_retry(
+                    &namespace,
+                    &lease,
+                    form,
+                    namespace.pair(&write),
+                    namespace.pair(&read),
+                    &original,
+                    1,
+                ))["kind"],
+                "unavailable"
+            );
+        })
+        .unwrap();
+        assert_eq!(file_bytes(&profile.join("report-writer")), before_namesake);
     }
 }
