@@ -28,6 +28,7 @@ type TrackedReview = {
   entry: string;
   view: AbortSignal;
   action: ConfirmAction;
+  coveredScopes: ReadonlySet<ExclusionScope>;
   retire(): void;
   consume(): void;
 };
@@ -64,7 +65,8 @@ function createPort(invoke: Invoke, useEntry: UseEntry) {
     return untilDeparture(pending, view);
   }
 
-  function track(entry: string, review: string, action: ConfirmAction, leave: LeaveAction, view: AbortSignal) {
+  function track(entry: string, review: string, action: ConfirmAction, leave: LeaveAction, view: AbortSignal,
+    coverage: readonly ExclusionScope[]) {
     issued.add(review);
     const consume = () => {
       active.delete(review);
@@ -78,7 +80,7 @@ function createPort(invoke: Invoke, useEntry: UseEntry) {
       void Promise.resolve().then(() => invoke(command, { input: { entry, action: leave, review } }))
         .catch(() => {});
     };
-    const held: TrackedReview = { entry, view, action, retire, consume };
+    const held: TrackedReview = { entry, view, action, coveredScopes: new Set(coverage), retire, consume };
     active.set(review, held);
     if (view.aborted) retire();
     else view.addEventListener('abort', retire, { once: true });
@@ -96,7 +98,8 @@ function createPort(invoke: Invoke, useEntry: UseEntry) {
     function trackReply(value: ReviewReply, entry: string): boolean {
       if (value.status !== 'ready') return true;
       if (issued.has(value.review)) return false;
-      captured.held = track(entry, value.review, action, leave, view);
+      const coverage = 'applicableCoverage' in value ? value.applicableCoverage : [];
+      captured.held = track(entry, value.review, action, leave, view, coverage);
       if (captured.abandoned) captured.held.retire();
       return true;
     }
@@ -116,6 +119,7 @@ function createPort(invoke: Invoke, useEntry: UseEntry) {
   ): Promise<ExclusionOutcome> {
     const held = active.get(request.review);
     if (!held || held.view !== view || held.action !== request.action) return unconfirmed;
+    if (request.action === 'confirm-exclusion' && held.coveredScopes.has(request.scope)) return unconfirmed;
     const reply = await send(request, view, value => {
       if (!isOutcome(value)) return null;
       if (!('decision' in value)) return value;

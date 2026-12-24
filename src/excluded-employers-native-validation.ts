@@ -71,6 +71,14 @@ function scopes(value: unknown): value is ExclusionScope[] {
     && new Set(value).size === value.length;
 }
 
+export function isSavedReviewCoverage(value: unknown): value is readonly ExclusionScope[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype
+    || value.length > 2 || Reflect.ownKeys(value).length !== value.length + 1) return false;
+  const entries = Array.from({ length: value.length }, (_, index) => Object.getOwnPropertyDescriptor(value, index));
+  if (!entries.every(entry => entry?.enumerable === true && 'value' in entry && isScope(entry.value))) return false;
+  return entries.length < 2 || entries[0]?.value === 'this-goal' && entries[1]?.value === 'all-goals';
+}
+
 function facts(value: Record<string, unknown>): boolean {
   return employer(value.employer) && isScope(value.scope) && isDate(value.committedAt);
 }
@@ -109,8 +117,9 @@ export function isIdentity(value: unknown): value is SavedEmployerIdentity {
 
 export function isSavedReview(value: unknown): value is SavedEmployerReview {
   return object(value) && (unavailable(value)
-    || value.status === 'ready' && exact(value, ['status', 'owner', 'employer', 'review', 'original'])
-      && owner(value.owner) && employer(value.employer) && reviewHandles(value));
+    || value.status === 'ready' && exact(value, ['status', 'owner', 'employer', 'review', 'original', 'applicableCoverage'])
+      && owner(value.owner) && employer(value.employer) && reviewHandles(value)
+      && isSavedReviewCoverage(value.applicableCoverage));
 }
 
 export function isReinstatementReview(value: unknown): value is ReinstatementReview {

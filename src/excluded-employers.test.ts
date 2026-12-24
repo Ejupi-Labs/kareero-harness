@@ -4,7 +4,7 @@ import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import { mountApp } from './main';
 import {
   mountExcludedEmployers, mountSavedEmployerExclusion,
-  type ExcludedEmployersPort, type ExclusionOutcome, type ExclusionSelector,
+  type ExcludedEmployersPort, type ExclusionOutcome, type ExclusionScope, type ExclusionSelector,
   type SavedEmployerExclusionPort,
 } from './excluded-employers';
 
@@ -14,6 +14,7 @@ const employer = { name: 'Alder', officialDomain: 'alder.example', officialCue: 
 const namesake = { ...employer, officialCue: 'Alder Hospitality Division' };
 const owner = { account: 'Account for River', applicant: 'River Chen', goal: 'Rail systems' };
 const exclusion = { review: selector<'exclusion-review'>('rail-review'), original: selector<'original'>('rail-original') };
+const ready = { status: 'ready', owner, employer, ...exclusion, applicableCoverage: [] } as const;
 const committedAt = '2026-12-19T13:01:00Z';
 const closedAt = '2026-12-22T13:01:00Z';
 const activeGoal = { employer, scope: 'this-goal', committedAt, state: 'active' } as const;
@@ -66,7 +67,7 @@ function savedPort() {
     identifySavedEmployer: vi.fn<SavedEmployerExclusionPort['identifySavedEmployer']>()
       .mockResolvedValue({ status: 'verified', employer }),
     reviewSavedEmployer: vi.fn<SavedEmployerExclusionPort['reviewSavedEmployer']>()
-      .mockResolvedValue({ status: 'ready', owner, employer, ...exclusion }),
+      .mockResolvedValue(ready),
     confirmExclusion: vi.fn<SavedEmployerExclusionPort['confirmExclusion']>()
       .mockResolvedValue({ status: 'not-confirmed' }),
     checkOriginal: vi.fn<SavedEmployerExclusionPort['checkOriginal']>()
@@ -94,7 +95,7 @@ function chooseGoal() {
   choice.click();
 }
 
-it('opens a passive exact review, starts with neither scope selected and restores its opener on Cancel', async () => {
+it('opens a passive exact review, starts with neither scope selected and restores its opener on Back', async () => {
   const port = savedPort();
   const panel = mountSaved(port);
   await startExclusion();
@@ -111,7 +112,7 @@ it('opens a passive exact review, starts with neither scope selected and restore
   expect(confirm.getAttribute('aria-disabled')).toBe('true');
   confirm.click();
   expect(port.confirmExclusion).not.toHaveBeenCalled();
-  button('Cancel').click();
+  button('Back to saved company').click();
   expect(port.confirmExclusion).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(button('Exclude employer'));
   expect(panel.textContent).toBe('');
@@ -126,7 +127,7 @@ it('does not open a review for unproved saved evidence or a changed namesake', a
   expect(root.querySelector('button')).toBeNull();
   dispose?.();
 
-  port.reviewSavedEmployer.mockResolvedValueOnce({ status: 'ready', owner, employer: namesake, ...exclusion });
+  port.reviewSavedEmployer.mockResolvedValueOnce({ ...ready, employer: namesake });
   const replacement = mountSaved(port);
   await vi.waitFor(() => expect(button('Exclude employer')).toBeTruthy());
   button('Exclude employer').click();
@@ -135,6 +136,63 @@ it('does not open a review for unproved saved evidence or a changed namesake', a
   expect(replacement.textContent).not.toContain(namesake.officialCue);
   expect(port.confirmExclusion).not.toHaveBeenCalled();
   expect(panel.textContent).toBe('');
+});
+
+it.each([
+  ['this-goal', 'all-goals'],
+  ['all-goals', 'this-goal'],
+] as const)('holds %s active while allowing the separate %s scope', async (active, available) => {
+  const port = savedPort();
+  const coverage: readonly ExclusionScope[] = [active];
+  port.reviewSavedEmployer.mockResolvedValueOnce({ ...ready, applicableCoverage: coverage });
+  port.confirmExclusion.mockResolvedValueOnce({
+    status: 'already-excluded', decision: { ...activeGoal, scope: available }, applicableCoverage: ['this-goal', 'all-goals'],
+  });
+  const panel = mountSaved(port);
+  await startExclusion();
+  const existing = panel.querySelector<HTMLInputElement>(`input[value="${active}"]`)!;
+  const independent = panel.querySelector<HTMLInputElement>(`input[value="${available}"]`)!;
+  const confirm = button('Confirm exclusion');
+  expect(existing.disabled).toBe(true);
+  expect(existing.closest('label')?.textContent).toContain('Already active');
+  expect(independent.disabled).toBe(false);
+  // A changed DOM input cannot turn an already active scope into a reviewed choice.
+  existing.disabled = false;
+  existing.click();
+  confirm.click();
+  expect(port.confirmExclusion).not.toHaveBeenCalled();
+  independent.focus();
+  independent.click();
+  confirm.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain('Already excluded for this scope.'));
+  expect(panel.textContent).toContain('Applicable exclusions at readback · This goal · Rail systems and All my goals');
+  expect(port.confirmExclusion.mock.calls).toEqual([[exclusion.review, available, expect.any(AbortSignal)]]);
+  expect(port.checkOriginal).not.toHaveBeenCalled();
+});
+
+it('holds unconfirmed coverage with Back and preserves later focus and text selection', async () => {
+  const port = savedPort();
+  const reply = deferred<Awaited<ReturnType<SavedEmployerExclusionPort['reviewSavedEmployer']>>>();
+  port.reviewSavedEmployer.mockReturnValueOnce(reply.promise);
+  const panel = mountSaved(port);
+  await vi.waitFor(() => expect(button('Exclude employer')).toBeTruthy());
+  button('Exclude employer').click();
+  const back = button('Back to saved company');
+  back.focus();
+  const selection = selectText(panel.querySelector('[data-exclusion-feedback] p')!);
+  const selected = selection.toString();
+  reply.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(panel.textContent).toContain('Active exclusions could not be confirmed.'));
+  expect(panel.querySelector('[data-exclusion-coverage]')).toBeNull();
+  expect(panel.querySelector('input')).toBeNull();
+  expect(panel.querySelector<HTMLButtonElement>('[data-exclusion-action="confirm"]')?.hidden).toBe(true);
+  expect(panel.textContent).not.toContain('No active exclusions');
+  expect(document.activeElement).toBe(back);
+  expect(selection.toString()).toBe(selected);
+  back.click();
+  expect(port.reviewSavedEmployer.mock.calls[0]?.[1].aborted).toBe(true);
+  expect(port.confirmExclusion).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(button('Exclude employer'));
 });
 
 it('freezes the selected goal, submits once, and checks a lost reply without replay or late focus or selection loss', async () => {
@@ -463,7 +521,7 @@ it.each(['confirmed', 'changed'] as const)('uses the controlled Direct entry and
     expect(saved.identifySavedEmployer.mock.calls).toEqual([[id(21), expect.any(AbortSignal)]]);
     expect(saved.reviewSavedEmployer.mock.calls).toEqual([[id(21), expect.any(AbortSignal)]]);
     expect(root.querySelector('[data-company-exclusion-review]')?.textContent).not.toContain('Existing private reason');
-    button('Cancel').click();
+    button('Back to saved company').click();
   } else {
     expect(root.querySelector('[data-exclusion-action="exclude"]')).toBeNull();
     expect(saved.identifySavedEmployer).not.toHaveBeenCalled();

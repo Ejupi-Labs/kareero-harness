@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { createEmployerExclusionOption } from './excluded-employers-native';
-import type { ExclusionSelector } from './excluded-employers-port';
+import type { ExclusionScope, ExclusionSelector } from './excluded-employers-port';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import { mountApp } from './main';
 import { RetainedSearchEntry, type SavedGoalFeatureEntry } from './retained-search-entry';
@@ -28,7 +28,7 @@ const shelf = {
   originals: [{ kind: 'exclusion', employer, scope: 'this-goal', selector: exclusion.original }],
   next: cursor,
 };
-const ready = { status: 'ready', owner, employer, ...exclusion };
+const ready = { status: 'ready', owner, employer, ...exclusion, applicableCoverage: [] };
 const command = 'visit_employer_decisions';
 const input = (entry: string, action: string, data = {}) => ({ input: { entry, action, ...data } });
 let dispose: (() => void) | undefined;
@@ -85,6 +85,51 @@ it('dispatches only frozen selectors and explicit scope, keeps passive Check aft
     [command, input(companyEntry, 'review-exclusion', { evidence })],
     [command, input(companyEntry, 'confirm-exclusion', { review: exclusion.review, scope: 'this-goal' })],
     [command, input(companyEntry, 'check', { original: exclusion.original })],
+  ]);
+});
+
+it.each([
+  [null], [undefined], [['all-goals', 'this-goal']], [['this-goal', 'this-goal']], [['other-goal']], [[, 'all-goals']],
+  [Object.assign(['this-goal'], { extra: 'unexpected' })],
+  [Object.defineProperty(['this-goal'], '0', { get: () => 'this-goal' })],
+])('holds a saved-company review with noncanonical coverage %#', async applicableCoverage => {
+  const { applicableCoverage: _coverage, ...withoutCoverage } = ready;
+  const reply = applicableCoverage === undefined ? withoutCoverage : { ...ready, applicableCoverage };
+  const native = vi.fn<Invoke>().mockResolvedValue(reply);
+  const port = createEmployerExclusionOption(native).forSavedCompany(child());
+  const view = new AbortController().signal;
+  await expect(port.reviewSavedEmployer(evidence, view)).resolves.toEqual({ status: 'unavailable' });
+  await expect(port.confirmExclusion(exclusion.review, 'this-goal', view)).resolves.toEqual({ status: 'not-confirmed' });
+  expect(native.mock.calls).toEqual([[command, input(companyEntry, 'review-exclusion', { evidence })]]);
+});
+
+it('keeps coverage out of identity, held, and reinstatement replies', async () => {
+  const native = vi.fn<Invoke>().mockResolvedValueOnce({ status: 'verified', employer, applicableCoverage: [] })
+    .mockResolvedValueOnce({ status: 'unavailable', applicableCoverage: [] })
+    .mockResolvedValueOnce({ status: 'ready', owner, decision: active, remaining: ['all-goals'],
+      ...reinstatement, applicableCoverage: ['this-goal'] });
+  const options = createEmployerExclusionOption(native);
+  const port = options.forSavedCompany(child());
+  const view = new AbortController().signal;
+  await expect(port.identifySavedEmployer(evidence, view)).resolves.toEqual({ status: 'unavailable' });
+  await expect(port.reviewSavedEmployer(evidence, view)).resolves.toEqual({ status: 'unavailable' });
+  await expect(options.forGoal(goal()).reviewReinstatement(decision, view)).resolves.toEqual({ status: 'unavailable' });
+});
+
+it('refuses a forged active scope before dispatch and preserves the independently available scope', async () => {
+  const applicableCoverage: ExclusionScope[] = ['all-goals'];
+  const native = vi.fn<Invoke>().mockResolvedValueOnce({ ...ready, applicableCoverage })
+    .mockResolvedValueOnce({ status: 'already-excluded', decision: active, applicableCoverage: ['this-goal', 'all-goals'] });
+  const port = createEmployerExclusionOption(native).forSavedCompany(child());
+  const view = new AbortController().signal;
+  expect(await port.reviewSavedEmployer(evidence, view)).toEqual({ ...ready, applicableCoverage });
+  applicableCoverage.length = 0;
+  await expect(port.confirmExclusion(exclusion.review, 'all-goals', view)).resolves.toEqual({ status: 'not-confirmed' });
+  const outcome = await port.confirmExclusion(exclusion.review, 'this-goal', view);
+  expect(outcome).toEqual({ status: 'already-excluded', decision: active, applicableCoverage: ['this-goal', 'all-goals'] });
+  expect(native.mock.calls).toEqual([
+    [command, input(companyEntry, 'review-exclusion', { evidence })],
+    [command, input(companyEntry, 'confirm-exclusion', { review: exclusion.review, scope: 'this-goal' })],
   ]);
 });
 
@@ -241,7 +286,12 @@ it('holds a goal that departs before borrowing and during synchronous request bi
   reply.resolve(shelf);
 });
 
-it('mounts the injected native port in the controlled goal and retires a cancelled saved-company review', async () => {
+it.each<{ coverage: ExclusionScope[]; displayed: string[] }>([
+  { coverage: [], displayed: [] },
+  { coverage: ['this-goal'], displayed: ['This goal · Rail systems'] },
+  { coverage: ['all-goals'], displayed: ['All my goals'] },
+  { coverage: ['this-goal', 'all-goals'], displayed: ['This goal · Rail systems', 'All my goals'] },
+])('mounts current coverage in the controlled Direct review and retires it on return: $coverage', async ({ coverage, displayed }) => {
   const target: Goal = { id: handle(20), title: owner.goal, aim: null, createdAt: '2026-12-19T13:01:00.000Z' };
   const company = { company: handle(21), name: employer.name, officialDomain: employer.officialDomain, qualifier: employer.officialCue };
   const source = {
@@ -262,7 +312,7 @@ it('mounts the injected native port in the controlled goal and retires a cancell
     }
   });
   const native = vi.fn<Invoke>().mockResolvedValueOnce(shelf).mockResolvedValueOnce({ status: 'verified', employer })
-    .mockResolvedValueOnce(ready).mockResolvedValueOnce(null);
+    .mockResolvedValueOnce({ ...ready, applicableCoverage: coverage }).mockResolvedValueOnce(null);
   const adapter: GoalAdapter = {
     today: vi.fn().mockResolvedValue({ ok: true, value: target }),
     get: vi.fn().mockResolvedValue({ ok: true, value: target }),
@@ -284,9 +334,30 @@ it('mounts the injected native port in the controlled goal and retires a cancell
   await click('[data-exclusion-action="return"]');
   await click('[data-action="open-followed-companies"]');
   await click(`[data-company-row="${company.company}"]`);
+  expect(root.querySelector('[data-exclusion-coverage]')).toBeNull();
   await click('[data-exclusion-action="exclude"]');
-  await vi.waitFor(() => expect(root.querySelectorAll('input[type="radio"]')).toHaveLength(2));
-  expect(root.querySelector('[data-company-exclusion-review]')?.textContent).not.toContain('Existing private reason');
+  const panel = root.querySelector('[data-company-exclusion-review]')!;
+  await vi.waitFor(() => expect(panel.querySelectorAll('input[type="radio"]')).toHaveLength(2));
+  const summary = panel.querySelector('[data-exclusion-coverage]')!;
+  expect(summary.textContent).toContain('Read when this review opened.');
+  expect(Array.from(summary.querySelectorAll('li'), item => item.textContent)).toEqual(displayed);
+  expect(summary.textContent?.includes('No active exclusions for this employer apply to this goal.')).toBe(!coverage.length);
+  expect(panel.textContent).not.toContain('Existing private reason');
+  expect(panel.querySelector(':checked')).toBeNull();
+  for (const scope of ['this-goal', 'all-goals'] as const) {
+    const choice = panel.querySelector<HTMLInputElement>(`input[value="${scope}"]`)!;
+    expect(choice.disabled).toBe(coverage.includes(scope));
+  }
+  const confirm = panel.querySelector<HTMLButtonElement>('[data-exclusion-action="confirm"]')!;
+  if (coverage.length === 2) {
+    expect(confirm.hidden).toBe(true);
+    expect(panel.textContent).toContain('Open Excluded employers from Opportunities');
+    expect(panel.textContent).toContain('reinstating one leaves the other in effect');
+  } else {
+    expect(confirm.getAttribute('aria-disabled')).toBe('true');
+  }
+  expect(document.activeElement).toBe(panel.querySelector('h2'));
+  expect(panel.querySelector('[data-exclusion-action="back"]')?.textContent).toBe('Back to saved company');
   await click('[data-exclusion-action="back"]');
   await vi.waitFor(() => expect(native).toHaveBeenCalledTimes(4));
   expect(native.mock.calls).toEqual([
