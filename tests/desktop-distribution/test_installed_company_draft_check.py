@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -73,6 +74,38 @@ class InstalledCompanyDraft(unittest.TestCase):
                     proof.replace(b"\nsuccesses:", b"\n" + draft.CONFIRMED.encode() + b"\nsuccesses:", 1)):
             with self.assertRaises(applicant.CheckFailure):
                 draft.result(bad, draft.READ)
+
+    def test_external_failure_retains_the_exact_draft_scope_until_cleanup(self):
+        script = Path(__file__).with_name("run_installed_applicant.sh").read_text()
+        header = script.split("run_route() (", 1)[1].split("    cleanup() {", 1)[0]
+        self.assertIn("trap 'cleanup' EXIT", header)
+        probe = """
+prefix=kareero-draft
+cleanup() {
+    local status=$?
+    trap - EXIT
+    [[ "$stage" =~ $expected_stage ]] || exit 97
+    echo "$status $route $account $unit $stage $uid $created $service"
+    exit "$status"
+}
+run_route() (
+""" + header + """
+    unit=selected
+    stage=/var/lib/kareero-draft.Abc0123456
+    uid=42
+    created=yes
+    service=yes
+    /usr/bin/false
+)
+set +e
+run_route company-draft kareero-company-draft 2>&1
+"""
+        observed = subprocess.run(["/usr/bin/bash", "--noprofile", "--norc", "-c", probe],
+                                  env={}, capture_output=True, text=True, timeout=5)
+        self.assertEqual(observed.returncode, 1)
+        self.assertEqual(observed.stderr, "")
+        self.assertEqual(observed.stdout, "1 company-draft kareero-company-draft selected "
+                         "/var/lib/kareero-draft.Abc0123456 42 yes yes\n")
 
     def test_modified_actor_is_refused_before_any_process_runs(self):
         with tempfile.TemporaryDirectory() as root:
