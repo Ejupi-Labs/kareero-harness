@@ -1,10 +1,4 @@
 //! Native-only company lookup, review and consent under the original saved goal.
-//! The ordinary application does not register these entry points.
-#![allow(
-    dead_code,
-    reason = "The native path is kept private until ordinary Follow integration is admitted"
-)]
-
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::{
     anchor::{OriginalContinuity, with_original_company_writer},
@@ -28,6 +22,7 @@ const REVIEW_LIFETIME: Duration = Duration::from_secs(5 * 60);
 #[derive(Default)]
 pub(crate) struct CompanyVisit {
     state: VisitState,
+    pub(super) records: super::company_records::CompanyRecords,
 }
 
 #[derive(Default)]
@@ -73,6 +68,10 @@ enum Submission {
 }
 
 impl CompanyVisit {
+    pub(super) fn recognizes(&self, token: Uuid, receipt: follow::FollowReceipt) -> bool {
+        matches!(&self.state,VisitState::Submitted(record) if record.token==token && record.settled==Some(receipt) && record.goal.as_ref().is_some_and(OriginalContinuity::current))
+    }
+
     fn begin(&mut self, now: Instant) -> Result<Uuid, Unavailable> {
         if matches!(&self.state, VisitState::Submitted(record) if record.settled.is_none()) {
             return Err(Unavailable);

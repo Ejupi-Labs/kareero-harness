@@ -1,0 +1,258 @@
+//! Exact main-window commands. Only submit_company_follow may call the writer.
+use super::FollowedCompanyShelfError as Failure;
+use super::FollowedCompanyShelfError::StaleParent;
+use super::*;
+use tauri::ipc::{InvokeBody, Request};
+
+fn opaque<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Uuid, D::Error> {
+    let raw = String::deserialize(data)?;
+    let id = Uuid::parse_str(&raw).map_err(|_| serde::de::Error::custom("invalid handle"))?;
+    if id.is_nil() || id.hyphenated().to_string() != raw {
+        return Err(serde::de::Error::custom("invalid handle"));
+    }
+    Ok(id)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Lookup {
+    #[serde(deserialize_with = "opaque")]
+    pub(super) entry: Uuid,
+    pub(super) url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Confirm {
+    #[serde(deserialize_with = "opaque")]
+    pub(super) entry: Uuid,
+    #[serde(deserialize_with = "opaque")]
+    pub(super) review: Uuid,
+    pub(super) reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReviewHandle {
+    #[serde(deserialize_with = "opaque")]
+    pub(super) entry: Uuid,
+    #[serde(deserialize_with = "opaque")]
+    pub(super) review: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Selected {
+    #[serde(deserialize_with = "opaque")]
+    pub(super) entry: Uuid,
+    #[serde(deserialize_with = "opaque")]
+    pub(super) company: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HistoryPage {
+    #[serde(deserialize_with = "opaque")]
+    pub(super) entry: Uuid,
+    #[serde(deserialize_with = "opaque")]
+    pub(super) company: Uuid,
+    #[serde(deserialize_with = "opaque")]
+    pub(super) after: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope<T> {
+    input: T,
+}
+
+pub(super) fn decode<T: serde::de::DeserializeOwned>(
+    window: &str,
+    body: &InvokeBody,
+) -> Result<T, Failure> {
+    let InvokeBody::Json(payload) = body else {
+        return Err(StaleParent);
+    };
+    if window != "main" {
+        return Err(StaleParent);
+    }
+    serde_json::from_value::<Envelope<T>>(payload.clone())
+        .map(|value| value.input)
+        .map_err(|_| StaleParent)
+}
+
+fn failure<R: tauri::Runtime>(window: &WebviewWindow<R>, state: &Entries, entry: Uuid) -> Failure {
+    if Caller::from_window(window)
+        .and_then(|caller| state.current_company_child(&caller, entry))
+        .is_ok()
+    {
+        Failure::Unavailable
+    } else {
+        StaleParent
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn review_company_source<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<CompanyReviewPreview, Failure> {
+    let Lookup { entry, url } = decode(window.label(), request.body())?;
+    if url.is_empty() || url.len() > 2048 {
+        return Err(Failure::Unavailable);
+    }
+    state
+        .review_company_source(&window, entry, url)
+        .await
+        .map_err(|_| failure(&window, &state, entry))
+}
+
+#[tauri::command]
+pub(crate) async fn retire_company_review<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<(), Failure> {
+    let ReviewHandle { entry, review } = decode(window.label(), request.body())?;
+    let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
+    let entries = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        entries
+            .retire_company_review(&caller, entry, review)
+            .map_err(|_| failure(&window, &entries, entry))
+    })
+    .await
+    .map_err(|_| Failure::Unavailable)?
+}
+
+async fn decision<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    entries: Arc<Entries>,
+    entry: Uuid,
+    review: Uuid,
+    operation: impl FnOnce(&Entries, &WebviewWindow<R>) -> Result<FollowReceipt, Unavailable>
+    + Send
+    + 'static,
+) -> Result<Decision, Failure> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = operation(&entries, &window)
+            .and_then(|receipt| entries.publish_company_decision(&window, entry, review, receipt));
+        match result {
+            Ok(decision) => Ok(decision),
+            Err(_) if failure(&window, &entries, entry) == StaleParent => Err(StaleParent),
+            Err(_) => Ok(Decision::Unconfirmed),
+        }
+    })
+    .await
+    .unwrap_or(Ok(Decision::Unconfirmed))
+}
+
+#[tauri::command]
+pub(crate) async fn submit_company_follow<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<Decision, Failure> {
+    let Confirm {
+        entry,
+        review,
+        reason,
+    } = decode(window.label(), request.body())?;
+    decision(
+        window,
+        Arc::clone(&state),
+        entry,
+        review,
+        move |entries, window| entries.submit_company_follow(window, entry, review, reason),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn check_company_follow<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<Decision, Failure> {
+    let ReviewHandle { entry, review } = decode(window.label(), request.body())?;
+    decision(
+        window,
+        Arc::clone(&state),
+        entry,
+        review,
+        move |entries, window| entries.check_company_follow(window, entry, review),
+    )
+    .await
+}
+
+async fn passive<T: Send + 'static, R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    entries: Arc<Entries>,
+    entry: Uuid,
+    company: Uuid,
+    read: impl FnOnce(&Entries, &WebviewWindow<R>) -> Result<T, Unavailable> + Send + 'static,
+) -> Result<T, Failure> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
+        entries
+            .with_company_records(&caller, entry, |rows| {
+                rows.selected(entry, company).map(|_| ())
+            })
+            .map_err(|_| StaleParent)?;
+        read(&entries, &window).map_err(|_| failure(&window, &entries, entry))
+    })
+    .await
+    .map_err(|_| Failure::Unavailable)?
+}
+
+#[tauri::command]
+pub(crate) async fn check_saved_company_follow<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<Decision, Failure> {
+    let input = decode::<Selected>(window.label(), request.body())?;
+    passive(
+        window,
+        Arc::clone(&state),
+        input.entry,
+        input.company,
+        move |entries, window| entries.verify_saved_company(window, input),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn read_followed_company<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<CompanyEvidence, Failure> {
+    let input = decode::<Selected>(window.label(), request.body())?;
+    passive(
+        window,
+        Arc::clone(&state),
+        input.entry,
+        input.company,
+        move |entries, window| entries.read_current_company(window, input),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn read_followed_company_history<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<EarlierObservations, Failure> {
+    let input = decode::<HistoryPage>(window.label(), request.body())?;
+    passive(
+        window,
+        Arc::clone(&state),
+        input.entry,
+        input.company,
+        move |entries, window| entries.read_earlier_company_pages(window, input),
+    )
+    .await
+}

@@ -34,7 +34,11 @@ struct PendingCompanyShelf {
 
 #[cfg(target_os = "linux")]
 impl Entries {
-    fn current_company_child(&self, caller: &Caller, handle: Uuid) -> Result<(), Unavailable> {
+    pub(super) fn current_company_child(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+    ) -> Result<(), Unavailable> {
         let current = self.get(caller, handle)?;
         (Self::is_direct_company_child(&current) && current.applicant.is_some())
             .then_some(())
@@ -98,7 +102,7 @@ impl Entries {
         Ok(())
     }
 
-    fn company_issuer<R: tauri::Runtime>(
+    pub(super) fn company_issuer<R: tauri::Runtime>(
         &self,
         window: &WebviewWindow<R>,
         caller: &Caller,
@@ -160,12 +164,7 @@ impl Entries {
             self.retire_company_child(caller, child)?;
             return Err(Unavailable);
         }
-        let result = result?.finish();
-        if !remained_current(&pending.continuity) {
-            self.retire_company_child(caller, child)?;
-            return Err(Unavailable);
-        }
-        Ok(result)
+        self.publish_shelf(caller, child, &pending.continuity, result?)
     }
 }
 
@@ -175,9 +174,11 @@ pub(crate) enum FollowedCompanyShelf {
     #[cfg(target_os = "linux")]
     Unavailable,
     #[cfg(target_os = "linux")]
+    FirstReview,
+    #[cfg(target_os = "linux")]
     Empty,
     #[cfg(target_os = "linux")]
-    Available { companies: Vec<CompanyLabel> },
+    Available { companies: Vec<CompanySummary> },
 }
 
 #[cfg(target_os = "linux")]
@@ -193,6 +194,8 @@ pub(crate) struct CompanyLabel {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FollowedCompanyShelfError {
     StaleParent,
+    #[cfg(target_os = "linux")]
+    Unavailable,
 }
 
 pub(super) fn company_shelf_input(
@@ -212,8 +215,8 @@ pub(super) fn company_shelf_input(
         input: EntryInput,
     }
     let request: Envelope = serde_json::from_value(payload.clone()).map_err(|_| stale())?;
-    let child = handle(request.input).map_err(|_| stale())?;
-    if child.is_nil() {
+    let child = Uuid::parse_str(&request.input.entry).map_err(|_| stale())?;
+    if child.is_nil() || child.to_string() != request.input.entry {
         return Err(stale());
     }
     Ok(child)

@@ -13,6 +13,10 @@ pub(crate) use company_follow::tests::assert_direct_company_follow;
 pub(crate) use company_follow::{
     CompanyChannelPreview, CompanyReviewPreview, CompanySourcePreview, CompanyVisit,
 };
+#[cfg(target_os = "linux")]
+mod company_records;
+#[cfg(target_os = "linux")]
+pub(crate) use company_records::*;
 mod company_shelf;
 pub(crate) use company_shelf::*;
 
@@ -923,7 +927,7 @@ mod tests;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{
     PersonalOpeningEvidence, assert_company_shelf_fresh_child, assert_company_shelf_wire,
-    assert_first_public_routes,
-    assert_personal_opening_cycle, assert_personal_opening_directory_capacity,
-    with_first_public_reply_fixture, write_personal_opening_cycle,
+    assert_first_public_routes, assert_personal_opening_cycle,
+    assert_personal_opening_directory_capacity, with_first_public_reply_fixture,
+    write_personal_opening_cycle,
 };
