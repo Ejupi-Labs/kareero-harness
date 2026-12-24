@@ -331,6 +331,34 @@ class AssessmentChecks(unittest.TestCase):
                 with self.assertRaises(CheckFailed):
                     check_output("company-reader", self.result("company-reader") + marker)
 
+    def test_page_checks_require_the_original_detail_and_a_distinct_competing_process(self):
+        owner = "applicant_enrollment_review::owner::consent::tests::settlement::company_shelf::writer::source_check::"
+        expected = {
+            "existing_source_check_keeps_the_original_follow_and_retains_changed_evidence":
+                "KAREERO_COMPANY_SHELF_CHECK source original=1 history=1",
+            "source_check_rejects_an_intervening_writer_even_when_its_status_is_identical":
+                "KAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1",
+            "source_check_rejects_stale_evidence_held_by_another_process":
+                "KAREERO_COMPANY_WRITE_CHECK source_check_rejects_stale_evidence_held_by_another_process",
+            "only_the_current_detail_can_update_the_original_official_page":
+                "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
+        }
+        self.assertEqual(set(CASES) - set(CHECKS), set())
+        self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)}, set(expected))
+        for case, marker in expected.items():
+            with self.subTest(case=case):
+                nested = "processes::" if case.endswith("another_process") else ""
+                self.assertIn(case, driver.COMPANY_CASES)
+                self.assertEqual(CASES[case], owner + nested + case)
+                self.assertEqual(CHECKS[case], marker)
+                output = self.result(case)
+                check_output(case, output)
+                for bad in (output.replace(marker, ""), output + marker,
+                            output.replace(marker, CHECKS["company-reader"]),
+                            output.replace(marker, marker + " incomplete")):
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, bad)
+
     def test_only_the_summed_existing_applicant_visit_has_an_extended_deadline(self):
         with patch.object(driver.subprocess, "run") as run:
             for case, selector in CASES.items():
