@@ -2,6 +2,7 @@ import { draftContext, draftFixture, draftIdentity, fixtureId as id } from './ca
 import type { PacketContext, PacketMember, PacketReceipt } from './campaign-document-packet';
 import type { MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
+import type { ConfirmedPacketCv } from './native-saved-campaign-packet-cv';
 
 export function savedPacketCvFixture() {
   const active = structuredClone(draftContext);
@@ -44,4 +45,37 @@ export function savedPacketCvFixture() {
     text: index === 3 ? text.normalize('NFD') : text, source: provenance, equivalent: index === 3 }));
   const matched = { state: 'matches' as const, reference, review, paragraphs };
   return { active, earlier, records, other, packet, reference, review, confirmed, matched };
+}
+
+export function savedPacketCvDraftFixture() {
+  const prior = draftFixture();
+  const context = { campaignId: draftContext.campaignId!, assessmentId: draftContext.assessmentId, selection: draftContext.selection };
+  const publication = { ...prior.binding.scope.publication, sourceUrl: 'https://boards.greenhouse.io/sample/jobs/42',
+    apiUrl: 'https://boards-api.greenhouse.io/v1/boards/sample/jobs/42', observedAt: 1796112000,
+    title: 'Warehouse role', organization: 'Synthetic warehouse', location: null };
+  prior.binding.scope.publication = publication;
+  prior.review.draft.eligibility.observationRevision = publication;
+  const document = { fileVersionId: id(310), filename: 'CV variant.docx', format: 'docx' as const, interpretation: 'document' as const,
+    byteLength: 906, contentDigest: prior.review.contentDigest, duplicateOf: null, parentVersionId: null };
+  const review = { ...prior.review, state: 'saved' as const, document };
+  const packet: PacketReceipt = { operation: { packetVersionId: id(311), reviewDigest: 'c'.repeat(64) }, state: 'saved',
+    binding: { ...context, eligibility: review.draft.eligibility, source: review.draft.source, members: [
+      { role: 'cv', fileVersionId: document.fileVersionId, filename: document.filename, contentDigest: document.contentDigest },
+      { role: 'cover_letter', fileVersionId: id(312), filename: 'Letter.docx', contentDigest: 'd'.repeat(64) },
+    ] } };
+  const reference = { packet, memberIndex: 0,
+    entry: { goalId: context.selection.goalId, campaignId: context.campaignId, vacancyId: context.selection.vacancyId } };
+  const original: ConfirmedPacketCv = { state: 'confirmed', reference, review };
+  const matched = { state: 'matches', reference, review, paragraphs: review.draft.paragraphs.map(({ text, provenance }, index) => ({
+    style: index === 0 ? 'title' : 'body', text, source: provenance, equivalent: false,
+  })) };
+  const current = draftFixture(context, publication.identity, 2, [...prior.head.order].reverse(), prior.head);
+  current.binding.scope.publication = publication;
+  current.review.draft.eligibility.observationRevision = publication;
+  const candidate = { version: 1, status: 'candidate', goalId: context.selection.goalId, campaignId: context.campaignId,
+    assessmentId: context.assessmentId, title: publication.title, organization: publication.organization,
+    officialIdentity: publication.identity, candidateDigest: 'e'.repeat(64) };
+  const candidateInput = { version: 1, action: 'get', goalId: context.selection.goalId, campaignId: context.campaignId,
+    assessmentId: context.assessmentId, draftSource: { selection: context.selection, publication } };
+  return { context, publication, original, matched, current, prior: { ...prior, review }, candidate, candidateInput };
 }

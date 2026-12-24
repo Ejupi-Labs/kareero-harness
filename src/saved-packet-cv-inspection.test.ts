@@ -4,7 +4,8 @@ import { mountApp } from './main';
 import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
-import { savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
+import { savedPacketCvDraftFixture, savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
+import type { ConfirmedPacketCv } from './native-saved-campaign-packet-cv';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import type { SavedBinding } from './saved-cv-inspection-contract';
@@ -23,23 +24,31 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+function bindingFor({ reference, review }: ConfirmedPacketCv, root = review.operation): SavedBinding {
+  const { goalId, campaignId } = reference.entry;
+  const { assessmentId, selection } = reference.packet.binding;
+  const { identity, verificationId, responseSha256, contentSha256, textSha256 } = review.draft.eligibility.observationRevision;
+  const doc = review.document;
+  return {
+    review: review.operation, generatedOrigin: review.operation, format: 'docx', interpretation: 'document',
+    fileVersionId: doc.fileVersionId, filename: doc.filename, byteLength: doc.byteLength, contentDigest: doc.contentDigest,
+    opportunity: { goalId, assessmentId, vacancyId: selection.vacancyId, selectionRevision: selection.revision,
+      postingIndex: selection.postingIndex, context: { kind: 'campaign', campaignId },
+      observation: { ...identity, verificationId, responseSha256, contentSha256, textSha256 } },
+    lineage: { kind: 'draft', claimId: review.operation.operationId, draftId: id(501), root,
+      revisionId: review.operation.operationId, parentRevisionId: root === review.operation ? null : root.operationId,
+      exportedReview: review.operation },
+  };
+}
+
 function fixture(enabled = true) {
   Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: enabled });
   const data = savedPacketCvFixture();
   const { packet, review, confirmed, matched, earlier } = data;
   const goal: Goal = { id: earlier.selection.goalId, title: 'Earlier goal', aim: null, createdAt: '2026-12-01T10:00:00Z' };
   const doc = review.document;
-  const { identity, verificationId, responseSha256, contentSha256, textSha256 } = review.draft.eligibility.observationRevision;
-  const binding: SavedBinding = {
-    review: review.operation, generatedOrigin: review.operation, format: 'docx', interpretation: 'document',
-    fileVersionId: doc.fileVersionId, filename: doc.filename, byteLength: doc.byteLength, contentDigest: doc.contentDigest,
-    opportunity: { goalId: goal.id, assessmentId: earlier.assessmentId, vacancyId: earlier.selection.vacancyId,
-      selectionRevision: earlier.selection.revision, postingIndex: earlier.selection.postingIndex,
-      context: { kind: 'campaign', campaignId: earlier.campaignId! },
-      observation: { ...identity, verificationId, responseSha256, contentSha256, textSha256 } },
-    lineage: { kind: 'draft', claimId: review.operation.operationId, draftId: id(501), root: data.records[0].operation,
-      revisionId: review.operation.operationId, parentRevisionId: data.records[0].operation.operationId, exportedReview: review.operation },
-  };
+  const identity = review.draft.eligibility.observationRevision.identity;
+  const binding = bindingFor(confirmed, data.records[0].operation);
   const reference = { kind: 'material_receipt', goalId: goal.id, operation: review.operation, document: doc };
   const reads = vi.fn(async (): Promise<unknown> => structuredClone(confirmed));
   const files = vi.fn(async (): Promise<unknown> => ({ state: 'confirmed', binding: structuredClone(binding) }));
@@ -201,6 +210,47 @@ describe('checking a saved packet CV inspection record', () => {
     expect(f.button('Compare with current draft')).toBeUndefined();
     expect(f.root.textContent).not.toContain('Setup available');
     f.prohibitWrites();
+  });
+
+  it('keeps the later saved draft comparison open while checking the earlier Word inspection record', async () => {
+    Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+    const data = savedPacketCvDraftFixture();
+    const { original, context, current, matched, candidate } = data;
+    const packet = original.reference.packet;
+    const binding = bindingFor(original);
+    const call = vi.fn<Invoke>(async command => {
+      if (command === 'list_career_documents') return { documents: [original.review.document], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return { packets: [packet], nextBefore: null };
+      if (command === 'present_campaign_document_packet') return packet;
+      if (command === 'manage_goal_packet_candidate') return candidate;
+      if (command === 'read_campaign_cv_draft') return current;
+      if (command === packetRead) return original;
+      if (command === compareText) return matched;
+      if (command === receiptRead) return { state: 'confirmed', binding };
+      if (command === checkRecord) return { state: 'setup_available', binding };
+      throw new Error('Unexpected request ' + command);
+    });
+    const root = document.body.appendChild(document.createElement('main'));
+    const controller = createNativeCampaignPacket({ call, context, onBack: vi.fn() });
+    controller.mount(root); disposals.push(controller.dispose);
+    async function press(text: string) {
+      const lookup = () => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => !item.hidden && item.textContent === text);
+      await vi.waitFor(() => expect(lookup()).toBeTruthy());
+      lookup()!.focus();
+      lookup()!.click();
+    }
+    await press('Open review');
+    await press('Read saved CV');
+    await press('Compare with current draft');
+    await visible(root, '3 sections changed · Revision 2');
+    const compared = root.querySelector('[data-draft-comparison]')!;
+    const before = call.mock.calls.length;
+    expect(call.mock.calls.every(([name]) => name !== checkRecord)).toBe(true);
+    await press(label);
+    await visible(root, 'Setup available');
+    expect(root.querySelector('[data-draft-comparison]')).toBe(compared);
+    expect(compared.textContent).toContain('Revision 2');
+    expect(call.mock.calls.slice(before).map(([name]) => name)).toEqual([packetRead, receiptRead, checkRecord, packetRead]);
   });
 
   it.each(['before', 'after'] as const)('reports Unconfirmed when retained navigation is lost %s the native Check', async stage => {
