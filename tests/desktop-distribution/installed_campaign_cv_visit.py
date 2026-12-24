@@ -29,7 +29,8 @@ PHASES = ('birth-verified', 'goal-and-facts-confirmed', 'inputs-cold-verified', 
           'campaign-publication-selected', 'campaign-draft-created', 'campaign-file-saved', 'campaign-file-bound',
           'live-file-confirmed', 'live-original-text-compared', 'setup-available', 'setup-cancelled', 'setup-confirmed',
           'inspection-uninspected', 'later-draft-saved', 'later-draft-cold-verified', 'cold-original-review-selected',
-          'cold-file-confirmed', 'cold-original-text-compared', 'cold-inspection-uninspected', 'cold-retained-verified',
+          'cold-file-confirmed', 'cold-original-text-compared', 'cold-draft-comparison-confirmed',
+          'cold-draft-comparison-closed', 'cold-inspection-uninspected', 'cold-retained-verified',
           'all-windows-retired', 'resource-limits')
 REASONS = (windows.REASONS | resources.RESOURCE_FAILURES | {'admission', 'passive', 'selection', 'retirement',
            'birth', 'inputs', 'source-input', 'source-records', 'file-records', 'setup-records', 'later-records',
@@ -272,7 +273,7 @@ def desktop_visit(archive, receipt, pins, progress):
         progress.mark('later-draft-cold-verified')
 
         progress.reason = 'cold-records'
-        app_session(launcher, pins.first.desktop, sample, lambda app: actor.cold_history(actor.Journey(app, progress.mark), workspace, file, inputs))
+        app_session(launcher, pins.first.desktop, sample, lambda app: actor.cold_history(actor.Journey(app, progress.mark), workspace, later, inputs))
         reread = cv.read_file(workspace, inputs, scope, source, file.document.version, file.document.size, later=True)
         check(reread == later, 'Cold original evidence changed.')
         changed_files(before_cold, workspace.snapshot())

@@ -712,7 +712,119 @@ def comparison_groups(tree, file, inputs):
     return [*groups, [status], [heading], *passages, *detail_pairs(tree, 'Text sources', pairs, reason)]
 
 
-def inspect_and_compare(journey, file, inputs, prefix):
+
+def draft_comparison_expectation(file, inputs):
+    reason = 'campaign-comparison'
+    facts = tuple(inputs.facts)
+    order = [{'id': fact['id'], 'revision': fact['revision']} for fact in facts]
+    require(len(facts) == 2 and len({fact['id'] for fact in facts}) == 2
+            and len({fact['contribution'] for fact in facts}) == 2
+            and file.original_revision['ordinal'] == 1 and file.original_revision['order'] == order
+            and file.later_revision is not None and file.later_revision['ordinal'] == 2
+            and file.later_revision['order'] == list(reversed(order)), reason)
+    summary = f"2 sections changed · Revision {file.later_revision['ordinal']}"
+    return summary, [(f'Saved Word · Paragraph {number + 2}', fact['contribution'],
+                     f'Current draft · Paragraph {3 - number}', fact['contribution'])
+                    for number, fact in enumerate(facts)]
+
+
+def draft_comparison_groups(tree, file, inputs):
+    reason = 'campaign-comparison'
+    summary, expected = draft_comparison_expectation(file, inputs)
+    scope = 'Only saved text and order are compared. Unsaved edits and page layout are excluded.'
+    earlier = f'Saved Word · {FILENAME} · Version {file.document.version}'
+    index = index_nodes(tree)
+    summary_node = leaf_projection(tree, summary, reason)
+    owner = unique([row for row in tree if row['role'] in ('panel', 'section', 'grouping', 'group')
+                    and row['name'] == summary and 'VISIBLE' in row['states']
+                    and row['id'] in ancestors(index, summary_node)], reason)
+    # WebKit may expose the labelled paragraph itself or its deepest text leaf.
+    # A reported label relation must stay with this same named result.
+    lineage = {summary_node['id'], *ancestors(index, summary_node)}
+    labels = owner.get('label_ids', ())
+    require(not labels or (len(labels) == 1 and labels[0] in lineage and labels[0] != owner['id']
+                           and values(index[labels[0]]) == {summary}), reason)
+    area = children(tree, owner)
+    require(not any(row['role'] in (*BUTTON_ROLES, *CHECKBOXES, 'entry') or 'EDITABLE' in row['states']
+                    for row in area), reason)
+    headings = [row for row in area if row['role'] == 'heading' and 'VISIBLE' in row['states']]
+    require(len(headings) == len(expected) and all(values(row) == {'Order changed'} for row in headings)
+            and not any(first['id'] in ancestors(index, second) for first in headings for second in headings if first != second), reason)
+    begins = [area.index(row) for row in headings]
+
+    def exact_leaves(rows, words):
+        leaves = [leaf_projection(tree, word, reason, within=rows) for word in words]
+        positions = [rows.index(row) for row in leaves]
+        require(positions == sorted(set(positions)), reason)
+        for row in rows:
+            if 'VISIBLE' not in row['states'] or not values(row):
+                continue
+            # Nested accessibility wrappers may repeat their one actual text
+            # leaf, but unrelated words in either column invalidate the pair.
+            if row['role'] in VALUES:
+                require(any(values(row) == {word} and (row == leaf or row['id'] in ancestors(index, leaf)
+                             or leaf['id'] in ancestors(index, row)) for word, leaf in zip(words, leaves)), reason)
+            elif not children(tree, row):
+                require(False, reason)
+        return [[item] for item in leaves]
+
+    groups = exact_leaves(area[:begins[0]], (summary, earlier, scope))
+    for number, (heading, words) in enumerate(zip(headings, expected)):
+        end = begins[number + 1] if number + 1 < len(begins) else len(area)
+        groups.append([heading])
+        rows = area[begins[number] + 1:end]
+        current_label = leaf_projection(tree, words[2], reason, within=rows)
+        label_chain = {current_label['id'], *ancestors(index, current_label)}
+        boundary = min(position for position, row in enumerate(rows) if row['id'] in label_chain
+                       and row['role'] in VALUES and values(row) == {words[2]})
+        groups.extend(exact_leaves(rows[:boundary], words[:2]))
+        groups.extend(exact_leaves(rows[boundary:], words[2:]))
+    return groups
+
+
+def draft_comparison_returned(tree, view, file, expected=None):
+    version = file.document.version
+    result = f"2 sections changed · Revision {file.later_revision['ordinal']}"
+    if any(result in values(row) for row in tree):
+        return False
+    if any(named_buttons(tree, action_label(action, version)) for action in ('Close comparison', 'Cancel comparison')):
+        return False
+    controls = named_buttons(tree, action_label('Compare with current draft', version))
+    if len(controls) != 1:
+        return False
+    control = controls[0]
+    focused = focus_leaf(tree)
+    return (focused is not None and focused['id'] == control['id'] and (expected is None or control['id'] == expected)
+            and in_view(control, view) and AVAILABLE <= control['states'])
+
+
+def compare_current_draft(journey, workspace, file, inputs):
+    reason = 'campaign-comparison'
+    version = file.document.version
+    draft_comparison_expectation(file, inputs)
+    before = workspace.snapshot()
+    journey.activate(action_label('Compare with current draft', version), reason, reverse=True)
+    # Compare remains a distinct action. The prior approved-word reader has
+    # already been opened, and its complete ordered evidence must survive.
+    journey.scan(lambda tree: [*draft_comparison_groups(tree, file, inputs), *comparison_groups(tree, file, inputs)], reason)
+    require(workspace.snapshot() == before, reason)
+    journey.mark('cold-draft-comparison-confirmed')
+    close_owner = []
+
+    def retain(tree, control, view):
+        close_owner.append(control['id'])
+        return True
+
+    journey.activate(action_label('Close comparison', version), reason, reverse=True, witness=retain)
+    require(len(close_owner) == 1, 'campaign-focus')
+    # Observe the actual returned focus before any scan, Tab or scroll.
+    journey.wait(lambda tree, view: draft_comparison_returned(tree, view, file, close_owner[0]), 'campaign-focus')
+    journey.scan(lambda tree: comparison_groups(tree, file, inputs), reason)
+    require(workspace.snapshot() == before, reason)
+    journey.mark('cold-draft-comparison-closed')
+
+
+def inspect_and_compare(journey, file, inputs, prefix, *, keep_open=False):
     version = file.document.version
     journey.activate(action_label('Inspect exported CV', version), 'campaign-file')
     journey.scan(lambda tree: file_detail_groups(tree, file), 'campaign-file')
@@ -720,7 +832,8 @@ def inspect_and_compare(journey, file, inputs, prefix):
     journey.activate(action_label('Compare saved text', version), 'campaign-comparison')
     journey.scan(lambda tree: comparison_groups(tree, file, inputs), 'campaign-comparison')
     journey.mark(prefix + '-original-text-compared')
-    journey.activate(action_label('Back to file check', version), 'campaign-comparison', reverse=True)
+    if not keep_open:
+        journey.activate(action_label('Back to file check', version), 'campaign-comparison', reverse=True)
 
 
 def inspection_message(file, state):
@@ -799,7 +912,9 @@ def cold_history(journey, workspace, file, inputs):
                  f'{FILENAME} · CV · {document.digest}', reason='campaign-history')
     journey.mark('cold-original-review-selected')
     baseline = workspace.snapshot()
-    inspect_and_compare(journey, file, inputs, 'cold')
+    inspect_and_compare(journey, file, inputs, 'cold', keep_open=True)
+    compare_current_draft(journey, workspace, file, inputs)
+    journey.activate(action_label('Back to file check', document.version), 'campaign-comparison', reverse=True)
     check_record(journey, file, 'Uninspected')
     require(workspace.snapshot() == baseline, 'campaign-history')
     journey.mark('cold-inspection-uninspected')

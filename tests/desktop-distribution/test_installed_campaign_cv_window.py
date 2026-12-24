@@ -584,6 +584,10 @@ class KeyboardEvidence(unittest.TestCase):
         rows, file, inputs = self.draft_comparison_rows()
         actor, workspace = Mock(), Mock()
         workspace.snapshot.return_value = 'same native originals'
+        def activate(*args, **kwargs):
+            if 'witness' in kwargs:
+                kwargs['witness'](rows, rows[2], (0, 0, 960, 700))
+        actor.activate.side_effect = activate
         with patch.object(cv, 'comparison_groups', return_value=[[rows[4]]]):
             cv.compare_current_draft(actor, workspace, file, inputs)
         labels = [call.args[0] for call in actor.activate.call_args_list]
