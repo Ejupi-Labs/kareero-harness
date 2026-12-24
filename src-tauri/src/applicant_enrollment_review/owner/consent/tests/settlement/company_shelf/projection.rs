@@ -415,8 +415,7 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     };
     let unavailable = json!({"status":"unavailable"});
     let empty_wire = json!({"status":"empty"});
-    // Positive original eligibility stays internal until source and writer review.
-    check(first, unavailable.clone(), true);
+    check(first, json!({"status":"first_review"}), true);
     let stray = writing.join(format!("followed-companies-{}", Uuid::new_v4().simple()));
     fs::DirBuilder::new().mode(0o700).create(&stray).unwrap();
     check(first, unavailable.clone(), false);
