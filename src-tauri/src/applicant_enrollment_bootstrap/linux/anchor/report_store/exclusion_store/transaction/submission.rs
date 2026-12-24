@@ -1,5 +1,5 @@
 use super::*;
-use private_sqlite::write_prepared_pair;
+use private_sqlite::{write_first_employer_pair, write_prepared_pair};
 
 fn check_review(
     rows: Option<&PreparedRows<'_>>,
@@ -176,12 +176,17 @@ fn perform(
             },
             bytes,
         };
-        write_prepared_pair(writer, &guard, |rows| {
+        let change = |rows: &PreparedRows<'_>| {
             check_review(Some(rows), &guard.authority, decision)
                 .map_err(|_| PrivateStoreUnavailable)?;
             prepared::submit(rows, &guard.authority, expected, decision.request, clock)
                 .map_err(|_| PrivateStoreUnavailable)
-        })
+        };
+        if account.availability == StoreAvailability::Fresh {
+            write_first_employer_pair(writer, &guard, change)
+        } else {
+            write_prepared_pair(writer, &guard, change)
+        }
     };
 
     // The first writer can genuinely roll back before changing either file.

@@ -1,5 +1,6 @@
 //! Read the current original decision policy without granting a decision action.
 use super::*;
+pub(crate) use prepared::{ApplicationDecision, ApplicationStamp, ProposalEmployer};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -8,12 +9,51 @@ pub(crate) struct DiscoveryPolicy {
     pub(crate) excluded: BTreeSet<Uuid>,
 }
 
+/// A synchronous comparison over one qualified passive history. Construction
+/// stays in this reader, which independently proves settlement or unused custody.
+pub(crate) struct ApplicationPolicy<'a> {
+    account: &'a Account,
+    history: Option<&'a LedgerHistory>,
+    current: &'a dyn Fn() -> bool,
+}
+
+impl ApplicationPolicy<'_> {
+    /// The delivery owner admits a genuinely new exact approval before asking
+    /// for a stamp. This comparison alone conveys no authority to send.
+    pub(crate) fn stamp(
+        &self,
+        employer: ProposalEmployer,
+        application: Uuid,
+        mandate: Uuid,
+    ) -> Result<ApplicationStamp, Unconfirmed> {
+        prepared::stamp_application(self, employer, application, mandate).map_err(|_| Unconfirmed)
+    }
+
+    pub(crate) fn check(
+        &self,
+        employer: ProposalEmployer,
+        application: Uuid,
+        mandate: Uuid,
+        stamp: Option<&ApplicationStamp>,
+    ) -> ApplicationDecision {
+        prepared::check_application(self, employer, application, mandate, stamp)
+    }
+
+    pub(crate) fn evidence(&self) -> Option<(Account, Option<&LedgerHistory>)> {
+        (self.current)().then_some((*self.account, self.history))
+    }
+}
+
 pub(crate) fn with_discovery_policy<T>(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
     live: &dyn Fn() -> bool,
     employers: impl IntoIterator<Item = Uuid>,
-    visit: impl FnOnce(DiscoveryPolicy, &dyn Fn() -> bool) -> Result<T, Unconfirmed>,
+    visit: impl FnOnce(
+        DiscoveryPolicy,
+        &ApplicationPolicy<'_>,
+        &dyn Fn() -> bool,
+    ) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     if !matches!(owner.access, WritingAccess::Read) {
         return Err(Unconfirmed);
@@ -25,9 +65,10 @@ pub(crate) fn with_discovery_policy<T>(
             .chain_update(account.workspace.as_bytes())
             .chain_update(account.lineage.as_bytes());
         let mut excluded = BTreeSet::new();
-        match (snapshot, held.requests) {
+        let history = match (snapshot.as_ref(), held.requests) {
             (None, None) if account.availability == StoreAvailability::Fresh => {
                 digest.update(b"unused");
+                None
             }
             (Some((_, history, Recovery::Settled)), Some(requests))
                 if account.availability == StoreAvailability::Established
@@ -46,9 +87,10 @@ pub(crate) fn with_discovery_policy<T>(
                         excluded.insert(company);
                     }
                 }
+                Some(history)
             }
             _ => return Err(Unconfirmed),
-        }
+        };
         let current = || {
             held.custody.inner.discovery_current()
                 && held.requests.is_none_or(Requests::discovery_current)
@@ -60,6 +102,11 @@ pub(crate) fn with_discovery_policy<T>(
             DiscoveryPolicy {
                 binding: digest.finalize().into(),
                 excluded,
+            },
+            &ApplicationPolicy {
+                account: &account,
+                history,
+                current: &current,
             },
             &current,
         )?;

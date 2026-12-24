@@ -28,6 +28,9 @@ use serde_json::Value;
 use serde_json::json;
 use time::OffsetDateTime;
 
+mod cold_replay;
+mod queued_application;
+
 const PAGE: &str = "https://rail.example/teams/rail/jobs/engineer";
 const BOARD: &str = "https://boards.greenhouse.io/synthetic/jobs/42";
 const OTHER_PAGE: &str = "https://rail.example/teams/signal/jobs/engineer";
@@ -192,6 +195,12 @@ fn require_personal_purposes(
         entries
             .with_feature_purpose_for(caller, child, feature, purpose, issuer, |held| {
                 assert_eq!(held.assessment_root().is_ok(), has_receipt_root);
+                assert!(
+                    held.with_campaign_employer(|_, _, _| -> Result<(), Unavailable> {
+                        panic!("passive purpose entered application review")
+                    })
+                    .is_err()
+                );
                 assert_eq!(
                     held.with_current_employer_decisions(|_, current| current())
                         .is_ok(),
@@ -311,6 +320,12 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         })
     };
     let original = |child| read(child, purpose, PAGE, BOARD, observed());
+    let proposals = queued_application::Proposals {
+        entries: &entries,
+        caller: &caller,
+        issuer: &issuer,
+    };
+    proposals.unavailable(parent);
     assert!(original(parent).is_err());
     let child = entries
         .change_feature(&caller, parent, feature, false, &issuer)
@@ -372,6 +387,9 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         OTHER_BOARD,
     );
     assert_ne!(saved.company, namesake.company);
+    let [approved, sibling] = proposals.before_first_decision(child, &saved, &namesake);
+    assert!(!requests.exists());
+    assert_eq!(std::fs::read(&owner).unwrap(), owner_before);
     let clear = original(child).unwrap();
     assert_eq!(clear.1, DiscoveryMatch::Clear(saved.company));
     assert_ne!(clear.0, unused.0);
@@ -502,6 +520,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         observed(),
     );
     let originals_before = std::fs::read(&requests).unwrap();
+    proposals.excluded(child, &approved, Some(&sibling));
     let changed = original(child).unwrap();
     assert_eq!(changed.1, DiscoveryMatch::Excluded(saved.company));
     assert_ne!(changed.0, clear.0);
@@ -533,6 +552,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     let displaced = owner.with_extension("displaced");
     std::fs::rename(&owner, &displaced).unwrap();
     assert!(original(child).is_err());
+    proposals.unavailable(child);
     assert!(prepare_read(child, search()).is_err());
     assert_eq!(personal(child, check_request(&assessed)).unwrap(), receipt);
     assert_eq!(personal(child, assess_request(&assessed)).unwrap(), receipt);
@@ -542,6 +562,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
 
     with_protected_writing(&fixture.config, &fixture.root, WritingAccess::Write, |_| {
         assert!(original(child).is_err());
+        proposals.unavailable(child);
         Ok(())
     })
     .unwrap();
@@ -565,6 +586,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
             .unwrap()
     };
     let later_child = open(later_goal);
+    proposals.unavailable(child);
     assert_eq!(
         personal(later_child, check_request(&assessed)).unwrap(),
         Value::Null
@@ -618,6 +640,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     assert_eq!(clear_later.1, DiscoveryMatch::Clear(saved.company));
     assert_ne!(clear_later.0, excluded_later.0);
     assert_eq!(pages(later_child), [BOARD]);
+    let local = proposals.other_destination(later_child, &approved);
     exclude_company(
         &fixture,
         later_entry,
@@ -630,6 +653,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         DiscoveryMatch::Excluded(saved.company)
     );
     assert!(pages(later_child).is_empty());
+    proposals.excluded(later_child, &local, None);
     let agent_parent = entries.begin_open().unwrap();
     entries
         .accept_goal_with_applicant(&caller, agent_parent, goal, Some(&issuer))
@@ -647,6 +671,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     let agent = entries
         .change_feature(&caller, session, feature, false, &issuer)
         .unwrap();
+    let fresh = proposals.after_reinstatement(agent, &approved, &sibling);
     let current = results(agent);
     let agent_reference = current["openings"][0]["reference"].as_str().unwrap();
     assert_ne!(agent_reference, reference);
@@ -683,6 +708,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     assert_eq!(std::fs::read(&requests).unwrap(), policy_before);
 
     let reopened_child = open(goal);
+    proposals.still_clear(reopened_child, &fresh);
     assert_eq!(history(reopened_child).len(), 2);
     assert_eq!(
         personal(reopened_child, assess_request(&assessed)).unwrap(),
@@ -702,7 +728,24 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         DiscoveryMatch::Clear(saved.company)
     );
 
+    let cold_history = personal(
+        reopened_child,
+        json!({"action":"history","continuation":null}),
+    )
+    .unwrap();
+    assert!(
+        cold_replay::prove(
+            &fixture,
+            [goal, later_goal],
+            &assessed,
+            &receipt,
+            &cold_history
+        ),
+        "the isolated cold assessment replay did not preserve the original receipt and stores"
+    );
+    assert_eq!(pages(reopened_child), [BOARD, OTHER_BOARD]);
     local_letter_test_owner::retire(&fixture);
     assert!(original(reopened_child).is_err());
+    proposals.unavailable(reopened_child);
     println!("PROTECTED_EMPLOYER_DISCOVERY_ENROLLED_OWNER_CONFIRMED");
 }

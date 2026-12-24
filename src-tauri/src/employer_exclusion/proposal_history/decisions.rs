@@ -1079,7 +1079,10 @@ fn with_history<T>(
         connection,
         owner,
         |_, _| Ok(()),
-        |_, custody, ledger| project_history(custody, ledger, source, employer, verified, project),
+        |_, custody, ledger| {
+            let ledger = ledger.as_ref().ok_or(Unavailable)?;
+            project_history(custody, ledger, source, employer, verified, project)
+        },
     )
 }
 
@@ -1095,13 +1098,12 @@ fn verified_for(source: SourceId, employer: &EmployerResolution) -> Result<&Veri
 
 fn project_history<T>(
     custody: Custody,
-    ledger: Option<Ledger>,
+    ledger: &Ledger,
     source: SourceId,
     employer: &EmployerResolution,
     verified: &VerifiedEmployer,
     project: impl FnOnce(&CurrentEvidence<'_>) -> T,
 ) -> Result<T> {
-    let ledger = ledger.ok_or(Unavailable)?;
     let applicant_scope = DecisionScope {
         owner: custody.entry.goal.owner,
         employer: verified.employer,
