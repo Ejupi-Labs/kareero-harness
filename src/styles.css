@@ -326,6 +326,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   background: radial-gradient(circle, currentColor 2px, transparent 2.4px) 0 0 / 8px 8px;
 }
 .campaign-cv-grip:hover { border-color: var(--focus); color: var(--focus); }
+[data-cv-drag-held] .campaign-cv-grip { pointer-events: none; }
 .campaign-cv-dragging { outline: 3px solid var(--focus); outline-offset: 3px; }
 .campaign-cv-placed::after {
   content: ""; position: absolute; inset-block: 3.75rem 1rem; inset-inline-start: -.8rem;
