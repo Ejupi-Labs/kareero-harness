@@ -15,6 +15,23 @@ import observe
 import receipt
 
 
+PRIMARY = "e" * 64
+EARLIER = "c" * 64
+CURRENT = "d" * 64
+INSTRUMENTATION = "f" * 64
+STEPS = tuple((phase, ordinal) for phase, count in (
+    ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
+    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8),
+    ("reorder", 12), ("final-verification", 1),
+) for ordinal in range(1, count + 1))
+TRANSITION = STEPS.index(("later-word-save", 1))
+REORDER = STEPS.index(("reorder", 1))
+
+
+def wire(steps=STEPS, digest=PRIMARY):
+    return "".join(f"WORD-VISIT-1 {digest} {phase} {ordinal}\n" for phase, ordinal in steps).encode("ascii")
+
+
 class PublicationReceiptTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -61,7 +78,7 @@ class PublicationReceiptTests(unittest.TestCase):
                          "reservationUnpublishedRows": 2}
         additional = {key: value * 3 for key, value in self.reservation.items()
                       if key.startswith(("publishedSave", "inspection"))}
-        self.complete = {**self.reservation, **additional, "schema": "linux-saved-cv-v7",
+        self.later = {**self.reservation, **additional, "schema": "linux-saved-cv-v7",
                          "laterSaveCases": 8, "laterSaveWriterActors": 12, "laterSaveColdActors": 24,
                          "laterSaveReservationActors": 28, "laterSavePreparations": 12,
                          "laterSaveDraftBaselines": 2, "laterSavePublishedBaselines": 2,
@@ -71,24 +88,37 @@ class PublicationReceiptTests(unittest.TestCase):
                          "laterSaveAfterRelease": 4, "laterSavePeerRefusals": 4, "laterSaveColdReads": 24,
                          "laterSaveEmptyReads": 8, "laterSaveReservationColdReads": 8,
                          "laterSaveUnpublishedRows": 4, "laterSaveOriginalLockChecks": 8}
+        additional = {key: value * 2 for key, value in self.later.items()
+                      if key.startswith(("publishedSave", "inspection"))}
+        self.complete = {**self.later, **additional, "schema": "linux-saved-cv-v8",
+                         "earlierWriterSha256": EARLIER, "currentWriterSha256": CURRENT,
+                         "reorderCases": 12, "reorderWriterActors": 12, "reorderInspectionActors": 32,
+                         "reorderEarlierWriters": 6, "reorderCurrentWriters": 6, "reorderStages": 12,
+                         "reorderCommittedEdits": 12, "reorderBaselines": 4, "reorderWriterFirstRefusals": 4,
+                         "reorderGuardFirstSchemaBlocks": 4, "reorderAfterRelease": 4, "reorderEmptyReads": 16,
+                         "reorderReservedReads": 8, "reorderUnpublishedRows": 4, "reorderLockChecks": 28}
+        self.receipt = dict(self.complete, candidate="a" * 40, tree="b" * 40, workflow="Checks",
+                            earlierWriterCommit="a94770b7ea8e0e1994f4d01eca7ed70844a256c6",
+                            earlierWriterTree="a3259ae9e5f50d68934a3ebd3f39544027ae86fc",
+                            instrumentationSha256=INSTRUMENTATION)
 
-    def publish(self, observed, status=0):
-        from test_visit_progress import wire
-        return self.publish_supervised(observed, wire(), status=status)
+    def publish(self, observed, status=0, **options):
+        return self.publish_supervised(observed, wire(), status=status, **options)
 
-    def publish_supervised(self, observed, progress, *, phase="OBSERVATION", status=0, cleanup="confirmed"):
-        self.path.write_text(json.dumps(observed))
+    def publish_supervised(self, observed, progress, *, phase="OBSERVATION", status=0, cleanup="confirmed",
+                           identities=(EARLIER, CURRENT, INSTRUMENTATION)):
+        self.path.write_bytes(observed if isinstance(observed, bytes) else json.dumps(observed).encode("ascii"))
         trace = self.path.with_name("scope.log")
         trace.write_bytes(progress)
-        argv = ["receipt.py", str(self.path), "a" * 40, "b" * 40, "e" * 64, phase, str(status), str(trace), cleanup]
+        argv = ["receipt.py", str(self.path), "a" * 40, "b" * 40, PRIMARY, phase, str(status), str(trace), cleanup,
+                *identities]
         with patch.object(receipt.sys, "argv", argv), redirect_stdout(StringIO()) as output:
             result = receipt.main()
         return result, json.loads(output.getvalue())
 
     def test_timeout_and_earlier_refusal_survive_independent_cleanup_failure_without_credit(self):
-        from test_visit_progress import STEPS, TRANSITION, wire
         for cleanup in ("confirmed", "unconfirmed"):
-            for step in (STEPS[2], STEPS[TRANSITION], STEPS[-1]):
+            for step in (STEPS[2], STEPS[TRANSITION], STEPS[REORDER], STEPS[-1]):
                 with self.subTest(cleanup=cleanup, step=step):
                     prefix = wire(STEPS[:STEPS.index(step) + 1])
                     status, result = self.publish_supervised(self.complete, prefix, phase="LIMIT", status=124, cleanup=cleanup)
@@ -113,12 +143,14 @@ class PublicationReceiptTests(unittest.TestCase):
         self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
 
     def test_supervised_success_requires_the_actual_receipt_full_progress_and_confirmed_cleanup(self):
-        from test_visit_progress import STEPS, wire
         status, result = self.publish_supervised(self.complete, wire())
-        self.assertEqual((status, result), (0, dict(self.complete, workflow="Checks", candidate="a" * 40, tree="b" * 40)))
+        self.assertEqual((status, result), (0, self.receipt))
         for complete, trace, status, cleanup in (
                 (self.complete, b"", 0, "confirmed"),
                 (self.complete, wire(STEPS[:-1]), 0, "confirmed"),
+                (self.complete, wire(STEPS[:REORDER] + STEPS[-1:]), 0, "confirmed"),
+                (self.complete, wire(STEPS[:REORDER] + (STEPS[REORDER + 1], STEPS[REORDER]) +
+                                     STEPS[REORDER + 2:]), 0, "confirmed"),
                 (self.complete, wire() + b"trailing text\n", 0, "confirmed"),
                 (self.complete, wire(digest="f" * 64), 0, "confirmed"),
                 (dict(self.complete, laterSaveCases=7), wire(), 0, "confirmed"),
@@ -141,7 +173,10 @@ class PublicationReceiptTests(unittest.TestCase):
     def test_require_the_new_exercise_in_addition_to_the_original_observations(self):
         status, result = self.publish(self.complete)
         self.assertEqual(status, 0)
-        self.assertEqual(result, dict(self.complete, candidate="a" * 40, tree="b" * 40, workflow="Checks"))
+        self.assertEqual(result, self.receipt)
+        status, result = self.publish(self.later)
+        self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
+        self.assertEqual(receipt.observed(self.path, PRIMARY), self.later)
         status, result = self.publish(self.original)
         self.assertEqual(status, 1)
         self.assertEqual(result["outcome"], "INCOMPLETE")
@@ -173,6 +208,53 @@ class PublicationReceiptTests(unittest.TestCase):
         for changed in ({"case": "ORDINARY_PUBLICATION"}, {"refusal": "ORDINARY_ACTOR"},
                         {"schema": "linux-saved-cv-v1"}, {"path": "/private/unknown"}):
             self.assertEqual(self.publish({**self.complete, **changed})[0], 1)
+
+    def test_closed_reorder_evidence_matches_all_three_supervised_build_inputs(self):
+        for changed in (
+                {"earlierWriterSha256": CURRENT, "currentWriterSha256": EARLIER},
+                {"earlierWriterSha256": PRIMARY}, {"currentWriterSha256": PRIMARY},
+                {"earlierWriterSha256": CURRENT}, {"currentWriterSha256": EARLIER},
+                {"earlierWriterSha256": "D" * 64}, {"currentWriterSha256": "d" * 63},
+                {"earlierWriterSha256": ""}, {"currentWriterSha256": None},
+                {"instrumentationSha256": INSTRUMENTATION},
+                {"earlierWriterCommit": "a" * 40}):
+            with self.subTest(changed=changed):
+                status, result = self.publish(dict(self.complete, **changed))
+                self.assertEqual((status, result["outcome"], result["refusal"]), (1, "INCOMPLETE", "REPORT"))
+        for identities in ((CURRENT, EARLIER, INSTRUMENTATION), (EARLIER, CURRENT, ""),
+                           (PRIMARY, CURRENT, INSTRUMENTATION), (EARLIER, CURRENT, "F" * 64),
+                           (EARLIER, CURRENT, "f" * 63), ("", "", ""),
+                           (EARLIER, CURRENT, "/private/note")):
+            with self.subTest(identities=identities):
+                status, result = self.publish(self.complete, identities=identities)
+                self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
+                self.assertNotIn("instrumentationSha256", result)
+                self.assertNotIn("/private", str(result))
+                self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+        for key in ("earlierWriterSha256", "currentWriterSha256"):
+            self.assertEqual(self.publish({name: value for name, value in self.complete.items() if name != key})[0], 1)
+
+    def test_reorder_refusal_keeps_closed_reason_and_has_zero_credit(self):
+        failed = dict(self.complete, outcome="INCOMPLETE", case="REORDER", refusal="RESERVATION_LOCK")
+        status, result = self.publish_supervised(failed, wire(STEPS[:REORDER + 5]), status=1)
+        self.assertEqual((status, result["refusal"], result["progress"]),
+                         (1, "RESERVATION_LOCK", {"phase": "reorder", "ordinal": 5}))
+        self.assertNotIn("instrumentationSha256", result)
+        self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+        status, result = self.publish_supervised(self.complete, b"", phase="BUILD", status=1, identities=("", "", ""))
+        self.assertEqual((status, result["refusal"], result["progress"]), (1, "BUILD", None))
+        self.assertNotIn("instrumentationSha256", result)
+
+    def test_raw_current_receipt_fits_the_existing_bound_and_refuses_extra_or_duplicate_data(self):
+        raw = json.dumps(self.complete, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+        self.assertEqual(len(raw), 2833)
+        padded = raw + b" " * (4096 - len(raw))
+        self.assertEqual(self.publish(padded), (0, self.receipt))
+        self.assertEqual(self.publish(padded + b" ")[1]["refusal"], "REPORT")
+        duplicate = raw[:-2] + b',"reorderCases":12}\n'
+        self.assertEqual(self.publish(duplicate)[1]["refusal"], "REPORT")
+        nested = b"[" * 1500 + b"]" * 1500
+        self.assertEqual(self.publish(nested)[1]["refusal"], "REPORT")
 
     def test_disclose_only_closed_ordinary_failure_categories(self):
         failed = dict(self.complete, outcome="INCOMPLETE", case="ORDINARY_PUBLICATION",
