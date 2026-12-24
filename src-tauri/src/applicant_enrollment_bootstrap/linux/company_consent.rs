@@ -102,6 +102,13 @@ fn binding(tag: &[u8], fields: impl Serialize) -> Result<[u8; 32], Unconfirmed> 
 }
 
 impl FollowInput {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "The internal storage entry remains unavailable until the Direct review can supply its confirmed selection"
+        )
+    )]
     pub(crate) fn freeze(self) -> Result<ConfirmedFollow, Unconfirmed> {
         let owner = &self.owner;
         if [

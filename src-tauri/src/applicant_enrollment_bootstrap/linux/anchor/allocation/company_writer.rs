@@ -20,6 +20,13 @@ use std::os::fd::AsFd;
 /// The goal predicate must use the caller's held Direct entry and goal
 /// witness. It runs inside native storage callbacks and cannot reacquire an
 /// account or store hold. The domain controls rows, never the transaction.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The internal storage entry remains unavailable until the Direct review can supply its confirmed selection"
+    )
+)]
 pub(crate) fn write_company_follow<T>(
     config: &Path,
     profile: &Path,

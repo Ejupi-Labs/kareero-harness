@@ -15,6 +15,7 @@ use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
 mod company_writer;
+#[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
 
 const REGISTRY_SIDECARS: &[&CStr] = &[

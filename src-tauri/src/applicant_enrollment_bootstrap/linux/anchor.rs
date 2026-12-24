@@ -17,9 +17,9 @@ mod returning;
 pub(super) mod settlement;
 pub(crate) mod writing_store;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
-pub(crate) use allocation::{
-    HeldWritingOwner, PendingWritingOwner, WritingAccess, write_company_follow,
-};
+#[cfg(test)]
+pub(crate) use allocation::write_company_follow;
+pub(crate) use allocation::{HeldWritingOwner, PendingWritingOwner, WritingAccess};
 use continuity::AbsentReadNames;
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
