@@ -1566,6 +1566,164 @@ class FirefoxPopupControls(unittest.TestCase):
         self.extension_structure(rows)
         return rows
 
+    def structured_extension_menu(self, status="Permission needed to read and change data", *, representation="label"):
+        rows = self.extension_menu_surface("menu")
+        panel = rows[6]
+        heading, action = rows[7:]
+        menu = (*panel["ancestors"], (panel["role"], panel["name"]))
+
+        def structural(name, role, path, address, ancestors, **kwargs):
+            return dict(row(name, role, ancestors=ancestors, **kwargs),
+                        path=path, native_path=address, owner=PID)
+
+        header = structural("", "panel", (0, 0, 2, 0), "/header", menu)
+        body = structural("", "panel", (0, 0, 2, 1), "/body", menu)
+        header_ancestry = (*menu, ("panel", ""))
+        body_ancestry = (*menu, ("panel", ""))
+        heading.update(path=(0, 0, 2, 0, 0), ancestors=header_ancestry)
+        action_name = firefox.ADDON + " " + status if representation == "name" else firefox.ADDON
+        action.update(name=action_name, description=status if representation == "description" else "",
+                      path=(0, 0, 2, 1, 0), ancestors=body_ancestry)
+        manager = structural("Open menu for " + firefox.ADDON, "button",
+                             (0, 0, 2, 1, 1), "/extension-manager", body_ancestry,
+                             rect=(325, 90, 40, 30))
+        ancestry = (*body_ancestry, ("button", action_name))
+        deck = structural("", "section", (*action["path"], 0), "/site-deck", ancestry, rect=(25, 95, 250, 20))
+        label_ancestors = (*ancestry, ("section", ""))
+        label = structural(status, "label", (*deck["path"], 0), "/site-status", label_ancestors,
+                           rect=(30, 95, 240, 20))
+        hidden = structural("Can read and change data for this visit", "label", (*deck["path"], 1),
+                            "/other-status", label_ancestors, visible=False, rect=(30, 95, 240, 20))
+        rows = rows[:7] + [header, heading, body, action, manager]
+        if representation in ("label", "agreeing"):
+            if representation == "agreeing":
+                action["description"] = status
+            rows += [deck, label, hidden]
+        self.extension_structure(rows)
+        return rows
+
+    @staticmethod
+    def native_menu_row(rows, address):
+        return next(item for item in rows if item["native_path"] == address)
+
+    def test_native_menu_accepts_the_exact_first_active_tab_status_in_each_presentation(self):
+        for status in ("Permission needed to read and change data", "Run for this visit only"):
+            for representation in ("name", "description", "label", "agreeing"):
+                with self.subTest(status=status, representation=representation):
+                    baseline = self.extension_menu_surface("before")
+                    menu = self.structured_extension_menu(status, representation=representation)
+                    popup = self.extension_menu_surface("popup")
+                    session = self.extension_menu_session(baseline, baseline, menu, menu, popup)
+                    with self.permission_clock():
+                        self.assertTrue(session.open_popup())
+                    self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
+                                     ["/extensions", "/extension-action"])
+
+    def test_native_menu_refuses_detached_conflicting_hidden_or_early_status(self):
+        def changed_owner(rows, status):
+            status["owner"] = PID + 1
+        def hidden(rows, status):
+            status["states"].discard("SHOWING")
+        def clipped(rows, status):
+            status["rect"] = (30, 95, 380, 20)
+        def detached(rows, status):
+            deck = self.native_menu_row(rows, "/site-deck")
+            body = self.native_menu_row(rows, "/body")
+            deck.update(path=(*body["path"], 2), ancestors=(*body["ancestors"], ("panel", "")))
+            for index, label in enumerate((status, self.native_menu_row(rows, "/other-status"))):
+                label.update(path=(*deck["path"], index), ancestors=(*deck["ancestors"], ("section", "")))
+        def conflicting(rows, status):
+            self.native_menu_row(rows, "/extension-action")["description"] = "Run for this visit only"
+        def second_status(rows, status):
+            other = self.native_menu_row(rows, "/other-status")
+            other["states"].add("SHOWING")
+        def context_menu(rows, status):
+            action = self.native_menu_row(rows, "/extension-action")
+            action["name"] = "Open menu for " + firefox.ADDON
+            for item in rows:
+                if item["path"][:len(action["path"])] == action["path"] and item is not action:
+                    ancestors = list(item["ancestors"])
+                    ancestors[len(action["path"])-1] = ("button", action["name"])
+                    item["ancestors"] = tuple(ancestors)
+        def unrelated_menu(rows, status):
+            header = self.native_menu_row(rows, "/header")
+            header["role"] = "menu"
+            heading = self.native_menu_row(rows, "/extensions-heading")
+            heading["ancestors"] = (*header["ancestors"], ("menu", ""))
+        def detached_geometry(rows, status):
+            status["rect"] = (30, 130, 200, 15)
+        cases = (changed_owner, hidden, clipped, detached, conflicting, second_status, context_menu,
+                 unrelated_menu, detached_geometry)
+        for mutate in cases:
+            with self.subTest(mutate=mutate.__name__):
+                baseline = self.extension_menu_surface("before")
+                menu = self.structured_extension_menu()
+                mutate(menu, self.native_menu_row(menu, "/site-status"))
+                self.extension_structure(menu)
+                session = self.extension_menu_session(baseline, baseline, menu)
+                with self.permission_clock(), self.assertRaises(CheckFailure):
+                    session.open_popup()
+                self.assertEqual([c.args[0]["native_path"] for c in session.click.call_args_list], ["/extensions"])
+        for menu in (self.structured_extension_menu("Can read and change data for this visit"),
+                     self.structured_extension_menu(representation="title")):
+            session = self.extension_menu_session(self.extension_menu_surface("before"),
+                                                  self.extension_menu_surface("before"), menu)
+            with self.permission_clock(), self.failure("firefox-permission-preopen-menu-status"):
+                session.open_popup()
+            self.assertEqual(session.click.call_count, 1)
+
+    def test_native_menu_reacquires_selected_status_identity_geometry_and_wording(self):
+        for change in ("identity", "geometry", "wording", "owner"):
+            for phase in ("reacquire", "still-open"):
+                with self.subTest(change=change, phase=phase):
+                    before = self.extension_menu_surface("before")
+                    menu = self.structured_extension_menu()
+                    changed = self.structured_extension_menu()
+                    label = self.native_menu_row(changed, "/site-status")
+                    if change == "identity":
+                        label["native_path"] = "/replacement-status"
+                    elif change == "geometry":
+                        label["rect"] = (31, 95, 240, 20)
+                    elif change == "wording":
+                        label["name"] = "Run for this visit only"
+                    else:
+                        label["owner"] = PID + 1
+                    self.extension_structure(changed)
+                    samples = [before, menu, changed] if phase == "reacquire" else [before, menu, menu, changed]
+                    session = self.extension_menu_session(before, *samples)
+                    with self.permission_clock(), self.assertRaises(CheckFailure):
+                        session.open_popup()
+                    self.assertEqual(session.click.call_count, 1 if phase == "reacquire" else 2)
+                    self.assertIsNone(session.preopen_popup)
+
+    def test_same_tab_return_reacquires_temporary_status_and_refuses_a_replacement_tab(self):
+        for change in ("none", "tab", "status"):
+            with self.subTest(change=change):
+                before = self.extension_menu_surface("before")
+                menu = self.structured_extension_menu("Can read and change data for this visit")
+                after = self.structured_extension_menu("Can read and change data for this visit")
+                session = self.extension_menu_session(before, before, menu, after)
+                session.preopen_addon_clicked = True
+                session.preopen_popup = (session.preopen_notification, session.preopen_tree, ((), "/popup", PID))
+                session.permission_request_started = True
+                session.permission_click_completed = True
+                session.permission_context = session.preopen_notification[0]
+                session.observe_permission = Mock(return_value=("absent", None))
+                if change == "tab":
+                    self.native_menu_row(menu, "/selected-tab")["native_path"] = "/replaced-tab"
+                    self.extension_structure(menu)
+                elif change == "status":
+                    self.native_menu_row(after, "/site-status")["rect"] = (31, 95, 240, 20)
+                with self.permission_clock():
+                    if change == "none":
+                        self.assertTrue(session.open_popup(permission_deadline=16))
+                        self.assertEqual([c.args[0]["native_path"] for c in session.click.call_args_list],
+                                         ["/extensions", "/extension-action"])
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            session.open_popup(permission_deadline=16)
+                        self.assertEqual(session.click.call_count, 1)
+
     @staticmethod
     def extension_structure(rows):
         frame = next(item for item in rows if item["role"] == "frame")
