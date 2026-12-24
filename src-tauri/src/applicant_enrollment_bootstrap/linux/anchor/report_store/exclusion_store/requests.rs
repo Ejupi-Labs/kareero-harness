@@ -570,6 +570,18 @@ impl<'a> Requests<'a> {
             .flatten()
     }
 
+    pub(super) fn first_original(&self) -> Result<&OriginalRequest, Unconfirmed> {
+        if self.settled_head() != LedgerHead::empty() || !self.current() {
+            return Err(Unconfirmed);
+        }
+        self.state
+            .pending
+            .as_ref()
+            .or(self.state.disposed.as_ref())
+            .filter(|original| !original.closing)
+            .ok_or(Unconfirmed)
+    }
+
     pub(crate) fn qualify(&self, history: &LedgerHistory) -> Result<Recovery, Unconfirmed> {
         if !self.current() {
             return Err(Unconfirmed);
@@ -708,13 +720,16 @@ impl<'a> Requests<'a> {
         Ok(())
     }
 
+    /// Dispose only a request staged by this writer after verifying the
+    /// predecessor under the same held originals.
     pub(crate) fn discard_rolled_back<T>(
         &mut self,
-        history: &LedgerHistory,
+        verified_head: LedgerHead,
         disposition: &PreparedPairResult<T>,
     ) -> Result<(), Unconfirmed> {
         if !matches!(disposition, PreparedPairResult::RolledBack)
-            || self.qualify(history)? != Recovery::Pending
+            || !self.current()
+            || verified_head != self.settled_head()
             || self.state.pending.as_ref().map(|request| request.id) != self.staged
             || self.staged.is_none()
         {

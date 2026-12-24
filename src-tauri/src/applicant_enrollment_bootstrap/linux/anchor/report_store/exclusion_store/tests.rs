@@ -209,7 +209,7 @@ fn original_account_reopens_the_pending_request_and_anchors_its_exact_successor(
                 })
                 .map_err(|_| Unconfirmed)?;
                 assert_eq!(retained.qualify(&unchanged)?, Recovery::Pending);
-                retained.discard_rolled_back(&unchanged, &disposition)?;
+                retained.discard_rolled_back(unchanged.head, &disposition)?;
                 assert!(retained.pending().is_none());
                 assert!(
                     retained
@@ -330,6 +330,15 @@ fn an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage
                     "Synthetic Rail Cooperative",
                     "rail.example",
                 )?;
+                assert!(
+                    retained
+                        .discard_rolled_back(
+                            prepared::LedgerHead::empty(),
+                            &PreparedPairResult::<()>::CheckOriginal,
+                        )
+                        .is_err()
+                );
+                assert_eq!(retained.pending().unwrap().bytes(), first.as_bytes());
                 let second = frozen(account);
                 assert!(
                     retained

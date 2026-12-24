@@ -16,6 +16,8 @@ use time::OffsetDateTime;
 mod history_page;
 mod submission;
 pub(crate) use history_page::{HistoryPage, HistoryStamp, PagePart, ShelfPosition, read_page};
+#[cfg(test)]
+pub(super) use submission::exercise_first_writer_with_rejected_review;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Entry {
@@ -141,14 +143,13 @@ fn account(
     })
 }
 
-/// A first interruption can leave two untouched files. Only the independently
-/// retained request can be read then. Never treat this as a fresh policy or
-/// authorize SQLite to read or initialize an empty pair.
-fn first_request_pending(
+/// Read the independent first-request disposition without opening SQLite.
+/// The two held originals must still be empty and the settled head must be empty.
+fn untouched_first<'a>(
     pair: &Pair<'_>,
     custody: &Custody<'_>,
-    requests: &Requests<'_>,
-) -> Result<bool, Unconfirmed> {
+    requests: &'a Requests<'_>,
+) -> Result<Option<&'a OriginalRequest>, Unconfirmed> {
     if !custody.current() || !requests.current() {
         return Err(Unconfirmed);
     }
@@ -158,11 +159,9 @@ fn first_request_pending(
         return Err(Unconfirmed);
     }
     if !empty_main {
-        return Ok(false);
+        return Ok(None);
     }
-    (requests.settled_head() == LedgerHead::empty() && requests.pending().is_some())
-        .then_some(true)
-        .ok_or(Unconfirmed)
+    requests.first_original().map(Some)
 }
 
 fn read_verified<T>(
@@ -253,8 +252,8 @@ pub(crate) fn with_account<T>(
     with_policy(owner, entry, live, |_, held| visit(held))
 }
 
-/// Only a positively unused owner has an absent snapshot. Existing pairs
-/// must qualify against their retained requests before the review can open.
+/// An existing pair needs a verified snapshot or a proved first rollback
+/// before a new review can open.
 pub(crate) fn opening_coverage(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
@@ -288,8 +287,19 @@ fn with_policy_history<T>(
     ) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     passive(owner, entry, live, |source, custody, account| {
-        if let Some((pair, requests)) = source {
-            read_verified(
+        let Some((pair, requests)) = source else {
+            return visit(
+                None,
+                &Authority {
+                    account,
+                    custody,
+                    requests: None,
+                    review: None,
+                },
+            );
+        };
+        let Some(original) = untouched_first(pair, custody, requests)? else {
+            return read_verified(
                 pair,
                 custody,
                 requests,
@@ -300,16 +310,24 @@ fn with_policy_history<T>(
                     }
                     visit(Some((rows, history, recovery)), held)
                 },
-            )
-        } else {
-            let held = Authority {
-                account,
-                custody,
-                requests: None,
-                review: None,
-            };
-            visit(None, &held)
+            );
+        };
+        if !original.rolled_back() {
+            return Err(Unconfirmed);
         }
+        let held = Authority {
+            account: Account {
+                availability: StoreAvailability::Fresh,
+                ..account
+            },
+            custody,
+            requests: Some(requests),
+            review: None,
+        };
+        let result = visit(None, &held)?;
+        (untouched_first(pair, custody, requests)? == Some(original))
+            .then_some(result)
+            .ok_or(Unconfirmed)
     })
 }
 
@@ -328,14 +346,17 @@ pub(crate) fn check(
         let Some((pair, requests)) = source else {
             return Ok(CheckOutcome::Unconfirmed);
         };
-        if first_request_pending(pair, custody, requests)? {
-            let retained = requests.find(account, bytes)?.ok_or(Unconfirmed)?;
-            if requests.pending() != Some(retained)
-                || !first_request_pending(pair, custody, requests)?
+        if let Some(original) = untouched_first(pair, custody, requests)? {
+            if requests.find(account, bytes)? != Some(original)
+                || untouched_first(pair, custody, requests)? != Some(original)
             {
                 return Err(Unconfirmed);
             }
-            return Ok(CheckOutcome::Unconfirmed);
+            return Ok(if original.rolled_back() {
+                CheckOutcome::NoEffect
+            } else {
+                CheckOutcome::Unconfirmed
+            });
         }
         read_verified(pair, custody, requests, account, |rows, held, _, _| {
             project_check(rows, held, requests, bytes)
