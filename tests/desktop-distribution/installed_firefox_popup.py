@@ -2836,10 +2836,16 @@ class FirefoxSession:
         require(focus.isdigit() and int(focus) == int(target, 16), reason)
         input_command("xdotool", "type", "--clearmodifiers", "--delay", "6", "--", str(value), reason=reason)
 
-    def click(self, row, reason):
+    def click(self, row, reason, *, before_input=None):
         require(in_view(row, self.viewport()), reason)
-        x, y, width, height = row["rect"]
         self.active()
+        if before_input is not None:
+            before_input()
+        self._send_click(row, reason)
+
+    @staticmethod
+    def _send_click(row, reason):
+        x, y, width, height = row["rect"]
         input_command("xdotool", "mousemove", str(x + width // 2), str(y + height // 2), "click", "1", reason=reason)
 
     def start(self):
@@ -3588,12 +3594,21 @@ class FirefoxSession:
             require(current, reason("acquisition"))
             reopened = menu(current)
             require(reopened is not None and reopened[0] == choice, reason("reacquired"))
-            presentation.drain_before_click(deadline)
             self.preopen_focus(reason("context"))
-            require(time.monotonic() < deadline, reason("reacquired"))
-            popup_deadline = time.monotonic() + 15
-            self.preopen_addon_clicked = presentation.armed = True
-            self.click(reopened[1], "firefox-toolbar")
+            popup_deadline = None
+
+            def arm():
+                nonlocal popup_deadline
+                # A preloaded document may finish while checking focus, the
+                # viewport or the current window. All those events are stale.
+                presentation.drain_before_click(deadline)
+                now = time.monotonic()
+                require(now < deadline and not self.preopen_addon_clicked, reason("reacquired"))
+                popup_deadline = now + 15
+                self.preopen_addon_clicked = presentation.armed = True
+
+            self.click(reopened[1], "firefox-toolbar", before_input=arm)
+            require(popup_deadline is not None, preopen_reason("popup", "acquisition"))
             presentation.wait(popup_deadline)
             rows = self.permission_snapshot()
             require(rows, preopen_reason("popup", "acquisition"))
