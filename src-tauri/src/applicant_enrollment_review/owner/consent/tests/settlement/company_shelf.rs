@@ -314,11 +314,19 @@ fn previously_settled_applicant_has_direct_company_navigation_without_a_company_
     };
     let native = FirstApplicantAuthority::new(config.clone());
     let before = original_bytes(&config);
+    let goal = Uuid::new_v4();
+    crate::goal_store::GoalStore::new(&location)
+        .create_goal(crate::goals::CreateGoalInput {
+            id: goal.to_string(),
+            title: "Synthetic existing goal".into(),
+            aim: None,
+        })
+        .unwrap();
     native
         .with_purpose_hold(
             ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies),
             &location,
-            Uuid::new_v4(),
+            goal,
             &mut |held| {
                 assert_eq!(
                     held.selection()?,
@@ -332,6 +340,13 @@ fn previously_settled_applicant_has_direct_company_navigation_without_a_company_
             },
         )
         .unwrap();
+    crate::saved_goal_entries::assert_company_shelf_wire(
+        &location,
+        &native,
+        goal,
+        serde_json::json!({"status":"unavailable"}),
+        true,
+    );
     assert_eq!(original_bytes(&config), before);
     println!("\nKAREERO_COMPANY_SHELF_CHECK settled passive=1");
 }

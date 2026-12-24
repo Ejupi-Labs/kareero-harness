@@ -208,6 +208,8 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             purpose,
             ApplicantPurpose::Capture
                 | ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
+                | ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies)
+                | ApplicantPurpose::CompanyShelf
                 | ApplicantPurpose::OpeningFacts
                 | ApplicantPurpose::OpeningReview
                 | ApplicantPurpose::OpeningCommit
@@ -269,6 +271,7 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             ApplicantPurpose::PriorApplicationHistory => {
                 allocation::DirectoryAccess::PersonalReport
             }
+            ApplicantPurpose::CompanyShelf => allocation::DirectoryAccess::CompanyShelf,
             _ => return self.with_hold(profile, goal, visit),
         };
         with_returning_control(

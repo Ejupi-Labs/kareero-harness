@@ -41,7 +41,9 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    pub(crate) fn from_window(window: &WebviewWindow) -> Result<Self, Unavailable> {
+    pub(crate) fn from_window<R: tauri::Runtime>(
+        window: &WebviewWindow<R>,
+    ) -> Result<Self, Unavailable> {
         if window.label() != "main" {
             return Err(Unavailable);
         }

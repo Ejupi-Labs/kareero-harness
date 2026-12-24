@@ -1,3 +1,4 @@
+use super::super::company_shelf::company_shelf_input;
 use super::*;
 
 #[test]
@@ -50,7 +51,9 @@ pub(crate) fn assert_company_shelf_wire(
     expected: serde_json::Value,
     first_review: bool,
 ) {
-    use crate::applicant_enrollment_bootstrap::linux::company_shelf::PendingCompanyRead;
+    use crate::applicant_enrollment_bootstrap::linux::{
+        company_lifecycle::ShelfAttestation, company_shelf::PendingCompanyRead,
+    };
     use serde_json::{Value, json};
     use tauri::{
         WebviewUrl, WebviewWindowBuilder,
@@ -85,7 +88,8 @@ pub(crate) fn assert_company_shelf_wire(
     entries
         .with_company_shelf_for(&caller, child, issuer, |root, goal, check, _| {
             assert_eq!(
-                PendingCompanyRead::read(root, goal, check).first_review_eligible(),
+                matches!(&root.attestation, ShelfAttestation::Unextended)
+                    && PendingCompanyRead::read(root, goal, check).first_review_eligible(),
                 first_review
             );
             Ok(())

@@ -553,6 +553,7 @@ pub fn run() {
             saved_goal_entries::check_prior_application_report_change,
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
+            saved_goal_entries::read_followed_companies_shelf,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
             get_goal,

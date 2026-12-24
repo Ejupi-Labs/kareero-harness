@@ -1,6 +1,12 @@
 use super::*;
 use crate::{
-    goal_store::GoalStore, goals::CreateGoalInput, saved_goal_entries::assert_company_shelf_wire,
+    applicant_enrollment_bootstrap::linux::company_shelf::{
+        CompanyReaderCut, arm_company_reader_close_cut, company_reader_close_counts,
+        company_reader_close_cut_consumed, company_reader_counts,
+    },
+    goal_store::GoalStore,
+    goals::CreateGoalInput,
+    saved_goal_entries::assert_company_shelf_wire,
 };
 use serde_json::json;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -393,10 +399,31 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     };
     let before = snapshot();
     let label = |domain| json!({"status":"available","companies":[{"name":"Alder Works","officialDomain":domain,"qualifier":null}]});
+    let counts = company_reader_counts();
+    let closes = company_reader_close_counts();
     check(first, label("rail.test"), false);
+    assert_eq!(
+        std::array::from_fn::<_, 3, _>(|i| company_reader_counts()[i] - counts[i]),
+        [2; 3]
+    );
+    assert_eq!(
+        std::array::from_fn::<_, 6, _>(|i| company_reader_close_counts()[i] - closes[i]),
+        [2; 6]
+    );
     check(second, label("hospitality.test"), false);
     check(empty, empty_wire, false);
     assert_eq!(snapshot(), before);
+
+    for cut in [
+        CompanyReaderCut::BeforeClose,
+        CompanyReaderCut::AfterClose,
+        CompanyReaderCut::FinalOriginal,
+    ] {
+        arm_company_reader_close_cut(cut, pair.directory.join(MAIN));
+        check(first, unavailable.clone(), false);
+        assert!(company_reader_close_cut_consumed());
+        assert_eq!(snapshot(), before);
+    }
 
     fixture_registry_row(&registry, &frames[6], [91; 32], "ready");
     check(first, unavailable.clone(), false);

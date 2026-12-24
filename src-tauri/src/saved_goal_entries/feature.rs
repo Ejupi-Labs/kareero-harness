@@ -5,6 +5,9 @@ use std::{cell::Cell, fs::File, path::Path, sync::Arc};
 use tauri::{Manager, State, WebviewWindow};
 use uuid::Uuid;
 
+mod company_shelf;
+pub(crate) use company_shelf::*;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ApplicantSelection {
     pub(crate) applicant_id: Uuid,
@@ -22,6 +25,11 @@ pub(crate) trait HeldApplicantSelection {
     }
     #[cfg(target_os = "linux")]
     fn assessment_writing_root(&self) -> Option<&File> {
+        None
+    }
+    /// Lend the original company root only for the existing-only shelf read.
+    #[cfg(target_os = "linux")]
+    fn company_writing_root(&self) -> Option<&CompanyWritingRoot<'_>> {
         None
     }
     /// Lend the independently held writing owner for exactly the History purpose.
@@ -86,6 +94,8 @@ pub(crate) enum ApplicantPurpose {
     OpeningCommit,
     #[cfg(target_os = "linux")]
     OpeningHistory,
+    #[cfg(target_os = "linux")]
+    CompanyShelf,
     PriorApplicationHistory,
 }
 
@@ -111,7 +121,7 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
     ) -> Result<(), Unavailable> {
         // The default visitor only has a selection, never an assessment grant.
         #[cfg(target_os = "linux")]
-        if purpose.personal_opening() {
+        if purpose.personal_opening() || purpose == ApplicantPurpose::CompanyShelf {
             return Err(Unavailable);
         }
         if !self.permits(purpose) {
@@ -133,8 +143,8 @@ impl ApplicantPurpose {
 
 pub(crate) struct SavedGoalApplicantIssuer(pub(crate) Arc<dyn ApplicantAuthority>);
 
-pub(super) fn applicant_issuer(
-    window: &WebviewWindow,
+pub(super) fn applicant_issuer<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
     purpose: ApplicantPurpose,
 ) -> Option<Arc<dyn ApplicantAuthority>> {
     if window.label() != "main" {

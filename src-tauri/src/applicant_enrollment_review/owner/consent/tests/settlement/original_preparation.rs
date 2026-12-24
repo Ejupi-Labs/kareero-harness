@@ -102,7 +102,7 @@ fn assert_independent_readers(
     assert!(native.permits(ApplicantPurpose::Feature(
         SavedGoalFeature::VerifiedOpenings
     )));
-    assert!(!native.permits(ApplicantPurpose::Feature(
+    assert!(native.permits(ApplicantPurpose::Feature(
         SavedGoalFeature::FollowedCompanies
     )));
     assert!(!native.permits(ApplicantPurpose::AssessmentHistory));

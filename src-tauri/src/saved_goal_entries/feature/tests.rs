@@ -526,12 +526,13 @@ pub(crate) fn assert_first_public_routes(
         assert_eq!(open.entry.as_deref(), Some(parent.to_string().as_str()));
         assert_eq!(root.get(&caller, parent).unwrap().applicant, Some(expected));
         assert!(
-            root.change_feature(
+            root.with_company_shelf_for(
                 &caller,
                 parent,
-                SavedGoalFeature::FollowedCompanies,
-                false,
-                issuer
+                issuer,
+                |_, _, _, _| -> Result<(), Unavailable> {
+                    panic!("a Direct parent entered the company reader without its child")
+                },
             )
             .is_err()
         );
