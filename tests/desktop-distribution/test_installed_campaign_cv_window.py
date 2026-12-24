@@ -241,7 +241,7 @@ class KeyboardEvidence(unittest.TestCase):
                 ('section', {'states': set()}, 'embedding-visibility'),
                 ('document', {'states': {'VISIBLE'}}, 'document-visibility'),
                 ('document', {'pid': 85}, 'embedding-process'),
-                ('document', {'position': 1}, 'embedding-document-position'),
+                ('pane', {'position': 1}, 'embedding-pane-position'),
                 ('document', {'actual_parent': 'forward'}, 'embedding-document-parent'),
                 ('host', {'name': 'Another view'}, 'embedding-host-content'),
                 ('host', {'description': 'Edit'}, 'embedding-host-content'),
