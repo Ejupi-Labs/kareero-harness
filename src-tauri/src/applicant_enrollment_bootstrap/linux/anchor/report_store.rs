@@ -12,6 +12,9 @@ use writing_store::{absent, append_owner, create_empty, matches, named, read_rec
 // The native caller is integrated separately from first-use qualification.
 #[allow(dead_code)]
 pub(crate) mod exclusion_store;
+#[cfg(test)]
+#[path = "report_store/experience_store/tests.rs"]
+mod experience_store_tests;
 
 struct StoreNames {
     record: &'static CStr,
