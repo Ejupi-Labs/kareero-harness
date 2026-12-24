@@ -1335,8 +1335,7 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
             assert_eq!(previous[index]["receipt"], checked);
             assert_eq!(checked["kind"], "committed_original");
         }
-    })
-    .unwrap();
+    });
 }
 
 #[test]
