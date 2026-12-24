@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import Mock, PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, call, patch
 
 from installed_inbox_check import CheckFailure, FIREFOX_FAILURES, require
 
@@ -192,18 +192,38 @@ def native_node(role, name, states, children=(), owner=PID):
 
 class PopupEvents:
     def __init__(self):
-        self.registry = Mock(event_listeners={})
-        self.registry.registerEventListenerWithApp.side_effect = self.register
+        self.callback = None
+        self.registered = set()
+        self.create = Mock(side_effect=self.create_listener)
+        self.listener = Mock()
+        self.listener.register_with_app.side_effect = self.register
+        self.listener.deregister.side_effect = self.deregister
+        self.fail_registration = None
+        self.fail_teardown = None
         self.jobs = deque()
+        self.waiting = deque()
         self.wake = None
         self.busy = False
 
-    def register(self, callback, app, *names):
-        self.registry.event_listeners[callback] = object()
+    def create_listener(self, callback, user_data):
+        assert user_data is None
+        self.callback = callback
+        return self.listener
+
+    def register(self, kind, properties, registration):
+        assert properties is None
+        self.registered.add(kind)
+        return kind != self.fail_registration
+
+    def deregister(self, kind):
+        self.registered.remove(kind)
+        if not self.registered:
+            self.callback = None
+        return kind != self.fail_teardown
 
     def emit(self, event):
-        for callback in list(self.registry.event_listeners):
-            callback(event)
+        assert self.callback is not None
+        self.callback(event, None)
 
     def iteration(self, block):
         if self.jobs:
@@ -212,6 +232,9 @@ class PopupEvents:
         if self.busy:
             return True
         if block:
+            if self.waiting:
+                self.waiting.popleft()()
+                return True
             assert self.wake is not None
             milliseconds, callback = self.wake
             firefox.time.sleep(milliseconds / 1000)
@@ -1368,6 +1391,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertFalse(session.send_started)
                     session.grant.assert_not_called()
                     session.key.assert_not_called()
+                    self.assert_popup_listener_retired(session)
 
     def test_popup_distinguishes_the_independent_containing_frame_checks(self):
         for problem in ("frame", "frame-owner"):
@@ -2253,10 +2277,9 @@ class FirefoxPopupControls(unittest.TestCase):
         session.capture_empty_notification_baseline()
         events = PopupEvents()
         session.popup_events = events
-        popup_loop = patch.object(firefox, "popup_event_loop", return_value=(events, events.timeout), create=True)
-        registry = patch.object(firefox.pyatspi, "Registry", events.registry, create=True)
+        popup_loop = patch.object(firefox, "popup_event_loop", return_value=(events, events.timeout, events.create),
+                                  create=True)
         popup_loop.start()
-        registry.start()
         self.addCleanup(popup_loop.stop)
         self.addCleanup(registry.stop)
 
@@ -2269,11 +2292,15 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def assert_popup_listener_retired(self, session, *, clicks=2):
         events = session.popup_events
-        events.registry.registerEventListenerWithApp.assert_called_once()
-        register = events.registry.registerEventListenerWithApp.call_args.args
-        self.assertIs(register[1], session.preopen_notification[0][0])
-        events.registry.deregisterEventListener.assert_called_once_with(register[0], *register[2:])
-        self.assertEqual(events.registry.event_listeners, {})
+        events.create.assert_called_once()
+        admitted = events.listener.register_with_app.call_args_list
+        expected = list(firefox.POPUP_DOCUMENT_EVENTS)
+        if events.fail_registration is not None:
+            expected = expected[:expected.index(events.fail_registration) + 1]
+        self.assertEqual(admitted, [call(kind, None, session.preopen_notification[0][0]) for kind in expected])
+        self.assertEqual(events.listener.deregister.call_args_list, [call(kind) for kind in expected])
+        self.assertEqual(events.registered, set())
+        self.assertIsNone(events.callback)
         self.assertIsNone(events.wake)
         paths = [call.args[0]["native_path"] for call in session.click.call_args_list]
         self.assertEqual(paths, ["/extensions", "/extension-action"][:clicks])
@@ -2295,14 +2322,21 @@ class FirefoxPopupControls(unittest.TestCase):
                 events = session.popup_events
                 event = events.event(session.preopen_notification[0][0], kind=kind)
 
+                def register(*args):
+                    self.assertEqual(session.permission_snapshot.call_count, 4)
+                    return events.register(*args)
+
                 def click(target, _):
                     if target["native_path"] == "/extension-action":
                         self.assertEqual(session.permission_snapshot.call_count, 5)
                         if kind == "document:load-complete":
                             events.emit(event)
+                        elif kind == "object:children-changed:add":
+                            events.waiting.append(lambda: events.emit(event))
                         else:
                             events.jobs.append(lambda: events.emit(event))
 
+                events.listener.register_with_app.side_effect = register
                 session.click.side_effect = click
                 with self.permission_clock():
                     self.assertTrue(session.open_popup())
@@ -2312,7 +2346,7 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def test_stale_unrelated_missing_or_wrong_document_events_never_authorize_input(self):
         for problem in ("stale", "unrelated", "geometry", "hidden", "missing", "address",
-                        "owner", "registration", "two documents", "busy", "expired"):
+                        "owner", "registration", "two documents", "busy", "event flood", "expired"):
             with self.subTest(problem=problem):
                 baseline = self.extension_menu_surface("before")
                 menu = self.extension_menu_surface("menu")
@@ -2329,6 +2363,9 @@ class FirefoxPopupControls(unittest.TestCase):
                         return
                     if problem == "busy":
                         events.busy = True
+                    if problem == "event flood":
+                        for _ in range(firefox.POPUP_EVENT_LIMIT + 1):
+                            events.emit(matching)
                     if problem == "expired":
                         firefox.time.sleep(15)
                         events.emit(matching)
@@ -2354,7 +2391,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.permission_snapshot.call_count, 6 if problem == "address" else 5)
                 self.assert_popup_listener_retired(session)
 
-    def test_listener_failure_or_stale_busy_queue_refuses_without_an_addon_click(self):
+    def test_listener_failure_or_stale_busy_queue_refuses_before_permission_and_send(self):
         for problem in ("register", "drain", "unregister"):
             with self.subTest(problem=problem):
                 baseline = self.extension_menu_surface("before")
@@ -2363,14 +2400,11 @@ class FirefoxPopupControls(unittest.TestCase):
                 session = self.extension_menu_session(baseline, baseline, menu, menu, popup)
                 events = session.popup_events
                 if problem == "register":
-                    def broken_registration(*args):
-                        events.register(*args)
-                        raise RuntimeError("private event detail")
-                    events.registry.registerEventListenerWithApp.side_effect = broken_registration
+                    events.fail_registration = firefox.POPUP_DOCUMENT_EVENTS[1]
                 elif problem == "drain":
                     events.busy = True
                 else:
-                    events.registry.deregisterEventListener.side_effect = RuntimeError("private event detail")
+                    events.fail_teardown = firefox.POPUP_DOCUMENT_EVENTS[0]
                 with self.permission_clock(), self.assertRaises(CheckFailure) as refused:
                     session.open_popup()
                 self.assertIn(refused.exception.reason, FIREFOX_FAILURES)
@@ -2508,6 +2542,7 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual(session.permission_snapshot.call_count, 6)
         self.assertEqual(session.click.call_count, 2)
         self.assertIsNone(session.preopen_popup)
+        self.assert_popup_listener_retired(session)
 
     def test_popup_event_does_not_authorize_an_incomplete_first_proof_or_a_retry(self):
         baseline = self.extension_menu_surface("before")
