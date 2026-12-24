@@ -11,6 +11,7 @@ type WordCopyOptions = {
   onClose: () => void;
 };
 
+type FolderRequest = { trigger: HTMLButtonElement; interrupted: boolean; retireFinish?: () => void };
 type FolderPress = {
   key: string;
   trigger: HTMLButtonElement;
@@ -23,6 +24,8 @@ function physicalActivation(event: KeyboardEvent) {
   if (event.key === 'Enter') return event.code === 'NumpadEnter' || event.location === 3 ? 'NumpadEnter' : 'Enter';
   if (event.key === ' ' || event.code === 'Space') return 'Space';
 }
+
+const finishDeadlineMs = 10_000;
 
 const messages: Record<Exclude<WordCopyResult['state'], 'unconfirmed'>, string> = {
   unavailable: 'The original Word files or the chosen folder could not be verified.',
@@ -40,10 +43,13 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   const directory = doc.createElement('p'), files = doc.createElement('ul'), cvFile = doc.createElement('li'), letterFile = doc.createElement('li');
   const { reference, review } = original, packetVersion = reference.packet.operation.packetVersionId;
   const inputOptions = { signal: lifetime.signal, capture: true };
-  const active = () => !lifetime.signal.aborted && panel.isConnected && opener.isConnected && current() &&
-    campaignWordCopyEnabled() && !doc.hidden && !panel.closest('[hidden], [inert], [aria-hidden="true"]');
+  const retained = () => !lifetime.signal.aborted && panel.isConnected && opener.isConnected && current() &&
+    campaignWordCopyEnabled();
+  const active = () => retained() && !doc.hidden && !panel.closest('[hidden], [inert], [aria-hidden="true"]');
+  const selectedLetter = () => include.checked ? letterIndex : null;
   let letterIndex: number | null = null, ready = false;
-  let request: { trigger: HTMLButtonElement; interrupted: boolean } | undefined;
+  let request: FolderRequest | undefined;
+  let feedback: { letter: number | null; message: string; uncertain: boolean } | undefined;
   let press: FolderPress | undefined;
   let releaseTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -69,6 +75,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   function close(restore: boolean) {
     const ownsFocus = restore && active() && doc.hasFocus() && doc.activeElement === back;
     lifetime.abort();
+    request?.retireFinish?.();
     clearTimeout(releaseTimer);
     press = undefined;
     panel.remove();
@@ -151,33 +158,62 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     if (!active() || request || !ready || !doc.hasFocus() || doc.getSelection()?.isCollapsed === false) return;
     focusWithoutMovingReadingPosition(trigger);
     if (!active() || doc.activeElement !== trigger) return;
-    const selected = include.checked ? letterIndex : null;
+    const selected = selectedLetter();
     if (include.checked && selected === null) return;
-    const pending = { trigger, interrupted: false };
+    const pending: FolderRequest = { trigger, interrupted: false };
     request = pending;
     const owns = () => active() && request === pending && !pending.interrupted &&
       doc.activeElement === trigger && doc.getSelection()?.isCollapsed !== false &&
-      selected === (include.checked ? letterIndex : null);
+      selected === selectedLetter();
+    feedback = undefined;
     status.textContent = action === 'save' ? 'Choose a folder for these Word files.' : 'Choose the parent folder to check.';
     updateControls();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let finishing = false;
     try {
       const choice = await service.choose(original, selected, action);
       if (!owns()) {
-        if (active()) status.textContent = 'Folder choice ended. Choose again when you are ready.';
+        if (retained()) status.textContent = 'Folder choice ended. Choose again when you are ready.';
         return;
       }
       if (choice.state === 'cancelled') { status.textContent = 'Folder choice cancelled. No files were changed.'; return; }
       if (choice.state !== 'chosen') { status.textContent = messages.unavailable; return; }
       finishing = true;
-      const result = await service.finish(original, selected, action, choice.ticket);
-      if (!active()) return;
-      status.textContent = result.state === 'unconfirmed' ? uncertain(action) : messages[result.state];
+      status.textContent = action === 'save' ? 'Saving the selected Word files…' : 'Checking the selected Word files…';
+      const noResult = new Promise<WordCopyResult>(resolve => {
+        pending.retireFinish = () => resolve({ state: 'unconfirmed' });
+        timer = setTimeout(pending.retireFinish, finishDeadlineMs);
+      });
+      const result = await Promise.race([service.finish(original, selected, action, choice.ticket), noResult]);
+      if (retained() && request === pending) publishResult(result.state, selected, action);
     } catch {
-      if (active()) status.textContent = finishing ? uncertain(action) : messages.unavailable;
+      if (retained() && request === pending) {
+        if (finishing) publishResult('unconfirmed', selected, action);
+        else status.textContent = messages.unavailable;
+      }
     } finally {
-      if (request === pending) request = undefined;
-      if (active()) updateControls();
+      clearTimeout(timer);
+      if (request === pending) {
+        request = undefined;
+        if (retained()) updateControls();
+      }
+    }
+  }
+
+  function publishResult(state: WordCopyResult['state'], letter: number | null, action: WordCopyAction) {
+    feedback = { letter, message: state === 'unconfirmed' ? uncertain(action) : messages[state], uncertain: state === 'unconfirmed' };
+    showFeedback();
+  }
+
+  function showFeedback() {
+    if (!feedback) return;
+    if (feedback.letter === selectedLetter()) status.textContent = feedback.message;
+    else if (feedback.uncertain) {
+      const selection = feedback.letter === null ? 'CV only' : 'CV and cover letter';
+      status.textContent = `Earlier choice (${selection}). ${feedback.message} Select those same files to check that copy.`;
+    } else {
+      feedback = undefined;
+      status.textContent = '';
     }
   }
 
@@ -199,6 +235,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   include.onchange = () => {
     if (request) request.interrupted = true;
     updateControls();
+    showFeedback();
   };
   label.hidden = true;
   label.dir = 'auto';
@@ -225,7 +262,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   async function reviewFiles() {
     try {
       const result = await service.review(original);
-      if (!active()) return;
+      if (!retained()) return;
       if (result.state !== 'ready') { status.textContent = messages.unavailable; return; }
       letterIndex = result.letterIndex;
       if (letterIndex !== null) {
@@ -237,7 +274,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
       status.textContent = '';
       updateControls();
     } catch {
-      if (active()) status.textContent = messages.unavailable;
+      if (retained()) status.textContent = messages.unavailable;
     }
   }
   if (active()) void reviewFiles();
