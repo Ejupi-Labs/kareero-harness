@@ -84,6 +84,9 @@ fn the_approved_page_stays_with_its_own_job_without_exposing_a_second_source() {
     let (mut replaced, job) = read();
     replaced.source_body_digest[0] ^= 1;
     assert!(review_selected_page((replaced, job)).is_err());
+    if controlled {
+        println!("KAREERO_COMPANY_WRITE_CHECK verified-opening=1 private=1");
+    }
 }
 
 #[test]

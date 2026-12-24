@@ -141,6 +141,7 @@ OPTED_IN_CASES = (*OPENING_CASES, OPENING_REVIEW)
 CASES.update({name: SOURCE_OWNER + "openings::" + name for name in OPENING_CASES})
 CASES[OPENING_REVIEW] = "saved_goal_entries::feature::company_follow::tests::" + OPENING_REVIEW
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in OPENING_CASES})
+CHECKS[OPENING_REVIEW] = "KAREERO_COMPANY_WRITE_CHECK verified-opening=1 private=1"
 PRIVATE_EXPERIENCE_CASES = (
     "private_experience_first_save_and_editor_revisions_are_independent",
     "private_experience_missing_or_substituted_witness_never_provisions",
@@ -148,7 +149,7 @@ PRIVATE_EXPERIENCE_CASES = (
 EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::tests::"
 CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
 CHECKS.update({name: "KAREERO_PRIVATE_EXPERIENCE_CHECK " + name for name in PRIVATE_EXPERIENCE_CASES})
-EXACT_OWNER_CASES = (*OPENING_CASES, *PRIVATE_EXPERIENCE_CASES)
+EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
 RETIRED_VISITS = (SELECTED_EMPLOYER, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
 ENROLLED_EMPLOYER_CASES = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
@@ -429,14 +430,6 @@ def check_output(case, output):
         require(signals == [WEBSITE_HANDOFF, CHECKS[case]])
     elif case == SELECTED_EMPLOYER:
         require(signals == [CHECKS[case], COLD_EMPLOYER])
-    elif case == OPENING_REVIEW:
-        # This focused parser and review test emits no fixture marker.
-        completed = f"test {CASES[case]} ... ok"
-        require(not any(any(signal in line for signal in CHECK_SIGNALS) for line in lines)
-                and lines.index("running 1 test") < lines.index(completed) < lines.index(results[0])
-                and [line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
-                == [completed]
-                and not any(line.startswith("---- ") for line in lines))
     elif case in EXACT_OWNER_CASES:
         require([line for line in lines if any(signal in line for signal in CHECK_SIGNALS)]
                 == [CHECKS[case]]
@@ -894,7 +887,7 @@ def prove_opening_cases(home, binary):
         require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
         print("Checking", case, flush=True)
         prove_case(home, binary, case)
-        print(CHECKS.get(case, "Controlled employer opening review passed"), flush=True)
+        print(CHECKS[case], flush=True)
 
 
 def main():
