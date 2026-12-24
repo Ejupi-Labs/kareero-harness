@@ -171,15 +171,40 @@ fn source_change_leaves_no_output_and_cleans_only_the_unchanged_owned_stage() {
         Outcome::Unconfirmed
     );
     assert!(!f.output().exists());
-    let [stage]: [&String; 1] = names(&f.chosen)
-        .iter()
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
+    let remaining = names(&f.chosen);
+    let [stage]: [&String; 1] = remaining.iter().collect::<Vec<_>>().try_into().unwrap();
     assert_eq!(
         fs::read(f.chosen.join(stage).join("unexpected")).unwrap(),
         b"leave alone"
     );
+}
+
+#[test]
+fn a_replaced_stage_and_its_contents_do_not_belong_to_cleanup() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    let displaced = f.chosen.with_file_name("displaced stage");
+    assert_eq!(
+        folder.save(f.packet, CV, None, || {
+            if let Some(stage) = names(&f.chosen).first() {
+                let path = f.chosen.join(stage);
+                fs::rename(&path, &displaced).unwrap();
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join("CV variant.docx"), b"replacement content").unwrap();
+                return false;
+            }
+            true
+        }),
+        Outcome::Unconfirmed
+    );
+    assert!(!f.output().exists());
+    let remaining = names(&f.chosen);
+    let stage = remaining.first().unwrap();
+    assert_eq!(
+        fs::read(f.chosen.join(stage).join("CV variant.docx")).unwrap(),
+        b"replacement content"
+    );
+    assert_eq!(fs::read(displaced.join("CV variant.docx")).unwrap(), CV);
 }
 
 #[test]
