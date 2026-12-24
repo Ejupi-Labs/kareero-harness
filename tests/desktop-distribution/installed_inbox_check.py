@@ -281,6 +281,14 @@ FIREFOX_PREOPEN_CHANGES = (
     "registration-changed", "object-changed", "traversal-changed",
     "presence-changed", "presentation-changed",
 )
+FIREFOX_POPUP_GEOMETRY_DETAILS = frozenset(
+    "empty-geometry-context-" + detail for detail in (
+        "frame", "frame-owner", "registration",
+        *(f"{traversal}-{cause}" for traversal in ("first", "second")
+          for cause in ("siblings", "identity", "registration", "ancestor", "presentation",
+                        "interfaces-actions", "unreadable")),
+    )
+)
 FIREFOX_MENU_DETAILS = (
     "heading", "title-missing", "title-conflict", "title-duplicate", "title-unsupported",
     "title-hidden", "title-misplaced", "title-heading-unproved", "title-heading-state",
@@ -299,6 +307,7 @@ FIREFOX_PREOPEN = frozenset(
        for phase in FIREFOX_PREOPEN_PHASES[1:] for detail in FIREFOX_PREOPEN_CHANGES}
     | {"firefox-permission-preopen-menu-" + detail for detail in FIREFOX_MENU_DETAILS}
     | {"firefox-permission-preopen-popup-status"}
+    | {"firefox-permission-preopen-popup-" + detail for detail in FIREFOX_POPUP_GEOMETRY_DETAILS}
 )
 FIREFOX_FAILURES = {
     *FIREFOX_PENDING_OFFER, *FIREFOX_PAIRED_OFFER_DISPUTES, *FIREFOX_PERMISSION_MENU_REFUSALS,

@@ -18,6 +18,7 @@ from installed_desktop_window import (
 from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_OFFER_DISPUTES,
                                    FIREFOX_PAIRED_DIAGNOSTIC, FIREFOX_PAIRED_OFFER_DISPUTES, FIREFOX_PENDING_OFFER,
                                    FIREFOX_PERMISSION_MENU_PREFIX, FIREFOX_PERMISSION_MENU_REFUSALS,
+                                   FIREFOX_POPUP_GEOMETRY_DETAILS,
                                    FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS,
                                    paired_diagnostic_reason, require)
 
@@ -540,6 +541,18 @@ def empty_frame_proof(frame):
     return native_identity(frame), frame["ancestors"], frame["rect"]
 
 
+class _EmptyGeometryContext(str):
+    """Keep the original reason in snapshots and carry a closed cause for popup refusal."""
+
+    def __new__(cls, cause):
+        reason = super().__new__(cls, "firefox-permission-before-empty-geometry-context")
+        reason.cause = cause
+        return reason
+
+    def __getnewargs__(self):
+        return (self.cause,)
+
+
 def corroborate_no_layout(desktop, lineage, pid, row):
     """Four minus ones do not prove a live Component; rejoin its original native tree."""
     prefix = "firefox-permission-before-empty-"
@@ -547,9 +560,10 @@ def corroborate_no_layout(desktop, lineage, pid, row):
         return prefix + "geometry-interface"
     frames = [(node, entry) for node, entry, _ in lineage if entry["role"] == "frame"]
     application = lineage[0][1]
-    if (len(frames) != 1 or application["role"] != "application"
-            or application.get("registration") != lineage[0][0]):
-        return prefix + "geometry-context"
+    if len(frames) != 1:
+        return _EmptyGeometryContext("frame")
+    if application["role"] != "application" or application.get("registration") != lineage[0][0]:
+        return _EmptyGeometryContext("registration")
     frame_node, frame = frames[0]
     if not VISIBLE <= frame["states"] or not typed_bounds(frame["rect"], positive=True):
         return prefix + "frame-geometry"
@@ -562,40 +576,55 @@ def corroborate_no_layout(desktop, lineage, pid, row):
             parent.clear_cache()
             count, index = parent.childCount, entry["path"][-1]
             if type(count) is not int or not 0 <= index < count <= 2200:
-                return False
+                return "siblings"
             current = parent.getChildAtIndex(index)
-            if current is None or current != original or parent.childCount != count:
-                return False
+            if current is None:
+                return "siblings"
+            if current != original:
+                if entry is row:
+                    return "identity"
+                return "registration" if entry is application else "ancestor"
+            if parent.childCount != count:
+                return "siblings"
             current.clear_cache()
             owner = current.get_process_id()
             state = current.getState()
-            if (type(owner) is not int or owner != pid or state is None
-                    or current.getRoleName() != entry["role"] or (current.name or "") != raw_name):
-                return False
+            if type(owner) is not int or owner != pid:
+                return "identity"
+            if state is None:
+                return "unreadable"
+            if current.getRoleName() != entry["role"]:
+                if entry is row:
+                    return "identity"
+                return "registration" if entry is application else "ancestor"
+            if (current.name or "") != raw_name:
+                return "presentation"
             states = {key for key in STATES if state.contains(getattr(pyatspi, "STATE_" + key))}
             if "DEFUNCT" in states or states != entry["states"]:
-                return False
+                return "presentation"
             if entry["role"] in ("application", "frame", "notification"):
                 path = getattr(current, "path", None)
                 if not path or str(path) != entry.get("native_path") or entry.get("owner") != pid:
-                    return False
+                    return "identity"
             parent = current
-        return True
+        return None
 
     node = lineage[-1][0]
-    def same_content():
+    def same_content(traversal):
         evidence = {}
         diagnostic = empty_native_diagnostic(node, evidence)
         if diagnostic is not None:
             return diagnostic
         if any(evidence[key] != row[key] for key in ("empty_interfaces", "empty_action")):
-            return prefix + "geometry-context"
+            return _EmptyGeometryContext(traversal + "-interfaces-actions")
         return None
 
+    traversal = "first"
     try:
-        if not refresh():
-            return prefix + "geometry-context"
-        diagnostic = same_content()
+        cause = refresh()
+        if cause is not None:
+            return _EmptyGeometryContext(traversal + "-" + cause)
+        diagnostic = same_content(traversal)
         if diagnostic is not None:
             return diagnostic
         try:
@@ -606,9 +635,11 @@ def corroborate_no_layout(desktop, lineage, pid, row):
             return prefix + "geometry-changed"
         # Check the object is still reachable and live after the second read;
         # a default sentinel returned on a lost object cannot finish the proof.
-        if not refresh():
-            return prefix + "geometry-context"
-        diagnostic = same_content()
+        traversal = "second"
+        cause = refresh()
+        if cause is not None:
+            return _EmptyGeometryContext(traversal + "-" + cause)
+        diagnostic = same_content(traversal)
         if diagnostic is not None:
             return diagnostic
         try:
@@ -618,7 +649,7 @@ def corroborate_no_layout(desktop, lineage, pid, row):
         if not typed_bounds(live_frame, positive=True) or live_frame != frame["rect"]:
             return prefix + "frame-geometry"
     except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
-        return prefix + "geometry-context"
+        return _EmptyGeometryContext(traversal + "-unreadable")
     row.update(empty_layout="no-layout", empty_frame=empty_frame_proof(frame))
     return None
 
@@ -1808,7 +1839,8 @@ def prove_empty_notification(rows, chrome, notice):
     require(not notice["states"] & {"ACTIVE", "FOCUSED", "FOCUSABLE", "SELECTED", "EDITABLE"}, prefix + "empty-focus")
     frames = [row for row in chrome if row["role"] == "frame" and VISIBLE <= row["states"]
               and picker_descendant(notice, row)]
-    require(len(frames) == 1 and frames[0].get("owner") == notice.get("owner"), prefix + "empty-geometry-context")
+    require(len(frames) == 1, _EmptyGeometryContext("frame"))
+    require(frames[0].get("owner") == notice.get("owner"), _EmptyGeometryContext("frame-owner"))
     frame = frames[0]
     require(typed_bounds(frame["rect"], positive=True), prefix + "empty-frame-geometry")
     frame_proof = empty_frame_proof(frame)
@@ -3277,6 +3309,10 @@ class FirefoxSession:
             else:
                 detail = (FIREFOX_PREOPEN_NATIVE_DETAILS.get(failed.reason, "surface")
                           if isinstance(failed.reason, str) else "surface")
+                if phase == "popup" and type(failed.reason) is _EmptyGeometryContext:
+                    popup_detail = "empty-geometry-context-" + failed.reason.cause
+                    if popup_detail in FIREFOX_POPUP_GEOMETRY_DETAILS:
+                        detail = popup_detail
             raise CheckFailure(preopen_reason(phase, detail)) from None
         return context, proof
 
